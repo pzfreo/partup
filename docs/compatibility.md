@@ -158,3 +158,7 @@ The [pair](../examples/pair.asm) uses two instances of the [link](../examples/li
 SpringRep 2.6.1 has an absolute linear tolerance of 1e-7 mm. When subtraction or intersection returns an empty body, UpPart retries plane-only operands at 2¹⁷ scale, or planes and cylinders at 2⁵ scale. The smaller factor limits numerical error in curved intersections. This is a numerical heuristic. The large working size can exceed the kernel’s nominal 1,000 mm scale. A retry must pass the kernel checker at working scale and have finite positive volume after conversion back to millimetres. If it fails, the original empty result stands. Kernel errors on the original operation still propagate.
 
 This can preserve slivers thinner than a receiving CAD system's sewing tolerance. A successful export does not guarantee that another kernel will keep them. The retry does not repair a partially lost feature when the original result is already nonempty.
+
+## Explicit frames in finite sweeps
+
+[Placement evidence](place.md) separates the observed orthonormal frame and finite linear operations (R030a and R031a) from the remaining frame policies. The implementation already agrees with this evidence.

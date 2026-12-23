@@ -127,3 +127,7 @@ Three [original tests](tests/m6.rs) failed before the correction and passed afte
 These are geometry implementation changes. No Partdown direction, sign, default or option rule changed. Original [tests](tests/m6.rs) use a translated rectangular cutter, perpendicular cylinders with a known small-overlap asymptote, exact contacts and a tangent circular bore with analytic prism and revolution volumes. The planar adapter separates a complete clockwise inner circle from a simple perimeter before sweeping.
 
 [SpringRep 2.6.1 tolerance definitions](https://github.com/springcraft-ai/springrep/blob/e6c56247c3deb25573f95692828003b9c137a2e9/src/tol.rs#L1-L12) explain the absolute working tolerance. A direct original experiment with a 2 × 2 × 2 key in its own pocket gave zero volume through a shift of 1e-6 mm and 8e-6 mm³ at 2e-6 mm. The [working-scale retry](docs/compatibility.md#very-thin-boolean-results) is an UpPart engineering choice. Its factors are empirical, with no language significance. The independent benchmark checks geometry only and supplies no language evidence.
+
+## Explicit frames in finite sweeps
+
+[Placement evidence](docs/place.md) separates the observed orthonormal frame and finite linear operations (R030a and R031a) from the remaining frame policies. The implementation already agrees with this evidence.
