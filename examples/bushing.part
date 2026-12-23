@@ -1,0 +1,6 @@
+partdown 2
+part "Lead-in bushing" {
+    sketch plan on xy { ring = circle(d: 16) - circle(d: 10) }
+    sleeve = extrude(plan, 12)
+    lead = chamfer(edges(sleeve.top + sleeve.bottom, sleeve.sides), 0.5)
+}

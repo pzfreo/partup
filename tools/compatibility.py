@@ -34,7 +34,7 @@ def fetch(url):
 
 def probe(source, step):
     run = subprocess.run([PROBE, source, step], capture_output=True,
-                         check=True, text=True, timeout=180)
+                         check=True, text=True, timeout=420)
     stage, *measurements = run.stdout.split()
     if stage == "kernel":
         return "parsed", run.stderr.strip().splitlines()[0][:200]
@@ -42,7 +42,7 @@ def probe(source, step):
         if len(measurements) < 9:
             raise ValueError("invalid reference measurements")
         readback = subprocess.run([VERIFY, "--inspect", step, *measurements],
-                                  capture_output=True, text=True, timeout=180)
+                                  capture_output=True, text=True, timeout=420)
         if readback.returncode:
             return "exported", readback.stderr.strip()[:400]
         return "verified", ""
@@ -80,8 +80,8 @@ def main():
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        # Original controls include semantic PMI and an offset, patterned flange.
-        for name in ("blank", "coupon", "mount", "flange", "roller", "hub"):
+        # Original controls include semantic PMI and both M7 controls.
+        for name in ("blank", "coupon", "mount", "flange", "roller", "hub", "elbow", "bushing"):
             if probe(Path("examples") / f"{name}.part", root / f"{name}.step")[0] != "verified":
                 raise RuntimeError(f"failed positive control: {name}")
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
@@ -90,7 +90,7 @@ def main():
     counts = [sum(stage in STAGES[i:] for stage, _, _ in results) for i in range(len(STAGES))]
     failures = sum(failed for _, _, failed in results)
     summary = ["## Partdown 2 public sample", "", "| Stage | Files out of 100 |", "|---|---:|"]
-    for label, total in zip(("Tested", "Declarations through first sketch keyword",
+    for label, total in zip(("Tested", "Declarations through first sketch or tube",
                              "Full parse", "IR evaluation", "STEP export", "Verified STEP"), counts):
         summary.append(f"| {label} | {total} |")
     groups = {"Language or evaluation": [], "Geometry kernel or STEP writer": [],

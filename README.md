@@ -35,11 +35,18 @@ cargo run --locked -- build examples/hub.part --set bore=5 -o hub.step
 cargo run --locked -- build examples/roller.part -o roller.step
 ```
 
+M7 adds fillets and chamfers, straight and bent round sweeps, helical cuts, ruled lofts, mirrors and planar shells. Try the [bushing](examples/bushing.part) and [bent rod](examples/elbow.part).
+
+```sh
+cargo run --locked -- build examples/bushing.part -o bushing.step
+cargo run --locked -- build examples/elbow.part --set radius=4 -o elbow.step
+```
+
 Use optional offsets and forward, reverse or symmetric extrusion. Compose named regions from rectangles, circles, polygons, rounded corners, slots, strokes and line/arc paths. Combine regions with planar booleans, transforms and patterns. Disconnected profiles can produce multiple STEP solids. One named through-hole is supported on a plain rectangular plate.
 
 Try `cargo run --locked -- build examples/flange.part -o flange.step` for an offset [slotted flange](examples/flange.part) with grid-patterned holes.
 
-Typed length, angle, count and ratio parameters, optional ranges, explicit units, arithmetic, trigonometry, material and procurement metadata, manufacturing alternatives and named frames. Unsupported syntax, including assemblies and solid fillets, produces an error.
+Typed length, angle, count and ratio parameters, optional ranges, explicit units, arithmetic, trigonometry, material and procurement metadata, manufacturing alternatives and named frames. Unsupported syntax, including assemblies and free-form splines, produces an error.
 
 The library exposes `parse` for the typed syntax tree, `evaluate` for dimensional checks and override resolution, and `export_step` for SpringRep. The CLI's `check` builds the geometry and resolves named references without writing STEP. See [compatibility](docs/compatibility.md) and [provenance](PROVENANCE.md).
 
@@ -51,7 +58,7 @@ The library exposes `parse` for the typed syntax tree, `evaluate` for dimensiona
 
 On pushes and pull requests, CI verifies [100 pinned design files](tools/designs.tsv) from six repositories. The manifest stores a minimum stage, SHA-256 and URL per file. Designs are downloaded into a temporary directory and never committed. The sample has 93 parts and seven assemblies. The files are observations of syntax with no independent certification of validity.
 
-The M6 baseline requires 80 designs to pass the declaration check, 50 to parse completely and 47 to pass independent STEP readback (up from eight in M5). The report separates language and evaluation errors, kernel and STEP errors, independent verification errors and infrastructure failures. CI enforces each file's minimum stage and flags crashes, unavailable or changed inputs and failed verification. Six original positive controls run separately.
+The M7 baseline requires 83 designs to pass the declaration check, 72 to parse completely and 65 to pass independent STEP readback (up from 47 in M6). The report separates language and evaluation errors, kernel and STEP errors, independent verification errors and infrastructure failures. CI enforces each file's minimum stage and flags crashes, unavailable or changed inputs and failed verification. Eight original positive controls run separately.
 
 ## Development
 

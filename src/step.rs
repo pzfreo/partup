@@ -61,6 +61,79 @@ fn vector([x, y, z]: [f64; 3]) -> Vec3 {
 fn array(p: Vec3) -> [f64; 3] {
     [p.x, p.y, p.z]
 }
+fn tube(points: &[[f64; 3]], bend: Option<f64>, profile: &Profile, name: &str) -> Result6<Brep> {
+    use springrep::sweep::{Leg, along};
+    let segments: Vec<_> = points
+        .windows(2)
+        .map(|p| vector(p[1]) - vector(p[0]))
+        .collect();
+    let mut dir = segments[0].unit().ok_or("zero length tube segment")?;
+    let base = Frame::new(vector(points[0]), dir, dir.any_perpendicular())?;
+    let mut legs = vec![];
+    let mut remaining = segments[0].norm();
+    for next in &segments[1..] {
+        let heading = next.unit().ok_or("zero length tube segment")?;
+        let cross = dir.cross(heading);
+        let angle = cross.norm().atan2(dir.dot(heading));
+        if angle < 1e-12 {
+            remaining += next.norm();
+            continue;
+        }
+        let axis = cross.unit().ok_or("tube reverses direction")?;
+        let trim = bend.unwrap_or(0.) * (angle / 2.).tan();
+        if remaining <= trim || next.norm() <= trim {
+            return Err("tube bend exceeds straight run".into());
+        }
+        legs.push(Leg::Line {
+            length: remaining - trim,
+        });
+        legs.push(if let Some(radius) = bend {
+            Leg::Arc {
+                radius,
+                angle,
+                axis,
+            }
+        } else {
+            Leg::Miter { angle, axis }
+        });
+        remaining = next.norm() - trim;
+        dir = heading;
+    }
+    legs.push(Leg::Line { length: remaining });
+    Ok(along(profile, &base, &legs, name)?)
+}
+fn profiles_for(section: &Section) -> Vec<Profile> {
+    let mut profiles = match section {
+        Section::Rectangle { width, depth, bore } => {
+            let mut p = Profile::rect(Vec2::ZERO, *width, *depth);
+            if let Some(d) = bore {
+                p = p.with_holes(Profile::named_circle(Vec2::ZERO, *d, "bore").loops);
+            }
+            vec![p]
+        }
+        Section::Circle { diameter } => vec![Profile::circle(Vec2::ZERO, *diameter)],
+        Section::Contours(islands) => islands.iter().map(profile).collect(),
+    };
+    if let Section::Contours(islands) = section
+        && let [island] = islands.as_slice()
+        && let [boundary] = island.as_slice()
+        && let [
+            crate::ir::Edge::Arc {
+                center,
+                radius,
+                sweep,
+                ..
+            },
+        ] = boundary.as_slice()
+        && (sweep.abs() - std::f64::consts::TAU).abs() < 1e-9
+    {
+        profiles = vec![Profile::circle(
+            Vec2::new(center[0], center[1]),
+            2. * radius,
+        )];
+    }
+    profiles
+}
 fn sweep(
     model: &SweepFeature,
     hole: Option<&crate::ir::ThroughHole>,
@@ -82,36 +155,39 @@ fn sweep(
         (model.base, model.height)
     };
     let base = frame(start)?;
-    let mut profiles = match &model.section {
-        Section::Rectangle { width, depth, bore } => {
-            let mut p = Profile::rect(Vec2::ZERO, *width, *depth);
-            if let Some(d) = bore {
-                p = p.with_holes(Profile::named_circle(Vec2::ZERO, *d, "bore").loops);
+    if let Motion::Loft { sections } = &model.motion {
+        let mut levels = vec![];
+        for (w, s) in sections {
+            let mut shapes = profiles_for(s);
+            if shapes.len() != 1 {
+                return Err("loft requires one island per section".into());
             }
-            vec![p]
+            levels.push(springrep::loft::Section::new(shapes.remove(0), frame(*w)?));
         }
-        Section::Circle { diameter } => vec![Profile::circle(Vec2::ZERO, *diameter)],
-        Section::Contours(islands) => islands.iter().map(profile).collect(),
-    };
-    if let Section::Contours(islands) = &model.section
-        && let [island] = islands.as_slice()
-        && let [boundary] = island.as_slice()
-        && let [
-            crate::ir::Edge::Arc {
-                center,
-                radius,
-                sweep,
-                ..
-            },
-        ] = boundary.as_slice()
-        && (sweep.abs() - std::f64::consts::TAU).abs() < 1e-9
-    {
-        profiles = vec![Profile::circle(
-            Vec2::new(center[0], center[1]),
-            2. * radius,
-        )];
+        return Ok(springrep::loft::loft(&levels, true, &model.feature)?);
+    }
+    let profiles = profiles_for(&model.section);
+    if let Motion::Tube { points, bend } = &model.motion {
+        return tube(points, *bend, &profiles[0], &model.feature);
     }
     let mut solids = profiles.iter().map(|p| match model.motion {
+        Motion::Helix {
+            origin,
+            axis,
+            pitch,
+            turns,
+        } => springrep::sweep::helix(
+            p,
+            &base,
+            &springrep::sweep::Helix {
+                origin: vector(origin),
+                axis: vector(axis),
+                rise: pitch / std::f64::consts::TAU,
+                sign: 1.,
+            },
+            turns * std::f64::consts::TAU,
+            &model.feature,
+        ),
         Motion::Revolve {
             origin,
             direction,
@@ -159,16 +235,144 @@ fn build(m: &Model) -> Result6<Brep> {
         .following
         .iter()
         .flat_map(|op| match op {
+            Operation::Mirror { inputs, .. } => inputs.iter().collect(),
             Operation::Combine { left, right, .. } => vec![left, right],
             _ => vec![],
         })
         .collect();
     let mut named = BTreeMap::new();
+    let mut mirrored_kinds = BTreeMap::new();
     if needed.contains(&m.feature) {
         named.insert(&m.feature, solid.clone());
     }
     for op in &m.following {
         solid = match op {
+            Operation::Shell {
+                name,
+                feature,
+                cap,
+                wall,
+            } => {
+                // Only planar shells have a bounded, tested inward offset here.
+                if solid
+                    .face_ids()
+                    .any(|id| !matches!(solid.face(id).surface, Surface::Plane(_)))
+                {
+                    return Err("shell currently requires planar faces".into());
+                }
+                let faces: Vec<_> = solid
+                    .face_ids()
+                    .filter(|&id| {
+                        solid
+                            .face(id)
+                            .names
+                            .iter()
+                            .any(|f| f.feature == *feature && f.face == *cap)
+                    })
+                    .collect();
+                if faces.len() != 1 {
+                    return Err("shell needs one opening".into());
+                }
+                let result = springrep::edit::shell(
+                    &solid,
+                    &faces,
+                    *wall,
+                    springrep::edit::Wall::Inward,
+                    name,
+                )?;
+                if needed.contains(name) {
+                    named.insert(name, result.clone());
+                }
+                result
+            }
+            Operation::Mirror {
+                name,
+                inputs,
+                plane,
+            } => {
+                let mut combined = None;
+                let mut kind = None;
+                for input in inputs {
+                    let mut tool = named.get(input).ok_or("missing mirror operand")?.clone();
+                    let op = m.sweeps().find(|s| s.feature == *input).map_or_else(
+                        || mirrored_kinds.get(input).copied().unwrap_or(Boolean::Add),
+                        |f| f.op,
+                    );
+                    if kind.replace(op).is_some_and(|k| k != op) || op == Boolean::Intersect {
+                        return Err("mirror requires like additive or subtractive features".into());
+                    }
+                    let [x, y, z] = plane.world([0., 0.], 1.).map(|v| 1. - 2. * v.abs());
+                    tool.transform_similar([[x, 0., 0.], [0., y, 0.], [0., 0., z]], Vec3::ZERO)?;
+                    tool.rename_faces(|n| {
+                        let mut label = n.clone();
+                        label.feature = name.clone();
+                        [label]
+                    });
+                    combined = Some(if let Some(prev) = combined {
+                        combine(&prev, &tool, Boolean::Add)?
+                    } else {
+                        tool
+                    });
+                }
+                let tool = combined.ok_or("empty mirror")?;
+                let op = kind.ok_or("missing mirror kind")?;
+                mirrored_kinds.insert(name.clone(), op);
+                let result = combine(&solid, &tool, op)?;
+                if needed.contains(name) {
+                    named.insert(name, tool);
+                }
+                result
+            }
+            Operation::Finish {
+                name,
+                feature,
+                caps,
+                radius,
+                fillet,
+            } => {
+                let mut seen = BTreeSet::new();
+                let mut selected = Vec::new();
+                for id in solid.edge_ids() {
+                    let e = solid.edge(id);
+                    if e.is_degenerate() {
+                        continue;
+                    }
+                    let roles: Vec<_> = solid
+                        .edge_uses(id)
+                        .iter()
+                        .flat_map(|u| &solid.face(solid.coedge_face(*u)).names)
+                        .filter(|n| n.feature == *feature)
+                        .map(|n| n.face.as_str())
+                        .collect();
+                    if caps.is_empty() {
+                        if !roles.is_empty()
+                            && matches!(e.curve, Some(springrep::geom::Curve::Circle(_)))
+                        {
+                            selected.push(id);
+                        }
+                    } else if roles.iter().any(|r| !matches!(*r, "start" | "end")) {
+                        for cap in caps {
+                            if roles.contains(&cap.as_str()) {
+                                seen.insert(cap);
+                                selected.push(id);
+                                break;
+                            }
+                        }
+                    }
+                }
+                if selected.is_empty() || seen.len() != caps.len() {
+                    return Err(format!("missing or duplicate edge selection for {feature}").into());
+                }
+                let result = if *fillet {
+                    springrep::blend::fillet_edges(&solid, &selected, *radius, name)
+                } else {
+                    springrep::blend::chamfer_edges(&solid, &selected, *radius, name)
+                }?;
+                if needed.contains(name) {
+                    named.insert(name, result.clone());
+                }
+                result
+            }
             Operation::Sweep(f) => {
                 if let Some(key) = &f.support {
                     topology(&solid, m).face(key)?;

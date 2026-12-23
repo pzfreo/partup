@@ -138,6 +138,21 @@ impl Reader<'_> {
             }
             self.set(&mut m.mass_g, g)?;
         } else if self.take("color") {
+            self.skip();
+            let mut targets = Vec::new();
+            if !self.rest.starts_with('"') {
+                loop {
+                    let mut key = self.ident()?.to_owned();
+                    if self.take(".") {
+                        key.push('.');
+                        key.push_str(self.ident()?);
+                    }
+                    targets.push(key);
+                    if !self.take("+") {
+                        break;
+                    }
+                }
+            }
             let color = self.string()?;
             if color.len() != 7
                 || !color.starts_with('#')
@@ -145,7 +160,11 @@ impl Reader<'_> {
             {
                 return Err(self.error("expected #RRGGBB"));
             }
-            self.set(&mut m.color, color)?;
+            if targets.is_empty() {
+                self.set(&mut m.color, color)?;
+            } else {
+                m.targeted_colors.push((targets, color));
+            }
         } else if self.take("designation") {
             {
                 let value = self.string()?;
@@ -184,7 +203,7 @@ impl Reader<'_> {
         self.expect("]")?;
         Ok(entries)
     }
-    fn triple(&mut self) -> Result<Box<[Expr; 3]>, String> {
+    pub(super) fn triple(&mut self) -> Result<Box<[Expr; 3]>, String> {
         self.vector()?
             .try_into()
             .map(Box::new)

@@ -88,6 +88,34 @@ pub enum Support {
 }
 #[derive(Debug, PartialEq)]
 pub enum Statement {
+    Mirror {
+        name: String,
+        inputs: Vec<String>,
+        plane: crate::ir::Plane,
+    },
+    Shell {
+        name: String,
+        open: FaceRef,
+        wall: Expr,
+    },
+    Loft {
+        name: String,
+        sections: Vec<String>,
+    },
+    Tube {
+        name: String,
+        points: Vec<[Expr; 3]>,
+        diameter: Expr,
+        bend: Option<Expr>,
+        cut: bool,
+    },
+    Finish {
+        name: String,
+        feature: String,
+        caps: Vec<String>,
+        radius: Expr,
+        fillet: bool,
+    },
     Let(String, Expr),
     Sketch(Sketch),
     Sweep(Box<SweepDecl>),
@@ -106,6 +134,7 @@ pub enum Axis {
 }
 #[derive(Debug, PartialEq)]
 pub struct SweepDecl {
+    pub helix: Option<(Expr, Expr, String)>,
     pub name: String,
     pub sketch: String,
     pub sweep: Sweep,

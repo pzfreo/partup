@@ -36,3 +36,9 @@ The plane signs, total symmetric thickness, regular polygon orientation, interse
 The same pinned sample provided syntax evidence for recessed cuts (10), a sketch on `bas.top` (18), offset revolutions (21 and 35), a revolved cut (27), inward depth (53), housing features (72), `outside` and `from` (77) and sequential additions (83). Input 2 uses a bare multiplier with a trigonometric factor in a length expression. Only design inputs were used for these observations.
 
 The running body, depth and offset conventions, vector axis rule, explicit named boolean operations and topology lookup rules are local interpretations or extensions. The hub, roller and M6 tests are original. Complex part checks use measurements of the generated solid before export and an independent STEP reader. No external compiler output is used as a reference.
+
+## M7 edge finishing and advanced sweeps
+
+The pinned public designs demonstrate circular edge selection (22), paired caps and lateral faces (25, 48), fillets (8, 37, 38, 49), bent round paths (12, 31, 43), a cutter along a line (19), helical cuts around named frames (5–7), section lofts (32, 90), a shell opening (32), mirrored tools (76, 90) and targeted colour (56, 59, 75). The evidence is syntax and design context only. Source numbers are zero-based manifest indices.
+
+The equal setbacks, tangent bend trims, mitres, positive right-hand helix, ruled interpolation, mirrored cut behaviour, planar shell restriction and metadata rules are local choices. The bushing, bent rod and M7 regression fixtures are original. Analytic checks include annular and rounded edge volumes, a circular swept section and a partial helical cut. No reference compiler was consulted.

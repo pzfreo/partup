@@ -1,0 +1,5 @@
+partdown 2
+part "Bent rod" {
+    param radius: length = 3 in 2..5
+    rod = tube(along: [[0,0,0],[12,0,0],[12,10,0]], d: 2, bend: radius)
+}

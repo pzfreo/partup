@@ -12,6 +12,7 @@ pub enum ParameterType {
 pub struct Metadata {
     pub material: Option<Material>,
     pub color: Option<String>,
+    pub targeted_colors: Vec<(Vec<String>, String)>,
     pub mass_g: Option<f64>,
     pub bought: bool,
     pub designation: Option<String>,
@@ -102,6 +103,19 @@ pub enum Boolean {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum Motion {
+    Loft {
+        sections: Vec<(f64, Section)>,
+    },
+    Tube {
+        points: Vec<[f64; 3]>,
+        bend: Option<f64>,
+    },
+    Helix {
+        origin: [f64; 3],
+        axis: [f64; 3],
+        pitch: f64,
+        turns: f64,
+    },
     Linear,
     Through,
     Revolve {
@@ -127,6 +141,24 @@ pub struct SweepFeature {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum Operation {
+    Mirror {
+        name: String,
+        inputs: Vec<String>,
+        plane: Plane,
+    },
+    Shell {
+        name: String,
+        feature: String,
+        cap: String,
+        wall: f64,
+    },
+    Finish {
+        name: String,
+        feature: String,
+        caps: Vec<String>,
+        radius: f64,
+        fillet: bool,
+    },
     Sweep(Box<SweepFeature>),
     Combine {
         name: String,

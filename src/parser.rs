@@ -334,7 +334,15 @@ fn header(source: &str) -> Result<(Header, Reader<'_>), String> {
             kind,
         });
     }
-    r.expect("sketch")?;
+    // The first operation may also be a free-standing round sweep.
+    let before = r.rest;
+    if !r.take("sketch") {
+        r.ident()?;
+        r.expect("=")?;
+        r.expect("tube")?;
+        r.expect("(")?;
+    }
+    r.rest = before;
     Ok((
         Header {
             name,
@@ -346,7 +354,7 @@ fn header(source: &str) -> Result<(Header, Reader<'_>), String> {
     ))
 }
 /// Diagnostic only: validate declarations and binding defaults through the
-/// first sketch keyword. No geometry or frame resolution is attempted.
+/// first sketch keyword or tube opening. No geometry or frame resolution is attempted.
 pub fn check_preamble(source: &str) -> Result<(), String> {
     let (head, _) = header(source)?;
     crate::eval::check_bindings(&head.bindings)?;
@@ -362,7 +370,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
         },
         mut r,
     ) = header(source)?;
-    let mut history = vec![Statement::Sketch(sketch(&mut r)?)];
+    let mut history = vec![];
     let mut hole = None;
     let mut requirements = vec![];
     while !r.take("}") {
@@ -388,6 +396,137 @@ pub fn parse(source: &str) -> Result<Part, String> {
             let op = r.ident()?;
             r.expect("(")?;
             match op {
+                "loft" => {
+                    r.expect("[")?;
+                    let mut sections = vec![];
+                    loop {
+                        sections.push(r.ident()?.to_owned());
+                        if !r.take(",") {
+                            break;
+                        }
+                    }
+                    r.expect("]")?;
+                    r.expect(")")?;
+                    history.push(Statement::Loft { name, sections });
+                }
+                "shell" => {
+                    r.expect("open")?;
+                    r.expect(":")?;
+                    let open = r.face_ref()?;
+                    for t in [",", "wall", ":"] {
+                        r.expect(t)?;
+                    }
+                    let wall = r.expr()?;
+                    r.expect(")")?;
+                    history.push(Statement::Shell { name, open, wall });
+                }
+                "mirror" => {
+                    let mut inputs = vec![];
+                    loop {
+                        inputs.push(r.ident()?.to_owned());
+                        if !r.take("+") {
+                            break;
+                        }
+                    }
+                    for t in [",", "across", ":"] {
+                        r.expect(t)?;
+                    }
+                    use crate::ir::Plane;
+                    let plane = match r.ident()? {
+                        "xy" => Plane::Xy,
+                        "xz" => Plane::Xz,
+                        "yz" => Plane::Yz,
+                        _ => return Err(r.error("expected coordinate plane")),
+                    };
+                    r.expect(")")?;
+                    history.push(Statement::Mirror {
+                        name,
+                        inputs,
+                        plane,
+                    });
+                }
+                "tube" | "cut"
+                    if op == "tube" || {
+                        let rest = r.rest;
+                        let yes = r.take("along") && r.take(":");
+                        r.rest = rest;
+                        yes
+                    } =>
+                {
+                    r.expect("along")?;
+                    r.expect(":")?;
+                    r.expect("[")?;
+                    let mut points = vec![];
+                    loop {
+                        points.push(*r.triple()?);
+                        if points.len() > 256 {
+                            return Err(r.error("tube path limit"));
+                        }
+                        if !r.take(",") {
+                            break;
+                        }
+                    }
+                    for t in ["]", ",", "d", ":"] {
+                        r.expect(t)?;
+                    }
+                    let diameter = r.expr()?;
+                    let bend = if r.take(",") {
+                        r.expect("bend")?;
+                        r.expect(":")?;
+                        Some(r.expr()?)
+                    } else {
+                        None
+                    };
+                    r.expect(")")?;
+                    history.push(Statement::Tube {
+                        name,
+                        points,
+                        diameter,
+                        bend,
+                        cut: op == "cut",
+                    });
+                }
+                "fillet" | "chamfer" => {
+                    r.expect("edges")?;
+                    r.expect("(")?;
+                    let feature = r.ident()?.to_owned();
+                    let mut caps = vec![];
+                    if r.take(".") {
+                        loop {
+                            caps.push(
+                                match r.ident()? {
+                                    "start" | "bottom" => "start",
+                                    "end" | "top" => "end",
+                                    _ => return Err(r.error("expected cap")),
+                                }
+                                .to_string(),
+                            );
+                            if !r.take("+") {
+                                break;
+                            }
+                            r.expect(&feature)?;
+                            r.expect(".")?;
+                        }
+                        r.expect(",")?;
+                        r.expect(&feature)?;
+                        r.expect(".")?;
+                        r.expect("sides")?;
+                    } else {
+                        r.expect(",")?;
+                        r.expect("circular")?;
+                    }
+                    r.expect(")")?;
+                    r.expect(",")?;
+                    let radius = r.expr()?;
+                    r.expect(")")?;
+                    history.push(Statement::Finish {
+                        name,
+                        feature,
+                        caps,
+                        radius,
+                        fillet: op == "fillet",
+                    });
+                }
                 "hole" => hole = Some(r.hole(name)?),
                 "extrude" | "revolve" | "cut" => {
                     history.push(Statement::Sweep(Box::new(sweep(&mut r, name, op)?)))
@@ -481,6 +620,7 @@ use crate::ir::Boolean;
 fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl, String> {
     let sketch = r.ident()?.to_owned();
     let mut result = SweepDecl {
+        helix: None,
         name,
         sketch,
         sweep: Sweep::Up,
@@ -521,6 +661,22 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl, String> 
                     r.expect("false")?;
                 }
             }
+            "along" if kind == "cut" => {
+                for t in ["helix", "(", "pitch", ":"] {
+                    r.expect(t)?;
+                }
+                let pitch = r.expr()?;
+                for t in [",", "turns", ":"] {
+                    r.expect(t)?;
+                }
+                let turns = r.expr()?;
+                for t in [",", "about", ":"] {
+                    r.expect(t)?;
+                }
+                let about = r.ident()?.to_owned();
+                r.expect(")")?;
+                result.helix = Some((pitch, turns, about));
+            }
             "from" if kind != "revolve" => result.from = Some(r.expr()?),
             "depth" if kind == "cut" => result.height = Some(r.expr()?),
             "outside" if kind == "cut" => {
@@ -545,6 +701,9 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl, String> 
         }
     }
     r.expect(")")?;
+    if result.helix.is_some() && seen.len() != 1 {
+        return Err(r.error("conflicting helix options"));
+    }
     if result.axis.is_some() {
         if ["from", "depth", "both", "down"]
             .iter()

@@ -75,6 +75,13 @@ fn cap_key(face: &FaceRef) -> Result<(String, bool), String> {
     ))
 }
 
+fn xyz(v: &[Expr; 3], env: &Env) -> Result<[f64; 3], String> {
+    Ok([
+        length(&v[0], env)?,
+        length(&v[1], env)?,
+        length(&v[2], env)?,
+    ])
+}
 fn history(part: &Part, env: &mut Env) -> Result<(SweepFeature, Vec<Operation>), String> {
     let mut sketches = BTreeMap::new();
     let mut features = BTreeMap::<String, (Plane, f64, f64)>::new();
@@ -128,6 +135,124 @@ fn history(part: &Part, env: &mut Env) -> Result<(SweepFeature, Vec<Operation>),
                     return Err(format!("duplicate sketch {}", s.name));
                 }
             }
+            Statement::Loft { name, sections } => {
+                if !(2..=128).contains(&sections.len()) || !names.insert(name.clone()) {
+                    return Err("invalid loft".into());
+                }
+                let (s, plane, base, _, _, section) =
+                    sketches.get(&sections[0]).ok_or("missing loft sketch")?;
+                let mut levels = vec![];
+                for id in sections {
+                    let (_, p, w, _, support, shape) =
+                        sketches.get(id).ok_or("missing loft section")?;
+                    if p != plane || support.is_some() {
+                        return Err("expected parallel independent loft planes".into());
+                    }
+                    levels.push((*w, shape.clone()));
+                }
+                let f = SweepFeature {
+                    feature: name.clone(),
+                    sketch: s.name.clone(),
+                    profile: s.profile_name.clone(),
+                    section: section.clone(),
+                    plane: *plane,
+                    base: *base,
+                    height: 0.,
+                    motion: Motion::Loft { sections: levels },
+                    op: Boolean::Add,
+                    support: None,
+                };
+                if first.is_none() {
+                    first = Some(f);
+                } else {
+                    following.push(Operation::Sweep(Box::new(f)));
+                }
+            }
+            Statement::Shell { name, open, wall } => {
+                let (_, top) = cap_key(open)?;
+                let wall = length(wall, env)?;
+                if wall <= 0. || !names.contains(&open.feature) || !names.insert(name.clone()) {
+                    return Err("invalid shell".into());
+                }
+                following.push(Operation::Shell {
+                    name: name.clone(),
+                    feature: open.feature.clone(),
+                    cap: if top { "end" } else { "start" }.into(),
+                    wall,
+                });
+            }
+            Statement::Mirror {
+                name,
+                inputs,
+                plane,
+            } => {
+                if inputs.iter().any(|s| !names.contains(s)) || !names.insert(name.clone()) {
+                    return Err("invalid mirror".into());
+                }
+                following.push(Operation::Mirror {
+                    name: name.clone(),
+                    inputs: inputs.clone(),
+                    plane: *plane,
+                });
+            }
+            Statement::Tube {
+                name,
+                points,
+                diameter,
+                bend,
+                cut,
+            } => {
+                let points = points
+                    .iter()
+                    .map(|v| xyz(v, env))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let diameter = length(diameter, env)?;
+                let bend = bend.as_ref().map(|e| length(e, env)).transpose()?;
+                if points.len() < 2
+                    || diameter <= 0.
+                    || bend.is_some_and(|b| b <= diameter / 2.)
+                    || !names.insert(name.clone())
+                    || (*cut && first.is_none())
+                {
+                    return Err(format!("invalid tube {name}"));
+                }
+                let f = SweepFeature {
+                    feature: name.clone(),
+                    sketch: String::new(),
+                    profile: name.clone(),
+                    section: Section::Circle { diameter },
+                    plane: Plane::Xy,
+                    base: 0.,
+                    height: 0.,
+                    motion: Motion::Tube { points, bend },
+                    op: if *cut { Boolean::Cut } else { Boolean::Add },
+                    support: None,
+                };
+                if first.is_none() {
+                    first = Some(f);
+                } else {
+                    following.push(Operation::Sweep(Box::new(f)));
+                }
+            }
+            Statement::Finish {
+                name,
+                feature,
+                caps,
+                radius,
+                fillet,
+            } => {
+                let radius = length(radius, env)?;
+                if radius <= 0. || !names.contains(feature) || !names.insert(name.clone()) {
+                    return Err(format!("invalid edge finish {name} on {feature}"));
+                }
+                following.push(Operation::Finish {
+                    name: name.clone(),
+                    feature: feature.clone(),
+                    caps: caps.clone(),
+                    radius,
+                    fillet: *fillet,
+                });
+            }
             Statement::Boolean {
                 name,
                 op,
@@ -154,7 +279,36 @@ fn history(part: &Part, env: &mut Env) -> Result<(SweepFeature, Vec<Operation>),
                 let (s, plane, offset, sign, support, section) = sketches
                     .get(&decl.sketch)
                     .ok_or_else(|| format!("unknown sketch {}", decl.sketch))?;
-                let (base, height, motion) = if let Some(axis) = &decl.axis {
+                let (base, height, motion) = if let Some((pitch, turns, about)) = &decl.helix {
+                    let Some(Placement::Explicit { origin, z, .. }) = part
+                        .frames
+                        .iter()
+                        .find(|f| f.name == *about)
+                        .map(|f| &f.definition)
+                    else {
+                        return Err("helix requires an explicit axis frame".into());
+                    };
+                    let pitch = length(pitch, env)?;
+                    let turns = scalar(turns, env)?;
+                    if pitch <= 0. || !(0.0..=100.).contains(&turns) || turns == 0. {
+                        return Err("invalid helix pitch or turn count".into());
+                    }
+                    let axis = unit([
+                        scalar(&z[0], env)?,
+                        scalar(&z[1], env)?,
+                        scalar(&z[2], env)?,
+                    ])?;
+                    (
+                        *offset,
+                        0.,
+                        Motion::Helix {
+                            axis,
+                            origin: xyz(origin, env)?,
+                            pitch,
+                            turns,
+                        },
+                    )
+                } else if let Some(axis) = &decl.axis {
                     let at = len(&decl.at, env)?;
                     let (origin, direction) = match axis {
                         Axis::X => ([0., at], [1., 0.]),
@@ -233,6 +387,14 @@ fn history(part: &Part, env: &mut Env) -> Result<(SweepFeature, Vec<Operation>),
             }
         }
     }
+    for (targets, _) in &part.metadata.targeted_colors {
+        for key in targets {
+            let feature = key.split_once('.').map_or(key.as_str(), |(id, _)| id);
+            if !names.contains(feature) && !part.hole.as_ref().is_some_and(|h| h.name == feature) {
+                return Err(format!("unknown color target {key}"));
+            }
+        }
+    }
     Ok((first.ok_or("missing solid operation")?, following))
 }
 pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model, String> {
@@ -257,7 +419,10 @@ pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model,
         if hole.name == first.feature
             || following.iter().any(|op| match op {
                 Operation::Sweep(f) => f.feature == hole.name,
-                Operation::Combine { name, .. } => *name == hole.name,
+                Operation::Mirror { name, .. }
+                | Operation::Shell { name, .. }
+                | Operation::Finish { name, .. }
+                | Operation::Combine { name, .. } => *name == hole.name,
             })
         {
             return Err("duplicate hole name".into());

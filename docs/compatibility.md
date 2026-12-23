@@ -3,12 +3,22 @@
 Experimental rules for Partwright. No claim of complete Partdown compatibility.
 
 ```ebnf
-file   = "partdown" "2" "part" string "{" { param | binding | metadata | frame } sketch { sketch | binding | solid | metadata | frame } [ hole ] { metadata | frame | datum | size | position } "}" EOF ;
+file   = "partdown" "2" "part" string "{" { param | binding | metadata | frame } (sketch | id "=" tube) { sketch | binding | solid | metadata | frame } [ hole ] { metadata | frame | datum | size | position } "}" EOF ;
 param  = "param" id ":" ("length" | "angle" | "ratio" | "count") "=" expr [ "in" expr ".." expr ] [ string ] ;
 binding = "let" id "=" expr ;
 sketch = "sketch" id "on" (("xy" | "xz" | "yz") [ "(" expr ")" ] | id "." id) "{" id "=" profile { id "=" profile } "}" ;
 profile = primitive | id | transform | "(" profile ")" | profile ("+" | "-" | "*" | "&") profile ;
-solid  = id "=" ( "extrude" "(" id "," expr options ")" | ("revolve" | "cut") "(" id options ")" | ("union" | "difference" | "intersection") "(" id "," id ")" ) ;
+solid  = id "=" ( "extrude" "(" id "," expr options ")" | ("revolve" | "cut") "(" id options ")" | finish | tube | loft | mirror | shell | pathcut | threadcut | ("union" | "difference" | "intersection") "(" id "," id ")" ) ;
+finish = ("fillet" | "chamfer") "(" "edges" "(" (id "," "circular" | cap { "+" cap } "," id "." "sides") ")" "," expr ")" ;
+cap = id "." ("top" | "bottom" | "start" | "end") ;
+tube = "tube" pathargs ;
+pathcut = "cut" pathargs ;
+pathargs = "(" "along" ":" "[" triple { "," triple } "]" "," "d" ":" expr [ "," "bend" ":" expr ] ")" ;
+triple = "[" expr "," expr "," expr "]" ;
+threadcut = "cut" "(" id "," "along" ":" "helix" "(" "pitch" ":" expr "," "turns" ":" expr "," "about" ":" id ")" ")" ;
+loft = "loft" "(" "[" id { "," id } "]" ")" ;
+mirror = "mirror" "(" id { "+" id } "," "across" ":" ("xy" | "xz" | "yz") ")" ;
+shell = "shell" "(" "open" ":" cap "," "wall" ":" expr ")" ;
 options = { "," id ":" (expr | "true" | "false" | "[" expr "," expr "]") } ;
 expr   = term { ("+" | "-") term } ;
 term   = unary { ("*" | "/") unary } ;
@@ -30,7 +40,7 @@ See [the locator block](../examples/mount.part). The IR is an evaluated feature 
 
 - Length literals accept `mm`, `cm`, `m` and angle literals accept `deg`, `rad`, separated from a decimal number by whitespace. The keyword `in` introduces a parameter range. Count parameters accept exact signed integers within ±(2^53 − 1). Ratio and count are dimensionless.
 - Functions include `sin`, `cos`, `tan` (bare angles in degrees), `asin`, `acos`, `atan` (degrees out), `abs`, binary `min` and `max`, and `sqrt` for nonnegative quantities with even dimension powers. Inline numeric lists support zero-based integer selection. All entries must evaluate and have compatible dimensions. General vectors, formula declarations and imports are unsupported.
-- Metadata accepts one `material "name"` with optional positive literal properties `density` in g/mm3 and `modulus` and `ultimate` in MPa, a part-wide `color "#RRGGBB"`, positive `mass` in g or kg, `bought` and `designation "text"`. Per-face colour is unsupported.
+- Metadata accepts one `material "name"` with optional positive literal properties `density` in g/mm3 and `modulus` and `ultimate` in MPa, a part-wide `color "#RRGGBB"`, positive `mass` in g or kg, `bought` and `designation "text"`. Targeted colour declarations are retained as metadata (see M7).
 - A primary `made by` route excludes `bought`. Alternatives start with `or made by`. Steps are identifiers or quoted names joined by `then`. Options are `process` (string), `walls` (positive integer), and `infill` (0 to 100 percent). Routes can carry comma-prefixed material overrides and warning strings and a final `as` label. Routes describe intent only.
 - Named frames resolve after geometry. Explicit `place(origin: [x,y,z], z: [a,b,c], x: [u,v,w])` normalises Z and projects X perpendicular to it. Omitted X uses global X or global Y near the X axis. Zero and parallel directions fail. Y is Z cross X. `place(body.bottom, at: [x,y])` uses sketch coordinates and the outward cap normal. A three-coordinate point is in world coordinates and must lie on the plane. Frame supports accept top/end and bottom/start. `axis(hole, at: body.top)` uses the named hole centre on that cap.
 - Metadata and frames can precede the sketch or follow the extrusion. STEP carries geometry and supported semantic PMI. Other M4 declarations remain available in the IR. The CLI warns on export. A named through-hole remains separate from a sketch subtraction in the IR.
@@ -45,7 +55,7 @@ These are Partwright conventions inferred from designs or chosen for the local s
 - A slot joins two round ends with straight common tangents. Supply `from`, `to`, `width` and optionally `end_width`. A stroke sweeps a round pen along a point list or a sequence of line and arc steps. A path closes with a straight line if needed. Use `line([x,y])` or `arc([x,y], through: [a,b])`. Arcs using `center` or `radius` require `way: cw` or `way: ccw`. A radius selects the minor arc.
 - Use `+` for union, `-` for subtraction and `*` or `&` for intersection. Intersection binds more tightly. Operations at equal precedence associate left. Parentheses group regions. The legacy plain rectangle minus concentric circle requires a strictly contained bore.
 - `move(region, by: [x,y])`, `turn(region, angle)` (alias `rotate`) and `mirror(region, across: x)` or `y` apply local transforms. Positive angles turn counterclockwise. `spin(region, count: n)` unions n evenly rotated copies about the origin. `repeat(region, at: ...)` translates copies without rotation. Positions may be a list, an inclusive `row(from: a, to: b, count: n)`, a centred `grid(center: c, count: [nx,ny], step: [dx,dy])` or `ring(center: c, d: diameter, count: n)` with optional start and step angles.
-- Planar operations use SpringRep's line and circular arc regions. Resolved boundaries in the IR have no kernel references. Disconnected islands produce separate solids in one AP214 file. AP242 labelling requires a single solid. Empty results, invalid corners and unsupported curves fail. Patterns are limited to 1024 copies and 8192 input edges per expansion. Splines, solid fillets and assemblies are outside this subset.
+- Planar operations use SpringRep's line and circular arc regions. Resolved boundaries in the IR have no kernel references. Disconnected islands produce separate solids in one AP214 file. AP242 labelling requires a single solid. Empty results, invalid corners and unsupported curves fail. Patterns are limited to 1024 copies and 8192 input edges per expansion. Splines and assemblies are outside this subset.
 
 ## M6 feature history
 
@@ -57,6 +67,16 @@ See the [hub](../examples/hub.part), [roller](../examples/roller.part) and [regr
 - Partwright also accepts explicit `union(a,b)`, `difference(a,b)` and `intersection(a,b)`. Operands name individual sweep tools or previous explicit boolean results. The result replaces the running body.
 - In Rust, `model.topology.face(key)` checks a surviving face name. Linear caps use top/end and bottom/start. `model.topology.edge(a,b)` finds a unique edge shared by two named faces and returns its endpoints. Missing or ambiguous matches fail. These references depend on surviving generating names. They cannot recover an arbitrary face after a split or deletion.
 - A terminal named through-hole can cut a multi-feature body. H7 and position support remains limited to the original plate case. A planar datum can reference a surviving later extrusion cap. AP242 requires one solid.
+
+## M7 edge finishing and sweeps
+
+These rules describe Partwright's implementation. See [the M7 tests](../tests/m7.rs) for independent volume calculations and rejection cases.
+
+- The [bushing](../examples/bushing.part) demonstrates cap selection. `edges(sleeve.top + sleeve.bottom, sleeve.sides)` selects surviving edges shared by those caps and the lateral faces of that feature, including inside rims. `edges(pin, circular)` selects circular curves incident to the named feature. The size argument is a positive equal-distance setback for a chamfer or a radius for a fillet. Empty selections and unmatched caps fail. SpringRep determines which blends it can construct.
+- The [bent rod](../examples/elbow.part) uses a solid circular cross section with diameter `d`. A tube can start the part. `cut(along: [[0,0,0],[4,5,6]], d: 1)` uses that same sweep as a cutter. Both use 2 to 256 world points in millimetres and stop at the endpoints. Corners use mitres by default. A specified bend radius must exceed the section radius. A turn through angle θ trims each adjoining straight by R tan(θ/2) for the tangent arc. Overlapping trims fail.
+- A helical cut sweeps a sketch about an explicit frame's Z axis. Pitch is the positive advance per right-handed turn. Fractional turn counts up to 100 are supported. The resulting threads are modelled geometry. No thread designation or tolerance is inferred.
+- A loft joins 2 to 128 named sketches on parallel principal planes in list order with ruled sides. Each section must have one island. A mirror reflects a named sweep tool or a sum of like tools across a principal plane through the origin, repeating their additive or subtractive action. `shell(open: block.top, wall: 1)` opens one cap and offsets inward. Shelling currently requires planar faces.
+- `color case.sides + case.end "#aabbcc"` and whole-feature colours retain the selectors and RGB value in the IR. Only the generating feature name is validated. Individual colour selectors are unresolved and STEP export omits appearance.
 
 ## Measurement references
 
