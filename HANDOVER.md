@@ -2,7 +2,21 @@
 
 Start with AGENTS.md, PROVENANCE.md, docs/language-audit.md, docs/place.md and the sibling partdown-conformance/evidence/README.md. Keep public design research separate from compiler work. Never use other compilers, expected geometry or scores as language evidence, change answers or loosen tolerances.
 
-## Baseline and rotary investigation
+## Resume here
+
+UpPart evidence commit 4d78599 and [conformance 1ef1d03](https://github.com/pzfreo/partdown-conformance/tree/1ef1d03b0e9cc7d1761c907ae8c74938047ae162/evidence) complete the full-turn review. The compiler code is unchanged from 22bf393. Expanded passes are **5275/5286 OBSERVED, 166/166 INFERRED, 5441/5452 total**. Shared remains 387/387 separately. 1007 of the targeted 1010 moved to OBSERVED. All 1189 promotions were rebuilt and scored. Unchanged program bytes and reference entries were checked before reusing the remaining results. Both full manifests match byte for byte. All 11 translation tests, archive regeneration and checksums passed.
+
+Only random-chains-0e59080274b93a96--intersection changed status. Three repeat runs on each version confirmed eight point misses on the original and none on the translation. The cause is undetermined. All 11 remaining failures are OBSERVED.
+
+### Next work
+
+1. Reproduce six random-chain point failures, four lemons-and-apples mass failures and the invalid touching cavity from evidence/scores/all-programs.csv. Follow evidence/README.md to reproduce. Compare the two STEP readers on original minimal fixtures. Retain every pinned score until the unchanged checker passes.
+2. Search independent public inputs for shaped-profile finishes (71 finishing blockers including placed stock) and partial turns (3). Investigate sign before extending R079. The other inferred groups are 59 rejection policies, 23 meridian contacts or separate sections and 10 profile blockers. See evidence/scores/unrewritten.csv.
+3. Update this file after each milestone. Keep the diagnostics below separate from language evidence.
+
+## Investigation history
+
+### Baseline and rotary investigation
 
 Verified clean starting revisions 22bf393 and b7cfdfe and evidence/SHA256SUMS. Published expanded totals are 4096/4097 OBSERVED and 1344/1355 INFERRED, shared 387/387 separately. The 511 placed and 499 rotary Boolean first blockers overlap in features, not in programs. These are evidence gaps, not 1010 failing geometries.
 
@@ -19,3 +33,11 @@ The split now gives 5286 OBSERVED and 166 INFERRED before scoring. Of the 1189 p
 ## Verified compiler milestone
 
 See docs/rotary.md, new public source IDs 314–319 and the updated rule register (54 observed, 80 inferred). UpPart 22bf393 already implements the supported full turns. The original tilted boss test passes, including both STEP readers. Stable cargo fmt --check, cargo clippy --locked --all-targets -- -D warnings and cargo test --locked passed (83 tests). Quarter-collar export confirms positive world Y at 90 degrees on XZ, opposite the two related floor layouts. No sign change made.
+
+## Independent STEP diagnostic
+
+Open Cascade (OCP 7.8.1.1) read the translated STEP files for the 12 baseline failures. All 1344 probes on seven random-chain programs and four lemons-and-apples volumes matched. Those 11 shapes validated. The void-touching-skin shape failed validity despite its matching volume. These are separate diagnostics only. Keep the pinned checker and limits unchanged. Next isolate the tangent cavity export separately from the point-classification and mass issues.
+
+## Geometry comparison
+
+Compared both STEP exports for each of the 1189 promotions. Open Cascade gave maximum absolute changes below 2.01e−8 mm³ and 1.28e−9 mm in centroid. For lemons-and-apples-14d3f9eb32553577--intersection its relative change is 36% on two near-zero readings. The cap radius is sqrt(9 + 8h − h²) − 3 for h from 0 to 0.0001 mm. Integration and both pinned reads agree at about 1.862e−12 mm³. Keep the outlier visible in the diagnostic table.
