@@ -1,79 +1,136 @@
 # Partwright
 
-Compile a small subset of Partdown 2 mechanical designs to STEP solids with Rust, SpringRep and Haecceity.
+**An independent, clean-room Rust compiler for Partdown 2.** Turn a text description of a mechanical part into a STEP solid on your own machine. No Claude account, ShapeKit installation or cloud service is required.
 
-## Try it
+[![Rust CI](https://github.com/pzfreo/partwright/actions/workflows/ci.yml/badge.svg)](https://github.com/pzfreo/partwright/actions/workflows/ci.yml)
+[![Licence](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
 
-From the repository root with stable Rust:
+**80 of 100 public designs** compile unchanged and pass independent STEP readback. The [test corpus](#the-100-design-corpus) includes 93 parts and seven assemblies. Assembly support is still to come.
 
-```sh
-cargo run --locked -- check examples/blank.part
-# Gauge blank: 32 x 18.5 x 4 mm
-cargo run --locked -- build examples/coupon.part -o coupon.step
-cargo run --locked -- build examples/coupon.part --set span=50 --set bore=10 -o wide.step
+## What is Partdown?
+
+Partdown is the text-based CAD format used by Claude’s 3D Builds. A design can describe how to make a part, from a dimension or a sketch through to the features cut into it. It can also name faces and specify manufacturing requirements such as a bore fit.
+
+That makes the design easy to review in a diff. With Partwright you can keep the source in Git, change a parameter from the command line and rebuild the solid in CI.
+
+Here’s a [drilling jig](examples/jig.part). The hole spacing is a parameter called `pitch`. The plate width is `pitch + 14`, so the hole centres always stay 7 mm from the ends.
+
+![Illustration of the same jig at 20 mm and 26 mm pitch. The plate grows from 34 to 40 mm wide while the end margins stay fixed.](docs/jig.svg)
+
+```text
+partdown 2
+part "Drilling jig" {
+    param pitch: length = 20 in 16..30
+    let blank = formula(w, is: rect(w, 18, corner: 2))
+    let stations = [[-pitch / 2, 0], [pitch / 2, 0]]
+    sketch face on xy { outline = blank(pitch + 14) }
+    plate = extrude(face, 6)
+    bores = hole(plate.top, at: stations, d: 4, countersink_d: 8)
+    frame axes = axis(bores, at: plate.top)
+}
 ```
 
-The [coupon](examples/coupon.part) starts at 40 × 20 × 5 mm with a central Ø8 through-hole. Changing the span to 50 updates the dependent depth and height to 25 and 6 mm. Output files must be new. Exit codes are 0 for success, 1 for input, build or I/O errors and 2 for incorrect usage.
+## Try it locally
 
-## AP242 and manufacturing requirements
+With Git and stable Rust installed, run these commands in a terminal.
+
+```sh
+git clone https://github.com/pzfreo/partwright.git
+cd partwright
+cargo run --locked -- check examples/jig.part
+cargo run --locked -- build examples/jig.part -o jig.step
+cargo run --locked -- build examples/jig.part --set pitch=26 -o wide-jig.step
+```
+
+Open the two STEP files in a CAD viewer. The plate grows from 34 × 18 × 6 mm to 40 × 18 × 6 mm. Both have two Ø4 mm through-holes with Ø8 mm countersinks. Try `--set pitch=32` to see the declared range enforced.
+
+`check` builds the geometry and resolves named references without writing a file. `build` requires a new output path. The CLI returns 0 for success, 1 for input, build or I/O errors and 2 for incorrect usage.
+
+## What can I build?
+
+| Start with | What it demonstrates |
+|---|---|
+| [Parametric coupon](examples/coupon.part) | Change width and bore diameter together with `--set span=50 --set bore=10`. Dependent dimensions update automatically. |
+| [Slotted flange](examples/flange.part) | Combine planar regions, cut slots and repeat holes on a grid. |
+| [Stepped hub](examples/hub.part) | Sketch on an existing face, add a boss and bore through both features. |
+| [Grooved roller](examples/roller.part) | Revolve a section around a sketch axis. |
+| [Lead-in bushing](examples/bushing.part) | Select inner and outer rims by name and chamfer both ends. |
+| [Bent rod](examples/elbow.part) | Sweep a round section along a three-dimensional path with tangent bends. |
+| [Bearing plate](examples/bearing.part) | Export a datum, H7 fit and positional tolerance as semantic STEP AP242 data. |
+
+Partwright also supports typed parameters, units, arithmetic and trigonometry, reusable profile formulas, oriented sketch planes, solid booleans, fillets, helical cuts, ruled lofts, planar shells, mirrors and circular arrays. Disconnected parts can be exported as multiple STEP solids.
+
+**Current limits.** Assemblies, cross-file imports, spline paths and some complex surface operations remain unsupported. Unsupported geometry produces an error. Materials, manufacturing routes, colours and named frames remain in the intermediate representation. The CLI warns when export omits them. See the [compatibility notes](docs/compatibility.md) for exact syntax, limits and interpretation choices.
+
+### Manufacturing data in STEP
 
 ```sh
 cargo run --locked -- build examples/bearing.part -o bearing.step
 cargo run --locked -- build examples/blank.part --ap242 -o plate.step
 ```
 
-The [bearing example](examples/bearing.part) has a named Ø12 H7 through-hole, datum A on the lower face and a Ø0.05 mm position zone relative to A. This example illustrates semantic PMI exchange. A single plane leaves the XY location underconstrained.
+The bearing plate carries a Ø12 H7 bore, datum A on the lower face and a Ø0.05 mm positional tolerance relative to A. Partwright reads back the semantic product and manufacturing information (PMI) and checks its association with the geometry. This is an exchange example. A single datum plane leaves the bore’s XY position underconstrained.
 
-PMI selects AP242 automatically. Geometry alone defaults to AP214 unless you pass `--ap242`. The library provides `export_step` and `export_ap242`. The default Cargo feature `ap242` enables Haecceity. With `--no-default-features`, only SpringRep is required and exporting PMI fails explicitly.
+PMI selects AP242 automatically. Geometry alone defaults to AP214. Use `--ap242` to request AP242 explicitly. Building with `--no-default-features` disables AP242 and makes PMI export fail explicitly.
 
-## What works
+## How we built an independent implementation
 
-Build ordered features with sketches on XY, XZ, YZ or supported planar caps. Extrude, revolve, cut and combine named solids. The [stepped hub](examples/hub.part) builds a boss on a flange and cuts through both. The [grooved roller](examples/roller.part) revolves a section about the sketch Y axis.
+We started with a question. Could someone take a publicly shared Partdown design, edit it and generate a usable solid without access to the system that created it?
 
-```sh
-cargo run --locked -- build examples/hub.part --set bore=5 -o hub.step
-cargo run --locked -- build examples/roller.part -o roller.step
-```
+Our clean-room approach used **public design files as language evidence**. Some designs may themselves have been generated by Claude. We did not invoke Claude or ShapeKit, inspect extracted application bundles or use another Partdown compiler’s implementation as source material. OpenAI Codex wrote the initial Rust implementation and original fixtures. [PROVENANCE.md](PROVENANCE.md) records the research boundaries, sources and decisions. “Clean-room” describes the development method. We have no formal certification.
 
-M7 adds fillets and chamfers, straight and bent round sweeps, helical cuts, ruled lofts, mirrors and planar shells. Try the [bushing](examples/bushing.part) and [bent rod](examples/elbow.part).
+1. **Observe the language.** Read public designs and record recurring constructs in independent notes. Distinguish syntax visible in the files from behaviour we have to infer.
+2. **Write a small original test.** Reduce a feature to geometry we can check independently. For example, a circular chamfer can be checked by adding the volumes of a cylinder and two truncated cones.
+3. **Implement the general rule in Rust.** Parse into a typed syntax tree, check dimensions and lower the design into a kernel-independent model. SpringRep builds the solid. Haecceity handles semantic AP242 data.
+4. **Run the unchanged designs again.** Identify each file’s first failure, add support for the next common feature and raise the per-file minimum in CI once the result is verified.
 
-```sh
-cargo run --locked -- build examples/bushing.part -o bushing.step
-cargo run --locked -- build examples/elbow.part --set radius=4 -o elbow.step
-```
+One example of inference is the countersink on the jig. The design specifies the mouth and bore diameters. Partwright assumes a 90° included angle. We document the assumption and [test the volume removed](tests/m8.rs), so readers can see exactly what the compiler does.
 
-Use [the drilling jig](examples/jig.part) to try a reusable profile, a named point array, countersinks and a group of hole axes. Change the spacing with `cargo run --locked -- build examples/jig.part --set pitch=26 -o jig.step`. Sketches also accept explicitly oriented planes for finite linear sweeps. Solid patterns can rotate one or more additive features around a world axis.
+## The 100-design corpus
 
-Use optional offsets and forward, reverse or symmetric extrusion. Compose named regions from rectangles, circles, polygons, rounded corners, slots, strokes and line/arc paths. Combine regions with planar booleans, transforms and patterns. Disconnected profiles can produce multiple STEP solids. One named through-hole is supported on a plain rectangular plate.
+The [manifest](tools/designs.tsv) pins each input to a repository revision and a SHA-256 digest. It includes public designs for a needle valve, a dragonfly mechanism, printed fixtures and much larger assemblies. CI downloads the inputs into a temporary directory. The repository contains our own examples and tests.
 
-Try `cargo run --locked -- build examples/flange.part -o flange.step` for an offset [slotted flange](examples/flange.part) with grid-patterned holes.
+| Public source | Parts | Assemblies | Verified STEP |
+|---|---:|---:|---:|
+| [TurkisiEngineering/turkisi-cad-hub](https://github.com/TurkisiEngineering/turkisi-cad-hub) | 39 | 1 | 31 |
+| [makesgamessteve-hash/fukuruma](https://github.com/makesgamessteve-hash/fukuruma) | 29 | 4 | 28 |
+| [Tom0Brien/evin](https://github.com/Tom0Brien/evin) | 15 | 0 | 12 |
+| [bmelton/chambermaid](https://github.com/bmelton/chambermaid) | 9 | 1 | 8 |
+| [elkuku/watch-arm](https://github.com/elkuku/watch-arm) | 0 | 1 | 0 |
+| [YiannisBourkelis/autoptis](https://github.com/YiannisBourkelis/autoptis) | 1 | 0 | 1 |
+| **Total** | **93** | **7** | **80** |
 
-Typed length, angle, count and ratio parameters, optional ranges, explicit units, arithmetic, trigonometry, material and procurement metadata, manufacturing alternatives and named frames. Unsupported syntax, including assemblies and free-form splines, produces an error.
+At M8, 89 inputs pass the initial declaration check, 82 parse completely and 80 produce verified STEP files. The verified count rose from **8** with planar sketches (M5) to **47** with ordered solid features (M6), **65** with edge finishing and advanced sweeps (M7), then **80** with formulas, patterned drilling and oriented frames (M8).
 
-The library exposes `parse` for the typed syntax tree, `evaluate` for dimensional checks and override resolution, and `export_step` for SpringRep. The CLI's `check` builds the geometry and resolves named references without writing STEP. See [compatibility](docs/compatibility.md) and [provenance](PROVENANCE.md).
+These numbers describe this fixed sample. They do not predict the success rate for all Partdown files. The remaining 13 parts and seven assemblies stay in the denominator. Referenced files outside the sample and nine original positive controls do not add to the score.
 
-## Kernel-independent IR
+### What counts as verified?
 
-`evaluate` lowers syntax to `partwright::ir::Model`. The [partwright-ir crate](ir/src/lib.rs) has no dependencies. SpringRep and Haecceity consume the same resolved geometry, named features and PMI. The [locator block](examples/mount.part) demonstrates M4. Try `cargo run --locked -- check examples/mount.part --set angle=45`. Manufacturing metadata, appearance and frames are IR-only. The CLI warns when STEP export omits them.
+A separate [Rust verifier](verify/src/main.rs) opens the exported STEP with Haecceity. It checks solid count, dimensions, volume and centroid. For simple extrusions the expected measurements come from the resolved profiles, and Quiddity checks round through-holes. For complex parts the verifier compares the imported geometry with SpringRep’s measurements before export, including face counts and cylindrical surfaces.
 
-## Public compatibility tests
-
-On pushes and pull requests, CI verifies [100 pinned design files](tools/designs.tsv) from six repositories. The manifest stores a minimum stage, SHA-256 and URL per file. Designs are downloaded into a temporary directory and never committed. The sample has 93 parts and seven assemblies. The files are observations of syntax with no independent certification of validity.
-
-The M8 baseline requires 89 designs to pass the declaration check, 82 to parse completely and 80 to pass independent STEP readback (up from 65 in M7). The report separates language and evaluation errors, kernel and STEP errors, independent verification errors and infrastructure failures. CI enforces each file's minimum stage and flags crashes, unavailable or changed inputs and failed verification. Nine original positive controls run separately.
+These checks can catch geometry lost or changed during export. A mistaken interpretation of a Partdown feature can survive a perfect round trip. We use original tests with known answers to check those decisions. We have not compared the results with ShapeKit output.
 
 ## Development
+
+The compiler and verifier are Rust. Python’s standard library orchestrates the public corpus run. From the repository root, run the same checks locally.
 
 ```sh
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked
+cargo test --locked --no-default-features
 cargo build --locked
 cargo run --locked --manifest-path verify/Cargo.toml -- target/debug/partwright
 cargo build --locked --example probe
 python3 tools/compatibility.py
 ```
 
-The verify package builds an independent Rust verifier. It runs the CLI on five cases, reopens each STEP with Haecceity and checks solid count, dimensions, volume and centroid. Quiddity checks through-hole classification, diameter, direction and depth. The verifier has its own lockfile. Quiddity is only used for verification. The Python standard-library runner orchestrates downloads and Rust subprocesses. Use `--offline DIR` with files numbered 0 through 99 in manifest order to repeat the same checks locally. For simple extrusions the probe computes reference measurements from the IR. For complex histories it measures the SpringRep solid before export and checks the independently imported geometry against those measurements. Haecceity also compares semantic PMI on AP242 readback. These checks test internal consistency, not equivalence with another compiler.
+Use `python3 tools/compatibility.py --offline DIR` with files numbered 0 through 99 in manifest order to reuse a local copy. [CI](https://github.com/pzfreo/partwright/actions/workflows/ci.yml) tracks each file separately, so a newly supported part cannot hide a regression in another. Changed inputs, unavailable sources, crashes and failed readbacks also fail the run.
 
-Independent project, unaffiliated with Anthropic. [Apache-2.0](LICENSE).
+For library use, start with [`parse`, `evaluate`, `export_step` and `export_ap242`](src/lib.rs). The [partwright-ir crate](ir/src/lib.rs) holds the evaluated model and has no kernel dependencies.
+
+### Contributing
+
+A useful compatibility report includes a small original design, the command you ran and the geometry you expected. Please keep [the implementation independent](AGENTS.md) and distinguish observed syntax from proposed semantics.
+
+Partwright is an independent project, unaffiliated with Anthropic. [Apache-2.0](LICENSE).

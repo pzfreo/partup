@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1100" height="392" viewBox="0 0 1100 392" font-family="DejaVu Sans, sans-serif">
+<title>Drilling jig with 20 mm and 26 mm hole spacing</title>
+<defs>
+<pattern id="grid" width="36" height="36" patternUnits="userSpaceOnUse"><path d="M0 36V0H36" fill="none" stroke="#20394f" stroke-width="1"/></pattern>
+<linearGradient id="side"><stop stop-color="#326a87"/><stop offset=".13" stop-color="#507e99"/><stop offset=".77" stop-color="#4c89a6"/><stop offset=".84" stop-color="#74b2ce"/><stop offset=".9" stop-color="#286183"/><stop offset="1" stop-color="#285778"/></linearGradient>
+<linearGradient id="face" x2=".3" y2="1"><stop stop-color="#e3f8ff"/><stop offset="1" stop-color="#8ed4e8"/></linearGradient>
+<linearGradient id="sink" x2=".85" y2=".5"><stop stop-color="#123352"/><stop offset=".55" stop-color="#4986a8"/><stop offset="1" stop-color="#8ecfe4"/></linearGradient>
+<g id="bore">
+<ellipse rx="44.72" ry="26.83" fill="url(#sink)" stroke="#e0faff" stroke-width="1.4"/>
+<ellipse cy="16.6" rx="22.36" ry="13.41" fill="#112d45" clip-path="url(#mouth)"/>
+<path d="M0 -9V9M-9 0H9" stroke="#f9cb63" stroke-width="2"/>
+</g>
+<clipPath id="mouth"><ellipse rx="44.72" ry="26.83"/></clipPath>
+</defs>
+<rect width="1100" height="392" fill="#102538"/>
+<rect width="1100" height="392" fill="url(#grid)"/>
+<path d="M530 35V357" stroke="#3b566c"/>
+<g transform="translate(265 170)">
+  <text y="-126" font-size="24" font-weight="600" fill="#f5fcff" text-anchor="middle">Default pitch</text>
+  <rect x="-17" y="-9" width="34" height="18" rx="2" transform="matrix(10 3 -5 6 0 60)" fill="#071524"/>
+  <g fill="url(#side)" stroke="url(#side)" stroke-width="0.18">
+  <rect x="-17" y="-9" width="34" height="18" rx="2" transform="matrix(10 3 -5 6 0 50)"/>
+  <rect x="-17" y="-9" width="34" height="18" rx="2" transform="matrix(10 3 -5 6 0 46)"/>
+  <rect x="-17" y="-9" width="34" height="18" rx="2" transform="matrix(10 3 -5 6 0 42)"/>
+  <rect x="-17" y="-9" width="34" height="18" rx="2" transform="matrix(10 3 -5 6 0 38)"/>
+  <rect x="-17" y="-9" width="34" height="18" rx="2" transform="matrix(10 3 -5 6 0 34)"/>
+  <rect x="-17" y="-9" width="34" height="18" rx="2" transform="matrix(10 3 -5 6 0 30)"/>
+  <rect x="-17" y="-9" width="34" height="18" rx="2" transform="matrix(10 3 -5 6 0 26)"/>
+  <rect x="-17" y="-9" width="34" height="18" rx="2" transform="matrix(10 3 -5 6 0 22)"/>
+  <rect x="-17" y="-9" width="34" height="18" rx="2" transform="matrix(10 3 -5 6 0 18)"/>
+  <rect x="-17" y="-9" width="34" height="18" rx="2" transform="matrix(10 3 -5 6 0 14)"/>
+  <rect x="-17" y="-9" width="34" height="18" rx="2" transform="matrix(10 3 -5 6 0 10)"/>
+  <rect x="-17" y="-9" width="34" height="18" rx="2" transform="matrix(10 3 -5 6 0 6)"/>
+  <rect x="-17" y="-9" width="34" height="18" rx="2" transform="matrix(10 3 -5 6 0 2)"/>
+  </g>
+  <rect x="-17" y="-9" width="34" height="18" rx="2" transform="matrix(10 3 -5 6 0 0)" fill="url(#face)" stroke="#e0faff" stroke-width=".2"/>
+  <use xlink:href="#bore" x="-100" y="-30"/><use xlink:href="#bore" x="100" y="30"/>
+  <g transform="rotate(16.699)" fill="#102f47">
+    <path d="M-98.4 0 H-81.4 M98.4 0 H81.4" stroke="#f9cb63" stroke-width="2"/>
+    <path d="M-80.4 0 h29.400000000000006 M80.4 0 h-29.400000000000006" stroke="#102f47" stroke-width="2"/>
+    <path d="M-84.4 0 l12 -5 v10z M84.4 0 l-12 -5 v10z"/>
+    <text text-anchor="middle" y="7" font-size="21" font-weight="700">20 mm</text>
+  </g>
+  <text y="194" text-anchor="middle" fill="#b7d9ed" font-size="21">34 × 18 × 6 mm</text>
+</g>
+<g transform="translate(815 170)">
+  <text y="-126" font-size="24" font-weight="600" fill="#f5fcff" text-anchor="middle">--set pitch=26</text>
+  <rect x="-20" y="-9" width="40" height="18" rx="2" transform="matrix(10 3 -5 6 0 60)" fill="#071524"/>
+  <g fill="url(#side)" stroke="url(#side)" stroke-width="0.18">
+  <rect x="-20" y="-9" width="40" height="18" rx="2" transform="matrix(10 3 -5 6 0 50)"/>
+  <rect x="-20" y="-9" width="40" height="18" rx="2" transform="matrix(10 3 -5 6 0 46)"/>
+  <rect x="-20" y="-9" width="40" height="18" rx="2" transform="matrix(10 3 -5 6 0 42)"/>
+  <rect x="-20" y="-9" width="40" height="18" rx="2" transform="matrix(10 3 -5 6 0 38)"/>
+  <rect x="-20" y="-9" width="40" height="18" rx="2" transform="matrix(10 3 -5 6 0 34)"/>
+  <rect x="-20" y="-9" width="40" height="18" rx="2" transform="matrix(10 3 -5 6 0 30)"/>
+  <rect x="-20" y="-9" width="40" height="18" rx="2" transform="matrix(10 3 -5 6 0 26)"/>
+  <rect x="-20" y="-9" width="40" height="18" rx="2" transform="matrix(10 3 -5 6 0 22)"/>
+  <rect x="-20" y="-9" width="40" height="18" rx="2" transform="matrix(10 3 -5 6 0 18)"/>
+  <rect x="-20" y="-9" width="40" height="18" rx="2" transform="matrix(10 3 -5 6 0 14)"/>
+  <rect x="-20" y="-9" width="40" height="18" rx="2" transform="matrix(10 3 -5 6 0 10)"/>
+  <rect x="-20" y="-9" width="40" height="18" rx="2" transform="matrix(10 3 -5 6 0 6)"/>
+  <rect x="-20" y="-9" width="40" height="18" rx="2" transform="matrix(10 3 -5 6 0 2)"/>
+  </g>
+  <rect x="-20" y="-9" width="40" height="18" rx="2" transform="matrix(10 3 -5 6 0 0)" fill="url(#face)" stroke="#e0faff" stroke-width=".2"/>
+  <use xlink:href="#bore" x="-130" y="-39"/><use xlink:href="#bore" x="130" y="39"/>
+  <g transform="rotate(16.699)" fill="#102f47">
+    <path d="M-129.72 0 H-112.72 M129.72 0 H112.72" stroke="#f9cb63" stroke-width="2"/>
+    <path d="M-111.72 0 h60.72 M111.72 0 h-60.72" stroke="#102f47" stroke-width="2"/>
+    <path d="M-115.72 0 l12 -5 v10z M115.72 0 l-12 -5 v10z"/>
+    <text text-anchor="middle" y="7" font-size="21" font-weight="700">26 mm</text>
+  </g>
+  <text y="194" text-anchor="middle" fill="#b7d9ed" font-size="21">40 × 18 × 6 mm</text>
+</g>
+</svg>
