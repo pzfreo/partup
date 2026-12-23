@@ -2,7 +2,7 @@
 
 **An independent, clean-room Rust compiler for Partdown 2.** Turn a text description of a mechanical part into a STEP solid on your own machine. No Claude account, ShapeKit installation or cloud service is required.
 
-[![Rust CI](https://github.com/pzfreo/partwright/actions/workflows/ci.yml/badge.svg)](https://github.com/pzfreo/partwright/actions/workflows/ci.yml)
+[![Rust CI](https://github.com/pzfreo/uppart/actions/workflows/ci.yml/badge.svg)](https://github.com/pzfreo/uppart/actions/workflows/ci.yml)
 [![Licence](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
 
 **86 of 100 public designs** compile unchanged and pass independent STEP readback. The [test corpus](#the-100-design-corpus) includes 93 parts and seven assemblies. Assembly support is still to come.
@@ -35,7 +35,7 @@ part "Drilling jig" {
 Install the CLI with Python 3.9+, Git and stable Rust. This builds the native executable from source. UpPart is not published to PyPI.
 
 ```sh
-python -m pip install "git+https://github.com/pzfreo/partwright.git"
+python -m pip install "git+https://github.com/pzfreo/uppart.git"
 uppart --help
 uppart example jig > jig.part
 uppart check jig.part
@@ -44,14 +44,14 @@ uppart build jig.part
 uppart build jig.part --set pitch=26 -o wide-jig.step
 ```
 
-For an install without Rust, download a matching artifact from [CLI wheels](https://github.com/pzfreo/partwright/actions/workflows/wheels.yml), unzip it and run `python -m pip install` with the path to the wheel. Pushes build Linux wheels. Manual and version-tag builds also target macOS and Windows.
+For an install without Rust, download a matching artifact from [CLI wheels](https://github.com/pzfreo/uppart/actions/workflows/wheels.yml), unzip it and run `python -m pip install` with the path to the wheel. Pushes build Linux wheels. Manual and version-tag builds also target macOS and Windows.
 
 Use `uppart example` to list bundled designs and `uppart help build` for export options. Run `uppart info jig.part` for parameter bounds, dimensions, volume and centroid. By default, `build` writes a new STEP file beside the input and refuses to overwrite existing files.
 
 ### Run directly with Cargo
 
 ```sh
-git clone https://github.com/pzfreo/partwright.git uppart
+git clone https://github.com/pzfreo/uppart.git
 cd uppart
 cargo run --locked -- check examples/jig.part
 cargo run --locked -- build examples/jig.part -o jig.step
@@ -143,7 +143,7 @@ cargo build --locked --example probe
 python3 tools/compatibility.py
 ```
 
-Use `python3 tools/compatibility.py --offline DIR` with files numbered 0 through 99 for designs and 100 through 129 for dependencies, each in manifest order to reuse a local copy. [CI](https://github.com/pzfreo/partwright/actions/workflows/ci.yml) tracks each file separately, so a newly supported part cannot hide a regression in another. Changed inputs, unavailable sources, crashes and failed readbacks also fail the run.
+Use `python3 tools/compatibility.py --offline DIR` with files numbered 0 through 99 for designs and 100 through 129 for dependencies, each in manifest order to reuse a local copy. [CI](https://github.com/pzfreo/uppart/actions/workflows/ci.yml) tracks each file separately, so a newly supported part cannot hide a regression in another. Changed inputs, unavailable sources, crashes and failed readbacks also fail the run.
 
 CI checks the Rust library on `wasm32-unknown-unknown` with and without AP242. A browser API is not packaged yet.
 

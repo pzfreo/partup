@@ -209,20 +209,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "uppart"
-version = "0.1.0"
-dependencies = [
- "haecceity",
- "uppart-ir",
- "serde_json",
- "springrep",
-]
-
-[[package]]
-name = "uppart-ir"
-version = "0.1.0"
-
-[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -361,6 +347,20 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "uppart"
+version = "0.1.0"
+dependencies = [
+ "haecceity",
+ "serde_json",
+ "springrep",
+ "uppart-ir",
+]
+
+[[package]]
+name = "uppart-ir"
+version = "0.1.0"
 
 [[package]]
 name = "zlib-rs"
