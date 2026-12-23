@@ -7,8 +7,7 @@ pub struct Part {
     pub metadata: crate::ir::Metadata,
     pub frames: Vec<FrameDecl>,
     pub bindings: Vec<Binding>,
-    pub sketch: Sketch,
-    pub solid: Extrusion,
+    pub history: Vec<Statement>,
     pub hole: Option<Hole>,
     pub requirements: Vec<Requirement>,
 }
@@ -32,7 +31,7 @@ pub struct Sketch {
     pub name: String,
     pub profile_name: String,
     pub profiles: Vec<(String, Profile)>,
-    pub plane: crate::ir::Plane,
+    pub support: Support,
     pub offset: Option<Expr>,
 }
 #[derive(Debug, PartialEq)]
@@ -83,11 +82,39 @@ pub enum Sweep {
     Both,
 }
 #[derive(Debug, PartialEq)]
-pub struct Extrusion {
-    pub sweep: Sweep,
+pub enum Support {
+    Plane(crate::ir::Plane),
+    Face(FaceRef),
+}
+#[derive(Debug, PartialEq)]
+pub enum Statement {
+    Let(String, Expr),
+    Sketch(Sketch),
+    Sweep(Box<SweepDecl>),
+    Boolean {
+        name: String,
+        op: crate::ir::Boolean,
+        left: String,
+        right: String,
+    },
+}
+#[derive(Debug, PartialEq)]
+pub enum Axis {
+    X,
+    Y,
+    Vector(Coord),
+}
+#[derive(Debug, PartialEq)]
+pub struct SweepDecl {
     pub name: String,
     pub sketch: String,
-    pub height: Expr,
+    pub sweep: Sweep,
+    pub op: crate::ir::Boolean,
+    pub height: Option<Expr>,
+    pub from: Option<Expr>,
+    pub axis: Option<Axis>,
+    pub at: Option<Expr>,
+    pub angle: Option<Expr>,
 }
 #[derive(Debug, PartialEq)]
 pub struct Expr {

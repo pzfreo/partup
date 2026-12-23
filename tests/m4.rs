@@ -17,17 +17,17 @@ fn ir_preserves_design_intent() {
     assert_eq!(m.feature, "body");
     assert_eq!(m.hole.as_ref().unwrap().name, "pilot");
     assert_eq!(m.pmi.h7.as_deref(), Some("fit"));
-    let zone = m.pmi.position.unwrap();
+    let zone = m.pmi.position.as_ref().unwrap();
     assert_eq!(
         (zone.name.as_str(), zone.diameter, zone.datum),
         ("location", 0.1, 0)
     );
-    let mat = m.metadata.material.unwrap();
+    let mat = m.metadata.material.as_ref().unwrap();
     assert_eq!(mat.density_g_mm3, Some(0.0078));
     assert_eq!(mat.modulus_mpa, Some(210000.));
     assert_eq!(mat.ultimate_mpa, Some(900.));
     assert_eq!(m.metadata.color.as_deref(), Some("#416276"));
-    let routes = m.metadata.routes;
+    let routes = &m.metadata.routes;
     assert_eq!(routes[0].steps[1].name, "machine");
     assert_eq!(routes[1].steps[0].process.as_deref(), Some("SLM"));
     assert_eq!(routes[1].material.as_ref().unwrap().name, "Stainless");

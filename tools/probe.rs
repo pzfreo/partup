@@ -20,7 +20,14 @@ fn main() {
         Ok(m) => m,
         Err(e) => {
             eprintln!("{e}");
-            println!("parsed");
+            println!(
+                "{}",
+                if e.starts_with("kernel:") {
+                    "kernel"
+                } else {
+                    "parsed"
+                }
+            );
             return;
         }
     };
@@ -42,12 +49,19 @@ fn main() {
         .iter()
         .position(|v| *v != 0.)
         .unwrap();
-    print!(
-        "exported {w} {d} {h} {} {x} {y} {z} {} {axis}",
-        m.volume, m.solids
-    );
-    for diameter in m.diameters {
-        print!(" {diameter}");
+    print!("exported {w} {d} {h} {} {x} {y} {z} {}", m.volume, m.solids);
+    if model.evaluated.is_some() {
+        print!(" brep {}", model.topology.face_count);
+        for values in &model.topology.cylinders {
+            for n in values {
+                print!(" {n}");
+            }
+        }
+    } else {
+        print!(" {axis}");
+        for diameter in m.diameters {
+            print!(" {diameter}");
+        }
     }
     println!();
 }

@@ -1,0 +1,12 @@
+partdown 2
+part "Stepped hub" {
+    param flange: length = 16 in 12..20 "Flange diameter"
+    param bore: length = 4 in 2..6 "Bore diameter"
+    sketch flange_plan on xy { disk = circle(d: flange) }
+    plate = extrude(flange_plan, 2)
+    sketch boss_plan on plate.top { disk = circle(d: 8) }
+    boss = extrude(boss_plan, 5)
+    sketch bore_plan on boss.top { tool = circle(d: bore) }
+    spindle = cut(bore_plan)
+    frame seat = place(plate.bottom, at: [0,0])
+}

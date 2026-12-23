@@ -19,11 +19,7 @@ impl<'a> Reader<'a> {
             role: self.ident()?.into(),
         })
     }
-    fn hole(&mut self) -> Result<Hole, String> {
-        let name = self.ident()?.into();
-        for t in ["=", "hole", "("] {
-            self.expect(t)?;
-        }
+    fn hole(&mut self, name: String) -> Result<Hole, String> {
         let support = self.face_ref()?;
         for t in [",", "at", ":", "["] {
             self.expect(t)?;
@@ -366,14 +362,92 @@ pub fn parse(source: &str) -> Result<Part, String> {
         },
         mut r,
     ) = header(source)?;
+    let mut history = vec![Statement::Sketch(sketch(&mut r)?)];
+    let mut hole = None;
+    let mut requirements = vec![];
+    while !r.take("}") {
+        if r.take("frame") {
+            frames.push(r.frame()?);
+        } else if r.metadata(&mut metadata)? {
+            continue;
+        } else if r.take("datum") {
+            requirements.push(r.requirement(true)?);
+        } else if r.take("tolerance") {
+            requirements.push(r.requirement(false)?);
+        } else if hole.is_some() || !requirements.is_empty() {
+            return Err(r.error("features must precede a named hole and PMI"));
+        } else if r.take("let") {
+            let id = r.ident()?.to_owned();
+            r.expect("=")?;
+            history.push(Statement::Let(id, r.expr()?));
+        } else if r.take("sketch") {
+            history.push(Statement::Sketch(sketch(&mut r)?));
+        } else {
+            let name = r.ident()?.to_owned();
+            r.expect("=")?;
+            let op = r.ident()?;
+            r.expect("(")?;
+            match op {
+                "hole" => hole = Some(r.hole(name)?),
+                "extrude" | "revolve" | "cut" => {
+                    history.push(Statement::Sweep(Box::new(sweep(&mut r, name, op)?)))
+                }
+                "union" | "difference" | "intersection" => {
+                    let left = r.ident()?.into();
+                    r.expect(",")?;
+                    let right = r.ident()?.into();
+                    r.expect(")")?;
+                    let op = match op {
+                        "union" => Boolean::Add,
+                        "difference" => Boolean::Cut,
+                        _ => Boolean::Intersect,
+                    };
+                    history.push(Statement::Boolean {
+                        name,
+                        op,
+                        left,
+                        right,
+                    });
+                }
+                _ => return Err(r.error(&format!("unsupported solid operation {op}"))),
+            }
+        }
+        if history.len() > 512 {
+            return Err(r.error("feature history limit"));
+        }
+    }
+    r.skip();
+    if !r.rest.is_empty() {
+        return Err(r.error("unexpected trailing input"));
+    }
+    Ok(Part {
+        name,
+        metadata,
+        frames,
+        bindings,
+        history,
+        hole,
+        requirements,
+    })
+}
+
+fn sketch(r: &mut Reader) -> Result<Sketch, String> {
     let id = r.ident()?.into();
     r.expect("on")?;
     use crate::ir::Plane;
-    let plane = match r.ident()? {
-        "xy" => Plane::Xy,
-        "xz" => Plane::Xz,
-        "yz" => Plane::Yz,
-        _ => return Err(r.error("expected xy, xz or yz")),
+    let key = r.ident()?;
+    let support = if r.take(".") {
+        Support::Face(FaceRef {
+            feature: key.into(),
+            role: r.ident()?.into(),
+        })
+    } else {
+        Support::Plane(match key {
+            "xy" => Plane::Xy,
+            "xz" => Plane::Xz,
+            "yz" => Plane::Yz,
+            _ => return Err(r.error("expected xy, xz or yz")),
+        })
     };
     let offset = if r.take("(") {
         let n = r.expr()?;
@@ -393,72 +467,95 @@ pub fn parse(source: &str) -> Result<Part, String> {
         }
     }
     let profile_name = profiles.last().unwrap().0.clone();
-    let sketch = Sketch {
+    Ok(Sketch {
         name: id,
-        plane,
+        support,
         offset,
         profile_name,
         profiles,
-    };
-    let feature = r.ident()?.into();
-    r.expect("=")?;
-    r.expect("extrude")?;
-    r.expect("(")?;
-    let target = r.ident()?.into();
-    r.expect(",")?;
-    let height = r.expr()?;
-    let sweep = if r.take(",") {
-        let direction = match r.ident()? {
-            "down" => Sweep::Down,
-            "both" => Sweep::Both,
-            _ => return Err(r.error("unsupported extrusion option")),
-        };
-        r.expect(":")?;
-        if r.take("true") {
-            direction
-        } else {
-            r.expect("false")?;
-            Sweep::Up
-        }
-    } else {
-        Sweep::Up
-    };
-    r.expect(")")?;
-    let solid = Extrusion {
-        sweep,
-        name: feature,
-        sketch: target,
-        height,
-    };
-    let mut hole = None;
-    let mut requirements = vec![];
-    while !r.take("}") {
-        if r.take("frame") {
-            frames.push(r.frame()?);
-        } else if r.metadata(&mut metadata)? {
-            continue;
-        } else if r.take("datum") {
-            requirements.push(r.requirement(true)?);
-        } else if r.take("tolerance") {
-            requirements.push(r.requirement(false)?);
-        } else if hole.is_none() && requirements.is_empty() {
-            hole = Some(r.hole()?);
-        } else {
-            return Err(r.error("expected datum, tolerance or closing brace"));
-        }
-    }
-    r.skip();
-    if !r.rest.is_empty() {
-        return Err(r.error("unexpected trailing input"));
-    }
-    Ok(Part {
-        name,
-        metadata,
-        frames,
-        bindings,
-        sketch,
-        solid,
-        hole,
-        requirements,
     })
+}
+
+use crate::ir::Boolean;
+
+fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl, String> {
+    let sketch = r.ident()?.to_owned();
+    let mut result = SweepDecl {
+        name,
+        sketch,
+        sweep: Sweep::Up,
+        op: if kind == "cut" {
+            Boolean::Cut
+        } else {
+            Boolean::Add
+        },
+        height: None,
+        from: None,
+        axis: None,
+        at: None,
+        angle: None,
+    };
+    if kind == "extrude" {
+        r.expect(",")?;
+        result.height = Some(r.expr()?);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    while r.take(",") {
+        let key = r.ident()?;
+        if !seen.insert(key) {
+            return Err(r.error("duplicate sweep option"));
+        }
+        r.expect(":")?;
+        match key {
+            "down" | "both" if kind != "revolve" => {
+                if seen.contains("both") && seen.contains("down") {
+                    return Err(r.error("conflicting sweep directions"));
+                }
+                if r.take("true") {
+                    result.sweep = if key == "down" {
+                        Sweep::Down
+                    } else {
+                        Sweep::Both
+                    };
+                } else {
+                    r.expect("false")?;
+                }
+            }
+            "from" if kind != "revolve" => result.from = Some(r.expr()?),
+            "depth" if kind == "cut" => result.height = Some(r.expr()?),
+            "outside" if kind == "cut" => {
+                if r.take("true") {
+                    result.op = Boolean::Intersect
+                } else {
+                    r.expect("false")?;
+                }
+            }
+            "axis" if kind != "extrude" => {
+                result.axis = Some(if r.take("x") {
+                    Axis::X
+                } else if r.take("y") {
+                    Axis::Y
+                } else {
+                    Axis::Vector(r.coord()?)
+                })
+            }
+            "at" if kind != "extrude" => result.at = Some(r.expr()?),
+            "angle" if kind != "extrude" => result.angle = Some(r.expr()?),
+            _ => return Err(r.error(&format!("unsupported {kind} option {key}"))),
+        }
+    }
+    r.expect(")")?;
+    if result.axis.is_some() {
+        if ["from", "depth", "both", "down"]
+            .iter()
+            .any(|k| seen.contains(k))
+        {
+            return Err(r.error("linear options on revolve"));
+        }
+    } else if kind == "revolve" || result.angle.is_some() || result.at.is_some() {
+        return Err(r.error("missing revolution axis"));
+    } else if result.height.is_none() && ["from", "both", "down"].iter().any(|k| seen.contains(k)) {
+        return Err(r.error("direction or start requires depth"));
+    }
+    Ok(result)
 }

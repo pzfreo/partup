@@ -5,8 +5,18 @@ const SOURCE: &str = include_str!("../examples/coupon.part");
 #[test]
 fn names_spans_and_overrides() {
     let p = parse(SOURCE).unwrap();
-    assert_eq!(p.sketch.profile_name, "region");
-    assert_eq!(&SOURCE[p.solid.height.span.clone()], "(depth + 5) / 5");
+    let [
+        partwright::ast::Statement::Sketch(sketch),
+        partwright::ast::Statement::Sweep(solid),
+    ] = p.history.as_slice()
+    else {
+        panic!("expected sketch and sweep")
+    };
+    assert_eq!(sketch.profile_name, "region");
+    assert_eq!(
+        &SOURCE[solid.height.as_ref().unwrap().span.clone()],
+        "(depth + 5) / 5"
+    );
     let m = evaluate(&p, &BTreeMap::from([("span".into(), 50.)])).unwrap();
     assert_eq!(m.dimensions(), [50., 25., 6.]);
     for (id, v) in [("span", 51.), ("depth", 20.), ("bore", f64::NAN)] {

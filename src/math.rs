@@ -35,7 +35,11 @@ fn product(x: Value, y: Value, divide: bool) -> Result<Value, String> {
             }
             .ok_or("dimension overflow")?;
         }
-        dim = Some(d);
+        // Scaling an untyped literal by a dimensionless factor leaves it
+        // contextual. A ratio of two typed lengths is still a strict scalar.
+        if d != SCALAR || (x.dim.is_some() && (divide || y.dim.is_some())) {
+            dim = Some(d);
+        }
     }
     Ok(Value {
         n: if divide { x.n / y.n } else { x.n * y.n },

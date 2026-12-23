@@ -59,7 +59,7 @@ fn author(m: &Model, part: &Part, doc: &Document) -> Result<PartPmi> {
         let label = &face.name;
         let key = format!(
             "{}.{}",
-            m.feature,
+            face.feature,
             if face.cap == crate::ir::Cap::Top {
                 "end"
             } else {
@@ -139,17 +139,27 @@ fn label_faces(m: &Model, bytes: Vec<u8>, original: &Part, source: &Document) ->
         edit.replace(id, record);
         Ok(())
     };
-    for (suffix, role, z) in [("start", "bottom", 0.), ("end", "top", m.height)] {
-        let i = named(original, source, &format!("{}.{suffix}", m.feature))?;
-        let Surface::Plane { frame } = &part.faces[i].surface else {
-            return Err("expected planar cap".into());
-        };
-        if (m.plane.local(frame.origin)[2] - (z + m.base)).abs() > 1e-7
-            || m.plane.local(frame.z)[2].abs() < 1. - 1e-9
-        {
-            return Err("cap geometry mismatch".into());
+    let mut labels = std::collections::BTreeMap::<usize, Vec<String>>::new();
+    for sweep in m.sweeps().filter(|f| f.motion == crate::ir::Motion::Linear) {
+        for (suffix, role, z) in [("start", "bottom", 0.), ("end", "top", sweep.height)] {
+            let key = format!("{}.{role}", sweep.feature);
+            if m.topology.face(&key).is_err() {
+                continue;
+            }
+            let i = named(original, source, &format!("{}.{suffix}", sweep.feature))?;
+            let Surface::Plane { frame } = &part.faces[i].surface else {
+                return Err("expected planar cap".into());
+            };
+            if (sweep.plane.local(frame.origin)[2] - (z + sweep.base)).abs() > 1e-7
+                || sweep.plane.local(frame.z)[2].abs() < 1. - 1e-9
+            {
+                return Err("cap geometry mismatch".into());
+            }
+            labels.entry(i).or_default().push(key);
         }
-        label(i, format!("{}.{role}", m.feature))?;
+    }
+    for (index, keys) in labels {
+        label(index, keys.join(";"))?;
     }
     if let Some(operation) = &m.hole {
         let hole = &operation.name;

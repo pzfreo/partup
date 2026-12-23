@@ -8,7 +8,7 @@ impl Reader<'_> {
         self.expect(key)?;
         self.expect(":")
     }
-    fn coord(&mut self) -> R<Coord> {
+    pub(super) fn coord(&mut self) -> R<Coord> {
         if self.take("[") {
             let x = self.expr()?;
             self.expect(",")?;

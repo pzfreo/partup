@@ -76,22 +76,112 @@ pub enum Section {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Model {
-    pub plane: Plane,
-    /// Lower sweep coordinate along the sketch normal, in mm.
-    pub base: f64,
     pub metadata: Metadata,
     pub frames: std::collections::BTreeMap<String, Frame>,
-    pub sketch: String,
-    pub profile: String,
     pub hole: Option<ThroughHole>,
     pub pmi: Requirements,
     pub name: String,
     pub parameters: Vec<Parameter>,
-    pub section: Section,
-    pub height: f64,
+    pub first: SweepFeature,
+    pub following: Vec<Operation>,
+    pub topology: Topology,
+    pub evaluated: Option<Measurements>,
+}
+/// Backward-compatible access to the original sweep's fields.
+impl std::ops::Deref for Model {
+    type Target = SweepFeature;
+    fn deref(&self) -> &Self::Target {
+        &self.first
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Boolean {
+    Add,
+    Cut,
+    Intersect,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub enum Motion {
+    Linear,
+    Through,
+    Revolve {
+        origin: Point,
+        direction: Point,
+        radians: f64,
+    },
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct SweepFeature {
     pub feature: String,
+    pub sketch: String,
+    pub profile: String,
+    pub section: Section,
+    pub plane: Plane,
+    /// Lower linear coordinate or the revolution's sketch offset.
+    pub base: f64,
+    /// Positive for finite linear sweeps only.
+    pub height: f64,
+    pub motion: Motion,
+    pub op: Boolean,
+    pub support: Option<String>,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub enum Operation {
+    Sweep(Box<SweepFeature>),
+    Combine {
+        name: String,
+        op: Boolean,
+        left: String,
+        right: String,
+    },
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct EdgeLocation {
+    pub start: [f64; 3],
+    pub end: [f64; 3],
+}
+/// Stable keys are generating face names or pairs of adjacent face names.
+/// Values count surviving fragments, never kernel handles.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Topology {
+    pub face_count: usize,
+    /// Cylinder radius, unit axis, and closest point on its line to world zero.
+    pub cylinders: Vec<[f64; 7]>,
+    pub faces: std::collections::BTreeMap<String, usize>,
+    pub edges: std::collections::BTreeMap<(String, String), Vec<EdgeLocation>>,
+    pub planes: std::collections::BTreeMap<String, Frame>,
+}
+impl Topology {
+    pub fn face(&self, key: &str) -> Result<(), String> {
+        match self.faces.get(key) {
+            Some(1) => Ok(()),
+            None => Err(format!("missing face {key}")),
+            Some(n) => Err(format!("ambiguous face {key}: {n} fragments")),
+        }
+    }
+    pub fn edge(&self, a: &str, b: &str) -> Result<&EdgeLocation, String> {
+        let pair = if a < b {
+            (a.to_owned(), b.to_owned())
+        } else {
+            (b.to_owned(), a.to_owned())
+        };
+        match self.edges.get(&pair).map(Vec::as_slice) {
+            Some([edge]) => Ok(edge),
+            None => Err(format!("missing edge between {a} and {b}")),
+            Some(items) => Err(format!(
+                "ambiguous edge between {a} and {b}: {} fragments",
+                items.len()
+            )),
+        }
+    }
 }
 impl Model {
+    pub fn sweeps(&self) -> impl Iterator<Item = &SweepFeature> {
+        std::iter::once(&self.first).chain(self.following.iter().filter_map(|op| match op {
+            Operation::Sweep(f) => Some(f.as_ref()),
+            _ => None,
+        }))
+    }
     pub fn dimensions(&self) -> [f64; 3] {
         self.measurements().dimensions
     }
@@ -104,6 +194,7 @@ pub enum Cap {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct DatumFace {
+    pub feature: String,
     pub name: String,
     pub cap: Cap,
 }
@@ -163,7 +254,7 @@ impl Plane {
         }
     }
 }
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Measurements {
     pub dimensions: [f64; 3],
     pub centroid: [f64; 3],
@@ -174,6 +265,9 @@ pub struct Measurements {
 impl Model {
     /// Integrate signed triangles plus the segment between each arc and its chord.
     pub fn measurements(&self) -> Measurements {
+        if let Some(m) = &self.evaluated {
+            return m.clone();
+        }
         use std::f64::consts::{PI, TAU};
         let mut area = 0.;
         let mut moment = [0.; 2];

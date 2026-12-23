@@ -9,14 +9,17 @@ fn near(actual: f64, expected: f64) {
     );
 }
 
+enum Detail {
+    Through(usize, Vec<f64>),
+    Boundary(usize, Vec<[f64; 7]>),
+}
 fn inspect(
     path: &std::path::Path,
     [w, d, h]: [f64; 3],
     volume: f64,
     centroid: [f64; 3],
     solids: usize,
-    normal: usize,
-    mut bores: Vec<f64>,
+    detail: Detail,
 ) {
     let part = kernel::read_step(&fs::read(path).unwrap()).unwrap();
     assert_eq!(part.solids.len(), solids);
@@ -41,6 +44,32 @@ fn inspect(
         near(hi[k] - lo[k], dims[k]);
         near(moment[k] / total, centroid[k]);
     }
+    let (normal, mut bores) = match detail {
+        Detail::Through(axis, holes) => (axis, holes),
+        Detail::Boundary(count, mut cylinders) => {
+            assert_eq!(part.faces.len(), count, "face count changed");
+            for face in &part.faces {
+                if let kernel::geom::Surface::Cylinder { frame, radius } = &face.surface {
+                    let z = frame.z;
+                    let p = frame.origin;
+                    let along: f64 = (0..3).map(|i| p[i] * z[i]).sum();
+                    let matches = |c: &[f64; 7]| {
+                        let dot: f64 = (0..3).map(|i| z[i] * c[i + 1]).sum();
+                        (radius - c[0]).abs() < 1e-6
+                            && (dot.abs() - 1.).abs() < 1e-9
+                            && (0..3).all(|i| (p[i] - along * z[i] - c[4 + i]).abs() < 1e-6)
+                    };
+                    let i = cylinders
+                        .iter()
+                        .position(matches)
+                        .expect("unexpected cylinder radius or axis");
+                    cylinders.swap_remove(i);
+                }
+            }
+            assert!(cylinders.is_empty(), "missing cylinder surfaces");
+            return;
+        }
+    };
     let recognition = correspondence::recognise(&part);
     let doc = recognition::document(&recognition, part.faces.len());
     let mut holes: Vec<_> = doc.records.iter().filter(|r| r.family == "holes").collect();
@@ -71,15 +100,27 @@ fn main() {
         let [w, d, h, volume, x, y, z] =
             std::array::from_fn(|_| args.next().unwrap().parse::<f64>().unwrap());
         let count = args.next().unwrap().parse().unwrap();
-        let axis = args.next().unwrap().parse().unwrap();
+        let mode = args.next().unwrap();
+        let detail = if mode == "brep" {
+            let faces = args.next().unwrap().parse().unwrap();
+            let data: Vec<f64> = args.map(|s| s.parse().unwrap()).collect();
+            Detail::Boundary(
+                faces,
+                data.chunks(7).map(|c| c.try_into().unwrap()).collect(),
+            )
+        } else {
+            Detail::Through(
+                mode.parse().unwrap(),
+                args.map(|s| s.parse().unwrap()).collect(),
+            )
+        };
         inspect(
             std::path::Path::new(&path),
             [w, d, h],
             volume,
             [x, y, z],
             count,
-            axis,
-            args.map(|s| s.parse().unwrap()).collect(),
+            detail,
         );
         return;
     }
@@ -136,8 +177,7 @@ fn main() {
             volume,
             centroid,
             1,
-            2,
-            bore.into_iter().collect(),
+            Detail::Through(2, bore.into_iter().collect()),
         );
         println!(
             "{name} {settings:?}: {:.6} mm³, {} holes",

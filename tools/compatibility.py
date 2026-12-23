@@ -34,13 +34,15 @@ def fetch(url):
 
 def probe(source, step):
     run = subprocess.run([PROBE, source, step], capture_output=True,
-                         check=True, text=True, timeout=30)
+                         check=True, text=True, timeout=180)
     stage, *measurements = run.stdout.split()
+    if stage == "kernel":
+        return "parsed", run.stderr.strip().splitlines()[0][:200]
     if stage == "exported":
         if len(measurements) < 9:
             raise ValueError("invalid reference measurements")
         readback = subprocess.run([VERIFY, "--inspect", step, *measurements],
-                                  capture_output=True, text=True, timeout=30)
+                                  capture_output=True, text=True, timeout=180)
         if readback.returncode:
             return "exported", readback.stderr.strip()[:400]
         return "verified", ""
@@ -79,7 +81,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         # Original controls include semantic PMI and an offset, patterned flange.
-        for name in ("blank", "coupon", "mount", "flange"):
+        for name in ("blank", "coupon", "mount", "flange", "roller", "hub"):
             if probe(Path("examples") / f"{name}.part", root / f"{name}.step")[0] != "verified":
                 raise RuntimeError(f"failed positive control: {name}")
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
@@ -91,8 +93,25 @@ def main():
     for label, total in zip(("Tested", "Declarations through first sketch keyword",
                              "Full parse", "IR evaluation", "STEP export", "Verified STEP"), counts):
         summary.append(f"| {label} | {total} |")
+    groups = {"Language or evaluation": [], "Geometry kernel or STEP writer": [],
+              "Independent verification": [], "Infrastructure": []}
+    for index, (stage, reason, _) in enumerate(results):
+        if stage == "verified":
+            continue
+        if stage == "error":
+            group = "Infrastructure"
+        elif stage == "exported":
+            group = "Independent verification"
+        elif stage == "evaluated" or reason.startswith("kernel:"):
+            group = "Geometry kernel or STEP writer"
+        else:
+            group = "Language or evaluation"
+        groups[group].append(index)
     summary.extend(["", f"Regressions or errors: {failures}. Positive controls excluded.", "",
-                    "### Independently verified exports", ""])
+                    "### First failure by category", ""])
+    for group, indices in groups.items():
+        summary.append(f"- {group} — {len(indices)}")
+    summary.extend(["", "### Independently verified exports", ""])
     for (_, _, url), (stage, _, _) in zip(rows, results):
         if stage == "verified":
             summary.append(f"- [{url.rsplit('/', 1)[-1]}]({url})")

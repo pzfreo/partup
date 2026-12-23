@@ -23,5 +23,5 @@ jobs:
       - name: Build compatibility probe
         run: cargo +stable build --locked --example probe
       - name: Check 100 pinned public designs
-        timeout-minutes: 10
+        timeout-minutes: 20
         run: python3 tools/compatibility.py

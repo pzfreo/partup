@@ -1,14 +1,15 @@
-# Single-extrusion subset
+# Partdown 2 subset
 
 Experimental rules for Partwright. No claim of complete Partdown compatibility.
 
 ```ebnf
-file   = "partdown" "2" "part" string "{" { param | binding | metadata | frame } sketch solid { metadata | frame | hole | datum | size | position } "}" EOF ;
+file   = "partdown" "2" "part" string "{" { param | binding | metadata | frame } sketch { sketch | binding | solid | metadata | frame } [ hole ] { metadata | frame | datum | size | position } "}" EOF ;
 param  = "param" id ":" ("length" | "angle" | "ratio" | "count") "=" expr [ "in" expr ".." expr ] [ string ] ;
 binding = "let" id "=" expr ;
-sketch = "sketch" id "on" ("xy" | "xz" | "yz") [ "(" expr ")" ] "{" id "=" profile { id "=" profile } "}" ;
+sketch = "sketch" id "on" (("xy" | "xz" | "yz") [ "(" expr ")" ] | id "." id) "{" id "=" profile { id "=" profile } "}" ;
 profile = primitive | id | transform | "(" profile ")" | profile ("+" | "-" | "*" | "&") profile ;
-solid  = id "=" "extrude" "(" id "," expr [ "," ("down" | "both") ":" ("true" | "false") ] ")" ;
+solid  = id "=" ( "extrude" "(" id "," expr options ")" | ("revolve" | "cut") "(" id options ")" | ("union" | "difference" | "intersection") "(" id "," id ")" ) ;
+options = { "," id ":" (expr | "true" | "false" | "[" expr "," expr "]") } ;
 expr   = term { ("+" | "-") term } ;
 term   = unary { ("*" | "/") unary } ;
 unary  = "-" unary | number [ unit ] | id [ "(" expr { "," expr } ")" ] | "(" expr ")" | "[" expr { "," expr } "]" "[" expr "]" ;
@@ -25,7 +26,7 @@ Names use ASCII letters, digits and underscores and cannot start with a digit. S
 
 ## M4 declarations and local conventions
 
-See [the locator block](../examples/mount.part). The IR is an evaluated, single-extrusion design. Its dimensions and frames use millimetres and its angles use degrees. Parameters keep the evaluated default, effective value, type, bounds and label. Missing bounds use an unbounded interval with `bounded = false`. Omitted labels default to the identifier. CLI overrides are numeric in the canonical units.
+See [the locator block](../examples/mount.part). The IR is an evaluated feature history. Its dimensions and frames use millimetres and its angles use degrees. Parameters keep the evaluated default, effective value, type, bounds and label. Missing bounds use an unbounded interval with `bounded = false`. Omitted labels default to the identifier. CLI overrides are numeric in the canonical units.
 
 - Length literals accept `mm`, `cm`, `m` and angle literals accept `deg`, `rad`, separated from a decimal number by whitespace. The keyword `in` introduces a parameter range. Count parameters accept exact signed integers within ±(2^53 − 1). Ratio and count are dimensionless.
 - Functions include `sin`, `cos`, `tan` (bare angles in degrees), `asin`, `acos`, `atan` (degrees out), `abs`, binary `min` and `max`, and `sqrt` for nonnegative quantities with even dimension powers. Inline numeric lists support zero-based integer selection. All entries must evaluate and have compatible dimensions. General vectors, formula declarations and imports are unsupported.
@@ -44,11 +45,22 @@ These are Partwright conventions inferred from designs or chosen for the local s
 - A slot joins two round ends with straight common tangents. Supply `from`, `to`, `width` and optionally `end_width`. A stroke sweeps a round pen along a point list or a sequence of line and arc steps. A path closes with a straight line if needed. Use `line([x,y])` or `arc([x,y], through: [a,b])`. Arcs using `center` or `radius` require `way: cw` or `way: ccw`. A radius selects the minor arc.
 - Use `+` for union, `-` for subtraction and `*` or `&` for intersection. Intersection binds more tightly. Operations at equal precedence associate left. Parentheses group regions. The legacy plain rectangle minus concentric circle requires a strictly contained bore.
 - `move(region, by: [x,y])`, `turn(region, angle)` (alias `rotate`) and `mirror(region, across: x)` or `y` apply local transforms. Positive angles turn counterclockwise. `spin(region, count: n)` unions n evenly rotated copies about the origin. `repeat(region, at: ...)` translates copies without rotation. Positions may be a list, an inclusive `row(from: a, to: b, count: n)`, a centred `grid(center: c, count: [nx,ny], step: [dx,dy])` or `ring(center: c, d: diameter, count: n)` with optional start and step angles.
-- Planar operations use SpringRep's line and circular arc regions. Resolved boundaries in the IR have no kernel references. Disconnected islands produce separate solids in one AP214 file. AP242 labelling requires a single solid. Empty results, invalid corners and unsupported curves fail. Patterns are limited to 1024 copies and 8192 input edges per expansion. Splines, multiple sketches, further solid operations and assemblies are outside this subset.
+- Planar operations use SpringRep's line and circular arc regions. Resolved boundaries in the IR have no kernel references. Disconnected islands produce separate solids in one AP214 file. AP242 labelling requires a single solid. Empty results, invalid corners and unsupported curves fail. Patterns are limited to 1024 copies and 8192 input edges per expansion. Splines, solid fillets and assemblies are outside this subset.
+
+## M6 feature history
+
+See the [hub](../examples/hub.part), [roller](../examples/roller.part) and [regression tests](../tests/m6.rs). The grammar above sketches the structure. The following local rules constrain operation order and options.
+
+- Start with an additive sweep. Sketches and local bindings resolve in source order. Later extrusions and revolutions add material to the running body. A sketch such as `sketch t on plate.top` requires a unique surviving supported plane at that step. A bottom support reverses the outward direction. The history limit is 512 statements.
+- `cut(t)` extends through the body's bounds with a 1 mm margin on each end. `cut(t, depth: 3)` goes inward. With explicit `from`, the offset is measured along the support normal and a finite depth extends in its positive direction by default. The linear direction flags are `down` and `both`. A cut with `outside: true` keeps the intersection.
+- `revolve(s, axis: y, at: 2, angle: 180 deg)` rotates around the local line x = 2. For axis x, the offset specifies y. For a nonzero direction vector [u,v], the signed offset follows the normal [−v,u] divided by the vector length. Omitted offsets are zero. Signed turns must have magnitude greater than zero and at most 360 degrees. The default is a full turn. Use `cut(s, axis: y)` for a revolved cutter.
+- Partwright also accepts explicit `union(a,b)`, `difference(a,b)` and `intersection(a,b)`. Operands name individual sweep tools or previous explicit boolean results. The result replaces the running body.
+- In Rust, `model.topology.face(key)` checks a surviving face name. Linear caps use top/end and bottom/start. `model.topology.edge(a,b)` finds a unique edge shared by two named faces and returns its endpoints. Missing or ambiguous matches fail. These references depend on surviving generating names. They cannot recover an arbitrary face after a split or deletion.
+- A terminal named through-hole can cut a multi-feature body. H7 and position support remains limited to the original plate case. A planar datum can reference a surviving later extrusion cap. AP242 requires one solid.
 
 ## Measurement references
 
-Reference volumes in cubic millimetres are 2368 for the blank, 135π for the pin, 4000 − 80π for the coupon and 7500 − 150π for the wider coupon. Centroids are at half height on Z. The independent verifier allows 1e-6 absolute plus 1e-10 relative error. The probe integrates triangles and circular segments on the IR boundaries. Haecceity recomputes mass properties and world bounds from STEP. Quiddity checks the number, diameter, depth and axis of round through-holes. These checks cover the examples and local rules only.
+Reference volumes in cubic millimetres are 2368 for the blank, 135π for the pin, 4000 − 80π for the coupon and 7500 − 150π for the wider coupon. Centroids are at half height on Z. The independent verifier allows 1e-6 absolute plus 1e-10 relative error. For single linear sweeps the probe integrates triangles and circular segments on the IR boundaries. Haecceity recomputes mass properties and world bounds from STEP. Quiddity checks the number, diameter, depth and axis of round through-holes. For complex histories, the probe records SpringRep measurements before export. Haecceity reads the STEP independently and compares bounds, volume, centroid, solid and face counts, and cylindrical radii and axis lines. This checks the transfer of geometry. It does not establish that another compiler would interpret the design identically.
 
 ## Named hole and semantic PMI
 

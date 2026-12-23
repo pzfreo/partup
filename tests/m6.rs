@@ -1,0 +1,162 @@
+use partwright::{
+    Model, evaluate, export_step,
+    ir::{Boolean, Motion, Operation},
+    parse,
+};
+use std::f64::consts::PI;
+
+fn model(body: &str) -> Result<Model, String> {
+    evaluate(
+        &parse(&format!(r#"partdown 2 part "Fixture" {{ {body} }}"#))?,
+        &Default::default(),
+    )
+}
+fn near(a: f64, b: f64) {
+    assert!((a - b).abs() < 1e-6, "{a} differs from {b}")
+}
+fn verify(m: &Model, volume: f64) {
+    near(m.measurements().volume, volume);
+    let data = export_step(m).unwrap();
+    let read = springrep::step::read(data.as_bytes(), "m6").unwrap();
+    assert!(read.rejected.is_empty());
+    near(springrep::measure::volume(&read.brep), volume);
+    #[cfg(feature = "ap242")]
+    {
+        let part = haecceity::step::read_step(data.as_bytes()).unwrap();
+        let v = (0..part.solids.len())
+            .map(|i| part.solid_inertia(i).unwrap().volume)
+            .sum();
+        near(v, volume);
+    }
+}
+#[test]
+fn history_and_surviving_intersections() {
+    let source = include_str!("../examples/hub.part");
+    let m = evaluate(&parse(source).unwrap(), &Default::default()).unwrap();
+    assert_eq!(
+        m.sweeps().map(|f| f.feature.as_str()).collect::<Vec<_>>(),
+        ["plate", "boss", "spindle"]
+    );
+    assert!(
+        matches!(&m.following[1],Operation::Sweep(s) if s.op==Boolean::Cut&&s.motion==Motion::Through)
+    );
+    verify(&m, (128. + 80. - 28.) * PI);
+    m.topology.face("boss.top").unwrap();
+    let rim = m.topology.edge("boss.top", "spindle.wall").unwrap();
+    near(rim.start[2], 7.);
+    near(rim.start[0].hypot(rim.start[1]), 2.);
+    assert_eq!(m.frames["seat"].z, [0., 0., -1.]);
+    assert!(m.topology.edge("plate.bottom", "boss.top").is_err());
+}
+#[test]
+fn revolution_and_revolved_cut() {
+    let m = model("sketch s on xz(3) { ring=rect(2,4,center:[5,1]) } a=revolve(s,axis:y,at:1)")
+        .unwrap();
+    verify(&m, 64. * PI);
+    for (a, b) in m.measurements().centroid.into_iter().zip([1., -3., 1.]) {
+        near(a, b);
+    }
+    let m =
+        model("sketch s on yz { p=rect(4,2,center:[0,4]) } a=revolve(s,axis:x,at:1,angle:180 deg)")
+            .unwrap();
+    verify(&m, 24. * PI);
+    let m =
+        model("sketch s on xy { p=circle(d:2,center:[3,-3]) } a=revolve(s,axis:[1,1])").unwrap();
+    verify(&m, 2. * PI * PI * 18f64.sqrt());
+    let m=model("sketch s on xz { p=rect(3,4,center:[1.5,0]) } a=revolve(s,axis:y) sketch t on xz { p=rect(1,6,center:[0.5,0]) } b=cut(t,axis:y)").unwrap();
+    verify(&m, 32. * PI);
+}
+const BASE: &str = "sketch s on xy {p=rect(10,8)} stock=extrude(s,4)";
+#[test]
+fn blind_and_through() {
+    for (support, args, volume) in [
+        ("stock.top", ",depth:1", 316.),
+        ("stock.bottom", ",depth:1", 316.),
+        ("xy(4)", ",depth:1", 316.),
+        ("xy", ",depth:1,from:2", 316.),
+        ("xy(20)", "", 304.),
+        ("xy", ",outside:true", 16.),
+    ] {
+        let s = format!("{BASE} let w=2 sketch t on {support} {{p=rect(w,w)}} pocket=cut(t{args})");
+        verify(&model(&s).unwrap(), volume);
+    }
+}
+#[test]
+fn named_boolean_operands() {
+    for (op, v) in [
+        ("union", 480.),
+        ("difference", 160.),
+        ("intersection", 160.),
+    ] {
+        let m=model(&format!("{BASE} sketch t on xy {{p=rect(10,8,center:[5,0])}} other=extrude(t,4) result={op}(stock,other)")).unwrap();
+        verify(&m, v);
+    }
+}
+#[test]
+fn split_and_deleted_faces() {
+    let split = format!("{BASE} sketch t on xy {{p=rect(1,10)}} gap=cut(t)");
+    let m = model(&split).unwrap();
+    assert_eq!(m.measurements().solids, 2);
+    assert!(
+        m.topology
+            .face("stock.top")
+            .unwrap_err()
+            .contains("ambiguous")
+    );
+    assert!(
+        m.topology
+            .edge("stock.top", "stock.v_min")
+            .unwrap_err()
+            .contains("ambiguous")
+    );
+    let deleted = format!("{BASE} sketch t on xy(4) {{p=rect(12,10)}} trim=cut(t,depth:1)");
+    assert!(model(&deleted).unwrap().topology.face("stock.top").is_err());
+    for s in [split, deleted] {
+        assert!(
+            model(&format!(
+                "{s} sketch a on stock.top {{p=circle(d:1)}} post=extrude(a,2)"
+            ))
+            .is_err()
+        );
+    }
+}
+#[test]
+fn reject_invalid_history() {
+    for s in [
+        "a=cut(s)",
+        "a=revolve(s,axis:[0,0])",
+        "a=revolve(s,axis:y,angle:361 deg)",
+        "a=revolve(s,axis:x)",
+        "a=extrude(s,2) a=extrude(s,3)",
+        "a=extrude(s,1) b=union(a,missing)",
+        "a=extrude(s,1) b=cut(s,depth:0)",
+        "a=extrude(s,1) b=extrude(t,1)",
+        "a=extrude(s,1) sketch t on absent.top {p=rect(2,2)} b=cut(t)",
+    ] {
+        assert!(
+            model(&format!("sketch s on xy {{p=rect(4,4)}} {s}")).is_err(),
+            "{s}"
+        );
+    }
+}
+#[cfg(feature = "ap242")]
+#[test]
+fn datum_tracks_later_boss_after_cut() {
+    let s = include_str!("../examples/hub.part")
+        .replace("frame seat", "datum A = face(boss.top) frame seat");
+    let m = evaluate(&parse(&s).unwrap(), &Default::default()).unwrap();
+    let text = export_step(&m).unwrap();
+    assert!(text.contains("AP242_MANAGED"));
+    assert!(text.contains("ADVANCED_FACE('boss.top'"));
+    assert!(
+        model(&format!(
+            "{BASE} sketch t on xy(4) {{p=rect(12,10)}} trim=cut(t,depth:1) datum A=face(stock.top)"
+        ))
+        .is_err()
+    );
+}
+#[test]
+fn local_binding_after_revolve() {
+    let m=model("sketch s on xz {p=rect(1,4,center:[2,0])} rim=revolve(s,axis:y) let width=1 mm + 1 * tan(45 deg) sketch t on xy {p=rect(width,2)} bar=extrude(t,2)").unwrap();
+    verify(&m, 16. * PI + 8.);
+}
