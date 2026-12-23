@@ -48,6 +48,71 @@ fn outline(edges: Vec<Geom>) -> R<Region> {
     r.check_simple().map_err(error)?;
     Ok(r)
 }
+// Conceptual 20-degree external spur gear. Circular lands and roots,
+// chordal involute flanks and radial relief below the base circle.
+fn gear(n: usize, m: f64, backlash: f64, phase: f64) -> R<Region> {
+    if !(18..=128).contains(&n) || backlash < 0. {
+        return Err("expected 18..128 teeth and nonnegative backlash".into());
+    }
+    let pressure = 20_f64.to_radians();
+    let pitch = m * n as f64 / 2.;
+    let base = pitch * pressure.cos();
+    let tip = pitch + m;
+    let root = pitch - 1.25 * m;
+    let step = TAU / n as f64;
+    let half = step / 4. - backlash / (2. * pitch) + pressure.tan() - pressure;
+    let param = |r: f64| ((r / base).powi(2) - 1.).max(0.).sqrt();
+    let lo = param(root);
+    let hi = param(tip);
+    let angle = |t: f64| half - (t - t.atan());
+    if angle(hi) <= 0. || angle(lo) >= step / 2. {
+        return Err("gear backlash leaves invalid teeth".into());
+    }
+    let mut edges = vec![];
+    for i in 0..n {
+        let a = phase + i as f64 * step;
+        let flank = |sign: f64, t: f64| polar(a + sign * angle(t)) * (base * t.hypot(1.));
+        if root < base {
+            edges.push(Geom::Line {
+                a: polar(a - half) * root,
+                b: flank(-1., lo),
+            });
+        }
+        for j in 0..12 {
+            let t = |k: usize| lo + (hi - lo) * k as f64 / 12.;
+            edges.push(Geom::Line {
+                a: flank(-1., t(j)),
+                b: flank(-1., t(j + 1)),
+            });
+        }
+        edges.push(Geom::Arc {
+            c: V::ZERO,
+            r: tip,
+            a0: a - angle(hi),
+            sweep: 2. * angle(hi),
+        });
+        for j in (0..12).rev() {
+            let t = |k: usize| lo + (hi - lo) * k as f64 / 12.;
+            edges.push(Geom::Line {
+                a: flank(1., t(j + 1)),
+                b: flank(1., t(j)),
+            });
+        }
+        if root < base {
+            edges.push(Geom::Line {
+                a: flank(1., lo),
+                b: polar(a + half) * root,
+            });
+        }
+        edges.push(Geom::Arc {
+            c: V::ZERO,
+            r: root,
+            a0: a + angle(lo),
+            sweep: step - 2. * angle(lo),
+        });
+    }
+    outline(edges)
+}
 fn polygon(pts: &[V], corners: &[f64]) -> R<Region> {
     let n = pts.len();
     if !(3..=1024).contains(&n) || !(corners.len() <= 1 || corners.len() == n) {
@@ -301,6 +366,7 @@ impl SketchEval<'_> {
         }
         for step in steps {
             let edge = match step {
+                Step::Spline(_) => return Err("spline paths need a standalone outline".into()),
                 Step::Line(to) => Geom::Line {
                     a: p,
                     b: self.p(to)?,
@@ -438,6 +504,24 @@ impl SketchEval<'_> {
                 }
                 .region(body, depth + 1)
             }
+            Profile::Gear {
+                teeth,
+                module,
+                backlash,
+                turn,
+            } => gear(
+                self.count(teeth)?,
+                self.positive(module)?,
+                backlash
+                    .as_ref()
+                    .map(|e| length(e, self.env))
+                    .transpose()?
+                    .unwrap_or(0.),
+                turn.as_ref()
+                    .map(|e| self.radians(e))
+                    .transpose()?
+                    .unwrap_or(0.),
+            ),
             Profile::Reference(name) => self
                 .names
                 .get(name)
@@ -519,6 +603,36 @@ pub(super) fn section(sketch: &Sketch, env: &Env, formulas: &super::Formulas) ->
     let plain = |o: &Options| o == &Options::default();
     if let [(_, p)] = sketch.profiles.as_slice() {
         match p {
+            Profile::Path(start, steps, None)
+                if steps.iter().any(|s| matches!(s, Step::Spline(_))) =>
+            {
+                let first = ctx.p(start)?;
+                let mut p = first;
+                let mut runs = vec![];
+                for step in steps {
+                    let mut pts = vec![p];
+                    match step {
+                        Step::Line(end) => pts.push(ctx.p(end)?),
+                        Step::Spline(name) => {
+                            let points = ctx.positions(&Transform::Named(name.clone()))?;
+                            if points.len() < 2 {
+                                return Err("spline requires two further points".into());
+                            }
+                            pts.extend(points);
+                        }
+                        Step::Arc(..) => return Err("mixed arc and spline outline".into()),
+                    }
+                    if pts.windows(2).any(|q| q[0].dist(q[1]) < 1e-9) {
+                        return Err("repeated spline point".into());
+                    }
+                    p = *pts.last().unwrap();
+                    runs.push(pts.into_iter().map(array).collect());
+                }
+                if p.dist(first) > 1e-9 {
+                    runs.push(vec![array(p), array(first)]);
+                }
+                return Ok(Section::SplinePath(runs));
+            }
             Profile::Rect(w, d, o) if plain(o) => {
                 return Ok(Section::Rectangle {
                     width: ctx.positive(w)?,

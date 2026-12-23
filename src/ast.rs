@@ -3,6 +3,7 @@ use std::ops::Range;
 
 #[derive(Debug, PartialEq)]
 pub struct Part {
+    pub imports: Vec<(String, String)>,
     pub name: String,
     pub metadata: crate::ir::Metadata,
     pub frames: Vec<FrameDecl>,
@@ -36,6 +37,12 @@ pub struct Sketch {
 }
 #[derive(Debug, PartialEq)]
 pub enum Profile {
+    Gear {
+        teeth: Expr,
+        module: Expr,
+        backlash: Option<Expr>,
+        turn: Option<Expr>,
+    },
     Formula(String, Vec<Expr>),
     Reference(String),
     Rect(Expr, Expr, Options),
@@ -56,6 +63,7 @@ pub struct Options {
 pub type Coord = Box<[Expr; 2]>;
 #[derive(Debug, PartialEq)]
 pub enum Step {
+    Spline(String),
     Line(Coord),
     Arc(Coord, ArcSpec),
 }
@@ -67,6 +75,7 @@ pub enum ArcSpec {
 }
 #[derive(Debug, PartialEq)]
 pub enum Transform {
+    World(Vec<[Expr; 3]>),
     Named(String),
     Move(Coord),
     Turn(Expr),
@@ -91,6 +100,12 @@ pub enum Support {
 }
 #[derive(Debug, PartialEq)]
 pub enum Statement {
+    PathSweep {
+        name: String,
+        sketch: String,
+        points: Vec<[Expr; 3]>,
+        bend: Option<Expr>,
+    },
     Spin {
         name: String,
         inputs: Vec<String>,
@@ -169,6 +184,7 @@ pub struct Expr {
 }
 #[derive(Debug, PartialEq)]
 pub enum ExprKind {
+    Pattern(Box<Transform>),
     Formula(Vec<String>, Box<Profile>),
     Points(Vec<Coord>),
     Number(f64),

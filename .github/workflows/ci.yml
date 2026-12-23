@@ -25,3 +25,13 @@ jobs:
       - name: Check 100 pinned public designs
         timeout-minutes: 20
         run: python3 tools/compatibility.py
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update
+      - run: rustup target add wasm32-unknown-unknown --toolchain stable
+      - run: cargo +stable check --locked --lib --target wasm32-unknown-unknown --no-default-features
+      - run: cargo +stable check --locked --lib --target wasm32-unknown-unknown

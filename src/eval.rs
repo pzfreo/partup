@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 mod math;
 use math::*;
 pub(crate) fn check_bindings(items: &[Binding]) -> Result<(), String> {
-    bindings(items, &Default::default()).map(|_| ())
+    bindings(items, &Default::default(), Env::new()).map(|_| ())
 }
 type Formulas<'a> = BTreeMap<String, (&'a [String], &'a Profile, Env)>;
 fn bind_special<'a>(
@@ -26,6 +26,16 @@ fn bind_special<'a>(
     match &expr.kind {
         ExprKind::Formula(args, body) => {
             formulas.insert(name.into(), (args, body, env.clone()));
+        }
+        ExprKind::Pattern(t) => {
+            for (i, p) in planar::centers(t, env)?.iter().enumerate() {
+                for (axis, n) in ["x", "y"].iter().zip(p) {
+                    env.insert(
+                        format!("{name}.{i}.{axis}"),
+                        parameter(*n, ParameterType::Length)?,
+                    );
+                }
+            }
         }
         ExprKind::Points(pts) => {
             for (i, p) in pts.iter().enumerate() {
@@ -46,9 +56,10 @@ fn bind_special<'a>(
 fn bindings<'a>(
     items: &'a [Binding],
     overrides: &BTreeMap<String, f64>,
+    mut env: Env,
 ) -> Result<(Env, Vec<Parameter>, Formulas<'a>), String> {
     let mut formulas = Formulas::new();
-    let mut env = Env::new();
+
     let mut parameters = vec![];
     for b in items {
         if bind_special(&b.name, &b.value, &mut env, &mut formulas)? {
@@ -147,6 +158,9 @@ fn history<'a>(
                 let &(plane, base, height) = features
                     .get(&support.feature)
                     .ok_or("unknown hole support")?;
+                if height <= 0. {
+                    return Err("drilling requires an ascending support".into());
+                }
                 let diameter = length(diameter, env)?;
                 let depth = depth.as_ref().map(|e| length(e, env)).transpose()?;
                 let countersink = sink.as_ref().map(|e| length(e, env)).transpose()?;
@@ -159,8 +173,21 @@ fn history<'a>(
                 {
                     return Err(format!("invalid hole pattern {name}"));
                 }
-                let mut centers = planar::centers(at, env)?;
-                if !top {
+                let mut centers = if let Transform::World(points) = at.as_ref() {
+                    if points.len() > 1024 {
+                        return Err("too many hole locations".into());
+                    }
+                    points
+                        .iter()
+                        .map(|v| {
+                            let [u, v, _] = plane.local(xyz(v, env)?);
+                            Ok([u, v])
+                        })
+                        .collect::<Result<Vec<_>, String>>()?
+                } else {
+                    planar::centers(at, env)?
+                };
+                if !top && !matches!(at.as_ref(), Transform::World(_)) {
                     for pt in &mut centers {
                         pt[1] = -pt[1];
                     }
@@ -197,7 +224,7 @@ fn history<'a>(
                         let &(plane, base, h) = features
                             .get(&face.feature)
                             .ok_or_else(|| format!("unknown linear support {key}"))?;
-                        let sign = if top { 1. } else { -1. };
+                        let sign = if top { h.signum() } else { -h.signum() };
                         (
                             plane,
                             base + if top { h } else { 0. } + sign * len(&s.offset, env)?,
@@ -223,6 +250,57 @@ fn history<'a>(
                     return Err(format!("duplicate sketch {}", s.name));
                 }
             }
+            Statement::PathSweep {
+                name,
+                sketch,
+                points,
+                bend,
+            } => {
+                let (s, plane, base, _, support, section) =
+                    sketches.get(sketch).ok_or("missing sweep section")?;
+                let points = points
+                    .iter()
+                    .map(|v| xyz(v, env))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let bend = bend
+                    .as_ref()
+                    .map(|e| length(e, env))
+                    .transpose()?
+                    .unwrap_or(0.);
+                if points.len() < 2 || bend < 0. || !names.insert(name.clone()) || support.is_some()
+                {
+                    return Err("invalid sweep or support".into());
+                }
+                let mut frame = placed.get(sketch).cloned().unwrap_or_else(|| Frame {
+                    origin: [0.; 3],
+                    x: plane.world([1., 0.], 0.),
+                    z: plane.world([0., 0.], 1.),
+                });
+                for i in 0..3 {
+                    frame.origin[i] += frame.z[i] * base;
+                }
+                let f = SweepFeature {
+                    feature: name.clone(),
+                    sketch: sketch.clone(),
+                    profile: s.profile_name.clone(),
+                    section: section.clone(),
+                    plane: *plane,
+                    base: *base,
+                    height: 0.,
+                    motion: Motion::Path {
+                        frame,
+                        points,
+                        bend: (bend > 0.).then_some(bend),
+                    },
+                    op: Boolean::Add,
+                    support: None,
+                };
+                if first.is_none() {
+                    first = Some(f);
+                } else {
+                    following.push(Operation::Sweep(Box::new(f)));
+                }
+            }
             Statement::Loft { name, sections } => {
                 if !(2..=128).contains(&sections.len()) || !names.insert(name.clone()) {
                     return Err("invalid loft".into());
@@ -238,6 +316,14 @@ fn history<'a>(
                     }
                     levels.push((*w, shape.clone()));
                 }
+                let end = levels.last().unwrap().0;
+                if levels
+                    .windows(2)
+                    .any(|v| (v[1].0 - v[0].0) * (end - base) <= 0.)
+                {
+                    return Err("loft sections must advance monotonically".into());
+                }
+                features.insert(name.clone(), (*plane, *base, end - base));
                 let f = SweepFeature {
                     feature: name.clone(),
                     sketch: s.name.clone(),
@@ -518,7 +604,16 @@ fn history<'a>(
     Ok((first.ok_or("missing solid operation")?, following))
 }
 pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model, String> {
-    let (mut env, parameters, formulas) = bindings(&part.bindings, overrides)?;
+    if !part.imports.is_empty() {
+        return Err("imports require evaluate_at with a source path".into());
+    }
+    resolve(part, overrides, Env::new())
+}
+#[path = "imports.rs"]
+mod imports;
+pub use imports::evaluate_at;
+fn resolve(part: &Part, overrides: &BTreeMap<String, f64>, env: Env) -> Result<Model, String> {
+    let (mut env, parameters, formulas) = bindings(&part.bindings, overrides, env)?;
     let (first, mut following) = history(part, &mut env, formulas)?;
     let section = &first.section;
     let dim = |e: &Expr| {

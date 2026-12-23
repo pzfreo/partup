@@ -61,14 +61,63 @@ fn vector([x, y, z]: [f64; 3]) -> Vec3 {
 fn array(p: Vec3) -> [f64; 3] {
     [p.x, p.y, p.z]
 }
-fn tube(points: &[[f64; 3]], bend: Option<f64>, profile: &Profile, name: &str) -> Result6<Brep> {
+fn along_path(
+    points: &[[f64; 3]],
+    bend: Option<f64>,
+    profile: &Profile,
+    name: &str,
+    section: Option<&crate::ir::Frame>,
+) -> Result6<Brep> {
     use springrep::sweep::{Leg, along};
     let segments: Vec<_> = points
         .windows(2)
         .map(|p| vector(p[1]) - vector(p[0]))
         .collect();
     let mut dir = segments[0].unit().ok_or("zero length tube segment")?;
-    let base = Frame::new(vector(points[0]), dir, dir.any_perpendicular())?;
+    let mut profile = profile.clone();
+    let first = vector(points[0]);
+    let x = if let Some(s) = section {
+        use springrep::profile::Segment;
+        let (z, x) = (vector(s.z), vector(s.x));
+        let delta = first - vector(s.origin);
+        if delta.dot(z).abs() > 1e-5 || z.cross(dir).norm() > 1e-7 {
+            return Err("path must start on and normal to its sketch plane".into());
+        }
+        // Express the sketch in the moving frame, including paths opposing the sketch normal.
+        let sign = z.dot(dir).signum();
+        let offset = Vec2::new(delta.dot(x), delta.dot(z.cross(x)));
+        let map = |p: Vec2| Vec2::new(p.x - offset.x, sign * (p.y - offset.y));
+        for edge in profile.loops.iter_mut().flat_map(|l| l.segments.iter_mut()) {
+            match &mut edge.segment {
+                Segment::Line { a, b } => {
+                    *a = map(*a);
+                    *b = map(*b);
+                }
+                Segment::Circle { center, ccw, .. } => {
+                    *center = map(*center);
+                    if sign < 0. {
+                        *ccw = !*ccw;
+                    }
+                }
+                Segment::Arc {
+                    center,
+                    start,
+                    sweep,
+                    ..
+                } => {
+                    *center = map(*center);
+                    *start *= sign;
+                    *sweep *= sign;
+                }
+                _ => return Err("path sweep needs lines and circular arcs".into()),
+            }
+        }
+        profile = profile.normalized()?;
+        x
+    } else {
+        dir.any_perpendicular()
+    };
+    let base = Frame::new(first, dir, x)?;
     let mut legs = vec![];
     let mut remaining = segments[0].norm();
     for next in &segments[1..] {
@@ -100,10 +149,37 @@ fn tube(points: &[[f64; 3]], bend: Option<f64>, profile: &Profile, name: &str) -
         dir = heading;
     }
     legs.push(Leg::Line { length: remaining });
-    Ok(along(profile, &base, &legs, name)?)
+    Ok(along(&profile, &base, &legs, name)?)
 }
-fn profiles_for(section: &Section) -> Vec<Profile> {
+fn profiles_for(section: &Section) -> Result6<Vec<Profile>> {
     let mut profiles = match section {
+        Section::SplinePath(runs) => {
+            let mut edges = vec![];
+            for (i, run) in runs.iter().enumerate() {
+                let label = format!("curve_{i}");
+                if let [a, b] = run.as_slice() {
+                    edges.push(NamedSegment::line(
+                        Vec2::new(a[0], a[1]),
+                        Vec2::new(b[0], b[1]),
+                        &label,
+                    ));
+                } else {
+                    let pts = run
+                        .iter()
+                        .map(|p| Vec3::new(p[0], p[1], 0.))
+                        .collect::<Vec<_>>();
+                    let curve = springrep::geom::BSpline::interpolate_bessel(&pts)?;
+                    edges.push(NamedSegment::new(
+                        springrep::profile::Segment::Spline {
+                            curve,
+                            reversed: false,
+                        },
+                        label,
+                    ));
+                }
+            }
+            vec![Profile::outline(edges).normalized()?]
+        }
         Section::Rectangle { width, depth, bore } => {
             let mut p = Profile::rect(Vec2::ZERO, *width, *depth);
             if let Some(d) = bore {
@@ -132,7 +208,7 @@ fn profiles_for(section: &Section) -> Vec<Profile> {
             2. * radius,
         )];
     }
-    profiles
+    Ok(profiles)
 }
 fn sweep(
     model: &SweepFeature,
@@ -161,7 +237,7 @@ fn sweep(
     if let Motion::Loft { sections } = &model.motion {
         let mut levels = vec![];
         for (w, s) in sections {
-            let mut shapes = profiles_for(s);
+            let mut shapes = profiles_for(s)?;
             if shapes.len() != 1 {
                 return Err("loft requires one island per section".into());
             }
@@ -169,9 +245,20 @@ fn sweep(
         }
         return Ok(springrep::loft::loft(&levels, true, &model.feature)?);
     }
-    let profiles = profiles_for(&model.section);
+    let profiles = profiles_for(&model.section)?;
     if let Motion::Tube { points, bend } = &model.motion {
-        return tube(points, *bend, &profiles[0], &model.feature);
+        return along_path(points, *bend, &profiles[0], &model.feature, None);
+    }
+    if let Motion::Path {
+        frame,
+        points,
+        bend,
+    } = &model.motion
+    {
+        let [profile] = profiles.as_slice() else {
+            return Err("path sweep requires one region".into());
+        };
+        return along_path(points, *bend, profile, &model.feature, Some(frame));
     }
     let mut solids = profiles.iter().map(|p| match model.motion {
         Motion::Helix {
@@ -607,7 +694,10 @@ fn topology(b: &Brep, m: &Model) -> Topology {
 pub(crate) fn inspect(m: &mut Model) -> Result<(), String> {
     let b = build(m).map_err(|e| format!("kernel: {e}"))?;
     m.topology = topology(&b, m);
-    if !m.following.is_empty() || m.motion != Motion::Linear {
+    if !m.following.is_empty()
+        || m.motion != Motion::Linear
+        || matches!(m.section, Section::SplinePath(_))
+    {
         let bb = measure::bbox(&b);
         let mass = measure::mass_properties(&b);
         m.evaluated = Some(Measurements {

@@ -1,0 +1,8 @@
+partdown 2
+part "Fin" {
+    let edge = [[3,1], [6,4], [7,8], [6,10]]
+    sketch plan on xy {
+        outline = path([0,0], spline(edge), line([0,10]))
+    }
+    skin = extrude(plan, 1)
+}

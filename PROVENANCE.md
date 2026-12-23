@@ -48,3 +48,9 @@ The equal setbacks, tangent bend trims, mitres, positive right-hand helix, ruled
 Public sample inputs 4, 16, 29, 47 and 78 show profile formulas and input 4 indexes named pairs. Inputs 20, 33, 41, 45, 47 and 51 show explicit point sets, rows of fasteners, grid or ring layouts, countersinks, blind depths and axis groups. Input 33 uses negative second coordinates on the underside. Inputs 48, 50 and 61 give world anchors away from a support plane. Inputs 78, 85 and 89 combine explicit sketch frames and circular solid arrays.
 
 Lexical capture, projection onto the support, axial extremities for placement, the underside convention, the 90-degree countersink, group ordering and the count including the seed are local interpretations. No reference output was used. The drilling jig and M8 tests are original.
+
+## M9 profiles and dependencies
+
+Using zero-based manifest positions, design 28 shows a gear, 30 and 40 show spline point lists, 55 references declarations in 47 and 62 references head.part (100), which references servo.part (101). Design 73 gives world-space drill points. In the separate dependency sample, positions 110–112, 116 and 119–122 show section sweeps and 123 shows a loft.
+
+The interpolation rule, tooth construction, bend handling, plane projection and restricted declaration loader are local choices. The fin, rail and M9 tests are original. The additional manifest pins external inputs and keeps them outside the 100-design score.

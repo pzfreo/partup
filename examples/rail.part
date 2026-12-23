@@ -1,0 +1,6 @@
+partdown 2
+part "Bent rectangular rail" {
+    param run: length = 30 in 15..70
+    sketch section on xy { bar = rect(6, 3) }
+    rail = sweep(section, along: [[0,0,0], [0,0,run], [24,0,run]], bend: 8)
+}

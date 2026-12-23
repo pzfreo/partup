@@ -65,6 +65,8 @@ pub struct Parameter {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Section {
+    /// A closed boundary. Two points denote a line, longer runs interpolate a cubic.
+    SplinePath(Vec<Vec<Point>>),
     Contours(Vec<Island>),
     Rectangle {
         width: f64,
@@ -104,6 +106,11 @@ pub enum Boolean {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum Motion {
+    Path {
+        frame: Frame,
+        points: Vec<[f64; 3]>,
+        bend: Option<f64>,
+    },
     Placed(Frame),
     Loft {
         sections: Vec<(f64, Section)>,
@@ -337,6 +344,7 @@ impl Model {
         let mut diameters = vec![];
         let mut solids = 1;
         match &self.section {
+            Section::SplinePath(_) => unreachable!("spline measurements require a built model"),
             Section::Rectangle { width, depth, bore } => {
                 include([-width / 2., -depth / 2.]);
                 include([width / 2., depth / 2.]);

@@ -91,6 +91,16 @@ See the [drilling jig](../examples/jig.part) and [M8 tests](../tests/m8.rs).
 - For placement on a revolved top or bottom, use the outermost planar support in the axial direction. This resolves a plane for a frame even when several faces share the same height. Geometry and datum consumers still reject ambiguous face references.
 - Sketches can use an explicit placement with an origin, normal and optional X direction. This supports finite linear sweeps. The IR carries the orthonormal frame in `Motion::Placed`. A solid `spin` repeats one or more additive sweep tools around a principal world axis through the origin. The integer count (2–256) includes the original. Copies are evenly spaced over one turn.
 
+## M9 profiles and linked declarations
+
+See the [fin](../examples/fin.part), [rail](../examples/rail.part) and [M9 tests](../tests/m9.rs).
+
+- A path segment `spline(edge)` interpolates the current point and at least two further points from a named list of pairs with a SpringRep Bessel cubic B-spline. A single line/spline outline closes automatically. Planar boolean operations on these curves are unsupported.
+- `sweep(section, along: [[0,0,0], [0,0,30], [24,0,30]], bend: 8)` accepts a single region bounded by lines and circular arcs. The path has 2 to 256 points. It starts in the section plane and leaves along either normal. Offset sections keep their displacement. A zero bend gives sharp mitres and a positive radius rounds the corners. Ruled lofts also accept sections on successively offset parallel principal planes.
+- A grid can be bound with `let`. World-space triples in drilling lists project onto the selected cap.
+- `gear(n, module: m, backlash: b, turn: a)` sketches a conceptual external spur gear with 18 to 128 teeth. We assume 20° pressure by default, addendum m and dedendum 1.25m. Backlash reduces tooth thickness at the pitch circle by b. Each flank uses 12 chords, with radial root connections and circular tips. This approximation is unsuitable for cutting production gears.
+- Use `use alias = part("other.part")` in the header and refer to `alias.name`. The CLI and Rust `evaluate_at` read scalar defaults and bindings from sibling .part or .part.txt files. Only the declaration prefix is needed. Imported geometry and overrides of imported parameters are unsupported. Resolution rejects cycles and limits file size to 1 MiB and imports to 64.
+
 ## Measurement references
 
 Reference volumes in cubic millimetres are 2368 for the blank, 135π for the pin, 4000 − 80π for the coupon and 7500 − 150π for the wider coupon. Centroids are at half height on Z. The independent verifier allows 1e-6 absolute plus 1e-10 relative error. For single linear sweeps the probe integrates triangles and circular segments on the IR boundaries. Haecceity recomputes mass properties and world bounds from STEP. Quiddity checks the number, diameter, depth and axis of round through-holes. For complex histories, the probe records SpringRep measurements before export. Haecceity reads the STEP independently and compares bounds, volume, centroid, solid and face counts, and cylindrical radii and axis lines. This checks the transfer of geometry. It does not establish that another compiler would interpret the design identically.

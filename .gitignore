@@ -1,2 +1,5 @@
 /target/
 /verify/target/
+
+/dist/
+/.venv/

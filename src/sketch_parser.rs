@@ -92,6 +92,12 @@ impl Reader<'_> {
             }
             let kind = self.ident()?;
             self.expect("(")?;
+            if kind == "spline" {
+                let name = self.ident()?.to_owned();
+                self.expect(")")?;
+                steps.push(Step::Spline(name));
+                continue;
+            }
             let end = self.coord()?;
             let step = match kind {
                 "line" => Step::Line(end),
@@ -121,9 +127,23 @@ impl Reader<'_> {
     }
     pub(super) fn pattern(&mut self) -> R<Transform> {
         self.arg("at")?;
+        self.placements()
+    }
+    pub(super) fn placements(&mut self) -> R<Transform> {
         self.skip();
         if self.rest.starts_with('[') {
-            return Ok(Transform::Repeat(self.points()?));
+            let mark = self.rest;
+            if let Ok(p) = self.points() {
+                return Ok(Transform::Repeat(p));
+            }
+            self.rest = mark;
+            self.expect("[")?;
+            let mut pts = vec![*self.triple()?];
+            while self.take(",") {
+                pts.push(*self.triple()?);
+            }
+            self.expect("]")?;
+            return Ok(Transform::World(pts));
         }
         let k = self.ident()?;
         if !self.take("(") {
@@ -188,6 +208,27 @@ impl Reader<'_> {
                 Profile::Reference(kind.into())
             } else {
                 let p = match kind {
+                    "gear" => {
+                        let teeth = self.expr()?;
+                        self.arg("module")?;
+                        let module = self.expr()?;
+                        let (mut backlash, mut turn) = (None, None);
+                        while self.take(",") {
+                            let k = self.ident()?;
+                            self.expect(":")?;
+                            match k {
+                                "backlash" if backlash.is_none() => backlash = Some(self.expr()?),
+                                "turn" if turn.is_none() => turn = Some(self.expr()?),
+                                _ => return Err(self.error("invalid gear option")),
+                            }
+                        }
+                        Profile::Gear {
+                            teeth,
+                            module,
+                            backlash,
+                            turn,
+                        }
+                    }
                     "rect" => {
                         let w = self.expr()?;
                         self.expect(",")?;

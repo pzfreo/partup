@@ -1,0 +1,20 @@
+[build-system]
+requires = ["maturin>=1.8,<2"]
+build-backend = "maturin"
+
+[project]
+name = "partwright"
+dynamic = ["version"]
+description = "Independent Rust command-line compiler for Partdown 2 designs and STEP solids"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "Apache-2.0"
+keywords = ["cad", "step", "partdown", "ap242"]
+
+[project.urls]
+Repository = "https://github.com/pzfreo/partwright"
+
+[tool.maturin]
+bindings = "bin"
+locked = true
+strip = true

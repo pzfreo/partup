@@ -5,7 +5,7 @@
 [![Rust CI](https://github.com/pzfreo/partwright/actions/workflows/ci.yml/badge.svg)](https://github.com/pzfreo/partwright/actions/workflows/ci.yml)
 [![Licence](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
 
-**80 of 100 public designs** compile unchanged and pass independent STEP readback. The [test corpus](#the-100-design-corpus) includes 93 parts and seven assemblies. Assembly support is still to come.
+**86 of 100 public designs** compile unchanged and pass independent STEP readback. The [test corpus](#the-100-design-corpus) includes 93 parts and seven assemblies. Assembly support is still to come.
 
 ## What is Partdown?
 
@@ -32,7 +32,23 @@ part "Drilling jig" {
 
 ## Try it locally
 
-With Git and stable Rust installed, run these commands in a terminal.
+Install the CLI with Python 3.9+, Git and stable Rust. This builds the native executable from source. Partwright is not published to PyPI.
+
+```sh
+python -m pip install "git+https://github.com/pzfreo/partwright.git"
+partwright --help
+partwright example jig > jig.part
+partwright check jig.part
+partwright info jig.part --json
+partwright build jig.part
+partwright build jig.part --set pitch=26 -o wide-jig.step
+```
+
+For an install without Rust, download a matching artifact from [CLI wheels](https://github.com/pzfreo/partwright/actions/workflows/wheels.yml), unzip it and run `python -m pip install` with the path to the wheel. Pushes build Linux wheels. Manual and version-tag builds also target macOS and Windows.
+
+Use `partwright example` to list bundled designs and `partwright help build` for export options. Run `partwright info jig.part` for parameter bounds, dimensions, volume and centroid. By default, `build` writes a new STEP file beside the input and refuses to overwrite existing files.
+
+### Run directly with Cargo
 
 ```sh
 git clone https://github.com/pzfreo/partwright.git
@@ -56,11 +72,13 @@ Open the two STEP files in a CAD viewer. The plate grows from 34 × 18 × 6 mm t
 | [Grooved roller](examples/roller.part) | Revolve a section around a sketch axis. |
 | [Lead-in bushing](examples/bushing.part) | Select inner and outer rims by name and chamfer both ends. |
 | [Bent rod](examples/elbow.part) | Sweep a round section along a three-dimensional path with tangent bends. |
+| [Bent rail](examples/rail.part) | Sweep a rectangular profile around a bend. |
+| [Fin](examples/fin.part) | Extrude a smooth interpolating spline outlined by a list of points. |
 | [Bearing plate](examples/bearing.part) | Export a datum, H7 fit and positional tolerance as semantic STEP AP242 data. |
 
 Partwright also supports typed parameters, units, arithmetic and trigonometry, reusable profile formulas, oriented sketch planes, solid booleans, fillets, helical cuts, ruled lofts, planar shells, mirrors and circular arrays. Disconnected parts can be exported as multiple STEP solids.
 
-**Current limits.** Assemblies, cross-file imports, spline paths and some complex surface operations remain unsupported. Unsupported geometry produces an error. Materials, manufacturing routes, colours and named frames remain in the intermediate representation. The CLI warns when export omits them. See the [compatibility notes](docs/compatibility.md) for exact syntax, limits and interpretation choices.
+**Current limits.** Assemblies, imported solids, booleans on spline profiles and some complex surface operations remain unsupported. Unsupported geometry produces an error. Materials, manufacturing routes, colours and named frames remain in the intermediate representation. The CLI warns when export omits them. See the [compatibility notes](docs/compatibility.md) for exact syntax, limits and interpretation choices.
 
 ### Manufacturing data in STEP
 
@@ -92,17 +110,17 @@ The [manifest](tools/designs.tsv) pins each input to a repository revision and a
 
 | Public source | Parts | Assemblies | Verified STEP |
 |---|---:|---:|---:|
-| [TurkisiEngineering/turkisi-cad-hub](https://github.com/TurkisiEngineering/turkisi-cad-hub) | 39 | 1 | 31 |
+| [TurkisiEngineering/turkisi-cad-hub](https://github.com/TurkisiEngineering/turkisi-cad-hub) | 39 | 1 | 34 |
 | [makesgamessteve-hash/fukuruma](https://github.com/makesgamessteve-hash/fukuruma) | 29 | 4 | 28 |
-| [Tom0Brien/evin](https://github.com/Tom0Brien/evin) | 15 | 0 | 12 |
-| [bmelton/chambermaid](https://github.com/bmelton/chambermaid) | 9 | 1 | 8 |
+| [Tom0Brien/evin](https://github.com/Tom0Brien/evin) | 15 | 0 | 14 |
+| [bmelton/chambermaid](https://github.com/bmelton/chambermaid) | 9 | 1 | 9 |
 | [elkuku/watch-arm](https://github.com/elkuku/watch-arm) | 0 | 1 | 0 |
 | [YiannisBourkelis/autoptis](https://github.com/YiannisBourkelis/autoptis) | 1 | 0 | 1 |
-| **Total** | **93** | **7** | **80** |
+| **Total** | **93** | **7** | **86** |
 
-At M8, 89 inputs pass the initial declaration check, 82 parse completely and 80 produce verified STEP files. The verified count rose from **8** with planar sketches (M5) to **47** with ordered solid features (M6), **65** with edge finishing and advanced sweeps (M7), then **80** with formulas, patterned drilling and oriented frames (M8).
+At M9, 92 inputs pass the initial declaration check, 88 parse completely and 86 produce verified STEP files. The verified count rose from **8** with planar sketches (M5) to **47** with ordered solid features (M6), **65** with edge finishing and advanced sweeps (M7), then **80** with formulas, patterned drilling and oriented frames (M8). M9 adds spline outlines, profile sweeps, gear sketches and references to scalar declarations in neighbouring files.
 
-These numbers describe this fixed sample. They do not predict the success rate for all Partdown files. The remaining 13 parts and seven assemblies stay in the denominator. Referenced files outside the sample and nine original positive controls do not add to the score.
+These numbers describe this fixed sample. They do not predict the success rate for all Partdown files. The remaining seven parts and seven assemblies stay in the denominator. A separate [dependency manifest](tools/dependencies.tsv) tracks 30 referenced files, of which 19 pass STEP readback. Neither these files nor the eleven original positive controls add to the score.
 
 ### What counts as verified?
 
@@ -125,7 +143,9 @@ cargo build --locked --example probe
 python3 tools/compatibility.py
 ```
 
-Use `python3 tools/compatibility.py --offline DIR` with files numbered 0 through 99 in manifest order to reuse a local copy. [CI](https://github.com/pzfreo/partwright/actions/workflows/ci.yml) tracks each file separately, so a newly supported part cannot hide a regression in another. Changed inputs, unavailable sources, crashes and failed readbacks also fail the run.
+Use `python3 tools/compatibility.py --offline DIR` with files numbered 0 through 99 for designs and 100 through 129 for dependencies, each in manifest order to reuse a local copy. [CI](https://github.com/pzfreo/partwright/actions/workflows/ci.yml) tracks each file separately, so a newly supported part cannot hide a regression in another. Changed inputs, unavailable sources, crashes and failed readbacks also fail the run.
+
+CI checks the Rust library on `wasm32-unknown-unknown` with and without AP242. A browser API is not packaged yet.
 
 For library use, start with [`parse`, `evaluate`, `export_step` and `export_ap242`](src/lib.rs). The [partwright-ir crate](ir/src/lib.rs) holds the evaluated model and has no kernel dependencies.
 

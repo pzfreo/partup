@@ -51,14 +51,26 @@ def probe(source, step):
     return stage, run.stderr.strip().splitlines()[0][:160]
 
 
-def run_case(item, directory, offline):
-    index, (baseline, digest, url) = item
-    source = directory / str(index)
+def stage_input(item, root, offline):
+    index, (_, digest, url) = item
+    data = (offline / str(index)).read_bytes() if offline else fetch(url)
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError(f"SHA-256 mismatch for {url}")
+    # Sibling imports share only their original repository, revision and directory.
+    group, name = url.rsplit("/", 1)
+    if name in ("", ".", ".."):
+        raise ValueError("invalid design name")
+    directory = root / hashlib.sha256(group.encode()).hexdigest()
+    directory.mkdir(exist_ok=True)
+    source = directory / name
+    with source.open("xb") as f:
+        f.write(data)
+    return source
+
+
+def run_case(item):
+    source, (baseline, _, _) = item
     try:
-        data = (offline / str(index)).read_bytes() if offline else fetch(url)
-        if hashlib.sha256(data).hexdigest() != digest:
-            raise ValueError("SHA-256 mismatch")
-        source.write_bytes(data)
         stage, reason = probe(source, source.with_suffix(".step"))
         return stage, reason, stage == "exported" or STAGES.index(stage) < STAGES.index(baseline)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -67,28 +79,34 @@ def run_case(item, directory, offline):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--offline", type=Path, help="directory of inputs numbered 0..99")
+    parser.add_argument("--offline", type=Path, help="directory of inputs numbered 0..99 and dependencies 100..129")
     args = parser.parse_args()
     rows = [line.split("\t") for line in MANIFEST.read_text().splitlines()]
     if len(rows) != 100:
         raise ValueError("expected 100 designs")
     if len({row[2] for row in rows}) != 100 or len({row[1] for row in rows}) != 100:
         raise ValueError("duplicate design")
-    for stage, digest, url in rows:
+    deps = [line.split("\t") for line in MANIFEST.with_name("dependencies.tsv").read_text().splitlines()]
+    if len(deps) != 30:
+        raise ValueError("expected 30 dependencies")
+    all_rows = rows + deps
+    for stage, digest, url in all_rows:
         if stage not in STAGES or not PIN.fullmatch(url) or not re.fullmatch("[a-f0-9]{64}", digest):
             raise ValueError("invalid manifest row")
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         # Original controls include semantic PMI and both M7 controls.
-        for name in ("blank", "coupon", "mount", "flange", "roller", "hub", "elbow", "bushing", "jig"):
+        for name in ("blank", "coupon", "mount", "flange", "roller", "hub", "elbow", "bushing", "jig", "rail", "fin"):
             if probe(Path("examples") / f"{name}.part", root / f"{name}.step")[0] != "verified":
                 raise RuntimeError(f"failed positive control: {name}")
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            results = list(pool.map(lambda item: run_case(item, root, args.offline), enumerate(rows)))
+            sources = list(pool.map(lambda item: stage_input(item, root, args.offline), enumerate(all_rows)))
+            all_results = list(pool.map(run_case, zip(sources, all_rows)))
+            results, extra = all_results[:len(rows)], all_results[len(rows):]
 
     counts = [sum(stage in STAGES[i:] for stage, _, _ in results) for i in range(len(STAGES))]
-    failures = sum(failed for _, _, failed in results)
+    failures = sum(failed for _, _, failed in all_results)
     summary = ["## Partdown 2 public sample", "", "| Stage | Files out of 100 |", "|---|---:|"]
     for label, total in zip(("Tested", "Declarations through first sketch or tube",
                              "Full parse", "IR evaluation", "STEP export", "Verified STEP"), counts):
@@ -107,6 +125,8 @@ def main():
         else:
             group = "Language or evaluation"
         groups[group].append(index)
+    verified_deps = sum(stage == "verified" for stage, _, _ in extra)
+    summary.extend(["", f"Separate dependencies passing STEP readback: {verified_deps}/{len(deps)}."])
     summary.extend(["", f"Regressions or errors: {failures}. Positive controls excluded.", "",
                     "### First failure by category", ""])
     for group, indices in groups.items():
@@ -119,7 +139,7 @@ def main():
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
             print("\n".join(summary), file=report)
-    for index, (stage, reason, failed) in enumerate(results):
+    for index, (stage, reason, failed) in enumerate(all_results):
         print(f"{index:02d} {stage} {'FAIL' if failed else ''} {reason!r}")
     if failures:
         raise SystemExit(1)

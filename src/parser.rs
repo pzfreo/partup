@@ -14,6 +14,16 @@ struct Reader<'a> {
 impl<'a> Reader<'a> {
     fn binding_value(&mut self, name: &str) -> Result<Expr, String> {
         let start = self.offset();
+        let mark = self.rest;
+        if (self.take("grid") || self.take("row") || self.take("ring")) && self.take("(") {
+            self.rest = mark;
+            let p = self.placements()?;
+            return Ok(Expr {
+                span: start..self.offset(),
+                kind: ExprKind::Pattern(Box::new(p)),
+            });
+        }
+        self.rest = mark;
         if !self.take("formula") {
             return self.expr();
         }
@@ -253,7 +263,12 @@ impl<'a> Reader<'a> {
                 ExprKind::Reference(format!("{id}.{axis}"))
             } else {
                 self.rest = rest;
-                ExprKind::Reference(id.into())
+                if self.rest.starts_with('.') && !self.rest.starts_with("..") {
+                    self.expect(".")?;
+                    ExprKind::Reference(format!("{id}.{}", self.ident()?))
+                } else {
+                    ExprKind::Reference(id.into())
+                }
             }
         };
         let mut lhs = Expr {
@@ -291,12 +306,13 @@ fn ident_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 struct Header {
+    imports: Vec<(String, String)>,
     name: String,
     metadata: Metadata,
     bindings: Vec<Binding>,
     frames: Vec<FrameDecl>,
 }
-fn header(source: &str) -> Result<(Header, Reader<'_>), String> {
+fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>), String> {
     let mut r = Reader {
         source,
         rest: source,
@@ -309,6 +325,7 @@ fn header(source: &str) -> Result<(Header, Reader<'_>), String> {
     let name = r.string()?;
     r.expect("{")?;
     let mut bindings = vec![];
+    let mut imports = vec![];
     let mut metadata = Metadata::default();
     let mut frames = vec![];
     loop {
@@ -317,6 +334,19 @@ fn header(source: &str) -> Result<(Header, Reader<'_>), String> {
         }
         if r.take("frame") {
             frames.push(r.frame()?);
+            continue;
+        }
+        if r.take("use") {
+            let key = r.ident()?.to_owned();
+            r.expect("=")?;
+            r.expect("part")?;
+            r.expect("(")?;
+            let path = r.string()?;
+            r.expect(")")?;
+            if imports.iter().any(|(id, _)| *id == key) {
+                return Err(r.error("duplicate import alias"));
+            }
+            imports.push((key, path));
             continue;
         }
         let param = r.take("param");
@@ -368,7 +398,7 @@ fn header(source: &str) -> Result<(Header, Reader<'_>), String> {
     }
     // The first operation may also be a free-standing round sweep.
     let before = r.rest;
-    if !r.take("sketch") {
+    if !declarations_only && !r.take("sketch") {
         r.ident()?;
         r.expect("=")?;
         r.expect("tube")?;
@@ -377,6 +407,7 @@ fn header(source: &str) -> Result<(Header, Reader<'_>), String> {
     r.rest = before;
     Ok((
         Header {
+            imports,
             name,
             metadata,
             bindings,
@@ -388,20 +419,21 @@ fn header(source: &str) -> Result<(Header, Reader<'_>), String> {
 /// Diagnostic only: validate declarations and binding defaults through the
 /// first sketch keyword or tube opening. No geometry or frame resolution is attempted.
 pub fn check_preamble(source: &str) -> Result<(), String> {
-    let (head, _) = header(source)?;
+    let (head, _) = header(source, false)?;
     crate::eval::check_bindings(&head.bindings)?;
     Ok(())
 }
 pub fn parse(source: &str) -> Result<Part, String> {
     let (
         Header {
+            imports,
             name,
             mut metadata,
             bindings,
             mut frames,
         },
         mut r,
-    ) = header(source)?;
+    ) = header(source, false)?;
     let mut history = vec![];
     let mut hole = None;
     let mut requirements = vec![];
@@ -501,14 +533,21 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         });
                     }
                 }
-                "tube" | "cut"
-                    if op == "tube" || {
+                "sweep" | "tube" | "cut"
+                    if op != "cut" || {
                         let rest = r.rest;
                         let yes = r.take("along") && r.take(":");
                         r.rest = rest;
                         yes
                     } =>
                 {
+                    let sketch = if op == "sweep" {
+                        let id = r.ident()?.to_owned();
+                        r.expect(",")?;
+                        Some(id)
+                    } else {
+                        None
+                    };
                     r.expect("along")?;
                     r.expect(":")?;
                     r.expect("[")?;
@@ -522,10 +561,15 @@ pub fn parse(source: &str) -> Result<Part, String> {
                             break;
                         }
                     }
-                    for t in ["]", ",", "d", ":"] {
-                        r.expect(t)?;
-                    }
-                    let diameter = r.expr()?;
+                    r.expect("]")?;
+                    let diameter = if sketch.is_none() {
+                        for t in [",", "d", ":"] {
+                            r.expect(t)?;
+                        }
+                        Some(r.expr()?)
+                    } else {
+                        None
+                    };
                     let bend = if r.take(",") {
                         r.expect("bend")?;
                         r.expect(":")?;
@@ -534,13 +578,22 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         None
                     };
                     r.expect(")")?;
-                    history.push(Statement::Tube {
-                        name,
-                        points,
-                        diameter,
-                        bend,
-                        cut: op == "cut",
-                    });
+                    if let Some(sketch) = sketch {
+                        history.push(Statement::PathSweep {
+                            name,
+                            sketch,
+                            points,
+                            bend,
+                        });
+                    } else {
+                        history.push(Statement::Tube {
+                            name,
+                            points,
+                            diameter: diameter.unwrap(),
+                            bend,
+                            cut: op == "cut",
+                        });
+                    }
                 }
                 "fillet" | "chamfer" => {
                     r.expect("edges")?;
@@ -666,6 +719,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
         return Err(r.error("unexpected trailing input"));
     }
     Ok(Part {
+        imports,
         name,
         metadata,
         frames,
@@ -829,4 +883,20 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl, String> 
         return Err(r.error("direction or start requires depth"));
     }
     Ok(result)
+}
+
+type Declarations = (Vec<(String, String)>, Vec<Binding>);
+pub(crate) fn declarations_of(source: &str) -> Result<Declarations, String> {
+    let (h, mut r) = header(source, true)?;
+    let opening = r.rest;
+    if !r.take("sketch") && !r.take("}") {
+        r.ident()?;
+        r.expect("=")?;
+        r.ident()?;
+        r.expect("(")?;
+    }
+    if opening.trim().is_empty() {
+        return Err("missing imported declarations".into());
+    }
+    Ok((h.imports, h.bindings))
 }

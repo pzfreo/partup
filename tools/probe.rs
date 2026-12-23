@@ -1,11 +1,12 @@
 //! One process per untrusted input. Output is a stage name and optional
 //! analytic reference measurements for the independent verifier.
-use partwright::{check_preamble, evaluate, export_step, parse};
+use partwright::{check_preamble, evaluate_at, export_step, parse};
 use std::{env, fs};
 
 fn main() {
     let mut args = env::args_os().skip(1);
-    let input = fs::read_to_string(args.next().unwrap()).unwrap();
+    let path = std::path::PathBuf::from(args.next().unwrap());
+    let input = fs::read_to_string(&path).unwrap();
     let output = args.next().unwrap();
     let preamble = check_preamble(&input).is_ok();
     let ast = match parse(&input) {
@@ -16,7 +17,7 @@ fn main() {
             return;
         }
     };
-    let model = match evaluate(&ast, &Default::default()) {
+    let model = match evaluate_at(&ast, &Default::default(), &path) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("{e}");
