@@ -236,3 +236,63 @@ fn cut_from_a_placed_plane_uses_its_local_normal() {
     verify(&m, 320. - 12.);
     near(m.measurements().centroid[1], 30. / 308.);
 }
+
+#[test]
+fn thin_box_remainders_are_measured_in_original_units() {
+    let stock = "sketch a on xy {p=rect(6,3)} stock=extrude(a,2)";
+    for (center, width, outside) in [("0.00000001", "6", "false"), ("3.99999995", "2", "true")] {
+        let m = model(&format!(
+            "{stock} sketch b on xy {{p=rect({width},3,center:[{center},0])}}
+          trim=cut(b,from:{},depth:2,outside:{outside})",
+            if outside == "true" { "0" } else { "-2" }
+        ))
+        .unwrap();
+        let expected = if outside == "true" { 3e-7 } else { 6e-8 };
+        let text = export_step(&m).unwrap();
+        assert!((m.measurements().volume / expected - 1.).abs() < 1e-5);
+        #[cfg(feature = "ap242")]
+        {
+            let part = haecceity::step::read_step(text.as_bytes()).unwrap();
+            assert!((part.solid_inertia(0).unwrap().volume / expected - 1.).abs() < 1e-5);
+        }
+        assert!(text.contains("MANIFOLD_SOLID_BREP"));
+    }
+    assert!(
+        model(&format!("{stock} gone=cut(a,from:-2,depth:2)"))
+            .unwrap_err()
+            .contains("removed all material")
+    );
+}
+
+#[test]
+fn thin_crossed_cylinders_preserve_overlap_but_not_contact() {
+    let intersect = |x: &str| {
+        model(&format!(
+            "sketch a on xy(-4) {{p=circle(r:2)}} stock=extrude(a,8)
+        sketch b on xz(-4) {{p=circle(r:1,center:[{x},0])}}
+        common=cut(b,from:0,depth:8,outside:true)"
+        ))
+    };
+    assert!(intersect("3").is_err());
+    let m = intersect("2.99999995").unwrap();
+    // Leading volume of the gap between two perpendicular osculating paraboloids.
+    let expected = PI * 2_f64.sqrt() * (5e-8_f64).powi(2);
+    #[cfg(feature = "ap242")]
+    {
+        let part = haecceity::step::read_step(export_step(&m).unwrap().as_bytes()).unwrap();
+        assert!((part.solid_inertia(0).unwrap().volume / expected - 1.).abs() < 1e-4);
+    }
+    assert!((m.measurements().volume / expected - 1.).abs() < 1e-4);
+}
+
+#[test]
+fn a_circular_hole_can_touch_one_straight_side() {
+    let sketch = "sketch s on xz {p=polygon([[2,0],[9,0],[9,6],[2,6]])-circle(r:1,center:[3,2])}";
+    let bar = model(&format!("{sketch} bar=extrude(s,3)")).unwrap();
+    verify(&bar, 3. * (42. - PI));
+    let ring = model(&format!("{sketch} ring=revolve(s,axis:y,at:0)")).unwrap();
+    verify(&ring, PI * (81. - 4.) * 6. - 6. * PI * PI);
+    assert!(
+        model("sketch s on xy {p=polygon([[0,0],[5,4],[0,4],[3,0]])} bar=extrude(s,2)").is_err()
+    );
+}

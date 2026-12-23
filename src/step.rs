@@ -399,11 +399,52 @@ fn boolean_result(a: &Brep, b: &Brep, op: Boolean) -> Result6<Brep> {
         });
     }
     let result = match op {
-        Boolean::Add => boolean::union(a, b)?,
+        Boolean::Add => return Ok(boolean::union(a, b)?),
         Boolean::Cut => difference(a, b)?,
         Boolean::Intersect => boolean::intersection(a, b)?,
     };
+    if result.solid_ids().next().is_none()
+        && let Some(recovered) = resolve_thin_remainder(a, b, op)
+    {
+        return Ok(recovered);
+    }
     Ok(result)
+}
+
+// SpringRep uses an absolute coincidence tolerance. An empty difference or
+// intersection can hide a thin overlap. Only retry analytic primitives, with
+// a smaller scale for curved faces to limit intersection conditioning errors.
+// Powers of two keep the unit conversion exact in floating point.
+fn resolve_thin_remainder(a: &Brep, b: &Brep, op: Boolean) -> Option<Brep> {
+    let mut scale = 131072.;
+    for body in [a, b] {
+        for id in body.face_ids() {
+            match body.face(id).surface {
+                Surface::Plane(_) => (),
+                Surface::Cylinder(_) => scale = 32.,
+                _ => return None,
+            }
+        }
+    }
+    let resize = |body: &mut Brep, s: f64| {
+        body.transform_similar([[s, 0., 0.], [0., s, 0.], [0., 0., s]], Vec3::ZERO)
+            .ok()
+    };
+    let (mut x, mut y) = (a.clone(), b.clone());
+    resize(&mut x, scale)?;
+    resize(&mut y, scale)?;
+    let mut out = match op {
+        Boolean::Cut => difference(&x, &y).ok()?,
+        Boolean::Intersect => boolean::intersection(&x, &y).ok()?,
+        Boolean::Add => return None,
+    };
+    out.solid_ids().next()?;
+    if !springrep::check::check(&out).is_empty() {
+        return None;
+    }
+    resize(&mut out, 1. / scale)?;
+    let volume = measure::volume(&out);
+    (volume.is_finite() && volume > 0.).then_some(out)
 }
 // Section-normal wall thickness for ruled lofts. Trim the inset loft
 // axially to leave the closed end at the requested thickness.

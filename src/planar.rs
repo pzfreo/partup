@@ -846,8 +846,40 @@ pub(super) fn section(sketch: &Sketch, env: &Env, formulas: &super::Formulas) ->
             .ok_or("missing result region")?
     }
     .merged();
-    region.check_simple().map_err(error)?;
+    if let Err(err) = region.check_simple() {
+        return tangent_bore(&region).ok_or_else(|| error(err));
+    }
     contours(region)
+}
+
+// At one isolated tangency the planar Boolean can splice a clockwise
+// full circle into the perimeter. A circle has no distinguished start
+// vertex in a sweep. Restore the inner loop so the sweep kernel can
+// validate the contact and split the curves at their common point.
+fn tangent_bore(region: &Region) -> Option<Section> {
+    let [lp] = region.loops.as_slice() else {
+        return None;
+    };
+    let mut outer = lp.clone();
+    let i = outer
+        .segs
+        .iter()
+        .position(|s| matches!(s.geom, Geom::Arc{sweep,..} if (sweep+TAU).abs()<1e-12))?;
+    let Geom::Arc { c, r, a0, sweep } = outer.segs.remove(i).geom else {
+        return None;
+    };
+    let outside = Region { loops: vec![outer] };
+    outside.check_simple().ok()?;
+    let Section::Contours(mut islands) = contours(outside).ok()? else {
+        return None;
+    };
+    islands.first_mut()?.push(vec![Edge::Arc {
+        center: array(c),
+        radius: r,
+        start: a0,
+        sweep,
+    }]);
+    Some(Section::Contours(islands))
 }
 
 fn contours(region: Region) -> R<Section> {
