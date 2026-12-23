@@ -681,8 +681,7 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 result
             }
             Operation::Drill(p) => {
-                let t = topology(&solid, m);
-                if !t.faces.contains_key(&p.support) {
+                if p.placement.is_none() && !topology(&solid, m).faces.contains_key(&p.support) {
                     return Err(format!("missing hole support {}", p.support).into());
                 }
                 mirrored_kinds.insert(p.name.clone(), Boolean::Cut);
@@ -690,30 +689,39 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 let mut tools = Brep::new();
                 let sign = if p.top { -1. } else { 1. };
                 let bb = measure::bbox(&result);
-                let through = (bb.max - bb.min).norm() + 1.;
+                let diagonal = (bb.max - bb.min).norm();
                 for &center in &p.centers {
-                    let frame = |w| {
-                        Frame::new(
-                            vector(p.plane.world(center, w)),
-                            vector(p.plane.world([0., 0.], sign)),
-                            vector(p.plane.world([1., 0.], 0.)),
+                    let (entry, through) = if let Some(f) = &p.placement {
+                        let x = vector(f.x);
+                        let z = vector(f.z);
+                        let origin = vector(f.origin) + x * center[0] + z.cross(x) * center[1];
+                        // A frame origin can be outside the stock.
+                        let reach = (origin - bb.min).norm() + diagonal + 1.;
+                        (Frame::new(origin, -z, x)?, reach)
+                    } else {
+                        (
+                            Frame::new(
+                                vector(p.plane.world(center, p.start)),
+                                vector(p.plane.world([0., 0.], sign)),
+                                vector(p.plane.world([1., 0.], 0.)),
+                            )?,
+                            diagonal + 1.,
                         )
                     };
                     let radius = p.diameter / 2.;
                     let mut tool = springrep::primitive::cylinder(
-                        &frame(p.start)?,
+                        &entry,
                         radius,
                         p.depth.unwrap_or(through),
                         &p.name,
                     )?;
                     if let Some([d, h]) = p.counterbore {
-                        let head =
-                            springrep::primitive::cylinder(&frame(p.start)?, d / 2., h, &p.name)?;
+                        let head = springrep::primitive::cylinder(&entry, d / 2., h, &p.name)?;
                         tool = combine(&tool, &head, Boolean::Add)?;
                     }
                     if let Some(d) = p.countersink {
                         let cone = springrep::primitive::cone(
-                            &frame(p.start)?,
+                            &entry,
                             d / 2.,
                             radius,
                             d / 2. - radius,

@@ -172,6 +172,8 @@ pub struct SweepFeature {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct DrillPattern {
+    /// Explicit entry plane for local centres, otherwise use the named cap.
+    pub placement: Option<Frame>,
     pub name: String,
     pub support: String,
     pub plane: Plane,

@@ -86,3 +86,30 @@ The Springcraft edge-named-twice case exposed that two different points can refe
 ### Intermediate stock and adjoining profiles
 
 The independent [Partdown benchmark](https://github.com/pzfreo/partdown-conformance/tree/6d9e22577d5a304878286086397ad6b0a19d7fb6/benchmark/v1) exposed empty intermediate intersections, equal rounds consuming a bevel and contours meeting at one vertex. The interpretation in docs/compatibility.md follows set operations and planar tangency. It is an inference from the test geometry. Tests in m5.rs and m6.rs use original small fixtures. No other Partdown compiler supplied the answers.
+
+## 2026-12-23 · Public-design language audit
+
+The [rule register](docs/language-audit.md) audits the accepted constructs against [UpPart 798bbeef](https://github.com/pzfreo/uppart/tree/798bbeef5cd384e81a19dcfa2c3d38d961540f5e) and records the changes below. Its 129 entries group related rules. Each of the 48 OBSERVED entries includes a line permalink and a distinguishing observation. The other 81 are INFERRED, including local validation choices.
+
+### Sources and method
+
+We checked the hashes of the existing 100 design inputs and 30 dependencies. We searched GitHub for public Partdown 2 part and assembly text, using feature terms and excluding the project owner's repositories. We sampled another 161 files across features and repositories. The [source register](docs/language-sources.tsv) pins all 291 URLs and byte digests. The [search log](docs/language-search.tsv) gives each rule's query and candidate locations. These are 22 repositories with related and repeated files, not 291 independent specifications. No designs were added to the repository.
+
+We separated source research from implementation. Design syntax establishes a spelling. To establish its meaning we looked for distinguishing quantities, nearby geometry, comments and mating parts. No published STEP was used. No other compiler, its documentation, generated benchmark expectations or conformance results were used as language evidence. Existing UpPart notes and code identify what needs checking. The new tests are original and test decisions after the evidence review.
+
+### Changes
+
+- **R028** · [forearm_cover.part.txt L19–35](https://github.com/Tom0Brien/evin/blob/8fd964c8b57441dff2cb8901bdaf5bdc24f9f936/cad/design/forearm_cover.part.txt#L19-L35) and [upper_rear.part.txt L15–41](https://github.com/Tom0Brien/evin/blob/8fd964c8b57441dff2cb8901bdaf5bdc24f9f936/cad/design/upper_rear.part.txt#L15-L41) distinguish the print-bed plane from the raised side. Resolve start and end along the original linear travel for cap consumers. Leave top and bottom in normal coordinates. Raw topology and finishing conventions are documented separately.
+- **R096** · [arm.part.txt L10–26](https://github.com/stephenhouser/poker-chipper/blob/63e3f55bfbfbfb503988ce03d2586286aa069079/chip-dispenser/cad/source/arm.part.txt#L10-L26) and [deckel.part.txt L25–33](https://github.com/mwolf1989/gastrogarden/blob/0b6fcb41eaeca883e39bb74b3f93f7eaafd6bc2c/3d-druck/quelle_gn1_6/partdown/deckel.part.txt#L25-L33) need individual holes before later machining. Emit a pending simple hole as an ordered drill when another feature follows. Keep the dedicated terminal hole for PMI and keep rejecting geometry after requirements.
+- **R102** · [valve_cover.part.txt L6–15](https://github.com/rjbarbour/aprilia-450/blob/16dd17da084a10324cf8bce4050a8233ef8d1dce/model/source/valve_cover.part.txt#L6-L15) and [barrel.part.txt L17–33](https://github.com/rjbarbour/aprilia-450/blob/16dd17da084a10324cf8bce4050a8233ef8d1dce/model/source/barrel.part.txt#L17-L33) use explicit frames for a plug opening and four stud passages. Permit plain through drilling from the frame entry plane.
+- **R103** · [pod_shell.part.txt L53–59](https://github.com/YiannisBourkelis/autoptis/blob/e80df6249f36489d956e4a683973fff606d60412/hardware/case/source/pod_shell.part.txt#L53-L59) independently locates screw seats 1.9 mm inside opposite outer faces. Permit a blind counterbore on a named explicit frame, cutting inward. Reuse the existing pilot-depth convention as an assumption.
+
+### Decisions to leave open
+
+- **R070** · [hull.part.txt L29–36](https://github.com/makesgamessteve-hash/fukuruma/blob/efa033feb4ac78a6abd2fe620bc20836355c043b/tools/models/walker/hull.part.txt#L29-L36) supports the existing interval for paired side cuts. In [thigh.part.txt L7–19](https://github.com/makesgamessteve-hash/fukuruma/blob/efa033feb4ac78a6abd2fe620bc20836355c043b/tools/models/exosuit/thigh.part.txt#L7-L19) the same rule misses the hip drum, and [shin.part.txt L13–17](https://github.com/makesgamessteve-hash/fukuruma/blob/efa033feb4ac78a6abd2fe620bc20836355c043b/tools/models/exosuit/shin.part.txt#L13-L17) suggests a centred fork gap on the other side of the plane. No general sign change is justified.
+- **R029, R104–R105** · A centred cable channel leaves the second in-plane axis ambiguous. Neither the screw seats nor a lens with an explicit angle settles a default sink angle. Keep the 90° assumption and avoid extending other frame combinations.
+- **R113–R115** · The targeted searches found no public declarations deciding datum, H7 or positional tolerance semantics. Retain these as local exchange conventions. All further unresolved choices remain in the register.
+
+### Verification
+
+The [original regression tests](tests/m8.rs) check ordered bores and subsequent machining, rejection paths, reversed cap locations and directions, frame through drilling and opposed blind counterbores. Each positive case failed before its correction. Formatting, strict all-target Clippy and the locked Rust suite passed (76 tests). The project STEP verifier read back public sources 73, 149 and 173. Source 195 encountered a shell mitre error and 145 stopped on the unsupported print option `supports`. Those two designs did not verify end to end. These checks test implementation and export only.

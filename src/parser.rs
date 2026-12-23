@@ -472,7 +472,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
         mut r,
     ) = header(source, false)?;
     let mut history = vec![];
-    let mut hole = None;
+    let mut hole: Option<Hole> = None;
     let mut requirements = vec![];
     while !r.take("}") {
         if r.take("frame") {
@@ -497,8 +497,20 @@ pub fn parse(source: &str) -> Result<Part, String> {
             requirements.push(r.requirement(true)?);
         } else if r.take("tolerance") {
             requirements.push(r.requirement(false)?);
-        } else if hole.is_some() || !requirements.is_empty() {
-            return Err(r.error("features must precede a named hole and PMI"));
+        } else if !requirements.is_empty() {
+            return Err(r.error("features must precede PMI"));
+        } else if let Some(pending) = hole.take() {
+            // Only a terminal single hole needs the dedicated PMI representation.
+            // Emit an earlier one in order, then revisit the unconsumed statement.
+            history.push(Statement::Drill {
+                name: pending.name,
+                support: pending.support,
+                at: Box::new(Transform::Repeat(vec![Box::new(pending.at)])),
+                diameter: pending.diameter,
+                depth: None,
+                sink: None,
+                bore: None,
+            });
         } else if r.take("let") {
             let id = r.ident()?.to_owned();
             r.expect("=")?;

@@ -83,3 +83,93 @@ fn invalid_patterns_and_formulas() {
         assert!(model(&format!("{BASE} {suffix}")).is_err(), "{suffix}");
     }
 }
+
+#[test]
+fn single_top_holes_can_precede_more_machining() {
+    let m = model(&format!(
+        "{BASE}
+         inlet=hole(plate.top,at:[-5,0],d:2)
+         outlet=hole(plate.top,at:[5,0],d:3)
+         pins=hole(plate.top,at:[[0,-3],[0,3]],d:1,depth:2)
+         sketch recess on plate.top {{p=rect(2,2)}}
+         seat=cut(recess,depth:1)"
+    ))
+    .unwrap();
+    // Two full bores, two shallow pin seats and one square recess.
+    verify(&m, 1200. - 6. * PI * (1. + 2.25) - PI - 4.);
+}
+
+#[test]
+fn a_later_feature_cannot_hide_an_invalid_single_hole() {
+    assert!(
+        model(&format!(
+            "{BASE} miss=hole(plate.top,at:[30,0],d:2)
+         next=hole(plate.top,at:[0,0],d:2)"
+        ))
+        .is_err()
+    );
+    assert!(
+        model(&format!(
+            "{BASE} datum A=face(plate.bottom)
+         late=hole(plate.top,at:[0,0],d:2)"
+        ))
+        .is_err()
+    );
+}
+
+#[test]
+fn reversed_sweep_keeps_source_and_destination_distinct_from_high_and_low() {
+    let m = model(
+        "sketch bar on xz(-7) { p=rect(16,10) }
+         blank=extrude(bar,4,down:true)
+         spot=hole(blank.end,at:[[3,0,2]],d:2,depth:1)
+         frame entry=axis(spot,at:blank.end)
+         frame support=place(blank.start,at:[0,0,0])
+         frame high=place(blank.top,at:[0,0,0])
+         frame low=place(blank.bottom,at:[0,0,0])",
+    )
+    .unwrap();
+    assert_eq!(m.frames["support"].origin, [0., 7., 0.]);
+    assert_eq!(m.frames["high"].origin, [0., 7., 0.]);
+    assert_eq!(m.frames["low"].origin, [0., 11., 0.]);
+    let entry = &m.frame_sets["entry"][0];
+    assert_eq!(entry.origin, [3., 11., 2.]);
+    assert_eq!(entry.z, [0., 1., 0.]);
+    verify(&m, 640. - PI);
+}
+
+#[test]
+fn explicit_frame_without_depth_drills_through_from_the_entry_plane() {
+    let m = model(&format!(
+        "{BASE} frame inlet=place(origin:[10,0,5],z:[1,0,0],x:[0,1,0])
+         vents=hole(inlet,at:[[-2,0],[2,0]],d:2)"
+    ))
+    .unwrap();
+    verify(&m, 1200. - 40. * PI);
+}
+
+#[test]
+fn opposite_frame_counterbores_start_at_their_respective_faces() {
+    let m = model(&format!(
+        "{BASE}
+         frame left=place(origin:[-10,0,5],z:[-1,0,0],x:[0,1,0])
+         frame right=place(origin:[10,0,5],z:[1,0,0],x:[0,1,0])
+         a=hole(left,at:[0,0],d:2,depth:5,counterbore_d:4,counterbore_depth:1)
+         b=hole(right,at:[0,0],d:2,depth:5,counterbore_depth:1,counterbore_d:4)"
+    ))
+    .unwrap();
+    verify(&m, 1200. - 2. * (4. + 4.) * PI);
+    for extra in [
+        "counterbore_d:1,counterbore_depth:1",
+        "counterbore_d:4,counterbore_depth:6",
+        "counterbore_d:4",
+    ] {
+        assert!(
+            model(&format!(
+                "{BASE} frame f=place(origin:[0,0,8],z:[0,0,1])
+             bad=hole(f,at:[0,0],d:2,depth:4,{extra})"
+            ))
+            .is_err()
+        );
+    }
+}

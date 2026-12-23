@@ -1,7 +1,7 @@
 #[path = "planar.rs"]
 mod planar;
 use crate::{ast::*, ir::*};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "math.rs"]
 mod math;
@@ -103,10 +103,14 @@ fn bindings<'a>(
     }
     Ok((env, parameters, formulas))
 }
-fn cap_key(face: &FaceRef) -> Result<(String, bool), String> {
+// Linear tools are stored with positive height. Only start/end follow
+// the original sweep direction. Top/bottom stay in plane coordinates.
+fn cap_key(face: &FaceRef, reversed: &BTreeSet<String>) -> Result<(String, bool), String> {
     let top = match face.role.as_str() {
-        "top" | "end" => true,
-        "bottom" | "start" => false,
+        "top" => true,
+        "bottom" => false,
+        "end" => !reversed.contains(&face.feature),
+        "start" => reversed.contains(&face.feature),
         _ => return Err("expected top or bottom cap".into()),
     };
     Ok((
@@ -127,8 +131,8 @@ fn history<'a>(
     env: &mut Env,
     mut formulas: Formulas<'a>,
     root: Option<&std::path::Path>,
+    reversed: &mut BTreeSet<String>,
 ) -> Result<(SweepFeature, Vec<Operation>), String> {
-    let mut reversed = std::collections::BTreeSet::new();
     let mut tools = BTreeMap::new();
     let mut sketches = BTreeMap::new();
     let mut placed = BTreeMap::new();
@@ -412,54 +416,6 @@ fn history<'a>(
                 sink,
                 bore,
             } => {
-                if support.role.is_empty() {
-                    let def = part
-                        .frames
-                        .iter()
-                        .find(|f| f.name == support.feature)
-                        .ok_or("unknown drill frame")?;
-                    let frame = explicit_frame(&def.definition, env)?;
-                    let diameter = length(diameter, env)?;
-                    let h = len(depth, env)?;
-                    if first.is_none()
-                        || bore.is_some()
-                        || sink.is_some()
-                        || h <= 0.
-                        || diameter <= 0.
-                        || !names.insert(name.clone())
-                    {
-                        return Err("expected blind frame drill".into());
-                    }
-                    let [a, b, c] = frame.x;
-                    let [u, v, w] = frame.z;
-                    let y = [v * c - w * b, w * a - u * c, u * b - v * a];
-                    for [dx, dy] in planar::centers(at, env)? {
-                        let mut f = frame.clone();
-                        for (i, o) in f.origin.iter_mut().enumerate() {
-                            *o += dx * frame.x[i] + dy * y[i]
-                        }
-                        following.push(Operation::Sweep(Box::new(SweepFeature {
-                            feature: name.clone(),
-                            sketch: support.feature.clone(),
-                            profile: name.clone(),
-                            section: Section::Circle { diameter },
-                            plane: Plane::Xy,
-                            base: -h,
-                            height: h,
-                            motion: Motion::Placed(f),
-                            op: Boolean::Cut,
-                            support: None,
-                        })));
-                    }
-                    continue;
-                }
-                let (key, top) = cap_key(support)?;
-                let &(plane, base, height) = features
-                    .get(&support.feature)
-                    .ok_or("unknown hole support")?;
-                if height <= 0. {
-                    return Err("drilling requires an ascending support".into());
-                }
                 let diameter = length(diameter, env)?;
                 let depth = depth.as_ref().map(|e| length(e, env)).transpose()?;
                 let counterbore = if let Some(pair) = bore {
@@ -482,6 +438,58 @@ fn history<'a>(
                 {
                     return Err(format!("invalid hole pattern {name}"));
                 }
+                let (key, plane, start, top, placement) = if support.role.is_empty() {
+                    let def = part
+                        .frames
+                        .iter()
+                        .find(|f| f.name == support.feature)
+                        .ok_or("unknown drill frame")?;
+                    let frame = explicit_frame(&def.definition, env)?;
+                    if first.is_none()
+                        || countersink.is_some()
+                        || (depth.is_none() && counterbore.is_some())
+                        || matches!(at.as_ref(), Transform::World(_))
+                    {
+                        return Err("unsupported frame drill".into());
+                    }
+                    // Keep the simple blind sweep available to sampled stocks.
+                    if let Some(h) = depth
+                        && counterbore.is_none()
+                    {
+                        let [a, b, c] = frame.x;
+                        let [u, v, w] = frame.z;
+                        let y = [v * c - w * b, w * a - u * c, u * b - v * a];
+                        for [dx, dy] in planar::centers(at, env)? {
+                            let mut f = frame.clone();
+                            for (i, o) in f.origin.iter_mut().enumerate() {
+                                *o += dx * frame.x[i] + dy * y[i]
+                            }
+                            following.push(Operation::Sweep(Box::new(SweepFeature {
+                                feature: name.clone(),
+                                sketch: support.feature.clone(),
+                                profile: name.clone(),
+                                section: Section::Circle { diameter },
+                                plane: Plane::Xy,
+                                base: -h,
+                                height: h,
+                                motion: Motion::Placed(f),
+                                op: Boolean::Cut,
+                                support: None,
+                            })));
+                        }
+                        continue;
+                    }
+                    (support.feature.clone(), Plane::Xy, 0., true, Some(frame))
+                } else {
+                    let (key, top) = cap_key(support, reversed)?;
+                    let &(plane, base, height) = features
+                        .get(&support.feature)
+                        .ok_or("unknown hole support")?;
+                    if height <= 0. {
+                        return Err("drilling requires an ascending support".into());
+                    }
+                    (key, plane, base + if top { height } else { 0. }, top, None)
+                };
                 let mut centers = if let Transform::World(points) = at.as_ref() {
                     if points.len() > 1024 {
                         return Err("too many hole locations".into());
@@ -516,7 +524,8 @@ fn history<'a>(
                     name: name.clone(),
                     support: key,
                     plane,
-                    start: base + if top { height } else { 0. },
+                    placement,
+                    start,
                     top,
                     centers,
                     diameter,
@@ -542,7 +551,7 @@ fn history<'a>(
                     }
                     Support::Plane(p) => (*p, len(&s.offset, env)?, 1., None),
                     Support::Face(face) => {
-                        let (key, top) = cap_key(face)?;
+                        let (key, top) = cap_key(face, reversed)?;
                         let &(plane, base, h) = features
                             .get(&face.feature)
                             .ok_or_else(|| format!("unknown linear support {key}"))?;
@@ -672,7 +681,7 @@ fn history<'a>(
                 }
             }
             Statement::Shell { name, open, wall } => {
-                let (_, top) = cap_key(open)?;
+                let (_, top) = cap_key(open, reversed)?;
                 let wall = length(wall, env)?;
                 if wall <= 0. || !names.contains(&open.feature) || !names.insert(name.clone()) {
                     return Err("invalid shell".into());
@@ -1004,7 +1013,8 @@ fn resolve(
     root: Option<&std::path::Path>,
 ) -> Result<Model, String> {
     let (mut env, parameters, formulas) = bindings(&part.bindings, overrides, env)?;
-    let (first, mut following) = history(part, &mut env, formulas, root)?;
+    let mut reversed = BTreeSet::new();
+    let (first, mut following) = history(part, &mut env, formulas, root, &mut reversed)?;
     let section = &first.section;
     let dim = |e: &Expr| {
         let n = length(e, &env)?;
@@ -1040,7 +1050,7 @@ fn resolve(
             return Err("duplicate hole name".into());
         }
         if !following.is_empty() {
-            let (key, top) = cap_key(&hole.support)?;
+            let (key, top) = cap_key(&hole.support, &reversed)?;
             let f = std::iter::once(&first)
                 .chain(following.iter().filter_map(|op| match op {
                     Operation::Sweep(f) => Some(f.as_ref()),
@@ -1173,7 +1183,7 @@ fn resolve(
             return Err("datum requires a linear sweep cap".into());
         }
     }
-    let (single, sets) = frames(part, &env, &model)?;
+    let (single, sets) = frames(part, &env, &model, &reversed)?;
     model.frames = single;
     model.frame_sets = sets;
     let m = model.measurements();
@@ -1271,11 +1281,16 @@ fn explicit_frame(place: &Placement, env: &Env) -> Result<Frame, String> {
     }
 }
 type Frames = (BTreeMap<String, Frame>, BTreeMap<String, Vec<Frame>>);
-fn frames(part: &Part, env: &Env, model: &Model) -> Result<Frames, String> {
+fn frames(
+    part: &Part,
+    env: &Env,
+    model: &Model,
+    reversed: &BTreeSet<String>,
+) -> Result<Frames, String> {
     let mut sets = BTreeMap::new();
     let mut out = BTreeMap::new();
     let cap = |face: &FaceRef| -> Result<Frame, String> {
-        let (key, _) = cap_key(face)?;
+        let (key, _) = cap_key(face, reversed)?;
         model.topology.face(&key)?;
         model
             .topology
@@ -1290,7 +1305,7 @@ fn frames(part: &Part, env: &Env, model: &Model) -> Result<Frames, String> {
         }
         if let Placement::Axis { hole, support } = &decl.definition
             && let Some(p) = model.following.iter().find_map(|o| match o {
-                Operation::Drill(p) if &p.name == hole => Some(p),
+                Operation::Drill(p) if p.placement.is_none() && &p.name == hole => Some(p),
                 _ => None,
             })
         {
@@ -1298,7 +1313,7 @@ fn frames(part: &Part, env: &Env, model: &Model) -> Result<Frames, String> {
             let offset = if support.feature == *hole && support.role == "floor" {
                 p.start - sign * p.depth.ok_or("through hole has no floor")?
             } else {
-                if cap_key(support)?.0 != p.support {
+                if cap_key(support, reversed)?.0 != p.support {
                     return Err("hole axis requires original support or floor".into());
                 }
                 p.start
@@ -1340,7 +1355,7 @@ fn frames(part: &Part, env: &Env, model: &Model) -> Result<Frames, String> {
                         !*positive,
                     )
                 } else {
-                    let (key, top) = cap_key(support)?;
+                    let (key, top) = cap_key(support, reversed)?;
                     let f = if let Some(end) = model.topology.extremities.get(&key) {
                         end.clone()
                     } else {
