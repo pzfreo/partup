@@ -936,11 +936,16 @@ fn history<'a>(
                     if h <= 0. {
                         return Err("expected positive sweep depth".into());
                     }
-                    // A depth cut sinks into the supporting plane. An explicit
-                    // from value starts a positive interval at that offset.
-                    let inward = decl.from.is_none() && decl.op != Boolean::Add;
-                    let dir = if inward { -sign } else { *sign };
-                    let start = offset + sign * len(&decl.from, env)?;
+                    // R070: ordinary cuts measure both from and depth inward.
+                    // Keep existing offset conventions for centred, reversed
+                    // and outside cuts until their combinations are settled.
+                    let dir = match decl.op {
+                        Boolean::Add => *sign,
+                        Boolean::Cut if matches!(decl.sweep, Sweep::Up) => -sign,
+                        _ if decl.from.is_some() => *sign,
+                        _ => -sign,
+                    };
+                    let start = offset + dir * len(&decl.from, env)?;
                     if matches!(decl.sweep, Sweep::Down) && dir > 0.
                         || matches!(decl.sweep, Sweep::Up) && dir < 0.
                     {

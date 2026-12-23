@@ -73,7 +73,7 @@ fn blind_and_through() {
         ("stock.top", ",depth:1", 316.),
         ("stock.bottom", ",depth:1", 316.),
         ("xy(4)", ",depth:1", 316.),
-        ("xy", ",depth:1,from:2", 316.),
+        ("xy(4)", ",depth:1,from:2", 316.),
         ("xy(20)", "", 304.),
         ("xy", ",outside:true", 16.),
     ] {
@@ -196,4 +196,43 @@ fn intermediate_empty_stock_can_receive_a_new_sweep() {
     near(m.measurements().centroid[0], 7.);
     assert!(model(&format!("{empty} missing=cut(a) last=extrude(a,4)")).is_err());
     assert!(model(&format!("{empty} bad=cut(a,depth:0) last=extrude(a,4)")).is_err());
+}
+
+#[test]
+fn cut_start_follows_the_inward_axis() {
+    // The stock spans X = -10..10. Reflection gives the same volume,
+    // so check the first moment as well as the STEP volume.
+    for (from, center) in [(-10., 8.), (6., -8.)] {
+        let m = model(&format!(
+            "sketch s on yz(-10) {{p=rect(8,6)}} block=extrude(s,20)
+             sketch drill on yz {{p=rect(2,2)}}
+             pocket=cut(drill,from:{from},depth:4)"
+        ))
+        .unwrap();
+        verify(&m, 960. - 16.);
+        near(m.measurements().centroid[0], -16. * center / 944.);
+    }
+}
+
+#[test]
+fn explicit_zero_and_negative_lead_in_keep_the_cut_inward() {
+    for (from, removed) in [(0, 12.), (-1, 8.)] {
+        let m = model(&format!(
+            "{BASE} sketch t on xy(4) {{p=rect(2,2)}}
+             recess=cut(t,depth:3,from:{from})"
+        ))
+        .unwrap();
+        verify(&m, 320. - removed);
+    }
+}
+
+#[test]
+fn cut_from_a_placed_plane_uses_its_local_normal() {
+    let m = model(&format!(
+        "{BASE} sketch t on place(origin:[0,-4,2],z:[0,-1,0],x:[1,0,0]) {{p=rect(2,2)}}
+         recess=cut(t,depth:4,from:-1)"
+    ))
+    .unwrap();
+    verify(&m, 320. - 12.);
+    near(m.measurements().centroid[1], 30. / 308.);
 }
