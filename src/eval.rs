@@ -14,6 +14,9 @@ pub enum Section {
 }
 #[derive(Debug)]
 pub struct Model {
+    pub hole_name: Option<String>,
+    pub center: [f64; 2],
+    pub pmi: Requirements,
     pub name: String,
     pub parameters: Vec<Parameter>,
     pub section: Section,
@@ -147,7 +150,7 @@ pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model,
             Ok(n)
         }
     };
-    let section = match &part.sketch.profile {
+    let mut section = match &part.sketch.profile {
         Profile::Rectangle { width, depth } => Section::Rectangle {
             width: dim(width)?,
             depth: dim(depth)?,
@@ -172,11 +175,93 @@ pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model,
             }
         }
     };
+    let mut hole_name = None;
+    let mut center = [0., 0.];
+    if let Some(hole) = &part.hole {
+        if hole.support.feature != part.solid.name
+            || hole.support.role != "top"
+            || hole.name == part.solid.name
+        {
+            return Err("hole requires a distinct name and the extrusion's .top face".into());
+        }
+        let Section::Rectangle {
+            width,
+            depth,
+            bore: None,
+        } = section
+        else {
+            return Err("named hole requires a plain rectangle".into());
+        };
+        center = [length(&hole.at[0], &env)?, length(&hole.at[1], &env)?];
+        let d = dim(&hole.diameter)?;
+        if center[0].abs() + d / 2. >= width / 2. || center[1].abs() + d / 2. >= depth / 2. {
+            return Err("hole must lie strictly inside plate".into());
+        }
+        hole_name = Some(hole.name.clone());
+        section = Section::Rectangle {
+            width,
+            depth,
+            bore: Some(d),
+        };
+    }
+    let mut pmi = Requirements::default();
+    let mut names = std::collections::BTreeSet::new();
+    for req in &part.requirements {
+        if !names.insert(&req.name) {
+            return Err(format!("duplicate requirement {}", req.name));
+        }
+        let face = &req.target;
+        let wall = Some(&face.feature) == hole_name.as_ref() && face.role == "wall";
+        match &req.kind {
+            RequirementKind::Datum
+                if face.feature == part.solid.name
+                    && matches!(face.role.as_str(), "top" | "bottom") =>
+            {
+                let top = face.role == "top";
+                if pmi.datums.iter().any(|(_, side)| *side == top) {
+                    return Err("duplicate datum face".into());
+                }
+                pmi.datums.push((req.name.clone(), top));
+            }
+            RequirementKind::Fit(class) if wall && class == "H7" && !pmi.h7 => pmi.h7 = true,
+            RequirementKind::Position { within, datum } if wall && pmi.position.is_none() => {
+                let index = pmi
+                    .datums
+                    .iter()
+                    .position(|(id, _)| id == datum)
+                    .ok_or_else(|| format!("unknown datum {datum}"))?;
+                pmi.position = Some((dim(within)?, index));
+            }
+            _ => {
+                return Err(format!(
+                    "{}: unsupported or duplicate requirement on {}.{} (use top/bottom for datums, a named hole wall for H7 or position)",
+                    req.name, face.feature, face.role
+                ));
+            }
+        }
+    }
     Ok(Model {
+        hole_name,
+        center,
+        pmi,
         name: part.name.clone(),
         parameters,
         section,
         height: dim(&part.solid.height)?,
         feature: part.solid.name.clone(),
     })
+}
+
+#[derive(Debug, Default)]
+pub struct Requirements {
+    /// Datum label and whether it uses the upper face.
+    pub datums: Vec<(String, bool)>,
+    pub h7: bool,
+    /// Zone diameter in mm and index in datums.
+    pub position: Option<(f64, usize)>,
+}
+impl Requirements {
+    pub fn is_empty(&self) -> bool {
+        self.datums.is_empty() && !self.h7 && self.position.is_none()
+    }
 }

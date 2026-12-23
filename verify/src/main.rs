@@ -32,6 +32,13 @@ fn main() {
             7500. - 150. * PI,
             Some(10.),
         ),
+        (
+            "bearing",
+            &[][..],
+            [60., 40., 10.],
+            24000. - 360. * PI,
+            Some(12.),
+        ),
     ] {
         let path = dir.join(format!("{name}.step"));
         let mut cmd = Command::new(&cli);
@@ -47,10 +54,16 @@ fn main() {
         assert_eq!(part.solids.len(), 1);
         let mass = part.solid_inertia(0).unwrap();
         near(mass.volume, volume);
+        let centroid = if name == "bearing" {
+            let ratio = 360. * PI / volume;
+            [-5. * ratio, 3. * ratio, h / 2.]
+        } else {
+            [0., 0., h / 2.]
+        };
         let bounds = part.solid_bounds(0);
         for (axis, size) in [w, d, h].into_iter().enumerate() {
             near(bounds.max[axis] - bounds.min[axis], size);
-            near(mass.centroid[axis], if axis == 2 { h / 2. } else { 0. });
+            near(mass.centroid[axis], centroid[axis]);
         }
         let recognition = correspondence::recognise(&part);
         let doc = recognition::document(&recognition, part.faces.len());

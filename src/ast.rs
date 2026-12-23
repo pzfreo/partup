@@ -7,6 +7,8 @@ pub struct Part {
     pub bindings: Vec<Binding>,
     pub sketch: Sketch,
     pub solid: Extrusion,
+    pub hole: Option<Hole>,
+    pub requirements: Vec<Requirement>,
 }
 #[derive(Debug, PartialEq)]
 pub struct Binding {
@@ -67,4 +69,29 @@ pub enum Op {
     Subtract,
     Multiply,
     Divide,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct FaceRef {
+    pub feature: String,
+    pub role: String,
+}
+#[derive(Debug, PartialEq)]
+pub struct Hole {
+    pub name: String,
+    pub support: FaceRef,
+    pub at: [Expr; 2],
+    pub diameter: Expr,
+}
+#[derive(Debug, PartialEq)]
+pub struct Requirement {
+    pub name: String,
+    pub target: FaceRef,
+    pub kind: RequirementKind,
+}
+#[derive(Debug, PartialEq)]
+pub enum RequirementKind {
+    Datum,
+    Fit(String),
+    Position { within: Expr, datum: String },
 }

@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, env, fs, io::Write, path::PathBuf, process::ExitCode};
-const USAGE: &str = "Usage: partwright check FILE [--set NAME=VALUE]...\n       partwright build FILE -o OUTPUT.step [--set NAME=VALUE]...";
+const USAGE: &str = "Usage: partwright check FILE [--set NAME=VALUE]...\n       partwright build FILE -o OUTPUT.step [--ap242] [--set NAME=VALUE]...";
 struct Options {
+    ap242: bool,
     input: PathBuf,
     output: Option<PathBuf>,
     overrides: BTreeMap<String, f64>,
@@ -13,9 +14,14 @@ fn options() -> Option<Options> {
         _ => return None,
     };
     let input = args.next()?.into();
+    let mut ap242 = false;
     let mut output = None;
     let mut overrides = BTreeMap::new();
     while let Some(flag) = args.next() {
+        if build && flag == "--ap242" && !ap242 {
+            ap242 = true;
+            continue;
+        }
         let value = args.next()?;
         match flag.to_str()? {
             "-o" if build && output.is_none() => output = Some(value.into()),
@@ -32,6 +38,7 @@ fn options() -> Option<Options> {
         return None;
     }
     Some(Options {
+        ap242,
         input,
         output,
         overrides,
@@ -43,7 +50,11 @@ fn run(o: Options) -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|p| partwright::evaluate(&p, &o.overrides))
         .map_err(|e| format!("{}:{e}", o.input.display()))?;
     if let Some(path) = o.output {
-        let data = partwright::export_step(&model)?;
+        let data = if o.ap242 {
+            partwright::export_ap242(&model)?
+        } else {
+            partwright::export_step(&model)?
+        };
         let mut file =
             fs::File::create_new(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         if let Err(e) = file.write_all(data.as_bytes()) {

@@ -6,6 +6,69 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    fn face_ref(&mut self) -> Result<FaceRef, String> {
+        let feature = self.ident()?.into();
+        self.expect(".")?;
+        Ok(FaceRef {
+            feature,
+            role: self.ident()?.into(),
+        })
+    }
+    fn hole(&mut self) -> Result<Hole, String> {
+        let name = self.ident()?.into();
+        for t in ["=", "hole", "("] {
+            self.expect(t)?;
+        }
+        let support = self.face_ref()?;
+        for t in [",", "at", ":", "["] {
+            self.expect(t)?;
+        }
+        let x = self.expr()?;
+        self.expect(",")?;
+        let y = self.expr()?;
+        for t in ["]", ",", "d", ":"] {
+            self.expect(t)?;
+        }
+        let diameter = self.expr()?;
+        self.expect(")")?;
+        Ok(Hole {
+            name,
+            support,
+            at: [x, y],
+            diameter,
+        })
+    }
+    fn requirement(&mut self, datum: bool) -> Result<Requirement, String> {
+        let name = self.ident()?.into();
+        self.expect("=")?;
+        let op = self.ident()?;
+        self.expect("(")?;
+        let target = self.face_ref()?;
+        let kind = match (datum, op) {
+            (true, "face") => RequirementKind::Datum,
+            (false, "size") => {
+                for t in [",", "fit", ":"] {
+                    self.expect(t)?;
+                }
+                RequirementKind::Fit(self.string()?)
+            }
+            (false, "position") => {
+                for t in [",", "within", ":"] {
+                    self.expect(t)?;
+                }
+                let within = self.expr()?;
+                for t in [",", "from", ":", "["] {
+                    self.expect(t)?;
+                }
+                let datum = self.ident()?.into();
+                self.expect("]")?;
+                RequirementKind::Position { within, datum }
+            }
+            _ => return Err(self.error("unsupported PMI declaration")),
+        };
+        self.expect(")")?;
+        Ok(Requirement { name, target, kind })
+    }
     fn skip(&mut self) {
         loop {
             self.rest = self.rest.trim_start();
@@ -253,7 +316,19 @@ pub fn parse(source: &str) -> Result<Part, String> {
         sketch: target,
         height,
     };
-    r.expect("}")?;
+    let mut hole = None;
+    let mut requirements = vec![];
+    while !r.take("}") {
+        if r.take("datum") {
+            requirements.push(r.requirement(true)?);
+        } else if r.take("tolerance") {
+            requirements.push(r.requirement(false)?);
+        } else if hole.is_none() && requirements.is_empty() {
+            hole = Some(r.hole()?);
+        } else {
+            return Err(r.error("expected datum, tolerance or closing brace"));
+        }
+    }
     r.skip();
     if !r.rest.is_empty() {
         return Err(r.error("unexpected trailing input"));
@@ -263,5 +338,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
         bindings,
         sketch,
         solid,
+        hole,
+        requirements,
     })
 }

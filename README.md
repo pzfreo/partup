@@ -1,6 +1,6 @@
 # Partwright
 
-Compile a small subset of Partdown 2 mechanical designs to STEP AP214 solids with Rust and SpringRep.
+Compile a small subset of Partdown 2 mechanical designs to STEP solids with Rust, SpringRep and Haecceity.
 
 ## Try it
 
@@ -15,9 +15,20 @@ cargo run --locked -- build examples/coupon.part --set span=50 --set bore=10 -o 
 
 The [coupon](examples/coupon.part) starts at 40 × 20 × 5 mm with a central Ø8 through-hole. Changing the span to 50 updates the dependent depth and height to 25 and 6 mm. Output files must be new. Exit codes are 0 for success, 1 for input, build or I/O errors and 2 for incorrect usage.
 
+## AP242 and manufacturing requirements
+
+```sh
+cargo run --locked -- build examples/bearing.part -o bearing.step
+cargo run --locked -- build examples/blank.part --ap242 -o plate.step
+```
+
+The [bearing example](examples/bearing.part) has a named Ø12 H7 through-hole, datum A on the lower face and a Ø0.05 mm position zone relative to A. This example illustrates semantic PMI exchange. A single plane leaves the XY location underconstrained.
+
+PMI selects AP242 automatically. Geometry alone defaults to AP214 unless you pass `--ap242`. The library provides `export_step` and `export_ap242`. The default Cargo feature `ap242` enables Haecceity. With `--no-default-features`, only SpringRep is required and exporting PMI fails explicitly.
+
 ## What works
 
-One XY sketch containing a centred rectangle, a [circle](examples/pin.part), or a rectangle minus a concentric circle. One positive extrusion along +Z. Ranged length parameters, let bindings, arithmetic and parentheses. Unsupported syntax, including assemblies, fillets and multiple extrusions, produces an error.
+One XY sketch containing a centred rectangle, a [circle](examples/pin.part), or a rectangle minus a concentric circle. One positive extrusion along +Z, with an optional named through-hole on a plain rectangular plate. Ranged length parameters, let bindings, arithmetic and parentheses. Unsupported syntax, including assemblies, fillets and multiple extrusions, produces an error.
 
 The library exposes `parse` for the typed syntax tree, `evaluate` for dimensional checks and override resolution, and `export_step` for SpringRep. The CLI's `check` stops before modelling. See [compatibility](docs/compatibility.md) and [provenance](PROVENANCE.md).
 
@@ -31,6 +42,6 @@ cargo build --locked
 cargo run --locked --manifest-path verify/Cargo.toml -- target/debug/partwright
 ```
 
-The last command builds an independent Rust verifier. It runs the CLI on four cases, reopens each STEP with Haecceity and checks solid count, dimensions, volume and centroid. Quiddity checks through-hole classification, diameter, direction and depth. The verifier has its own lockfile and stays out of the compiler dependency graph.
+The last command builds an independent Rust verifier. It runs the CLI on five cases, reopens each STEP with Haecceity and checks solid count, dimensions, volume and centroid. Quiddity checks through-hole classification, diameter, direction and depth. The verifier has its own lockfile. Quiddity is only used for verification.
 
 Independent project, unaffiliated with Anthropic. [Apache-2.0](LICENSE).

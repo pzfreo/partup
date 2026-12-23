@@ -20,13 +20,15 @@ pub mod ast;
 mod eval;
 mod parser;
 mod step;
-pub use eval::{Model, Section, evaluate};
+pub use eval::{Model, Requirements, Section, evaluate};
 pub use parser::parse;
-pub use step::export_step;
+pub use step::{export_ap242, export_step};
+#[cfg(feature = "ap242")]
+mod ap242;
 
 pub fn parse_blank(source: &str) -> Result<Blank, String> {
     let model = evaluate(&parse(source)?, &Default::default())?;
-    if !matches!(model.section, Section::Rectangle { bore: None, .. }) {
+    if !model.pmi.is_empty() || !matches!(model.section, Section::Rectangle { bore: None, .. }) {
         return Err("expected plain rectangular blank".into());
     }
     Ok(Blank {

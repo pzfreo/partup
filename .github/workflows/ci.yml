@@ -14,6 +14,7 @@ jobs:
       - run: cargo +stable fmt --check
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
       - run: cargo +stable test --locked
+      - run: cargo +stable test --locked --no-default-features
       - run: cargo +stable run --locked -- check examples/blank.part
       - run: cargo +stable build --locked
       - run: cargo +stable fmt --manifest-path verify/Cargo.toml --check

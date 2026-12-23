@@ -14,3 +14,7 @@ These larger source files are outside the current subset. Only their structural 
 ## Expression and STEP milestone
 
 The public valve body linked above shows sequential bindings and arithmetic. The [fan design](https://github.com/bmelton/chambermaid/blob/0dbf44ab44a18a474e56a8966f8e7e3cc7c6d831fcfb5b8313c6e4199c8592b5/cad/fan.part.txt) provides evidence of circular subtraction from a rectangular profile. See docs/compatibility.md for local interpretation. The pin and coupon are original fixtures. SpringRep 2.6.1 supplies the geometric operations and STEP writer. The separate Rust verifier uses Quiddity and its Haecceity re-export. No ShapeKit comparison was performed.
+
+## Named through-hole and PMI
+
+The public [Aetheris pedestal design](https://github.com/yuechen-li-dev/Aetheris/blob/1bef417c83cc585e251d7ddb9a7238dab355dd07/fixtures/Canonical/DeclaredParts/parts/pedestal.part) shows structural examples of a named hole, face datum, fit and position declaration. Only the design fixture informed these syntax rules. The bearing plate is an original test case. The cylindrical zone interpretation, offset convention, automatic AP242 selection and refusal rules are local implementation choices. See docs/compatibility.md. Verification uses Haecceity 0.7.3 and the separate Rust Quiddity verifier.

@@ -12,3 +12,12 @@ unsafe_code = "forbid"
 
 [dependencies]
 springrep = "2.6.1"
+
+[features]
+default = ["ap242"]
+ap242 = ["dep:haecceity"]
+
+[dependencies.haecceity]
+version = "=0.7.3"
+optional = true
+default-features = false

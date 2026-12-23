@@ -1,0 +1,10 @@
+partdown 2
+part "Bearing plate" {
+  param dia: length = 12 in 8..20 "Bore"
+  sketch plan on xy { outline = rect(60, 40) }
+  plate = extrude(plan, 10)
+  bearing = hole(plate.top, at: [5, -3], d: dia)
+  datum A = face(plate.bottom)
+  tolerance seat = size(bearing.wall, fit: "H7")
+  tolerance location = position(bearing.wall, within: 0.05, from: [A])
+}
