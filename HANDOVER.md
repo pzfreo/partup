@@ -4,6 +4,16 @@ Start with AGENTS.md, PROVENANCE.md, docs/language-audit.md, docs/place.md and t
 
 ## Resume here
 
+UpPart evidence 10d21c8 and conformance 3630bd1 complete the finishing and profile review. See docs/finishing.md and evidence/README.md. Expanded passes are **5376/5387 OBSERVED, 65/65 INFERRED, 5441/5452 total**. Shared remains 387/387. All 101 newly translated cases passed. Every other result was reused only after checking source bytes and manifest entries. No score status, expected answer or tolerance changed. Stable Rust formatting, strict Clippy, 85 tests, 14 evidence tests and all checksums passed.
+
+The remaining 65 are 59 rejection contracts, 3 placed partial turns and 3 perforated shells. Seek publicly authored negative examples or a public specification for rejections. For shells look for a pre-existing hole with independently dimensioned wall and floor. For turns seek a placed asymmetric sector with independent endpoints. The same six point and five read failures remain. Keep all diagnostics separate from scoring.
+
+### CI investigation
+
+Conformance run 51461336837 failed during expanded regeneration on Ubuntu 26.04. The full log shows 21 changes of one or two floating-point steps across 13 cone programs (4 areas, 4 area limits and 13 volume limits). The upstream cone area uses system hypot. Debian 13 with glibc 2.41 reproduced the published directory exactly, including manifest SHA-256 6de9a3c2e08593d292dd14771569c580cabef13326d719250f3cb0052604d413. Conformance 8f5177d pins Ubuntu 24.04, keeps strict byte comparison and also verifies evidence regeneration. Check remote CI before claiming resolution.
+
+## Previous rotary milestone
+
 UpPart evidence commit 4d78599 and [conformance 1ef1d03](https://github.com/pzfreo/partdown-conformance/tree/1ef1d03b0e9cc7d1761c907ae8c74938047ae162/evidence) complete the full-turn review. The compiler code is unchanged from 22bf393. Expanded passes are **5275/5286 OBSERVED, 166/166 INFERRED, 5441/5452 total**. Shared remains 387/387 separately. 1007 of the targeted 1010 moved to OBSERVED. All 1189 promotions were rebuilt and scored. Unchanged program bytes and reference entries were checked before reusing the remaining results. Both full manifests match byte for byte. All 11 translation tests, archive regeneration and checksums passed.
 
 Only random-chains-0e59080274b93a96--intersection changed status. Three repeat runs on each version confirmed eight point misses on the original and none on the translation. The cause is undetermined. All 11 remaining failures are OBSERVED.
