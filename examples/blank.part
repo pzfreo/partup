@@ -1,0 +1,10 @@
+partdown 2
+part "Gauge blank" {
+    // Nominal dimensions in millimetres
+    param width: length = 32 in 12..65 "Width"
+    param depth: length = 18.5 in 10..40 "Depth"
+    sketch footprint on xy {
+        outline = rect(width, depth)
+    }
+    blank = extrude(footprint, 4)
+}

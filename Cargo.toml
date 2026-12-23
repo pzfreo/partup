@@ -1,0 +1,11 @@
+[package]
+name = "partwright"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/pzfreo/partwright"
+description = "Experimental independent reader for a subset of Partdown 2"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
