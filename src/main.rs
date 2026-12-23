@@ -1,27 +1,76 @@
-use std::{env, fs, process::ExitCode};
-
-fn main() -> ExitCode {
-    let args: Vec<_> = env::args_os().skip(1).collect();
-    if args.len() != 2 || args[0] != "check" {
-        eprintln!("Usage: partwright check FILE");
-        return if args.len() == 1 && args[0] == "--help" {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::from(2)
-        };
-    }
-    let path = std::path::Path::new(&args[1]);
-    match fs::read_to_string(path)
-        .map_err(|e| e.to_string())
-        .and_then(|s| partwright::parse_blank(&s))
-    {
-        Ok(part) => {
-            let [w, d, h] = part.dimensions;
-            println!("{}: {w} x {d} x {h} mm", part.name);
-            ExitCode::SUCCESS
+use std::{collections::BTreeMap, env, fs, io::Write, path::PathBuf, process::ExitCode};
+const USAGE: &str = "Usage: partwright check FILE [--set NAME=VALUE]...\n       partwright build FILE -o OUTPUT.step [--set NAME=VALUE]...";
+struct Options {
+    input: PathBuf,
+    output: Option<PathBuf>,
+    overrides: BTreeMap<String, f64>,
+}
+fn options() -> Option<Options> {
+    let mut args = env::args_os().skip(1);
+    let build = match args.next()?.to_str()? {
+        "check" => false,
+        "build" => true,
+        _ => return None,
+    };
+    let input = args.next()?.into();
+    let mut output = None;
+    let mut overrides = BTreeMap::new();
+    while let Some(flag) = args.next() {
+        let value = args.next()?;
+        match flag.to_str()? {
+            "-o" if build && output.is_none() => output = Some(value.into()),
+            "--set" => {
+                let (key, n) = value.to_str()?.split_once('=')?;
+                if key.is_empty() || overrides.insert(key.into(), n.parse().ok()?).is_some() {
+                    return None;
+                }
+            }
+            _ => return None,
         }
+    }
+    if build && output.is_none() {
+        return None;
+    }
+    Some(Options {
+        input,
+        output,
+        overrides,
+    })
+}
+fn run(o: Options) -> Result<(), Box<dyn std::error::Error>> {
+    let source = fs::read_to_string(&o.input).map_err(|e| format!("{}: {e}", o.input.display()))?;
+    let model = partwright::parse(&source)
+        .and_then(|p| partwright::evaluate(&p, &o.overrides))
+        .map_err(|e| format!("{}:{e}", o.input.display()))?;
+    if let Some(path) = o.output {
+        let data = partwright::export_step(&model)?;
+        let mut file =
+            fs::File::create_new(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Err(e) = file.write_all(data.as_bytes()) {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(e.into());
+        }
+        println!("Wrote {}", path.display());
+    } else {
+        let [w, d, h] = model.dimensions();
+        println!("{}: {w} x {d} x {h} mm", model.name);
+    }
+    Ok(())
+}
+fn main() -> ExitCode {
+    if env::args_os().nth(1).is_some_and(|v| v == "--help") {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    let Some(o) = options() else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    match run(o) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{}:{e}", path.display());
+            eprintln!("{e}");
             ExitCode::FAILURE
         }
     }

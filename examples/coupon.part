@@ -1,0 +1,10 @@
+partdown 2
+part "Bored coupon" {
+  param span: length = 40 in 30..50 "Span"
+  param bore: length = 8 in 4..12 "Diameter"
+  let depth = span / 2
+  sketch plan on xy {
+    region = rect(span, depth) - circle(d: bore)
+  }
+  body = extrude(plan, (depth + 5) / 5)
+}

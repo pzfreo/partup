@@ -5,3 +5,12 @@ version = 4
 [[package]]
 name = "partwright"
 version = "0.1.0"
+dependencies = [
+ "springrep",
+]
+
+[[package]]
+name = "springrep"
+version = "2.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "492a14fd0cd6528f430eaff9c80067c4f86f1c549cd4434722d75b4eb05092a9"

@@ -1,0 +1,6 @@
+partdown 2
+part "Pin" {
+  param radius: length = 3 in 1..6 "Radius"
+  sketch plan on xy { rim = circle(d: 2 * radius) }
+  pin = extrude(plan, 15)
+}

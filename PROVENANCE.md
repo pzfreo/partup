@@ -10,3 +10,7 @@ Evidence for this milestone, linked by revision:
 - [Ranged length declarations](https://github.com/TurkisiEngineering/turkisi-cad-hub/blob/72548e63bdf1fef19d58997028090b7b4cbf10eb/yayinlar/2026-12-22-p26-igne-valf/kaynak/valve_body.part.txt)
 
 These larger source files are outside the current subset. Only their structural observations inform this milestone. Future entries should identify the source revision, observed rule, local assumptions and independent test.
+
+## Expression and STEP milestone
+
+The public valve body linked above shows sequential bindings and arithmetic. The [fan design](https://github.com/bmelton/chambermaid/blob/0dbf44ab44a18a474e56a8966f8e7e3cc7c6d831fcfb5b8313c6e4199c8592b5/cad/fan.part.txt) provides evidence of circular subtraction from a rectangular profile. See docs/compatibility.md for local interpretation. The pin and coupon are original fixtures. SpringRep 2.6.1 supplies the geometric operations and STEP writer. The separate Rust verifier uses Quiddity and its Haecceity re-export. No ShapeKit comparison was performed.
