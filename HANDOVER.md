@@ -41,3 +41,11 @@ Open Cascade (OCP 7.8.1.1) read the translated STEP files for the 12 baseline fa
 ## Geometry comparison
 
 Compared both STEP exports for each of the 1189 promotions. Open Cascade gave maximum absolute changes below 2.01e−8 mm³ and 1.28e−9 mm in centroid. For lemons-and-apples-14d3f9eb32553577--intersection its relative change is 36% on two near-zero readings. The cap radius is sqrt(9 + 8h − h²) − 3 for h from 0 to 0.0001 mm. Integration and both pinned reads agree at about 1.862e−12 mm³. Keep the outlier visible in the diagnostic table.
+
+## Finishing and profile investigation
+
+Starting from 929d083 and 1ef1d03, reviewed another search sample of 177 public design URLs separately from compiler work. The Aprilia head explicitly calls the fillet value a radius and matches it at a fork. The seat and camera lug use paired rims. A curved hinge slot fixes absolute line endpoints. Next test narrow observed rules for positive extrusions and through-point paths. Preserve rejection, partial-angle and perforated shell uncertainty. Use separate sweeps for touching profiles and meridians under R066 and R079a.
+
+## Finishing trial verified
+
+Nine further shell and angle candidates brought the new search to 186 public files. No direct evidence settles perforated shell walls, placed partial turn sign or rejection contracts. Original paired-rim and concentric-sector tests pass. Trial rescoring of 101 new translations gave 101 passes with the original checker. Open Cascade volume and centroid comparisons agree to below 1.18e−14 relative and 4.75e−14 mm respectively. Next finalize the audit links, distribution and validation checks.

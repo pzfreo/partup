@@ -137,3 +137,7 @@ These are geometry implementation changes. No Partdown direction, sign, default 
 The [rotary evidence review](docs/rotary.md) adds six pinned public design inputs, including a dish from a repository of generated designs. We used only design text, dimensions and comments. No generating service, other compiler or reference geometry was consulted. R031b, R074a and R079a distinguish the placed axis and full-turn stock operations. Combining these rules on an offset placed cutter is a compositional interpretation. Two related partial-turn examples raise an unresolved sign question.
 
 The original tilted boss regression in [m6.rs](tests/m6.rs) uses a separately oriented cylindrical base and checks the two annular volumes after trimming and boring. No implementation change was needed for full turns.
+
+## Fillet dimensions and mixed paths
+
+The [finishing review](docs/finishing.md) records the public evidence for R048a, R108a and R109a. We used only design inputs. The original M7 tests integrate the removed rim volume and check a quarter annulus with two through arcs and an absolute radial line. No compiler changes were required. Decomposing touching profiles into separate extrusions or rotary tools is a benchmark translation decision under R066 and R079a. It leaves direct self-contact syntax inferred.

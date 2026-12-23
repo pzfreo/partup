@@ -166,3 +166,7 @@ This can preserve slivers thinner than a receiving CAD system's sewing tolerance
 ### Full-turn rotary operations
 
 For explicit orthonormal X and Z, a full turn around local y at a uses the line O + aX + t(Z × X). A later revolution adds to stock. A rotary cut subtracts unless outside is true, which keeps only the common volume. See [rotary evidence](rotary.md) for the separate observations, their composition and the unresolved direction of partial sweeps. The full-turn findings do not resolve finite linear outside cuts.
+
+### Paired rims and mixed paths
+
+The [finishing review](finishing.md) supports fillet radius, paired cap perimeters on a plain extrusion and absolute line endpoints with through arcs. Selection of inner boundaries, meeting rounds, rejection policy and chamfer conventions retain their earlier status.

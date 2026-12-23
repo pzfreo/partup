@@ -122,3 +122,25 @@ fn bounded_long_history() {
             .contains("feature history limit")
     );
 }
+
+#[test]
+fn paired_rims_use_the_specified_radius() {
+    // Each rim loses a square minus a quarter disk in meridian section.
+    // Integrate 2π times radial distance over that removed area.
+    let m = model(&format!(
+        "{PIN} rims=fillet(edges(pin.start + pin.end,pin.sides),1)"
+    ))
+    .unwrap();
+    let removed = 2. * PI * (3. * (1. - PI / 4.) + 0.5 - 1. / 3.);
+    volume(m, 160. * PI - 2. * removed);
+}
+
+#[test]
+fn radial_line_joins_two_concentric_quadrants() {
+    let m = model(
+        "sketch s on xy { p=path([5,0],arc([0,5],through:[3,4]),line([0,10]),arc([10,0],through:[6,8])) }
+         sector=extrude(s,4)",
+    )
+    .unwrap();
+    volume(m, 75. * PI);
+}
