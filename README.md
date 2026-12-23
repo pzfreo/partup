@@ -7,6 +7,8 @@
 
 **100 of 100 public designs** compile unchanged and pass independent STEP readback. The [test corpus](#the-100-design-corpus) includes 93 parts and seven assemblies. Assemblies export as static sets of solids. Some surfaces are approximate. This measures STEP transfer, not agreement with another compiler.
 
+The [independent geometry benchmark](https://github.com/pzfreo/partdown-conformance/tree/main/results) now passes **5,408 of 5,452 programs**, including 59 expected rejections. UpPart supports an empty intermediate result before a later addition, equal rounds that consume a narrow bevel and two convex polygon islands meeting at one vertex. See [the limits of these cases](docs/compatibility.md#empty-sweep-results-and-sketch-contacts).
+
 ## What is Partdown?
 
 Partdown is the text-based CAD format used by Claude’s 3D Builds. A design can describe how to make a part, from a dimension or a sketch through to the features cut into it. It can also name faces and specify manufacturing requirements such as a bore fit.

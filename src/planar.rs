@@ -113,6 +113,46 @@ fn gear(n: usize, m: f64, backlash: f64, phase: f64) -> R<Region> {
     }
     outline(edges)
 }
+// Two equal rounds can consume their shared edge. Intersect the outer
+// supporting lines and round that corner only if the full tangent disk
+// stays inside the original convex polygon, including the short edge.
+fn merged_round(pts: &[V], corners: &[f64]) -> Option<(Vec<V>, Vec<f64>)> {
+    let n = pts.len();
+    if n < 4 || corners.len() != n || corners.iter().filter(|&&r| r != 0.).count() != 2 {
+        return None;
+    }
+    let i = (0..n).find(|&i| corners[i] > 0. && corners[i] == corners[(i + 1) % n])?;
+    let r = corners[i];
+    let at = |k: usize| pts[k % n];
+    let dir = |k: usize| {
+        let d = at(k + 1) - at(k);
+        d * (1. / d.norm())
+    };
+    let u = dir(i + n - 1);
+    let v = dir(i + 1);
+    let det = u.cross(v);
+    if det.abs() < 1e-10 {
+        return None;
+    }
+    let sign = det.signum();
+    let delta = at(i + 1) - at(i);
+    let corner = at(i) + u * (delta.cross(v) / det);
+    let center = corner + (v - u) * (r / det.abs());
+    for k in 0..n {
+        let edge = dir(k);
+        if sign * edge.cross(dir(k + 1)) <= 0. || sign * edge.cross(center - at(k)) < r - 1e-10 * r
+        {
+            return None;
+        }
+    }
+    let mut points = pts.to_vec();
+    let mut radii = corners.to_vec();
+    points[i] = corner;
+    points.remove((i + 1) % n);
+    radii.remove((i + 1) % n);
+    Some((points, radii))
+}
+
 fn polygon(pts: &[V], corners: &[f64]) -> R<Region> {
     let n = pts.len();
     if !(3..=1024).contains(&n) || !(corners.len() <= 1 || corners.len() == n) {
@@ -126,6 +166,9 @@ fn polygon(pts: &[V], corners: &[f64]) -> R<Region> {
             })
             .collect(),
     )?;
+    if let Some((points, radii)) = merged_round(pts, corners) {
+        return polygon(&points, &radii);
+    }
     for i in 0..n {
         let radius = corners.get(i).or(corners.first()).copied().unwrap_or(0.);
         if radius < 0. {
@@ -639,6 +682,58 @@ impl SketchEval<'_> {
         }
     }
 }
+// A repeated vertex can describe two disjoint interiors sharing a single
+// boundary point. Require strict separation and convexity so rounding an
+// outer corner cannot introduce a crossing or change the contact.
+fn touching_islands(points: &[V], radii: &[f64]) -> R<Option<Section>> {
+    let n = points.len();
+    if !(6..=1024).contains(&n) || !(radii.is_empty() || radii.len() == n) {
+        return Ok(None);
+    }
+    let Some((i, j)) = (0..n).find_map(|i| {
+        (i + 3..n)
+            .find(|&j| n - j + i >= 3 && points[i] == points[j])
+            .map(|j| (i, j))
+    }) else {
+        return Ok(None);
+    };
+    let radius = |k: usize| radii.get(k).copied().unwrap_or(0.);
+    if radius(i) != 0. || radius(j) != 0. {
+        return Ok(None);
+    }
+    let pivot = points[i];
+    let bisector = (points[i + 1] - pivot) + (points[j - 1] - pivot);
+    let side = |p: V| (p - pivot).dot(bisector);
+    if !points[i + 1..j].iter().all(|&p| side(p) > 0.)
+        || !points[j + 1..]
+            .iter()
+            .chain(&points[..i])
+            .all(|&p| side(p) < 0.)
+    {
+        return Ok(None);
+    }
+    let mut loops = vec![];
+    let mut winding = 0.;
+    for (start, end) in [(i, j), (j, n + i)] {
+        let pts: Vec<_> = (start..end).map(|k| points[k % n]).collect();
+        let rs: Vec<_> = (start..end).map(|k| radius(k % n)).collect();
+        let len = pts.len();
+        for k in 0..len {
+            let u = pts[(k + 1) % len] - pts[k];
+            let v = pts[(k + 2) % len] - pts[(k + 1) % len];
+            let turn = u.cross(v);
+            if winding == 0. {
+                winding = turn.signum();
+            }
+            if turn * winding <= 0. {
+                return Ok(None);
+            }
+        }
+        loops.extend(polygon(&pts, &rs)?.merged().loops);
+    }
+    contours(Region { loops }).map(Some)
+}
+
 pub(super) fn section(sketch: &Sketch, env: &Env, formulas: &super::Formulas) -> R<Section> {
     let budget = std::cell::Cell::new(1024);
     let mut ctx = SketchEval {
@@ -650,6 +745,27 @@ pub(super) fn section(sketch: &Sketch, env: &Env, formulas: &super::Formulas) ->
     let plain = |o: &Options| o == &Options::default();
     if let [(_, p)] = sketch.profiles.as_slice() {
         match p {
+            Profile::Polygon(pts, opts)
+                if opts.turn.is_none()
+                    && opts.center.is_none()
+                    && pts.iter().all(|v| matches!(v, Vertex::Direct(_))) =>
+            {
+                let points = pts
+                    .iter()
+                    .map(|v| match v {
+                        Vertex::Direct(c) => ctx.p(c),
+                        Vertex::Call(..) => unreachable!(),
+                    })
+                    .collect::<R<Vec<_>>>()?;
+                let radii = opts
+                    .corners
+                    .iter()
+                    .map(|e| length(e, env))
+                    .collect::<R<Vec<_>>>()?;
+                if let Some(section) = touching_islands(&points, &radii)? {
+                    return Ok(section);
+                }
+            }
             Profile::Path(start, steps, None)
                 if steps.iter().any(|s| matches!(s, Step::Spline(_))) =>
             {
@@ -731,6 +847,10 @@ pub(super) fn section(sketch: &Sketch, env: &Env, formulas: &super::Formulas) ->
     }
     .merged();
     region.check_simple().map_err(error)?;
+    contours(region)
+}
+
+fn contours(region: Region) -> R<Section> {
     let mut islands = vec![];
     for (outer, holes) in region.faces() {
         let mut contours = vec![];

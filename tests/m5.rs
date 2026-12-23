@@ -139,3 +139,43 @@ fn transformed_pmi() {
     assert_eq!(m.frames["bed"].z, [-1., 0., 0.]);
     assert!(export_step(&m).unwrap().contains("AP242_MANAGED"));
 }
+
+#[test]
+fn adjacent_rounds_can_consume_a_bevel() {
+    // A unit round on a clipped 8 by 6 rectangle fits behind the bevel.
+    let area = 48. - 1. + PI / 4.;
+    for profile in [
+        "polygon([[0,0],[8,0],[8,6],[0.1,6],[0,5.9]],corner:[0,0,0,1,1])",
+        "polygon([[0.1,6],[8,6],[8,0],[0,0],[0,5.9]],corner:[1,0,0,0,1])",
+    ] {
+        check(profile, area);
+    }
+    // A longer bevel still has a straight section between the two arcs.
+    check(
+        "polygon([[0,0],[8,0],[8,6],[2,6],[0,4]],corner:[0,0,0,1,1])",
+        46. - 2. * ((PI / 8.).tan() - PI / 8.),
+    );
+    assert!(
+        make(
+            "xy",
+            "polygon([[0,0],[8,0],[8,6],[0.1,6],[0,5.9]],corner:[0,0,0,1,2])",
+            ""
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn contact_at_one_vertex_preserves_both_islands() {
+    let m = check(
+        "polygon([[0,0],[3,0],[3,2],[5,2],[5,4],[3,4],[3,2],[0,2]],corner:[1,0,0,0,0,0,0,0])",
+        10. - 1. + PI / 4.,
+    );
+    assert_eq!(m.measurements().solids, 2);
+    for p in [
+        "polygon([[0,0],[3,0],[3,2],[5,2],[5,4],[3,4],[3,2],[0,2]],corner:[0,0,1,0,0,0,0,0])",
+        "polygon([[0,0],[4,0],[4,4],[0,4],[0,0],[2,1],[1,2]])",
+    ] {
+        assert!(make("xy", p, "").is_err(), "{p}");
+    }
+}

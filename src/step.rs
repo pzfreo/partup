@@ -383,14 +383,26 @@ fn sweep(
     Ok(solid)
 }
 fn combine(a: &Brep, b: &Brep, op: Boolean) -> Result6<Brep> {
+    let result = boolean_result(a, b, op)?;
+    if result.solid_ids().next().is_none() {
+        return Err("boolean removed all material".into());
+    }
+    Ok(result)
+}
+
+// Empty is a valid intermediate set for independent sweep operations.
+fn boolean_result(a: &Brep, b: &Brep, op: Boolean) -> Result6<Brep> {
+    if a.solid_ids().next().is_none() {
+        return Ok(match op {
+            Boolean::Add => b.clone(),
+            Boolean::Cut | Boolean::Intersect => a.clone(),
+        });
+    }
     let result = match op {
         Boolean::Add => boolean::union(a, b)?,
         Boolean::Cut => difference(a, b)?,
         Boolean::Intersect => boolean::intersection(a, b)?,
     };
-    if result.solid_ids().next().is_none() {
-        return Err("boolean removed all material".into());
-    }
     Ok(result)
 }
 // Section-normal wall thickness for ruled lofts. Trim the inset loft
@@ -892,8 +904,18 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 }
                 let tool =
                     sweep(f, None, Some(&solid)).map_err(|e| format!("{}: {e}", f.feature))?;
-                let result =
-                    combine(&solid, &tool, f.op).map_err(|e| format!("{}: {e}", f.feature))?;
+                // A support, through cut or wrap needs existing topology. Never
+                // pass an empty body into a stock-dependent operation or export.
+                let can_continue_empty = matches!(m.following.get(op_index + 1),
+                    Some(Operation::Sweep(next)) if next.support.is_none()
+                        && !matches!(next.motion, Motion::Through | Motion::Wrap(_)));
+                let result = boolean_result(&solid, &tool, f.op)
+                    .map_err(|e| format!("{}: {e}", f.feature))?;
+                if result.solid_ids().next().is_none()
+                    && (!can_continue_empty || f.op == Boolean::Add)
+                {
+                    return Err(format!("{}: boolean removed all material", f.feature).into());
+                }
                 if needed.contains(&f.feature) {
                     named.insert(original_feature, tool);
                 }

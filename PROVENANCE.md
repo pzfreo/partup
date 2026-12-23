@@ -82,3 +82,7 @@ The independent benchmark also exposed an unnecessary planar-wall restriction in
 Springcraft's kernel-neutral conformance protocol describes some edge selections by points on the current solid. We independently designed `edges(at:[[x,y,z], ...])` to express those requests when the existing name selectors are insufficient. This syntax is an UpPart extension. We have no evidence that another Partdown implementation accepts it. Tests use an original rectangular block and drilled hole. The backend projects each point onto bounded SpringRep curves and requires a unique physical edge before applying a blend. The Partdown conformance repository reports this extension separately.
 
 The Springcraft edge-named-twice case exposed that two different points can refer to the same edge. A selection is a set. UpPart validates each point and applies the operation once per resolved edge. An original block regression checks the removed volume.
+
+### Intermediate stock and adjoining profiles
+
+The independent [Partdown benchmark](https://github.com/pzfreo/partdown-conformance/tree/6d9e22577d5a304878286086397ad6b0a19d7fb6/benchmark/v1) exposed empty intermediate intersections, equal rounds consuming a bevel and contours meeting at one vertex. The interpretation in docs/compatibility.md follows set operations and planar tangency. It is an inference from the test geometry. Tests in m5.rs and m6.rs use original small fixtures. No other Partdown compiler supplied the answers.

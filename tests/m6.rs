@@ -180,3 +180,20 @@ fn oblique_revolution_and_cut_share_a_frame() {
         sketch t on place(origin:[7,9,-4],z:[0,-1,1],x:[1,0,0]) { q=rect(1,6,center:[0.5,2]) } hole1=cut(t,axis:y)").unwrap();
     verify(&m, 32. * PI);
 }
+
+#[test]
+fn intermediate_empty_stock_can_receive_a_new_sweep() {
+    let empty = "sketch a on xy {p=rect(2,2)} first=extrude(a,2)
+        sketch far on xy {p=rect(2,2,center:[10,0])}
+        gone=cut(far,from:0,depth:2,outside:true)";
+    assert!(model(empty).err().unwrap().contains("removed all material"));
+    let m = model(&format!(
+        "{empty} another=cut(a,from:0,depth:2)
+        sketch b on xy {{p=rect(2,3,center:[7,0])}} last=extrude(b,4)"
+    ))
+    .unwrap();
+    verify(&m, 24.);
+    near(m.measurements().centroid[0], 7.);
+    assert!(model(&format!("{empty} missing=cut(a) last=extrude(a,4)")).is_err());
+    assert!(model(&format!("{empty} bad=cut(a,depth:0) last=extrude(a,4)")).is_err());
+}
