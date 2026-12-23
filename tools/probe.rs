@@ -1,7 +1,7 @@
 //! One process per untrusted input. Output is a stage name and optional
 //! analytic reference measurements for the independent verifier.
-use partwright::{check_preamble, evaluate_at, export_step, parse};
 use std::{env, fs};
+use uppart::{check_preamble, evaluate_at, export_step, parse};
 
 fn main() {
     let mut args = env::args_os().skip(1);

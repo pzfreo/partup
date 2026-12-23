@@ -1,5 +1,5 @@
-use partwright::{Model, evaluate, export_step, parse};
 use std::f64::consts::PI;
+use uppart::{Model, evaluate, export_step, parse};
 
 fn model(body: &str) -> Result<Model, String> {
     evaluate(

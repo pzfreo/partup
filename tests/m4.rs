@@ -1,9 +1,9 @@
-use partwright::{
+use std::collections::BTreeMap;
+use uppart::{
     check_preamble, evaluate,
     ir::{Model, ParameterType},
     parse,
 };
-use std::collections::BTreeMap;
 const BLOCK: &str = include_str!("../examples/mount.part");
 fn model(s: &str) -> Result<Model, String> {
     evaluate(&parse(s)?, &Default::default())

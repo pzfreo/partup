@@ -12,14 +12,14 @@ jobs:
       - run: rustup update stable --no-self-update
       - run: rustup component add rustfmt clippy --toolchain stable
       - run: cargo +stable fmt --all --check
-      - run: cargo +stable check --locked -p partwright-ir
+      - run: cargo +stable check --locked -p uppart-ir
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +stable test --locked
       - run: cargo +stable test --locked --no-default-features
       - run: cargo +stable run --locked -- check examples/blank.part
       - run: cargo +stable build --locked
       - run: cargo +stable fmt --manifest-path verify/Cargo.toml --check
-      - run: cargo +stable run --locked --manifest-path verify/Cargo.toml -- target/debug/partwright
+      - run: cargo +stable run --locked --manifest-path verify/Cargo.toml -- target/debug/uppart
       - name: Build compatibility probe
         run: cargo +stable build --locked --example probe
       - name: Check 100 pinned public designs

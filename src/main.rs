@@ -1,10 +1,10 @@
-use partwright::Model;
 use serde_json::json;
 use std::{collections::BTreeMap, env, fs, io::Write, path::PathBuf, process::ExitCode};
+use uppart::Model;
 
-const USAGE: &str = "Partwright  |  Partdown 2 to STEP
+const USAGE: &str = "UpPart  |  Partdown 2 to STEP
 
-Usage: partwright <command> [options]
+Usage: uppart <command> [options]
 
   example  List bundled designs or print their source
   check    Validate a design and show dimensions
@@ -12,11 +12,11 @@ Usage: partwright <command> [options]
   build    Write a new STEP file
 
 Quick start
-  partwright example jig > jig.part
-  partwright info jig.part
-  partwright build jig.part --set pitch=26 -o wide.step
+  uppart example jig > jig.part
+  uppart info jig.part
+  uppart build jig.part --set pitch=26 -o wide.step
 
-Use partwright <command> --help for options, or --version for the version.";
+Use uppart <command> --help for options, or --version for the version.";
 const EXAMPLES: &[(&str, &str)] = &[
     ("blank", include_str!("../examples/blank.part")),
     ("jig", include_str!("../examples/jig.part")),
@@ -35,17 +35,17 @@ const EXAMPLES: &[(&str, &str)] = &[
 fn help(cmd: &str) -> Result<(), String> {
     match cmd {
         "check" => println!(
-            "Usage: partwright check FILE [--set NAME=VALUE]...\n\nBuild the model in memory and print dimensions in mm. No file is written."
+            "Usage: uppart check FILE [--set NAME=VALUE]...\n\nBuild the model in memory and print dimensions in mm. No file is written."
         ),
         "info" => println!(
-            "Usage: partwright info FILE [--set NAME=VALUE]... [--json]\n\nShow the resolved dimensions, volume, solid count, parameters and ranges.\n  --json    Emit machine-readable output."
+            "Usage: uppart info FILE [--set NAME=VALUE]... [--json]\n\nShow the resolved dimensions, volume, solid count, parameters and ranges.\n  --json    Emit machine-readable output."
         ),
         "build" => println!(
-            "Usage: partwright build FILE [-o OUTPUT.step] [--set NAME=VALUE]... [--ap242]\n\n  -o, --output PATH    Write to PATH (default: FILE with .step extension)\n  --ap242              Request AP242 even without manufacturing data\n\nExisting files are never replaced. Geometry defaults to AP214. PMI selects AP242."
+            "Usage: uppart build FILE [-o OUTPUT.step] [--set NAME=VALUE]... [--ap242]\n\n  -o, --output PATH    Write to PATH (default: FILE with .step extension)\n  --ap242              Request AP242 even without manufacturing data\n\nExisting files are never replaced. Geometry defaults to AP214. PMI selects AP242."
         ),
         "example" => {
             println!(
-                "Usage: partwright example [NAME]\n\nList examples or write one to stdout.\n  partwright example bearing > plate.part"
+                "Usage: uppart example [NAME]\n\nList examples or write one to stdout.\n  uppart example bearing > plate.part"
             );
             return Ok(());
         }
@@ -77,7 +77,7 @@ fn options() -> Result<Option<Options>, String> {
             return Ok(None);
         }
         "-V" | "--version" => {
-            println!("partwright {}", env!("CARGO_PKG_VERSION"));
+            println!("uppart {}", env!("CARGO_PKG_VERSION"));
             return Ok(None);
         }
         "help" => {
@@ -140,7 +140,7 @@ fn options() -> Result<Option<Options>, String> {
             let (_, source) = EXAMPLES
                 .iter()
                 .find(|(name, _)| o.input.as_os_str() == *name)
-                .ok_or("unknown example. Run 'partwright example' to list names")?;
+                .ok_or("unknown example. Run 'uppart example' to list names")?;
             print!("{source}");
         }
         return Ok(None);
@@ -185,8 +185,8 @@ fn info(m: &Model, as_json: bool) {
 }
 fn run(o: Options) -> Result<(), Box<dyn std::error::Error>> {
     let source = fs::read_to_string(&o.input).map_err(|e| format!("{}: {e}", o.input.display()))?;
-    let model = partwright::parse(&source)
-        .and_then(|p| partwright::evaluate_at(&p, &o.overrides, &o.input))
+    let model = uppart::parse(&source)
+        .and_then(|p| uppart::evaluate_at(&p, &o.overrides, &o.input))
         .map_err(|e| format!("{}:{e}", o.input.display()))?;
     if o.cmd == "info" {
         info(&model, o.json);
@@ -200,9 +200,9 @@ fn run(o: Options) -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         let data = if o.ap242 {
-            partwright::export_ap242(&model)?
+            uppart::export_ap242(&model)?
         } else {
-            partwright::export_step(&model)?
+            uppart::export_step(&model)?
         };
         let mut file =
             fs::File::create_new(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -224,7 +224,7 @@ fn main() -> ExitCode {
         Ok(Some(o)) => o,
         Ok(None) => return ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("error: {e}\nRun 'partwright --help' for usage.");
+            eprintln!("error: {e}\nRun 'uppart --help' for usage.");
             return ExitCode::from(2);
         }
     };

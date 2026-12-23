@@ -28,6 +28,6 @@ jobs:
       - run: python tools/test_wheel.py dist
       - uses: actions/upload-artifact@v4
         with:
-          name: partwright-${{ matrix.os }}
+          name: uppart-${{ matrix.os }}
           path: dist/*.whl
           if-no-files-found: error

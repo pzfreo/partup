@@ -9,13 +9,13 @@ import venv
 
 
 def main(directory):
-    wheel, = Path(directory).resolve().glob("partwright-*.whl")
+    wheel, = Path(directory).resolve().glob("uppart-*.whl")
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         venv.create(root / "env", with_pip=True)
         bin_dir = root / "env" / ("Scripts" if os.name == "nt" else "bin")
         python = bin_dir / ("python.exe" if os.name == "nt" else "python")
-        cli = bin_dir / ("partwright.exe" if os.name == "nt" else "partwright")
+        cli = bin_dir / ("uppart.exe" if os.name == "nt" else "uppart")
         subprocess.run([python, "-m", "pip", "install", "--no-index", wheel], cwd=root, check=True)
 
         def run(*args):

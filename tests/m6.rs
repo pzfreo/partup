@@ -1,9 +1,9 @@
-use partwright::{
+use std::f64::consts::PI;
+use uppart::{
     Model, evaluate, export_step,
     ir::{Boolean, Motion, Operation},
     parse,
 };
-use std::f64::consts::PI;
 
 fn model(body: &str) -> Result<Model, String> {
     evaluate(

@@ -209,17 +209,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "partwright"
+name = "uppart"
 version = "0.1.0"
 dependencies = [
  "haecceity",
- "partwright-ir",
+ "uppart-ir",
  "serde_json",
  "springrep",
 ]
 
 [[package]]
-name = "partwright-ir"
+name = "uppart-ir"
 version = "0.1.0"
 
 [[package]]

@@ -1,4 +1,4 @@
-# Partwright development
+# UpPart development
 
 Keep the implementation independent. Use the project compatibility notes and original tests. Do not use Claude, ShapeKit, extracted bundles, Downpart internals or other Partdown compiler code to develop this project. Do not send files to external modelling services.
 

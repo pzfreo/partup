@@ -1,6 +1,6 @@
 # Partdown 2 subset
 
-Experimental rules for Partwright. No claim of complete Partdown compatibility.
+Experimental rules for UpPart. No claim of complete Partdown compatibility.
 
 ```ebnf
 file   = "partdown" "2" "part" string "{" { param | binding | metadata | frame } (sketch | id "=" tube) { sketch | binding | solid | metadata | frame } [ hole ] { metadata | frame | datum | size | position } "}" EOF ;
@@ -50,7 +50,7 @@ See [the locator block](../examples/mount.part). The IR is an evaluated feature 
 
 ## M5 sketches and sweeps
 
-These are Partwright conventions inferred from designs or chosen for the local subset. See [flange.part](../examples/flange.part) and [the M5 tests](../tests/m5.rs).
+These are UpPart conventions inferred from designs or chosen for the local subset. See [flange.part](../examples/flange.part) and [the M5 tests](../tests/m5.rs).
 
 - A sketch uses a right-handed basis. Local (u,v,w) maps to (u,v,w) on XY, (u,−w,v) on XZ and (w,u,v) on YZ. An optional plane offset is signed along the normal. The extrusion distance is total thickness. With offset c and thickness h, the default interval is [c,c+h], `down: true` selects [c−h,c], and `both: true` selects [c−h/2,c+h/2]. Cap names bottom/start and top/end identify lower and higher normal coordinates respectively. Only one direction flag is accepted.
 - The last named region in the sketch is extruded. Earlier regions may be reused by name. Forward references and duplicate names fail. A point is a pair of lengths or a named pair declared by `let`. Scalar expressions and point pairs are distinct.
@@ -67,13 +67,13 @@ See the [hub](../examples/hub.part), [roller](../examples/roller.part) and [regr
 - Start with an additive sweep. Sketches and local bindings resolve in source order. Later extrusions and revolutions add material to the running body. A sketch such as `sketch t on plate.top` requires a unique surviving supported plane at that step. A bottom support reverses the outward direction. The history limit is 512 statements.
 - `cut(t)` extends through the body's bounds with a 1 mm margin on each end. `cut(t, depth: 3)` goes inward. With explicit `from`, the offset is measured along the support normal and a finite depth extends in its positive direction by default. The linear direction flags are `down` and `both`. A cut with `outside: true` keeps the intersection.
 - `revolve(s, axis: y, at: 2, angle: 180 deg)` rotates around the local line x = 2. For axis x, the offset specifies y. For a nonzero direction vector [u,v], the signed offset follows the normal [−v,u] divided by the vector length. Omitted offsets are zero. Signed turns must have magnitude greater than zero and at most 360 degrees. The default is a full turn. Use `cut(s, axis: y)` for a revolved cutter.
-- Partwright also accepts explicit `union(a,b)`, `difference(a,b)` and `intersection(a,b)`. Operands name individual sweep tools or previous explicit boolean results. The result replaces the running body.
+- UpPart also accepts explicit `union(a,b)`, `difference(a,b)` and `intersection(a,b)`. Operands name individual sweep tools or previous explicit boolean results. The result replaces the running body.
 - In Rust, `model.topology.face(key)` checks a surviving face name. Linear caps use top/end and bottom/start. `model.topology.edge(a,b)` finds a unique edge shared by two named faces and returns its endpoints. Missing or ambiguous matches fail. These references depend on surviving generating names. They cannot recover an arbitrary face after a split or deletion.
 - A terminal named through-hole can cut a multi-feature body. H7 and position support remains limited to the original plate case. A planar datum can reference a surviving later extrusion cap. AP242 requires one solid.
 
 ## M7 edge finishing and sweeps
 
-These rules describe Partwright's implementation. See [the M7 tests](../tests/m7.rs) for independent volume calculations and rejection cases.
+These rules describe UpPart's implementation. See [the M7 tests](../tests/m7.rs) for independent volume calculations and rejection cases.
 
 - The [bushing](../examples/bushing.part) demonstrates cap selection. `edges(sleeve.top + sleeve.bottom, sleeve.sides)` selects surviving edges shared by those caps and the lateral faces of that feature, including inside rims. `edges(pin, circular)` selects circular curves incident to the named feature. The size argument is a positive equal-distance setback for a chamfer or a radius for a fillet. Empty selections and unmatched caps fail. SpringRep determines which blends it can construct.
 - The [bent rod](../examples/elbow.part) uses a solid circular cross section with diameter `d`. A tube can start the part. `cut(along: [[0,0,0],[4,5,6]], d: 1)` uses that same sweep as a cutter. Both use 2 to 256 world points in millimetres and stop at the endpoints. Corners use mitres by default. A specified bend radius must exceed the section radius. A turn through angle θ trims each adjoining straight by R tan(θ/2) for the tangent arc. Overlapping trims fail.
@@ -121,4 +121,4 @@ A single named hole passes through a plain rectangular plate along the sketch no
 
 A datum attaches to one planar cap. A position declaration references one previously declared datum and applies a cylindrical zone to the bore, with the stated diameter in mm. H7 is encoded as an ISO 286 hole class on a diameter dimension. No numeric limits, basic locating dimensions or extra datums are inferred. The example demonstrates data exchange and does not fully constrain the bore's XY position. Graphical callouts are outside this milestone.
 
-SpringRep names identify source faces. Haecceity writes semantic PMI and Partwright then labels the supported faces in the emitted Part 21 document. Export fails on missing or ambiguous names, changed face order, unexpected cap or bore geometry, refused items or readback differences. See [Quiddity #860](https://github.com/pzfreo/quiddity/issues/860). The resulting geometry and PMI are read back with Haecceity, so this check does not establish compatibility with other CAD readers.
+SpringRep names identify source faces. Haecceity writes semantic PMI and UpPart then labels the supported faces in the emitted Part 21 document. Export fails on missing or ambiguous names, changed face order, unexpected cap or bore geometry, refused items or readback differences. See [Quiddity #860](https://github.com/pzfreo/quiddity/issues/860). The resulting geometry and PMI are read back with Haecceity, so this check does not establish compatibility with other CAD readers.

@@ -3,7 +3,7 @@ requires = ["maturin>=1.8,<2"]
 build-backend = "maturin"
 
 [project]
-name = "partwright"
+name = "uppart"
 dynamic = ["version"]
 description = "Independent Rust command-line compiler for Partdown 2 designs and STEP solids"
 readme = "README.md"

@@ -1,5 +1,5 @@
-use partwright::{Model, evaluate, evaluate_at, export_step, parse};
 use std::{f64::consts::PI, fs, process::Command};
+use uppart::{Model, evaluate, evaluate_at, export_step, parse};
 fn model(s: &str) -> Result<Model, String> {
     evaluate(&parse(s)?, &Default::default())
 }
@@ -44,7 +44,7 @@ fn gear_envelope() {
 }
 #[test]
 fn imports_are_local_and_scoped() {
-    let dir = std::env::temp_dir().join(format!("partwright-import-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("uppart-import-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let src = dir.join("root.part");
     let a = r#"partdown 2 part "A" { use b=part("b.part") sketch p on xy {s=rect(b.size,3)} a=extrude(p,2)}"#;
@@ -69,7 +69,7 @@ fn world_drilling_and_bound_grid() {
 #[test]
 fn cli_info_and_help() {
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_partwright"))
+        Command::new(env!("CARGO_BIN_EXE_uppart"))
             .args(args)
             .output()
             .unwrap()

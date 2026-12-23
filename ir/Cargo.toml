@@ -1,9 +1,9 @@
 [package]
-name = "partwright-ir"
+name = "uppart-ir"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Kernel-independent evaluated design types for Partwright"
+description = "Kernel-independent evaluated design types for UpPart"
 publish = false
 
 [lints.rust]

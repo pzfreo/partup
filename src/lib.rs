@@ -1,7 +1,7 @@
 //! Independent, deliberately narrow Partdown 2 front end.
 
 pub use ir::{Model, Parameter, Requirements, Section};
-pub use partwright_ir as ir;
+pub use uppart_ir as ir;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Blank {
     pub name: String,

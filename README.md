@@ -1,4 +1,4 @@
-# Partwright
+# UpPart
 
 **An independent, clean-room Rust compiler for Partdown 2.** Turn a text description of a mechanical part into a STEP solid on your own machine. No Claude account, ShapeKit installation or cloud service is required.
 
@@ -11,7 +11,7 @@
 
 Partdown is the text-based CAD format used by Claude’s 3D Builds. A design can describe how to make a part, from a dimension or a sketch through to the features cut into it. It can also name faces and specify manufacturing requirements such as a bore fit.
 
-That makes the design easy to review in a diff. With Partwright you can keep the source in Git, change a parameter from the command line and rebuild the solid in CI.
+That makes the design easy to review in a diff. With UpPart you can keep the source in Git, change a parameter from the command line and rebuild the solid in CI.
 
 Here’s a [drilling jig](examples/jig.part). The hole spacing is a parameter called `pitch`. The plate width is `pitch + 14`, so the hole centres always stay 7 mm from the ends.
 
@@ -32,27 +32,27 @@ part "Drilling jig" {
 
 ## Try it locally
 
-Install the CLI with Python 3.9+, Git and stable Rust. This builds the native executable from source. Partwright is not published to PyPI.
+Install the CLI with Python 3.9+, Git and stable Rust. This builds the native executable from source. UpPart is not published to PyPI.
 
 ```sh
 python -m pip install "git+https://github.com/pzfreo/partwright.git"
-partwright --help
-partwright example jig > jig.part
-partwright check jig.part
-partwright info jig.part --json
-partwright build jig.part
-partwright build jig.part --set pitch=26 -o wide-jig.step
+uppart --help
+uppart example jig > jig.part
+uppart check jig.part
+uppart info jig.part --json
+uppart build jig.part
+uppart build jig.part --set pitch=26 -o wide-jig.step
 ```
 
 For an install without Rust, download a matching artifact from [CLI wheels](https://github.com/pzfreo/partwright/actions/workflows/wheels.yml), unzip it and run `python -m pip install` with the path to the wheel. Pushes build Linux wheels. Manual and version-tag builds also target macOS and Windows.
 
-Use `partwright example` to list bundled designs and `partwright help build` for export options. Run `partwright info jig.part` for parameter bounds, dimensions, volume and centroid. By default, `build` writes a new STEP file beside the input and refuses to overwrite existing files.
+Use `uppart example` to list bundled designs and `uppart help build` for export options. Run `uppart info jig.part` for parameter bounds, dimensions, volume and centroid. By default, `build` writes a new STEP file beside the input and refuses to overwrite existing files.
 
 ### Run directly with Cargo
 
 ```sh
-git clone https://github.com/pzfreo/partwright.git
-cd partwright
+git clone https://github.com/pzfreo/partwright.git uppart
+cd uppart
 cargo run --locked -- check examples/jig.part
 cargo run --locked -- build examples/jig.part -o jig.step
 cargo run --locked -- build examples/jig.part --set pitch=26 -o wide-jig.step
@@ -76,7 +76,7 @@ Open the two STEP files in a CAD viewer. The plate grows from 34 × 18 × 6 mm t
 | [Fin](examples/fin.part) | Extrude a smooth interpolating spline outlined by a list of points. |
 | [Bearing plate](examples/bearing.part) | Export a datum, H7 fit and positional tolerance as semantic STEP AP242 data. |
 
-Partwright also supports typed parameters, units, arithmetic and trigonometry, reusable profile formulas, oriented sketch planes, solid booleans, fillets, helical cuts, ruled lofts, planar shells, mirrors and circular arrays. Disconnected parts can be exported as multiple STEP solids.
+UpPart also supports typed parameters, units, arithmetic and trigonometry, reusable profile formulas, oriented sketch planes, solid booleans, fillets, helical cuts, ruled lofts, planar shells, mirrors and circular arrays. Disconnected parts can be exported as multiple STEP solids.
 
 **Current limits.** Assemblies, imported solids, booleans on spline profiles and some complex surface operations remain unsupported. Unsupported geometry produces an error. Materials, manufacturing routes, colours and named frames remain in the intermediate representation. The CLI warns when export omits them. See the [compatibility notes](docs/compatibility.md) for exact syntax, limits and interpretation choices.
 
@@ -87,7 +87,7 @@ cargo run --locked -- build examples/bearing.part -o bearing.step
 cargo run --locked -- build examples/blank.part --ap242 -o plate.step
 ```
 
-The bearing plate carries a Ø12 H7 bore, datum A on the lower face and a Ø0.05 mm positional tolerance relative to A. Partwright reads back the semantic product and manufacturing information (PMI) and checks its association with the geometry. This is an exchange example. A single datum plane leaves the bore’s XY position underconstrained.
+The bearing plate carries a Ø12 H7 bore, datum A on the lower face and a Ø0.05 mm positional tolerance relative to A. UpPart reads back the semantic product and manufacturing information (PMI) and checks its association with the geometry. This is an exchange example. A single datum plane leaves the bore’s XY position underconstrained.
 
 PMI selects AP242 automatically. Geometry alone defaults to AP214. Use `--ap242` to request AP242 explicitly. Building with `--no-default-features` disables AP242 and makes PMI export fail explicitly.
 
@@ -102,7 +102,7 @@ Our clean-room approach used **public design files as language evidence**. Some 
 3. **Implement the general rule in Rust.** Parse into a typed syntax tree, check dimensions and lower the design into a kernel-independent model. SpringRep builds the solid. Haecceity handles semantic AP242 data.
 4. **Run the unchanged designs again.** Identify each file’s first failure, add support for the next common feature and raise the per-file minimum in CI once the result is verified.
 
-One example of inference is the countersink on the jig. The design specifies the mouth and bore diameters. Partwright assumes a 90° included angle. We document the assumption and [test the volume removed](tests/m8.rs), so readers can see exactly what the compiler does.
+One example of inference is the countersink on the jig. The design specifies the mouth and bore diameters. UpPart assumes a 90° included angle. We document the assumption and [test the volume removed](tests/m8.rs), so readers can see exactly what the compiler does.
 
 ## The 100-design corpus
 
@@ -138,7 +138,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked
 cargo test --locked --no-default-features
 cargo build --locked
-cargo run --locked --manifest-path verify/Cargo.toml -- target/debug/partwright
+cargo run --locked --manifest-path verify/Cargo.toml -- target/debug/uppart
 cargo build --locked --example probe
 python3 tools/compatibility.py
 ```
@@ -147,10 +147,10 @@ Use `python3 tools/compatibility.py --offline DIR` with files numbered 0 through
 
 CI checks the Rust library on `wasm32-unknown-unknown` with and without AP242. A browser API is not packaged yet.
 
-For library use, start with [`parse`, `evaluate`, `export_step` and `export_ap242`](src/lib.rs). The [partwright-ir crate](ir/src/lib.rs) holds the evaluated model and has no kernel dependencies.
+For library use, start with [`parse`, `evaluate`, `export_step` and `export_ap242`](src/lib.rs). The [uppart-ir crate](ir/src/lib.rs) holds the evaluated model and has no kernel dependencies.
 
 ### Contributing
 
 A useful compatibility report includes a small original design, the command you ran and the geometry you expected. Please keep [the implementation independent](AGENTS.md) and distinguish observed syntax from proposed semantics.
 
-Partwright is an independent project, unaffiliated with Anthropic. [Apache-2.0](LICENSE).
+UpPart is an independent project, unaffiliated with Anthropic. [Apache-2.0](LICENSE).

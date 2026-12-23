@@ -1,13 +1,13 @@
-use partwright::{evaluate, export_step, parse};
 use std::collections::BTreeMap;
+use uppart::{evaluate, export_step, parse};
 const SOURCE: &str = include_str!("../examples/coupon.part");
 
 #[test]
 fn names_spans_and_overrides() {
     let p = parse(SOURCE).unwrap();
     let [
-        partwright::ast::Statement::Sketch(sketch),
-        partwright::ast::Statement::Sweep(solid),
+        uppart::ast::Statement::Sketch(sketch),
+        uppart::ast::Statement::Sweep(solid),
     ] = p.history.as_slice()
     else {
         panic!("expected sketch and sweep")
