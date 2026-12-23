@@ -72,3 +72,7 @@ The upstream [suite](https://github.com/springcraft-ai/brep-conformance/tree/a3d
 ### Revolving a placed sketch
 
 Independent Partdown benchmark generation exposed a restriction to linear motion on placed sketches. We extended our existing local-axis semantics to the sketch's orthonormal basis. The tests use an original offset tube and a tilted bore with analytically known volumes. No reference compiler or generated reference STEP was used.
+
+### Shells and larger pattern histories
+
+The independent benchmark also exposed an unnecessary planar-wall restriction in the shell operation. The selected opening must still be unique. An original cylindrical cup test checks both STEP volume and rejection of an excessive wall. We raised the history bound from 512 to 1,024 statements to fit generated patterns of up to 400 sequential tools, each with a sketch and a sweep.

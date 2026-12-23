@@ -98,3 +98,27 @@ fn helical_groove_removes_material() {
     // A half turn removes a 0.4 mm thick strip between radii 3.5 and 4.
     volume(m, 160. * PI - 0.2 * PI * (16. - 3.5 * 3.5));
 }
+
+#[test]
+fn shell_with_cylindrical_wall() {
+    let cup = model(&format!("{PIN} cup=shell(open:pin.top,wall:1)")).unwrap();
+    volume(cup, (16. * 10. - 9. * 9.) * PI);
+    assert!(model(&format!("{PIN} cup=shell(open:pin.top,wall:5)")).is_err());
+}
+
+#[test]
+fn bounded_long_history() {
+    let declarations = |n: usize| {
+        (0..n)
+            .map(|i| format!("sketch s{i} on xy {{ p=rect(1,1) }} f{i}=extrude(s{i},1) "))
+            .collect::<String>()
+    };
+    let source = |n| format!(r#"partdown 2 part "History" {{ {} }}"#, declarations(n));
+    assert!(parse(&source(401)).is_ok());
+    assert!(
+        parse(&source(513))
+            .unwrap_err()
+            .to_string()
+            .contains("feature history limit")
+    );
+}

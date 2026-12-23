@@ -691,12 +691,6 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                     }
                     continue;
                 }
-                if solid
-                    .face_ids()
-                    .any(|id| !matches!(solid.face(id).surface, Surface::Plane(_)))
-                {
-                    return Err("shell currently requires planar faces".into());
-                }
                 let faces: Vec<_> = solid
                     .face_ids()
                     .filter(|&id| {

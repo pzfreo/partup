@@ -1108,7 +1108,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
                 _ => return Err(r.error(&format!("unsupported solid operation {op}"))),
             }
         }
-        if history.len() > 512 {
+        if history.len() > 1024 {
             return Err(r.error("feature history limit"));
         }
     }
