@@ -544,10 +544,11 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                     if matches.next().is_some() {
                         return Err(format!("{name}: ambiguous edge at {point:?}").into());
                     }
-                    if selected.contains(&id) {
-                        return Err(format!("{name}: duplicate edge at {point:?}").into());
+                    // An edge set may have several witnesses on the same curve.
+                    // Resolve every point and preserve first occurrence order.
+                    if !selected.contains(&id) {
+                        selected.push(id);
                     }
-                    selected.push(id);
                 }
                 let out = if *fillet {
                     springrep::blend::fillet_edges(&solid, &selected, *radius, name)

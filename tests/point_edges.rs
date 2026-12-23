@@ -28,12 +28,19 @@ fn select_after_a_cut() {
 }
 
 #[test]
-fn reject_missing_ambiguous_and_duplicate_edges() {
+fn two_points_on_one_edge_select_it_once() {
+    let m = make("round = fillet(edges(at:[[5,6,1],[5,6,4]]),1)").unwrap();
+    assert!(
+        (m.measurements().volume - (960. - 8. * (1. - std::f64::consts::PI / 4.))).abs() < 1e-6
+    );
+}
+
+#[test]
+fn reject_missing_or_ambiguous_edges() {
     for (points, msg) in [
         ("[0,0,0]", "no edge"),
         ("[5,6,9]", "no edge"),
         ("[5,6,8]", "ambiguous edge"),
-        ("[5,6,1],[5,6,4]", "duplicate edge"),
         ("[5,6,1],[5,6.01,1]", "no edge"),
     ] {
         let err = make(&format!("round = fillet(edges(at:[{points}]),1)")).unwrap_err();
