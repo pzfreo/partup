@@ -24,6 +24,10 @@ jobs:
         run: |
           cargo +stable build --release --locked --example probe
           cargo +stable build --release --locked --manifest-path verify/Cargo.toml
+      - name: Check independent STEP comparison controls
+        run: |
+          cargo +stable test --release --locked --manifest-path verify/Cargo.toml
+          python3 tools/conformance.py --controls target/debug/uppart
       - name: Check 100 pinned public designs
         timeout-minutes: 20
         run: python3 tools/compatibility.py

@@ -21,7 +21,7 @@ fn inspect(
     solids: usize,
     detail: Detail,
 ) {
-    let part = kernel::read_step(&fs::read(path).unwrap()).unwrap();
+    let part = conformance::load(path).unwrap();
     assert_eq!(part.solids.len(), solids);
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
@@ -93,7 +93,21 @@ fn inspect(
         near(hole["axis"][normal].as_f64().unwrap().abs(), 1.);
     }
 }
+mod conformance;
 fn main() {
+    if matches!(
+        std::env::args_os()
+            .nth(1)
+            .as_deref()
+            .and_then(|s| s.to_str()),
+        Some("--audit" | "--compare")
+    ) {
+        if let Err(e) = conformance::run() {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--inspect")) {
         let path = std::env::args_os().nth(2).unwrap();
         let mut args = std::env::args().skip(3);

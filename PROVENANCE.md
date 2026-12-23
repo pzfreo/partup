@@ -60,3 +60,7 @@ The interpolation rule, tooth construction, bend handling, plane projection and 
 Zero-based manifest positions 0, 24, 63, 65, 66, 69 and 91 show component imports, frame sets, placement, mirrored and nested assemblies, revolute and cylindrical limits and pose declarations. Inputs 3, 14, 32, 42, 57, 60 and 94 show plotted strips, spherical wraps, a shell on a loft, imported tools, sculpting and cuts on trimmed stock. Dependencies 102–109, 125 and 129 show imported solids, split planes, limbs, raised brushes, frame-based cutters, indexable point sets and a mesh reference. The separate asset manifest pins the base64 STL in the same directory and revision as the rim. It is an input to the design, never a reference output.
 
 Joint orientation, parameter binding, cap selection, plotted interpolation, the wrap mapping, section inset, distance fields, mesh reconstruction and reduction are independent interpretations. See the M10 compatibility notes for limits. The link, pair and M10 tests are original. No reference compiler output informed these implementations.
+
+## Offline boundary comparison
+
+The independent verifier consumes STEP files without linking the compiler. Original controls compare two schemas, compare a box with a triangulated box and reflect a pair of bore locations while holding global mass and extents fixed. The initial tolerances are engineering choices documented in docs/conformance.md. No ShapeKit files, code or services were used in developing or testing this tool.

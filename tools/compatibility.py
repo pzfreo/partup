@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -80,6 +81,7 @@ def run_case(item):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--offline", type=Path, help="directory of inputs numbered 0..99 and dependencies 100..129 and asset 130")
+    parser.add_argument("--keep-steps", type=Path, help="new directory for verified numbered design exports")
     args = parser.parse_args()
     rows = [line.split("\t") for line in MANIFEST.read_text().splitlines()]
     if len(rows) != 100:
@@ -106,6 +108,11 @@ def main():
             stage_input((len(all_rows), asset), root, args.offline)
             all_results = list(pool.map(run_case, zip(sources, all_rows)))
             results, extra = all_results[:len(rows)], all_results[len(rows):]
+        if args.keep_steps:
+            args.keep_steps.mkdir()
+            for index, (stage, _, _) in enumerate(results):
+                if stage == "verified":
+                    shutil.copyfile(sources[index].with_suffix(".step"), args.keep_steps / f"{index}.step")
 
     counts = [sum(stage in STAGES[i:] for stage, _, _ in results) for i in range(len(STAGES))]
     failures = sum(failed for _, _, failed in all_results)

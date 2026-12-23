@@ -126,9 +126,11 @@ These numbers describe this fixed sample. They do not predict the success rate f
 
 ### What counts as verified?
 
-A separate [Rust verifier](verify/src/main.rs) opens the exported STEP with Haecceity. It checks solid count, dimensions, volume and centroid. For simple extrusions the expected measurements come from the resolved profiles, and Quiddity checks round through-holes. For complex parts the verifier compares the imported geometry with SpringRep’s measurements before export, including face counts and cylindrical surfaces.
+A separate [Rust verifier](verify/src/main.rs) opens the exported STEP with Haecceity. It checks topology, face validity, solid count, dimensions, volume and centroid. For simple extrusions the expected measurements come from the resolved profiles, and Quiddity checks round through-holes. For complex parts the verifier compares the imported geometry with SpringRep’s measurements before export, including face counts and cylindrical surfaces.
 
 These checks can catch geometry lost or changed during export. A mistaken interpretation of a Partdown feature can survive a perfect round trip. We use original tests with known answers to check those decisions. We have not compared the results with ShapeKit output.
+
+For a stricter audit or a comparison with independently produced STEP files, see [Comparing STEP boundaries](docs/conformance.md). The tests allow different face splits and check both directions for surface deviations.
 
 ## Development
 
