@@ -79,6 +79,7 @@ pub enum Section {
 pub struct Model {
     pub metadata: Metadata,
     pub frames: std::collections::BTreeMap<String, Frame>,
+    pub frame_sets: std::collections::BTreeMap<String, Vec<Frame>>,
     pub hole: Option<ThroughHole>,
     pub pmi: Requirements,
     pub name: String,
@@ -103,6 +104,7 @@ pub enum Boolean {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum Motion {
+    Placed(Frame),
     Loft {
         sections: Vec<(f64, Section)>,
     },
@@ -140,7 +142,26 @@ pub struct SweepFeature {
     pub support: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq)]
+pub struct DrillPattern {
+    pub name: String,
+    pub support: String,
+    pub plane: Plane,
+    pub start: f64,
+    pub top: bool,
+    pub centers: Vec<Point>,
+    pub diameter: f64,
+    pub depth: Option<f64>,
+    pub countersink: Option<f64>,
+}
+#[derive(Debug, Clone, PartialEq)]
 pub enum Operation {
+    Spin {
+        name: String,
+        inputs: Vec<String>,
+        count: usize,
+        axis: usize,
+    },
+    Drill(DrillPattern),
     Mirror {
         name: String,
         inputs: Vec<String>,
@@ -182,6 +203,8 @@ pub struct Topology {
     pub faces: std::collections::BTreeMap<String, usize>,
     pub edges: std::collections::BTreeMap<(String, String), Vec<EdgeLocation>>,
     pub planes: std::collections::BTreeMap<String, Frame>,
+    /// Axial extremities for placement only. Face selection still requires uniqueness.
+    pub extremities: std::collections::BTreeMap<String, Frame>,
 }
 impl Topology {
     pub fn face(&self, key: &str) -> Result<(), String> {

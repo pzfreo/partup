@@ -81,7 +81,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         # Original controls include semantic PMI and both M7 controls.
-        for name in ("blank", "coupon", "mount", "flange", "roller", "hub", "elbow", "bushing"):
+        for name in ("blank", "coupon", "mount", "flange", "roller", "hub", "elbow", "bushing", "jig"):
             if probe(Path("examples") / f"{name}.part", root / f"{name}.step")[0] != "verified":
                 raise RuntimeError(f"failed positive control: {name}")
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:

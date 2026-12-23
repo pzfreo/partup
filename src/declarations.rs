@@ -209,6 +209,22 @@ impl Reader<'_> {
             .map(Box::new)
             .map_err(|_| self.error("expected three coordinates"))
     }
+    pub(super) fn explicit_place(&mut self) -> Result<Placement, String> {
+        self.expect(":")?;
+        let origin = self.triple()?;
+        for token in [",", "z", ":"] {
+            self.expect(token)?;
+        }
+        let z = self.triple()?;
+        let x = if self.take(",") {
+            self.expect("x")?;
+            self.expect(":")?;
+            Some(self.triple()?)
+        } else {
+            None
+        };
+        Ok(Placement::Explicit { origin, z, x })
+    }
     pub(super) fn frame(&mut self) -> Result<FrameDecl, String> {
         let name = self.ident()?.into();
         self.expect("=")?;
@@ -226,20 +242,7 @@ impl Reader<'_> {
             self.expect("place")?;
             self.expect("(")?;
             if self.take("origin") {
-                self.expect(":")?;
-                let origin = self.triple()?;
-                for token in [",", "z", ":"] {
-                    self.expect(token)?;
-                }
-                let z = self.triple()?;
-                let x = if self.take(",") {
-                    self.expect("x")?;
-                    self.expect(":")?;
-                    Some(self.triple()?)
-                } else {
-                    None
-                };
-                Placement::Explicit { origin, z, x }
+                self.explicit_place()?
             } else {
                 let support = self.face_ref()?;
                 for token in [",", "at", ":"] {

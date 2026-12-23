@@ -6,37 +6,44 @@ use crate::ast::*;
 use crate::ir::{Metadata, ParameterType};
 struct Reader<'a> {
     nodes: usize,
+    formulas: std::collections::BTreeMap<String, usize>,
     source: &'a str,
     rest: &'a str,
 }
 
 impl<'a> Reader<'a> {
+    fn binding_value(&mut self, name: &str) -> Result<Expr, String> {
+        let start = self.offset();
+        if !self.take("formula") {
+            return self.expr();
+        }
+        self.expect("(")?;
+        let mut args = vec![];
+        while !self.take("is") {
+            let key = self.ident()?.to_owned();
+            if args.contains(&key) {
+                return Err(self.error("duplicate formula parameter"));
+            }
+            args.push(key);
+            self.expect(",")?;
+        }
+        self.expect(":")?;
+        let body = self.shape(0, 0)?;
+        self.expect(")")?;
+        if self.formulas.insert(name.into(), args.len()).is_some() {
+            return Err(self.error("duplicate formula"));
+        }
+        Ok(Expr {
+            span: start..self.offset(),
+            kind: ExprKind::Formula(args, Box::new(body)),
+        })
+    }
     fn face_ref(&mut self) -> Result<FaceRef, String> {
         let feature = self.ident()?.into();
         self.expect(".")?;
         Ok(FaceRef {
             feature,
             role: self.ident()?.into(),
-        })
-    }
-    fn hole(&mut self, name: String) -> Result<Hole, String> {
-        let support = self.face_ref()?;
-        for t in [",", "at", ":", "["] {
-            self.expect(t)?;
-        }
-        let x = self.expr()?;
-        self.expect(",")?;
-        let y = self.expr()?;
-        for t in ["]", ",", "d", ":"] {
-            self.expect(t)?;
-        }
-        let diameter = self.expr()?;
-        self.expect(")")?;
-        Ok(Hole {
-            name,
-            support,
-            at: [x, y],
-            diameter,
         })
     }
     fn requirement(&mut self, datum: bool) -> Result<Requirement, String> {
@@ -189,6 +196,16 @@ impl<'a> Reader<'a> {
                 let index = self.binary(0, depth + 1)?;
                 self.expect("]")?;
                 ExprKind::Select(values, Box::new(index))
+            } else if values.iter().all(|e| matches!(e.kind, ExprKind::Pair(_))) {
+                ExprKind::Points(
+                    values
+                        .into_iter()
+                        .map(|e| match e.kind {
+                            ExprKind::Pair(p) => p,
+                            _ => unreachable!(),
+                        })
+                        .collect(),
+                )
             } else {
                 ExprKind::Pair(Box::new(
                     values
@@ -224,6 +241,16 @@ impl<'a> Reader<'a> {
                 }
                 self.expect(")")?;
                 ExprKind::Call(id.into(), args)
+            } else if self.take("[") {
+                let axis = if self.take("0") {
+                    "x"
+                } else if self.take("1") {
+                    "y"
+                } else {
+                    return Err(self.error("pair index out of bounds"));
+                };
+                self.expect("]")?;
+                ExprKind::Reference(format!("{id}.{axis}"))
             } else {
                 self.rest = rest;
                 ExprKind::Reference(id.into())
@@ -274,6 +301,7 @@ fn header(source: &str) -> Result<(Header, Reader<'_>), String> {
         source,
         rest: source,
         nodes: 0,
+        formulas: Default::default(),
     };
     r.expect("partdown")?;
     r.expect("2")?;
@@ -309,7 +337,11 @@ fn header(source: &str) -> Result<(Header, Reader<'_>), String> {
             None
         };
         r.expect("=")?;
-        let value = r.expr()?;
+        let value = if param {
+            r.expr()?
+        } else {
+            r.binding_value(&id)?
+        };
         let kind = if let Some(kind) = ty {
             let range = if r.take("in") {
                 let low = r.expr()?;
@@ -387,7 +419,8 @@ pub fn parse(source: &str) -> Result<Part, String> {
         } else if r.take("let") {
             let id = r.ident()?.to_owned();
             r.expect("=")?;
-            history.push(Statement::Let(id, r.expr()?));
+            let value = r.binding_value(&id)?;
+            history.push(Statement::Let(id, value));
         } else if r.take("sketch") {
             history.push(Statement::Sketch(sketch(&mut r)?));
         } else {
@@ -420,7 +453,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
                     r.expect(")")?;
                     history.push(Statement::Shell { name, open, wall });
                 }
-                "mirror" => {
+                "spin" | "mirror" => {
                     let mut inputs = vec![];
                     loop {
                         inputs.push(r.ident()?.to_owned());
@@ -428,22 +461,45 @@ pub fn parse(source: &str) -> Result<Part, String> {
                             break;
                         }
                     }
-                    for t in [",", "across", ":"] {
-                        r.expect(t)?;
+                    if op == "spin" {
+                        for t in [",", "count", ":"] {
+                            r.expect(t)?;
+                        }
+                        let count = r.expr()?;
+                        for t in [",", "about", ":"] {
+                            r.expect(t)?;
+                        }
+                        let axis = match r.ident()? {
+                            "x" => 0,
+                            "y" => 1,
+                            "z" => 2,
+                            _ => return Err(r.error("expected principal axis")),
+                        };
+                        r.expect(")")?;
+                        history.push(Statement::Spin {
+                            name,
+                            inputs,
+                            count,
+                            axis,
+                        });
+                    } else {
+                        for t in [",", "across", ":"] {
+                            r.expect(t)?;
+                        }
+                        use crate::ir::Plane;
+                        let plane = match r.ident()? {
+                            "xy" => Plane::Xy,
+                            "xz" => Plane::Xz,
+                            "yz" => Plane::Yz,
+                            _ => return Err(r.error("expected coordinate plane")),
+                        };
+                        r.expect(")")?;
+                        history.push(Statement::Mirror {
+                            name,
+                            inputs,
+                            plane,
+                        });
                     }
-                    use crate::ir::Plane;
-                    let plane = match r.ident()? {
-                        "xy" => Plane::Xy,
-                        "xz" => Plane::Xz,
-                        "yz" => Plane::Yz,
-                        _ => return Err(r.error("expected coordinate plane")),
-                    };
-                    r.expect(")")?;
-                    history.push(Statement::Mirror {
-                        name,
-                        inputs,
-                        plane,
-                    });
                 }
                 "tube" | "cut"
                     if op == "tube" || {
@@ -527,7 +583,57 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         fillet: op == "fillet",
                     });
                 }
-                "hole" => hole = Some(r.hole(name)?),
+                "hole" => {
+                    let support = r.face_ref()?;
+                    let before = r.rest;
+                    for t in [",", "at", ":"] {
+                        r.expect(t)?;
+                    }
+                    let start = r.rest;
+                    let simple = r.take("[") && !r.take("[");
+                    let mut at = if simple {
+                        r.rest = start;
+                        Transform::Repeat(vec![r.coord()?])
+                    } else {
+                        r.rest = before;
+                        r.pattern()?
+                    };
+                    for t in [",", "d", ":"] {
+                        r.expect(t)?;
+                    }
+                    let diameter = r.expr()?;
+                    let (mut depth, mut sink) = (None, None);
+                    while r.take(",") {
+                        let key = r.ident()?;
+                        r.expect(":")?;
+                        match key {
+                            "depth" if depth.is_none() => depth = Some(r.expr()?),
+                            "countersink_d" if sink.is_none() => sink = Some(r.expr()?),
+                            _ => return Err(r.error("invalid hole option")),
+                        }
+                    }
+                    r.expect(")")?;
+                    if simple && depth.is_none() && sink.is_none() && support.role == "top" {
+                        let Transform::Repeat(coords) = &mut at else {
+                            unreachable!()
+                        };
+                        hole = Some(Hole {
+                            name,
+                            support,
+                            at: *coords.remove(0),
+                            diameter,
+                        });
+                    } else {
+                        history.push(Statement::Drill {
+                            name,
+                            support,
+                            at: Box::new(at),
+                            diameter,
+                            depth,
+                            sink,
+                        });
+                    }
+                }
                 "extrude" | "revolve" | "cut" => {
                     history.push(Statement::Sweep(Box::new(sweep(&mut r, name, op)?)))
                 }
@@ -575,7 +681,13 @@ fn sketch(r: &mut Reader) -> Result<Sketch, String> {
     r.expect("on")?;
     use crate::ir::Plane;
     let key = r.ident()?;
-    let support = if r.take(".") {
+    let support = if key == "place" {
+        r.expect("(")?;
+        r.expect("origin")?;
+        let place = r.explicit_place()?;
+        r.expect(")")?;
+        Support::Placed(Box::new(place))
+    } else if r.take(".") {
         Support::Face(FaceRef {
             feature: key.into(),
             role: r.ident()?.into(),

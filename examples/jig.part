@@ -1,0 +1,10 @@
+partdown 2
+part "Drilling jig" {
+    param pitch: length = 20 in 16..30
+    let blank = formula(w, is: rect(w, 18, corner: 2))
+    let stations = [[-pitch / 2, 0], [pitch / 2, 0]]
+    sketch face on xy { outline = blank(pitch + 14) }
+    plate = extrude(face, 6)
+    bores = hole(plate.top, at: stations, d: 4, countersink_d: 8)
+    frame axes = axis(bores, at: plate.top)
+}

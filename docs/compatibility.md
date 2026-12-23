@@ -5,10 +5,13 @@ Experimental rules for Partwright. No claim of complete Partdown compatibility.
 ```ebnf
 file   = "partdown" "2" "part" string "{" { param | binding | metadata | frame } (sketch | id "=" tube) { sketch | binding | solid | metadata | frame } [ hole ] { metadata | frame | datum | size | position } "}" EOF ;
 param  = "param" id ":" ("length" | "angle" | "ratio" | "count") "=" expr [ "in" expr ".." expr ] [ string ] ;
-binding = "let" id "=" expr ;
-sketch = "sketch" id "on" (("xy" | "xz" | "yz") [ "(" expr ")" ] | id "." id) "{" id "=" profile { id "=" profile } "}" ;
-profile = primitive | id | transform | "(" profile ")" | profile ("+" | "-" | "*" | "&") profile ;
-solid  = id "=" ( "extrude" "(" id "," expr options ")" | ("revolve" | "cut") "(" id options ")" | finish | tube | loft | mirror | shell | pathcut | threadcut | ("union" | "difference" | "intersection") "(" id "," id ")" ) ;
+binding = "let" id "=" (expr | "formula" "(" { id "," } "is" ":" profile ")") ;
+sketch = "sketch" id "on" (("xy" | "xz" | "yz") [ "(" expr ")" ] | id "." id | placement) "{" id "=" profile { id "=" profile } "}" ;
+profile = primitive | id | id "(" [expr {"," expr}] ")" | transform | "(" profile ")" | profile ("+" | "-" | "*" | "&") profile ;
+solid  = id "=" ( "extrude" "(" id "," expr options ")" | ("revolve" | "cut") "(" id options ")" | drill | spin | finish | tube | loft | mirror | shell | pathcut | threadcut | ("union" | "difference" | "intersection") "(" id "," id ")" ) ;
+drill = "hole" "(" cap "," "at" ":" pattern "," "d" ":" expr { "," ("depth" | "countersink_d") ":" expr } ")" ;
+spin = "spin" "(" id { "+" id } "," "count" ":" expr "," "about" ":" ("x" | "y" | "z") ")" ;
+placement = "place" "(" "origin" ":" triple "," "z" ":" triple [ "," "x" ":" triple ] ")" ;
 finish = ("fillet" | "chamfer") "(" "edges" "(" (id "," "circular" | cap { "+" cap } "," id "." "sides") ")" "," expr ")" ;
 cap = id "." ("top" | "bottom" | "start" | "end") ;
 tube = "tube" pathargs ;
@@ -39,10 +42,10 @@ Names use ASCII letters, digits and underscores and cannot start with a digit. S
 See [the locator block](../examples/mount.part). The IR is an evaluated feature history. Its dimensions and frames use millimetres and its angles use degrees. Parameters keep the evaluated default, effective value, type, bounds and label. Missing bounds use an unbounded interval with `bounded = false`. Omitted labels default to the identifier. CLI overrides are numeric in the canonical units.
 
 - Length literals accept `mm`, `cm`, `m` and angle literals accept `deg`, `rad`, separated from a decimal number by whitespace. The keyword `in` introduces a parameter range. Count parameters accept exact signed integers within ±(2^53 − 1). Ratio and count are dimensionless.
-- Functions include `sin`, `cos`, `tan` (bare angles in degrees), `asin`, `acos`, `atan` (degrees out), `abs`, binary `min` and `max`, and `sqrt` for nonnegative quantities with even dimension powers. Inline numeric lists support zero-based integer selection. All entries must evaluate and have compatible dimensions. General vectors, formula declarations and imports are unsupported.
+- Functions include `sin`, `cos`, `tan` (bare angles in degrees), `asin`, `acos`, `atan` (degrees out), `abs`, binary `min` and `max`, and `sqrt` for nonnegative quantities with even dimension powers. Inline numeric lists support zero-based integer selection. All entries must evaluate and have compatible dimensions. General vector arithmetic, scalar formula declarations and imports are unsupported.
 - Metadata accepts one `material "name"` with optional positive literal properties `density` in g/mm3 and `modulus` and `ultimate` in MPa, a part-wide `color "#RRGGBB"`, positive `mass` in g or kg, `bought` and `designation "text"`. Targeted colour declarations are retained as metadata (see M7).
 - A primary `made by` route excludes `bought`. Alternatives start with `or made by`. Steps are identifiers or quoted names joined by `then`. Options are `process` (string), `walls` (positive integer), and `infill` (0 to 100 percent). Routes can carry comma-prefixed material overrides and warning strings and a final `as` label. Routes describe intent only.
-- Named frames resolve after geometry. Explicit `place(origin: [x,y,z], z: [a,b,c], x: [u,v,w])` normalises Z and projects X perpendicular to it. Omitted X uses global X or global Y near the X axis. Zero and parallel directions fail. Y is Z cross X. `place(body.bottom, at: [x,y])` uses sketch coordinates and the outward cap normal. A three-coordinate point is in world coordinates and must lie on the plane. Frame supports accept top/end and bottom/start. `axis(hole, at: body.top)` uses the named hole centre on that cap.
+- Named frames resolve after geometry. Explicit `place(origin: [x,y,z], z: [a,b,c], x: [u,v,w])` normalises Z and projects X perpendicular to it. Omitted X uses global X or global Y near the X axis. Zero and parallel directions fail. Y is Z cross X. `place(body.bottom, at: [x,y])` uses cap coordinates, reversing the second coordinate for the lower face. Three-coordinate anchors project onto the plane along its normal. Frame supports accept top/end and bottom/start. `axis(hole, at: body.top)` uses the named hole centre on that cap.
 - Metadata and frames can precede the sketch or follow the extrusion. STEP carries geometry and supported semantic PMI. Other M4 declarations remain available in the IR. The CLI warns on export. A named through-hole remains separate from a sketch subtraction in the IR.
 
 ## M5 sketches and sweeps
@@ -77,6 +80,16 @@ These rules describe Partwright's implementation. See [the M7 tests](../tests/m7
 - A helical cut sweeps a sketch about an explicit frame's Z axis. Pitch is the positive advance per right-handed turn. Fractional turn counts up to 100 are supported. The resulting threads are modelled geometry. No thread designation or tolerance is inferred.
 - A loft joins 2 to 128 named sketches on parallel principal planes in list order with ruled sides. Each section must have one island. A mirror reflects a named sweep tool or a sum of like tools across a principal plane through the origin, repeating their additive or subtractive action. `shell(open: block.top, wall: 1)` opens one cap and offsets inward. Shelling currently requires planar faces.
 - `color case.sides + case.end "#aabbcc"` and whole-feature colours retain the selectors and RGB value in the IR. Only the generating feature name is validated. Individual colour selectors are unresolved and STEP export omits appearance.
+
+## M8 formulas, patterns and placement
+
+See the [drilling jig](../examples/jig.part) and [M8 tests](../tests/m8.rs).
+
+- Profile formulas capture earlier numeric bindings. For example, `let bar = formula(w, is: rect(w, 4))` defines a reusable region. Parameters are positional, evaluated in the caller, and local to the body. Calls may use earlier formulas. Forward references and recursion are unsupported. Each sketch allows 1024 expansions.
+- Select a named pair's components with literal indices 0 and 1. Named arrays of pairs work in `repeat` and `hole`. Other placement patterns are explicit lists, rows, grids and rings. Pattern coordinates use the original sketch axes, reversing the second axis on the bottom face. The existing single top hole without depth or countersink retains its terminal syntax and PMI rules.
+- Patterned holes are ordered cuts on linear caps. Depth is positive and measured inward. Omission drills through the body in that direction. The countersink diameter sets the mouth of a locally assumed 90-degree included cone. Overlapping footprints and cutters missing the solid fail. The IR records all centres and stores patterned `axis` declarations as ordered groups in `model.frame_sets`. A blind pattern also accepts `at: holes.floor` for axes at the nominal depth. These groups are separate from scalar frames.
+- For placement on a revolved top or bottom, use the outermost planar support in the axial direction. This resolves a plane for a frame even when several faces share the same height. Geometry and datum consumers still reject ambiguous face references.
+- Sketches can use an explicit placement with an origin, normal and optional X direction. This supports finite linear sweeps. The IR carries the orthonormal frame in `Motion::Placed`. A solid `spin` repeats one or more additive sweep tools around a principal world axis through the origin. The integer count (2–256) includes the original. Copies are evenly spaced over one turn.
 
 ## Measurement references
 

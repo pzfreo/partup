@@ -139,7 +139,10 @@ fn sweep(
     hole: Option<&crate::ir::ThroughHole>,
     target: Option<&Brep>,
 ) -> Result6<Brep> {
-    let frame = |w| {
+    let frame = |w: f64| {
+        if let Motion::Placed(f) = &model.motion {
+            return Frame::new(vector(f.origin) + vector(f.z) * w, vector(f.z), vector(f.x));
+        }
         Frame::new(
             vector(model.plane.world([0., 0.], w)),
             vector(model.plane.world([0., 0.], 1.)),
@@ -235,7 +238,9 @@ fn build(m: &Model) -> Result6<Brep> {
         .following
         .iter()
         .flat_map(|op| match op {
-            Operation::Mirror { inputs, .. } => inputs.iter().collect(),
+            Operation::Spin { inputs, .. } | Operation::Mirror { inputs, .. } => {
+                inputs.iter().collect()
+            }
             Operation::Combine { left, right, .. } => vec![left, right],
             _ => vec![],
         })
@@ -247,6 +252,104 @@ fn build(m: &Model) -> Result6<Brep> {
     }
     for op in &m.following {
         solid = match op {
+            Operation::Spin {
+                name,
+                inputs,
+                count,
+                axis,
+            } => {
+                let mut group = None;
+                for input in inputs {
+                    if !m
+                        .sweeps()
+                        .any(|s| s.feature == *input && s.op == Boolean::Add)
+                    {
+                        return Err("spin requires additive sweeps".into());
+                    }
+                    let tool = named.get(input).ok_or("missing spin input")?;
+                    group = Some(if let Some(prev) = group {
+                        combine(&prev, tool, Boolean::Add)?
+                    } else {
+                        tool.clone()
+                    });
+                }
+                let seed = group.ok_or("empty spin")?;
+                let mut direction = [0.; 3];
+                direction[*axis] = 1.;
+                let mut result = solid;
+                let mut pattern = seed.clone();
+                for i in 1..*count {
+                    let mut copy = seed.clone();
+                    copy.transform(&springrep::math::Transform::rotation(
+                        Vec3::ZERO,
+                        vector(direction),
+                        std::f64::consts::TAU * i as f64 / *count as f64,
+                    ));
+                    copy.rename_faces(|n| {
+                        let mut k = n.clone();
+                        k.feature = name.clone();
+                        [k]
+                    });
+                    result = combine(&result, &copy, Boolean::Add)?;
+                    if needed.contains(name) {
+                        pattern = combine(&pattern, &copy, Boolean::Add)?;
+                    }
+                }
+                if needed.contains(name) {
+                    named.insert(name, pattern);
+                }
+                result
+            }
+            Operation::Drill(p) => {
+                let t = topology(&solid, m);
+                if !t.faces.contains_key(&p.support) {
+                    return Err(format!("missing hole support {}", p.support).into());
+                }
+                mirrored_kinds.insert(p.name.clone(), Boolean::Cut);
+                let mut result = solid;
+                let mut tools = Brep::new();
+                let sign = if p.top { -1. } else { 1. };
+                let bb = measure::bbox(&result);
+                let through = (bb.max - bb.min).norm() + 1.;
+                for &center in &p.centers {
+                    let frame = |w| {
+                        Frame::new(
+                            vector(p.plane.world(center, w)),
+                            vector(p.plane.world([0., 0.], sign)),
+                            vector(p.plane.world([1., 0.], 0.)),
+                        )
+                    };
+                    let radius = p.diameter / 2.;
+                    let mut tool = springrep::primitive::cylinder(
+                        &frame(p.start)?,
+                        radius,
+                        p.depth.unwrap_or(through),
+                        &p.name,
+                    )?;
+                    if let Some(d) = p.countersink {
+                        let cone = springrep::primitive::cone(
+                            &frame(p.start)?,
+                            d / 2.,
+                            radius,
+                            d / 2. - radius,
+                            &p.name,
+                        )?;
+                        tool = combine(&tool, &cone, Boolean::Add)?;
+                    }
+                    let next = combine(&result, &tool, Boolean::Cut)?;
+                    if measure::volume(&next) >= measure::volume(&result) {
+                        return Err(format!("{}: hole misses stock", p.name).into());
+                    }
+                    result = next;
+                    if needed.contains(&p.name) {
+                        tools.append(&tool);
+                    }
+                }
+                if needed.contains(&p.name) {
+                    named.insert(&p.name, tools);
+                }
+                result
+            }
             Operation::Shell {
                 name,
                 feature,
@@ -442,11 +545,19 @@ fn topology(b: &Brep, m: &Model) -> Topology {
             {
                 let dot = vector(feature.plane.world(direction, 0.)).dot(vector(p.z));
                 if dot.abs() > 1. - 1e-9 {
-                    keys.insert(format!(
+                    let key = format!(
                         "{}.{}",
                         name.feature,
                         if dot > 0. { "top" } else { "bottom" }
-                    ));
+                    );
+                    let entry = t
+                        .extremities
+                        .entry(key.clone())
+                        .or_insert_with(|| p.clone());
+                    if (vector(p.origin) - vector(entry.origin)).dot(vector(p.z)) > 0. {
+                        *entry = p.clone();
+                    }
+                    keys.insert(key);
                 }
             }
         }

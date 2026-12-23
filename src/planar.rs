@@ -203,6 +203,8 @@ fn union(mut regions: Vec<Region>) -> R<Region> {
 }
 struct SketchEval<'a> {
     env: &'a Env,
+    formulas: &'a super::Formulas<'a>,
+    budget: &'a std::cell::Cell<usize>,
     names: BTreeMap<String, Region>,
 }
 impl SketchEval<'_> {
@@ -337,15 +339,46 @@ impl SketchEval<'_> {
                     add(V::ZERO, TAU * i as f64 / n as f64)?;
                 }
             }
+            _ => {
+                for p in self.positions(t)? {
+                    add(p, 0.)?;
+                }
+            }
+        }
+        union(copies)
+    }
+    fn positions(&self, t: &Transform) -> R<Vec<V>> {
+        use Transform::*;
+        let mut points = vec![];
+        let mut add = |p| -> R<()> {
+            if points.len() >= 1024 {
+                return Err("pattern expansion limit".into());
+            }
+            points.push(p);
+            Ok(())
+        };
+        match t {
+            Named(key) => {
+                for i in 0..=1024 {
+                    if !self.env.contains_key(&format!("{key}.{i}.x")) {
+                        break;
+                    }
+                    let coord = ["x", "y"].map(|axis| Expr {
+                        span: 0..0,
+                        kind: ExprKind::Reference(format!("{key}.{i}.{axis}")),
+                    });
+                    add(self.p(&coord)?)?;
+                }
+            }
             Repeat(pts) => {
                 for pt in pts {
-                    add(self.p(pt)?, 0.)?;
+                    add(self.p(pt)?)?;
                 }
             }
             Row(a, b, n) => {
                 let (a, b, n) = (self.p(a)?, self.p(b)?, self.count(n)?);
                 for i in 0..n {
-                    add(a.lerp(b, i as f64 / (n - 1).max(1) as f64), 0.)?;
+                    add(a.lerp(b, i as f64 / (n - 1).max(1) as f64))?;
                 }
             }
             Grid(c, n, s) => {
@@ -354,7 +387,7 @@ impl SketchEval<'_> {
                 for i in 0..nx {
                     for j in 0..ny {
                         let f = |i: usize, n: usize| i as f64 - (n - 1) as f64 / 2.;
-                        add(c + V::new(f(i, nx) * s.x, f(j, ny) * s.y), 0.)?;
+                        add(c + V::new(f(i, nx) * s.x, f(j, ny) * s.y))?;
                     }
                 }
             }
@@ -371,11 +404,15 @@ impl SketchEval<'_> {
                     .transpose()?
                     .unwrap_or(TAU / n as f64);
                 for i in 0..n {
-                    add(c + polar(start + step * i as f64) * r, 0.)?;
+                    add(c + polar(start + step * i as f64) * r)?;
                 }
             }
+            _ => return Err("expected placement pattern".into()),
         }
-        union(copies)
+        if points.is_empty() {
+            return Err("empty or unknown pattern".into());
+        }
+        Ok(points)
     }
     fn region(&self, profile: &Profile, depth: usize) -> R<Region> {
         if depth > 64 {
@@ -383,6 +420,24 @@ impl SketchEval<'_> {
         }
         let child = |p| self.region(p, depth + 1);
         match profile {
+            Profile::Formula(id, args) => {
+                let (params, body, captured) = self.formulas.get(id).ok_or("unknown formula")?;
+                if args.len() != params.len() || self.budget.get() == 0 {
+                    return Err("invalid formula arity or expansion limit".into());
+                }
+                self.budget.set(self.budget.get() - 1);
+                let mut local = captured.clone();
+                for (name, e) in params.iter().zip(args) {
+                    local.insert(name.clone(), eval(e, self.env)?);
+                }
+                SketchEval {
+                    env: &local,
+                    names: Default::default(),
+                    formulas: self.formulas,
+                    budget: self.budget,
+                }
+                .region(body, depth + 1)
+            }
             Profile::Reference(name) => self
                 .names
                 .get(name)
@@ -453,8 +508,11 @@ impl SketchEval<'_> {
         }
     }
 }
-pub(super) fn section(sketch: &Sketch, env: &Env) -> R<Section> {
+pub(super) fn section(sketch: &Sketch, env: &Env, formulas: &super::Formulas) -> R<Section> {
+    let budget = std::cell::Cell::new(1024);
     let mut ctx = SketchEval {
+        formulas,
+        budget: &budget,
         env,
         names: BTreeMap::new(),
     };
@@ -530,4 +588,14 @@ pub(super) fn section(sketch: &Sketch, env: &Env) -> R<Section> {
         return Err("empty sketch result".into());
     }
     Ok(Section::Contours(islands))
+}
+
+pub(super) fn centers(t: &Transform, env: &Env) -> R<Vec<[f64; 2]>> {
+    let ctx = SketchEval {
+        env,
+        names: Default::default(),
+        formulas: &Default::default(),
+        budget: &std::cell::Cell::new(0),
+    };
+    Ok(ctx.positions(t)?.into_iter().map(array).collect())
 }

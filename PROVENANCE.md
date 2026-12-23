@@ -42,3 +42,9 @@ The running body, depth and offset conventions, vector axis rule, explicit named
 The pinned public designs demonstrate circular edge selection (22), paired caps and lateral faces (25, 48), fillets (8, 37, 38, 49), bent round paths (12, 31, 43), a cutter along a line (19), helical cuts around named frames (5–7), section lofts (32, 90), a shell opening (32), mirrored tools (76, 90) and targeted colour (56, 59, 75). The evidence is syntax and design context only. Source numbers are zero-based manifest indices.
 
 The equal setbacks, tangent bend trims, mitres, positive right-hand helix, ruled interpolation, mirrored cut behaviour, planar shell restriction and metadata rules are local choices. The bushing, bent rod and M7 regression fixtures are original. Analytic checks include annular and rounded edge volumes, a circular swept section and a partial helical cut. No reference compiler was consulted.
+
+## M8 profile reuse, patterns and frames
+
+Public sample inputs 4, 16, 29, 47 and 78 show profile formulas and input 4 indexes named pairs. Inputs 20, 33, 41, 45, 47 and 51 show explicit point sets, rows of fasteners, grid or ring layouts, countersinks, blind depths and axis groups. Input 33 uses negative second coordinates on the underside. Inputs 48, 50 and 61 give world anchors away from a support plane. Inputs 78, 85 and 89 combine explicit sketch frames and circular solid arrays.
+
+Lexical capture, projection onto the support, axial extremities for placement, the underside convention, the 90-degree countersink, group ordering and the count including the seed are local interpretations. No reference output was used. The drilling jig and M8 tests are original.

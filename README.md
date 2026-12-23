@@ -42,6 +42,8 @@ cargo run --locked -- build examples/bushing.part -o bushing.step
 cargo run --locked -- build examples/elbow.part --set radius=4 -o elbow.step
 ```
 
+Use [the drilling jig](examples/jig.part) to try a reusable profile, a named point array, countersinks and a group of hole axes. Change the spacing with `cargo run --locked -- build examples/jig.part --set pitch=26 -o jig.step`. Sketches also accept explicitly oriented planes for finite linear sweeps. Solid patterns can rotate one or more additive features around a world axis.
+
 Use optional offsets and forward, reverse or symmetric extrusion. Compose named regions from rectangles, circles, polygons, rounded corners, slots, strokes and line/arc paths. Combine regions with planar booleans, transforms and patterns. Disconnected profiles can produce multiple STEP solids. One named through-hole is supported on a plain rectangular plate.
 
 Try `cargo run --locked -- build examples/flange.part -o flange.step` for an offset [slotted flange](examples/flange.part) with grid-patterned holes.
@@ -58,7 +60,7 @@ The library exposes `parse` for the typed syntax tree, `evaluate` for dimensiona
 
 On pushes and pull requests, CI verifies [100 pinned design files](tools/designs.tsv) from six repositories. The manifest stores a minimum stage, SHA-256 and URL per file. Designs are downloaded into a temporary directory and never committed. The sample has 93 parts and seven assemblies. The files are observations of syntax with no independent certification of validity.
 
-The M7 baseline requires 83 designs to pass the declaration check, 72 to parse completely and 65 to pass independent STEP readback (up from 47 in M6). The report separates language and evaluation errors, kernel and STEP errors, independent verification errors and infrastructure failures. CI enforces each file's minimum stage and flags crashes, unavailable or changed inputs and failed verification. Eight original positive controls run separately.
+The M8 baseline requires 89 designs to pass the declaration check, 82 to parse completely and 80 to pass independent STEP readback (up from 65 in M7). The report separates language and evaluation errors, kernel and STEP errors, independent verification errors and infrastructure failures. CI enforces each file's minimum stage and flags crashes, unavailable or changed inputs and failed verification. Nine original positive controls run separately.
 
 ## Development
 

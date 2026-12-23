@@ -9,20 +9,49 @@ use math::*;
 pub(crate) fn check_bindings(items: &[Binding]) -> Result<(), String> {
     bindings(items, &Default::default()).map(|_| ())
 }
-fn bindings(
-    items: &[Binding],
+type Formulas<'a> = BTreeMap<String, (&'a [String], &'a Profile, Env)>;
+fn bind_special<'a>(
+    name: &str,
+    expr: &'a Expr,
+    env: &mut Env,
+    formulas: &mut Formulas<'a>,
+) -> Result<bool, String> {
+    if env.contains_key(name)
+        || env.contains_key(&format!("{name}.x"))
+        || env.contains_key(&format!("{name}.0.x"))
+        || formulas.contains_key(name)
+    {
+        return Err(format!("duplicate binding {name}"));
+    }
+    match &expr.kind {
+        ExprKind::Formula(args, body) => {
+            formulas.insert(name.into(), (args, body, env.clone()));
+        }
+        ExprKind::Points(pts) => {
+            for (i, p) in pts.iter().enumerate() {
+                for (axis, e) in ["x", "y"].iter().zip(p.iter()) {
+                    env.insert(format!("{name}.{i}.{axis}"), eval(e, env)?);
+                }
+            }
+        }
+        ExprKind::Pair(pair) => {
+            for (axis, e) in ["x", "y"].iter().zip(pair.iter()) {
+                env.insert(format!("{name}.{axis}"), eval(e, env)?);
+            }
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+fn bindings<'a>(
+    items: &'a [Binding],
     overrides: &BTreeMap<String, f64>,
-) -> Result<(Env, Vec<Parameter>), String> {
+) -> Result<(Env, Vec<Parameter>, Formulas<'a>), String> {
+    let mut formulas = Formulas::new();
     let mut env = Env::new();
     let mut parameters = vec![];
     for b in items {
-        if env.contains_key(&b.name) || env.contains_key(&format!("{}.x", b.name)) {
-            return Err(format!("duplicate binding {}", b.name));
-        }
-        if let (BindingKind::Let, ExprKind::Pair(pair)) = (&b.kind, &b.value.kind) {
-            for (axis, e) in ["x", "y"].iter().zip(pair.iter()) {
-                env.insert(format!("{}.{axis}", b.name), eval(e, &env)?);
-            }
+        if bind_special(&b.name, &b.value, &mut env, &mut formulas)? {
             continue;
         }
         let val = match &b.kind {
@@ -61,7 +90,7 @@ fn bindings(
             return Err(format!("unknown parameter {id}"));
         }
     }
-    Ok((env, parameters))
+    Ok((env, parameters, formulas))
 }
 fn cap_key(face: &FaceRef) -> Result<(String, bool), String> {
     let top = match face.role.as_str() {
@@ -82,8 +111,13 @@ fn xyz(v: &[Expr; 3], env: &Env) -> Result<[f64; 3], String> {
         length(&v[2], env)?,
     ])
 }
-fn history(part: &Part, env: &mut Env) -> Result<(SweepFeature, Vec<Operation>), String> {
+fn history<'a>(
+    part: &'a Part,
+    env: &mut Env,
+    mut formulas: Formulas<'a>,
+) -> Result<(SweepFeature, Vec<Operation>), String> {
     let mut sketches = BTreeMap::new();
+    let mut placed = BTreeMap::new();
     let mut features = BTreeMap::<String, (Plane, f64, f64)>::new();
     let mut names = std::collections::BTreeSet::new();
     let mut first = None;
@@ -97,19 +131,66 @@ fn history(part: &Part, env: &mut Env) -> Result<(SweepFeature, Vec<Operation>),
     for item in &part.history {
         match item {
             Statement::Let(id, expr) => {
-                if env.contains_key(id) || env.contains_key(&format!("{id}.x")) {
-                    return Err(format!("duplicate binding {id}"));
-                }
-                if let ExprKind::Pair(pair) = &expr.kind {
-                    for (axis, e) in ["x", "y"].iter().zip(pair.iter()) {
-                        env.insert(format!("{id}.{axis}"), eval(e, env)?);
-                    }
-                } else {
+                if !bind_special(id, expr, env, &mut formulas)? {
                     env.insert(id.clone(), eval(expr, env)?);
                 }
             }
+            Statement::Drill {
+                name,
+                support,
+                at,
+                diameter,
+                depth,
+                sink,
+            } => {
+                let (key, top) = cap_key(support)?;
+                let &(plane, base, height) = features
+                    .get(&support.feature)
+                    .ok_or("unknown hole support")?;
+                let diameter = length(diameter, env)?;
+                let depth = depth.as_ref().map(|e| length(e, env)).transpose()?;
+                let countersink = sink.as_ref().map(|e| length(e, env)).transpose()?;
+                if !names.insert(name.clone())
+                    || diameter <= 0.
+                    || depth.is_some_and(|d| d <= 0.)
+                    || countersink.is_some_and(|d| {
+                        d <= diameter || depth.is_some_and(|h| h < (d - diameter) / 2.)
+                    })
+                {
+                    return Err(format!("invalid hole pattern {name}"));
+                }
+                let mut centers = planar::centers(at, env)?;
+                if !top {
+                    for pt in &mut centers {
+                        pt[1] = -pt[1];
+                    }
+                }
+                for (i, p) in centers.iter().enumerate() {
+                    if centers[..i]
+                        .iter()
+                        .any(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < countersink.unwrap_or(diameter))
+                    {
+                        return Err("overlapping holes".into());
+                    }
+                }
+                following.push(Operation::Drill(DrillPattern {
+                    name: name.clone(),
+                    support: key,
+                    plane,
+                    start: base + if top { height } else { 0. },
+                    top,
+                    centers,
+                    diameter,
+                    depth,
+                    countersink,
+                }));
+            }
             Statement::Sketch(s) => {
                 let (plane, offset, sign, support) = match &s.support {
+                    Support::Placed(def) => {
+                        placed.insert(s.name.clone(), explicit_frame(def, env)?);
+                        (Plane::Xy, len(&s.offset, env)?, 1., None)
+                    }
                     Support::Plane(p) => (*p, len(&s.offset, env)?, 1., None),
                     Support::Face(face) => {
                         let (key, top) = cap_key(face)?;
@@ -128,7 +209,14 @@ fn history(part: &Part, env: &mut Env) -> Result<(SweepFeature, Vec<Operation>),
                 if sketches
                     .insert(
                         s.name.clone(),
-                        (s, plane, offset, sign, support, planar::section(s, env)?),
+                        (
+                            s,
+                            plane,
+                            offset,
+                            sign,
+                            support,
+                            planar::section(s, env, &formulas)?,
+                        ),
                     )
                     .is_some()
                 {
@@ -145,7 +233,7 @@ fn history(part: &Part, env: &mut Env) -> Result<(SweepFeature, Vec<Operation>),
                 for id in sections {
                     let (_, p, w, _, support, shape) =
                         sketches.get(id).ok_or("missing loft section")?;
-                    if p != plane || support.is_some() {
+                    if placed.contains_key(id) || p != plane || support.is_some() {
                         return Err("expected parallel independent loft planes".into());
                     }
                     levels.push((*w, shape.clone()));
@@ -179,6 +267,28 @@ fn history(part: &Part, env: &mut Env) -> Result<(SweepFeature, Vec<Operation>),
                     feature: open.feature.clone(),
                     cap: if top { "end" } else { "start" }.into(),
                     wall,
+                });
+            }
+            Statement::Spin {
+                name,
+                inputs,
+                count,
+                axis,
+            } => {
+                let count = typed(count, env, ParameterType::Count)?;
+                if !(2. ..=256.).contains(&count)
+                    || *axis >= 3
+                    || inputs.is_empty()
+                    || inputs.iter().any(|s| !names.contains(s))
+                    || !names.insert(name.clone())
+                {
+                    return Err("invalid solid pattern".into());
+                }
+                following.push(Operation::Spin {
+                    name: name.clone(),
+                    inputs: inputs.clone(),
+                    count: count as usize,
+                    axis: *axis,
                 });
             }
             Statement::Mirror {
@@ -279,6 +389,12 @@ fn history(part: &Part, env: &mut Env) -> Result<(SweepFeature, Vec<Operation>),
                 let (s, plane, offset, sign, support, section) = sketches
                     .get(&decl.sketch)
                     .ok_or_else(|| format!("unknown sketch {}", decl.sketch))?;
+                let placement = placed.get(&decl.sketch);
+                if placement.is_some()
+                    && (decl.height.is_none() || decl.axis.is_some() || decl.helix.is_some())
+                {
+                    return Err("placed sketches require finite linear motion".into());
+                }
                 let (base, height, motion) = if let Some((pitch, turns, about)) = &decl.helix {
                     let Some(Placement::Explicit { origin, z, .. }) = part
                         .frames
@@ -356,8 +472,12 @@ fn history(part: &Part, env: &mut Env) -> Result<(SweepFeature, Vec<Operation>),
                         Sweep::Up if dir < 0. => start - h,
                         _ => start,
                     };
-                    features.insert(decl.name.clone(), (*plane, base, h));
-                    (base, h, Motion::Linear)
+                    if let Some(frame) = placement {
+                        (base, h, Motion::Placed(frame.clone()))
+                    } else {
+                        features.insert(decl.name.clone(), (*plane, base, h));
+                        (base, h, Motion::Linear)
+                    }
                 } else {
                     (*offset, 0., Motion::Through)
                 };
@@ -398,8 +518,8 @@ fn history(part: &Part, env: &mut Env) -> Result<(SweepFeature, Vec<Operation>),
     Ok((first.ok_or("missing solid operation")?, following))
 }
 pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model, String> {
-    let (mut env, parameters) = bindings(&part.bindings, overrides)?;
-    let (first, mut following) = history(part, &mut env)?;
+    let (mut env, parameters, formulas) = bindings(&part.bindings, overrides)?;
+    let (first, mut following) = history(part, &mut env, formulas)?;
     let section = &first.section;
     let dim = |e: &Expr| {
         let n = length(e, &env)?;
@@ -418,8 +538,10 @@ pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model,
         let d = dim(&hole.diameter)?;
         if hole.name == first.feature
             || following.iter().any(|op| match op {
+                Operation::Drill(d) => d.name == hole.name,
                 Operation::Sweep(f) => f.feature == hole.name,
-                Operation::Mirror { name, .. }
+                Operation::Spin { name, .. }
+                | Operation::Mirror { name, .. }
                 | Operation::Shell { name, .. }
                 | Operation::Finish { name, .. }
                 | Operation::Combine { name, .. } => *name == hole.name,
@@ -538,6 +660,7 @@ pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model,
         topology: Topology::default(),
         evaluated: None,
         frames: Default::default(),
+        frame_sets: Default::default(),
         metadata: part.metadata.clone(),
         hole: through,
         pmi,
@@ -560,7 +683,9 @@ pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model,
             return Err("datum requires a linear sweep cap".into());
         }
     }
-    model.frames = frames(part, &env, &model)?;
+    let (single, sets) = frames(part, &env, &model)?;
+    model.frames = single;
+    model.frame_sets = sets;
     let m = model.measurements();
     if m.volume <= 0.
         || !m.volume.is_finite()
@@ -579,8 +704,7 @@ fn unit(v: [f64; 3]) -> Result<[f64; 3], String> {
     }
     Ok(v.map(|a| a / norm))
 }
-fn frames(part: &Part, env: &Env, model: &Model) -> Result<BTreeMap<String, Frame>, String> {
-    let mut out = BTreeMap::new();
+fn explicit_frame(place: &Placement, env: &Env) -> Result<Frame, String> {
     let direction = |v: &[Expr; 3]| {
         unit([
             scalar(&v[0], env)?,
@@ -588,6 +712,35 @@ fn frames(part: &Part, env: &Env, model: &Model) -> Result<BTreeMap<String, Fram
             scalar(&v[2], env)?,
         ])
     };
+    match place {
+        Placement::Explicit { origin, z, x } => {
+            let origin = [
+                length(&origin[0], env)?,
+                length(&origin[1], env)?,
+                length(&origin[2], env)?,
+            ];
+            let z = direction(z)?;
+            let x = if let Some(v) = x {
+                direction(v)?
+            } else if z[0].abs() < 0.9 {
+                [1., 0., 0.]
+            } else {
+                [0., 1., 0.]
+            };
+            let dot = x[0] * z[0] + x[1] * z[1] + x[2] * z[2];
+            if dot.abs() > 1. - 1e-12 {
+                return Err("parallel frame directions".into());
+            }
+            let x = unit(std::array::from_fn(|i| x[i] - dot * z[i]))?;
+            Ok(Frame { origin, x, z })
+        }
+        _ => Err("expected explicit frame".into()),
+    }
+}
+type Frames = (BTreeMap<String, Frame>, BTreeMap<String, Vec<Frame>>);
+fn frames(part: &Part, env: &Env, model: &Model) -> Result<Frames, String> {
+    let mut sets = BTreeMap::new();
+    let mut out = BTreeMap::new();
     let cap = |face: &FaceRef| -> Result<Frame, String> {
         let (key, _) = cap_key(face)?;
         model.topology.face(&key)?;
@@ -599,30 +752,45 @@ fn frames(part: &Part, env: &Env, model: &Model) -> Result<BTreeMap<String, Fram
             .ok_or_else(|| format!("not a planar cap: {key}"))
     };
     for decl in &part.frames {
-        let frame = match &decl.definition {
-            Placement::Explicit { origin, z, x } => {
-                let origin = [
-                    length(&origin[0], env)?,
-                    length(&origin[1], env)?,
-                    length(&origin[2], env)?,
-                ];
-                let z = direction(z)?;
-                let x = if let Some(v) = x {
-                    direction(v)?
-                } else if z[0].abs() < 0.9 {
-                    [1., 0., 0.]
-                } else {
-                    [0., 1., 0.]
-                };
-                let dot = x[0] * z[0] + x[1] * z[1] + x[2] * z[2];
-                if dot.abs() > 1. - 1e-12 {
-                    return Err("parallel frame directions".into());
+        if sets.contains_key(&decl.name) || out.contains_key(&decl.name) {
+            return Err(format!("duplicate frame {}", decl.name));
+        }
+        if let Placement::Axis { hole, support } = &decl.definition
+            && let Some(p) = model.following.iter().find_map(|o| match o {
+                Operation::Drill(p) if &p.name == hole => Some(p),
+                _ => None,
+            })
+        {
+            let sign = if p.top { 1. } else { -1. };
+            let offset = if support.feature == *hole && support.role == "floor" {
+                p.start - sign * p.depth.ok_or("through hole has no floor")?
+            } else {
+                if cap_key(support)?.0 != p.support {
+                    return Err("hole axis requires original support or floor".into());
                 }
-                let x = unit(std::array::from_fn(|i| x[i] - dot * z[i]))?;
-                Frame { origin, x, z }
-            }
+                p.start
+            };
+            let group = p
+                .centers
+                .iter()
+                .map(|&pt| Frame {
+                    origin: p.plane.world(pt, offset),
+                    x: p.plane.world([1., 0.], 0.),
+                    z: p.plane.world([0., 0.], sign),
+                })
+                .collect();
+            sets.insert(decl.name.clone(), group);
+            continue;
+        }
+        let frame = match &decl.definition {
+            Placement::Explicit { .. } => explicit_frame(&decl.definition, env)?,
             Placement::Face { support, at } => {
-                let mut f = cap(support)?;
+                let (key, top) = cap_key(support)?;
+                let mut f = if let Some(end) = model.topology.extremities.get(&key) {
+                    end.clone()
+                } else {
+                    cap(support)?
+                };
                 if !(2..=3).contains(&at.len()) {
                     return Err("expected 2 or 3 coordinates".into());
                 }
@@ -633,12 +801,12 @@ fn frames(part: &Part, env: &Env, model: &Model) -> Result<BTreeMap<String, Fram
                         .position(|v| v.abs() > 1. - 1e-8)
                         .ok_or("oblique frame needs explicit placement")?;
                 if at.len() == 3 {
-                    let point = [a, b, length(&at[2], env)?];
-                    if (point[k] - f.origin[k]).abs() > 1e-8 {
-                        return Err("point outside frame plane".into());
-                    }
+                    // A world-space anchor is projected onto the support plane.
+                    let mut point = [a, b, length(&at[2], env)?];
+                    point[k] = f.origin[k];
                     f.origin = point;
                 } else {
+                    let b = if top { b } else { -b };
                     f.origin = match k {
                         0 => [f.origin[0], a, b],
                         1 => [a, f.origin[1], b],
@@ -665,5 +833,5 @@ fn frames(part: &Part, env: &Env, model: &Model) -> Result<BTreeMap<String, Fram
             return Err(format!("duplicate frame {}", decl.name));
         }
     }
-    Ok(out)
+    Ok((out, sets))
 }

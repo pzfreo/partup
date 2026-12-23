@@ -36,6 +36,7 @@ pub struct Sketch {
 }
 #[derive(Debug, PartialEq)]
 pub enum Profile {
+    Formula(String, Vec<Expr>),
     Reference(String),
     Rect(Expr, Expr, Options),
     Circle(Expr, bool, Options),
@@ -66,6 +67,7 @@ pub enum ArcSpec {
 }
 #[derive(Debug, PartialEq)]
 pub enum Transform {
+    Named(String),
     Move(Coord),
     Turn(Expr),
     Mirror(bool),
@@ -83,11 +85,26 @@ pub enum Sweep {
 }
 #[derive(Debug, PartialEq)]
 pub enum Support {
+    Placed(Box<Placement>),
     Plane(crate::ir::Plane),
     Face(FaceRef),
 }
 #[derive(Debug, PartialEq)]
 pub enum Statement {
+    Spin {
+        name: String,
+        inputs: Vec<String>,
+        count: Expr,
+        axis: usize,
+    },
+    Drill {
+        name: String,
+        support: FaceRef,
+        at: Box<Transform>,
+        diameter: Expr,
+        depth: Option<Expr>,
+        sink: Option<Expr>,
+    },
     Mirror {
         name: String,
         inputs: Vec<String>,
@@ -152,6 +169,8 @@ pub struct Expr {
 }
 #[derive(Debug, PartialEq)]
 pub enum ExprKind {
+    Formula(Vec<String>, Box<Profile>),
+    Points(Vec<Coord>),
     Number(f64),
     Quantity(f64, Unit),
     Call(String, Vec<Expr>),

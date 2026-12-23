@@ -119,14 +119,16 @@ impl Reader<'_> {
         }
         Ok(Profile::Path(first, steps, None))
     }
-    fn pattern(&mut self) -> R<Transform> {
+    pub(super) fn pattern(&mut self) -> R<Transform> {
         self.arg("at")?;
         self.skip();
         if self.rest.starts_with('[') {
             return Ok(Transform::Repeat(self.points()?));
         }
         let k = self.ident()?;
-        self.expect("(")?;
+        if !self.take("(") {
+            return Ok(Transform::Named(k.into()));
+        }
         let pattern = match k {
             "row" => {
                 self.expect("from")?;
@@ -249,6 +251,16 @@ impl Reader<'_> {
                             _ => self.pattern()?,
                         };
                         Profile::Transform(Box::new(p), Box::new(t))
+                    }
+                    _ if self.formulas.contains_key(kind) => {
+                        let mut args = vec![];
+                        for i in 0..self.formulas[kind] {
+                            if i > 0 {
+                                self.expect(",")?;
+                            }
+                            args.push(self.expr()?);
+                        }
+                        Profile::Formula(kind.into(), args)
                     }
                     _ => return Err(self.error(&format!("unsupported profile {kind}"))),
                 };
