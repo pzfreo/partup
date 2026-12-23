@@ -160,3 +160,23 @@ fn local_binding_after_revolve() {
     let m=model("sketch s on xz {p=rect(1,4,center:[2,0])} rim=revolve(s,axis:y) let width=1 mm + 1 * tan(45 deg) sketch t on xy {p=rect(width,2)} bar=extrude(t,2)").unwrap();
     verify(&m, 16. * PI + 8.);
 }
+
+#[test]
+fn placed_revolution_uses_local_axis_and_offset() {
+    // Local y is world z. Turning the rectangle around x=1 gives a tube.
+    let m = model("sketch s on place(origin:[10,20,30],z:[0,-1,0],x:[1,0,0]) { p=rect(2,5,center:[3,2.5]) } tube1=revolve(s,axis:y,at:1)").unwrap();
+    verify(&m, 40. * PI);
+    let read = springrep::step::read(export_step(&m).unwrap().as_bytes(), "tube").unwrap();
+    let bb = springrep::measure::bbox(&read.brep);
+    near(bb.min.x, 8.);
+    near(bb.max.x, 14.);
+    near(bb.min.z, 30.);
+    near(bb.max.z, 35.);
+}
+
+#[test]
+fn oblique_revolution_and_cut_share_a_frame() {
+    let m=model("sketch s on place(origin:[7,9,-4],z:[0,-1,1],x:[1,0,0]) { p=rect(3,4,center:[1.5,2]) } stock=revolve(s,axis:y)
+        sketch t on place(origin:[7,9,-4],z:[0,-1,1],x:[1,0,0]) { q=rect(1,6,center:[0.5,2]) } hole1=cut(t,axis:y)").unwrap();
+    verify(&m, 32. * PI);
+}

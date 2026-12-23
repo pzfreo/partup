@@ -69,7 +69,7 @@ Open the two STEP files in a CAD viewer. The plate grows from 34 × 18 × 6 mm t
 | [Parametric coupon](examples/coupon.part) | Change width and bore diameter together with `--set span=50 --set bore=10`. Dependent dimensions update automatically. |
 | [Slotted flange](examples/flange.part) | Combine planar regions, cut slots and repeat holes on a grid. |
 | [Stepped hub](examples/hub.part) | Sketch on an existing face, add a boss and bore through both features. |
-| [Grooved roller](examples/roller.part) | Revolve a section around a sketch axis. |
+| [Grooved roller](examples/roller.part) | Revolve a section around a sketch axis. Explicitly placed sketches can also turn around their own local axes. |
 | [Lead-in bushing](examples/bushing.part) | Select inner and outer rims by name and chamfer both ends. |
 | [Bent rod](examples/elbow.part) | Sweep a round section along a three-dimensional path with tangent bends. |
 | [Bent rail](examples/rail.part) | Sweep a rectangular profile around a bend. |

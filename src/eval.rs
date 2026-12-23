@@ -819,9 +819,9 @@ fn history<'a>(
                     .ok_or_else(|| format!("unknown sketch {}", decl.sketch))?;
                 let placement = placed.get(&decl.sketch);
                 if placement.is_some()
-                    && (decl.height.is_none() || decl.axis.is_some() || decl.helix.is_some())
+                    && ((decl.height.is_none() && decl.axis.is_none()) || decl.helix.is_some())
                 {
-                    return Err("placed sketches require finite linear motion".into());
+                    return Err("placed sketches require finite linear motion or revolution".into());
                 }
                 let (base, height, motion) = if let Some(key) = &decl.wrap {
                     let h = len(&decl.height, env)?;
@@ -892,6 +892,7 @@ fn history<'a>(
                         *offset,
                         0.,
                         Motion::Revolve {
+                            placement: placement.cloned().map(Box::new),
                             origin,
                             direction,
                             radians: degrees.to_radians(),

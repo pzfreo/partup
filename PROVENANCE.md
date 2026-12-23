@@ -68,3 +68,7 @@ The independent verifier consumes STEP files without linking the compiler. Origi
 ## Springcraft conformance
 
 The upstream [suite](https://github.com/springcraft-ai/brep-conformance/tree/a3d86dc4fd5d0bc3cbc825b92bcbac8c15006269) and its [registered SpringRep adapter](https://github.com/springcraft-ai/brep-conformance-springrep/tree/85cb562bb85ca872ea63cfc8dfcd6ce261533275) are external test tools. The adapter reads a STEP assembly as a single part by unioning its bodies. That exposed near-coincident faces where the separately generated sweeps and radiator mounting frames of design 91 meet. Its public inputs round polygon stations and direction cosines. Recovering regular polygon tangents and small integer pitches consistent with those rounded values is an UpPart interpretation. The octagon and radial-frame tests are original. The faceted assembly in design 63 also exposed reader memory pressure. SpringRep's writer offers a compact encoding which omits optional surface parameter curves.
+
+### Revolving a placed sketch
+
+Independent Partdown benchmark generation exposed a restriction to linear motion on placed sketches. We extended our existing local-axis semantics to the sketch's orthonormal basis. The tests use an original offset tube and a tilted bore with analytically known volumes. No reference compiler or generated reference STEP was used.

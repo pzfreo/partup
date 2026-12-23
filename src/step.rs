@@ -286,7 +286,11 @@ fn sweep(
         return Ok(b);
     }
     let frame = |w: f64| {
-        if let Motion::Placed(f) = &model.motion {
+        if let Some(f) = match &model.motion {
+            Motion::Placed(f) => Some(f),
+            Motion::Revolve { placement, .. } => placement.as_deref(),
+            _ => None,
+        } {
             return Frame::new(vector(f.origin) + vector(f.z) * w, vector(f.z), vector(f.x));
         }
         Frame::new(
@@ -352,11 +356,12 @@ fn sweep(
             origin,
             direction,
             radians,
+            ..
         } => springrep::sweep::revolve(
             p,
             &base,
-            vector(model.plane.world(origin, start)),
-            vector(model.plane.world(direction, 0.)),
+            base.at(origin[0], origin[1]),
+            base.dir_to_world(Vec3::new(direction[0], direction[1], 0.)),
             radians,
             &model.feature,
         ),
@@ -904,9 +909,19 @@ fn topology(b: &Brep, m: &Model) -> Topology {
             }
             if let Some(p) = &plane
                 && let Some(feature) = m.sweeps().find(|s| s.feature == name.feature)
-                && let Motion::Revolve { direction, .. } = feature.motion
+                && let Motion::Revolve {
+                    direction,
+                    ref placement,
+                    ..
+                } = feature.motion
             {
-                let dot = vector(feature.plane.world(direction, 0.)).dot(vector(p.z));
+                let axis = if let Some(f) = placement {
+                    let x = vector(f.x);
+                    x * direction[0] + vector(f.z).cross(x) * direction[1]
+                } else {
+                    vector(feature.plane.world(direction, 0.))
+                };
+                let dot = axis.dot(vector(p.z));
                 if dot.abs() > 1. - 1e-9 {
                     let key = format!(
                         "{}.{}",

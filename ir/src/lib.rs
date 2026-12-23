@@ -148,6 +148,8 @@ pub enum Motion {
     Linear,
     Through,
     Revolve {
+        /// Optional sketch basis. Axis coordinates remain local to the sketch.
+        placement: Option<Box<Frame>>,
         origin: Point,
         direction: Point,
         radians: f64,
