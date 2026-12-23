@@ -7,7 +7,7 @@
 
 **100 of 100 public designs** compile unchanged and pass independent STEP readback. The [test corpus](#the-100-design-corpus) includes 93 parts and seven assemblies. Assemblies export as static sets of solids. Some surfaces are approximate. This measures STEP transfer, not agreement with another compiler.
 
-The [independent geometry benchmark](https://github.com/pzfreo/partdown-conformance/tree/main/results) now passes **5,408 of 5,452 programs**, including 59 expected rejections. UpPart supports an empty intermediate result before a later addition, equal rounds that consume a narrow bevel and two convex polygon islands meeting at one vertex. See [the limits of these cases](docs/compatibility.md#empty-sweep-results-and-sketch-contacts).
+UpPart passed **5,408 of 5,452 programs** in the [rebuilt geometry benchmark](https://github.com/pzfreo/partdown-conformance/tree/a421c1ac21ebee286f43fa2ffb8866404eddb9e4/results), including 5,349 STEP checks and 59 expected rejections. The generator now places ordinary cuts using the [inward direction established by public designs](docs/cut-from.md). UpPart supports an empty intermediate result before a later addition, equal rounds that consume a narrow bevel and two convex polygon islands meeting at one vertex. See [the limits of these cases](docs/compatibility.md#empty-sweep-results-and-sketch-contacts).
 
 ## What is Partdown?
 
