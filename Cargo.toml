@@ -31,4 +31,4 @@ path = "tools/probe.rs"
 
 [workspace]
 members = ["ir"]
-exclude = ["verify"]
+exclude = ["verify", "upstream/adapter", "upstream/suite"]

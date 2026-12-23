@@ -3,3 +3,7 @@
 
 /dist/
 /.venv/
+
+/upstream/
+/springrep-standard.json
+/uppart-read.json

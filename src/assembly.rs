@@ -23,7 +23,12 @@ pub struct Assembly {
 }
 impl Assembly {
     pub fn export_step(&self) -> Result<String> {
-        springrep::step::write(&self.solid, &self.name).map_err(|e| e.to_string())
+        springrep::step::write_with(
+            &self.solid,
+            &self.name,
+            &springrep::step::WriteOptions::default().pcurves(!self.uses_facets),
+        )
+        .map_err(|e| e.to_string())
     }
 }
 fn reader(s: &str) -> Reader<'_> {

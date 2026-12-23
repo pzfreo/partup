@@ -64,3 +64,7 @@ Joint orientation, parameter binding, cap selection, plotted interpolation, the 
 ## Offline boundary comparison
 
 The independent verifier consumes STEP files without linking the compiler. Original controls compare two schemas, compare a box with a triangulated box and reflect a pair of bore locations while holding global mass and extents fixed. The initial tolerances are engineering choices documented in docs/conformance.md. No ShapeKit files, code or services were used in developing or testing this tool.
+
+## Springcraft conformance
+
+The upstream [suite](https://github.com/springcraft-ai/brep-conformance/tree/a3d86dc4fd5d0bc3cbc825b92bcbac8c15006269) and its [registered SpringRep adapter](https://github.com/springcraft-ai/brep-conformance-springrep/tree/85cb562bb85ca872ea63cfc8dfcd6ce261533275) are external test tools. The adapter reads a STEP assembly as a single part by unioning its bodies. That exposed near-coincident faces where the separately generated sweeps and radiator mounting frames of design 91 meet. Its public inputs round polygon stations and direction cosines. Recovering regular polygon tangents and small integer pitches consistent with those rounded values is an UpPart interpretation. The octagon and radial-frame tests are original. The faceted assembly in design 63 also exposed reader memory pressure. SpringRep's writer offers a compact encoding which omits optional surface parameter curves.

@@ -26,6 +26,7 @@ jobs:
           cargo +stable build --release --locked --manifest-path verify/Cargo.toml
       - name: Check independent STEP comparison controls
         run: |
+          python3 -B tools/test_springrep_conformance.py
           cargo +stable test --release --locked --manifest-path verify/Cargo.toml
           python3 tools/conformance.py --controls target/debug/uppart
       - name: Check 100 pinned public designs

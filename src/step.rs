@@ -61,6 +61,46 @@ fn vector([x, y, z]: [f64; 3]) -> Vec3 {
 fn array(p: Vec3) -> [f64; 3] {
     [p.x, p.y, p.z]
 }
+// On regular polygonal rails, a rounded station can tilt a whole miter
+// plane. Recover the common tangents only if every station (including
+// partial end legs) is within the kernel's linear tolerance.
+fn regular_rail(points: &[[f64; 3]]) -> Option<Vec<[f64; 3]>> {
+    use std::f64::consts::TAU;
+    if points.len() < 4 || points.iter().any(|p| p[2] != points[0][2]) {
+        return None;
+    }
+    let a = vector(points[1]) - vector(points[0]);
+    let b = vector(points[2]) - vector(points[1]);
+    let turn = a.cross(b).z.atan2(a.dot(b));
+    let sides = (TAU / turn).round();
+    if !(3.0..=4096.).contains(&sides.abs()) {
+        return None;
+    }
+    let step = TAU / sides;
+    let normal = (a.x.atan2(-a.y) + std::f64::consts::PI) / step;
+    let start = normal.round() * step;
+    let at = |t: f64| Vec3::new(t.cos(), t.sin(), 0.);
+    let r = vector(points[0]).dot(at(start)).round();
+    if r.abs() < 1. {
+        return None;
+    }
+    let mut out = Vec::new();
+    for (i, &p) in points.iter().enumerate() {
+        let angle = start + i as f64 * step;
+        let q = vector(p);
+        let v = if i == 0 || i + 1 == points.len() {
+            let n = at(if i == 0 { angle } else { angle - step });
+            q + n * (r - q.dot(n))
+        } else {
+            at(angle - step / 2.) * (r / (step / 2.).cos()) + Vec3::new(0., 0., p[2])
+        };
+        if (v - q).norm() > springrep::tol::LINEAR {
+            return None;
+        }
+        out.push(array(v))
+    }
+    Some(out)
+}
 fn along_path(
     points: &[[f64; 3]],
     bend: Option<f64>,
@@ -69,6 +109,12 @@ fn along_path(
     section: Option<&crate::ir::Frame>,
 ) -> Result6<Brep> {
     use springrep::sweep::{Leg, along};
+    let rail = if bend.is_none() && section.is_some() {
+        regular_rail(points)
+    } else {
+        None
+    };
+    let points = rail.as_deref().unwrap_or(points);
     let segments: Vec<_> = points
         .windows(2)
         .map(|p| vector(p[1]) - vector(p[0]))
@@ -1141,4 +1187,24 @@ fn bevel_base(m: &Model, index: usize, radius: f64) -> Result6<Brep> {
     rest.first.height -= radius;
     rest.following.pop();
     combine(&build(&rest)?, &band, Boolean::Add)
+}
+
+#[cfg(test)]
+mod rail_tests {
+    use super::regular_rail;
+    #[test]
+    fn rounded_tangent_intersections() {
+        // Three sides of an octagon of apothem 10, clipped at the ends.
+        let mut p = [
+            [10., 0., 0.],
+            [10., 4.1421356, 0.],
+            [4.1421356, 10., 0.],
+            [0., 10., 0.],
+        ];
+        let v = regular_rail(&p).unwrap();
+        assert!((v[1][1] - 10. * (2_f64.sqrt() - 1.)).abs() < 1e-12);
+        assert_eq!(v[0], p[0]);
+        p[2][0] += 0.000001;
+        assert!(regular_rail(&p).is_none());
+    }
 }

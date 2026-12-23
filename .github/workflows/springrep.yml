@@ -1,0 +1,62 @@
+name: SpringRep B-rep conformance
+on:
+  workflow_dispatch:
+    inputs:
+      step_timeout:
+        description: Per-call seconds for the custom UpPart readback only
+        type: choice
+        default: '120'
+        options: ['120', '600']
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: springcraft-ai/brep-conformance
+          ref: a3d86dc4fd5d0bc3cbc825b92bcbac8c15006269
+          path: upstream/suite
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: springcraft-ai/brep-conformance-springrep
+          ref: 85cb562bb85ca872ea63cfc8dfcd6ce261533275
+          path: upstream/adapter
+          persist-credentials: false
+      - name: Build the pinned suite and registered adapter
+        run: |
+          cargo +stable build --release --locked --manifest-path upstream/suite/Cargo.toml -p brep-conformance --bin brep-conformance
+          cargo +stable build --release --locked --manifest-path upstream/adapter/Cargo.toml
+          python3 upstream/suite/nist/fetch.py
+      - name: Generate and independently verify UpPart STEP
+        run: |
+          cargo +stable build --release --locked --example probe
+          cargo +stable build --release --locked --manifest-path verify/Cargo.toml
+          python3 tools/compatibility.py --keep-steps target/exports
+      - name: Check the 100 UpPart exports through the SpringRep adapter
+        env:
+          STEP_TIMEOUT: ${{ inputs.step_timeout }}
+        run: |
+          python3 tools/springrep_conformance.py --suite upstream/suite/target/release/brep-conformance \
+            --adapter upstream/adapter/target/release/springrep-adapter \
+            --steps target/exports --step-timeout "$STEP_TIMEOUT" --out uppart-read.json
+      - name: Score SpringRep on the standard suite
+        if: success() || failure()
+        run: |
+          python3 tools/springrep_conformance.py --suite upstream/suite/target/release/brep-conformance \
+            --adapter upstream/adapter/target/release/springrep-adapter \
+            --nist upstream/suite/nist --out springrep-standard.json
+      - name: Retain both reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-reports
+          path: |
+            uppart-read.json
+            springrep-standard.json

@@ -1168,9 +1168,47 @@ fn unit(v: [f64; 3]) -> Result<[f64; 3], String> {
     }
     Ok(v.map(|a| a / norm))
 }
+// A rounded radial frame can tilt an entire mounting face. Recover a
+// tangent and a simple pitch only when they reproduce *all* the supplied
+// direction cosines rounded to seven decimal places.
+fn radial_frame(origin: [f64; 3], x: [f64; 3], z: [f64; 3]) -> Option<Frame> {
+    let r = origin[0].hypot(origin[1]);
+    if r == 0. || x[2] != 0. || z[2] == 0. || z[2].abs() >= 1. {
+        return None;
+    }
+    let (c, s) = (origin[0] / r, origin[1] / r);
+    let agrees = |given: [f64; 3], exact: [f64; 3]| {
+        given
+            .iter()
+            .zip(exact)
+            .all(|(v, w)| *v == (w * 1e7).round() / 1e7)
+    };
+    let tangent = [-s, c, 0.];
+    if !agrees(x, tangent) {
+        return None;
+    }
+    let slope = z[2] / z[0].hypot(z[1]);
+    for run in 1..=64 {
+        let run = run as f64;
+        let rise = (slope * run).round();
+        if rise.abs() > 64. {
+            break;
+        }
+        let len = run.hypot(rise);
+        let axis = [run * c / len, run * s / len, rise / len];
+        if agrees(z, axis) {
+            return Some(Frame {
+                origin,
+                x: tangent,
+                z: axis,
+            });
+        }
+    }
+    None
+}
 fn explicit_frame(place: &Placement, env: &Env) -> Result<Frame, String> {
     let direction = |v: &[Expr; 3]| {
-        unit([
+        Ok::<_, String>([
             scalar(&v[0], env)?,
             scalar(&v[1], env)?,
             scalar(&v[2], env)?,
@@ -1183,9 +1221,14 @@ fn explicit_frame(place: &Placement, env: &Env) -> Result<Frame, String> {
                 length(&origin[1], env)?,
                 length(&origin[2], env)?,
             ];
-            let z = direction(z)?;
+            let raw_z = direction(z)?;
+            let z = unit(raw_z)?;
             let x = if let Some(v) = x {
-                direction(v)?
+                let raw_x = direction(v)?;
+                if let Some(f) = radial_frame(origin, raw_x, raw_z) {
+                    return Ok(f);
+                }
+                unit(raw_x)?
             } else if z[0].abs() < 0.9 {
                 [1., 0., 0.]
             } else {
@@ -1326,4 +1369,22 @@ fn frames(part: &Part, env: &Env, model: &Model) -> Result<Frames, String> {
 
 pub(crate) fn assembly_frame(place: &Placement) -> Result<Frame, String> {
     explicit_frame(place, &Env::new())
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::radial_frame;
+    #[test]
+    fn rounded_radial_pitch_requires_all_six_cosines() {
+        let origin = [10., 10., 3.];
+        let t = (std::f64::consts::FRAC_1_SQRT_2 * 1e7).round() / 1e7;
+        let x = [-t, t, 0.];
+        let mut z = [0.5656854, 0.5656854, 0.6];
+        let f = radial_frame(origin, x, z).unwrap();
+        assert_eq!(f.origin, origin);
+        assert!((f.z[0] - 0.8 / 2_f64.sqrt()).abs() < 1e-14);
+        z[0] += 0.0000001;
+        assert!(radial_frame(origin, x, z).is_none());
+        assert!(radial_frame(origin, [0., 1., 0.], z).is_none());
+    }
 }

@@ -131,6 +131,7 @@ A separate [Rust verifier](verify/src/main.rs) opens the exported STEP with Haec
 These checks can catch geometry lost or changed during export. A mistaken interpretation of a Partdown feature can survive a perfect round trip. We use original tests with known answers to check those decisions. We have not compared the results with ShapeKit output.
 
 For a stricter audit or a comparison with independently produced STEP files, see [Comparing STEP boundaries](docs/conformance.md). The tests allow different face splits and check both directions for surface deviations.
+The [Springcraft benchmark](docs/springrep.md) checks the underlying kernel separately and explains how to run SpringRep’s STEP reader on the public corpus.
 
 ## Development
 
