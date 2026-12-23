@@ -1,3 +1,5 @@
+#[path = "planar.rs"]
+mod planar;
 use crate::{ast::*, ir::*};
 use std::collections::BTreeMap;
 
@@ -14,8 +16,14 @@ fn bindings(
     let mut env = Env::new();
     let mut parameters = vec![];
     for b in items {
-        if env.contains_key(&b.name) {
+        if env.contains_key(&b.name) || env.contains_key(&format!("{}.x", b.name)) {
             return Err(format!("duplicate binding {}", b.name));
+        }
+        if let (BindingKind::Let, ExprKind::Pair(pair)) = (&b.kind, &b.value.kind) {
+            for (axis, e) in ["x", "y"].iter().zip(pair.iter()) {
+                env.insert(format!("{}.{axis}", b.name), eval(e, &env)?);
+            }
+            continue;
         }
         let val = match &b.kind {
             BindingKind::Let => eval(&b.value, &env)?,
@@ -71,31 +79,25 @@ pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model,
             Ok(n)
         }
     };
-    let section = match &part.sketch.profile {
-        Profile::Rectangle { width, depth } => Section::Rectangle {
-            width: dim(width)?,
-            depth: dim(depth)?,
-            bore: None,
-        },
-        Profile::Circle { diameter } => Section::Circle {
-            diameter: dim(diameter)?,
-        },
-        Profile::BoredRectangle {
-            width,
-            depth,
-            diameter,
-        } => {
-            let (width, depth, d) = (dim(width)?, dim(depth)?, dim(diameter)?);
-            if d >= width.min(depth) {
-                return Err("bore must lie strictly inside rectangle".into());
-            }
-            Section::Rectangle {
-                width,
-                depth,
-                bore: Some(d),
-            }
-        }
-    };
+    let section = planar::section(&part.sketch, &env)?;
+    let plane = part.sketch.plane;
+    let height = dim(&part.solid.height)?;
+    let offset = part
+        .sketch
+        .offset
+        .as_ref()
+        .map(|e| length(e, &env))
+        .transpose()?
+        .unwrap_or(0.);
+    let base = offset
+        - match part.solid.sweep {
+            Sweep::Up => 0.,
+            Sweep::Both => height / 2.,
+            Sweep::Down => height,
+        };
+    if !base.is_finite() || !(base + height).is_finite() {
+        return Err("invalid sweep bounds".into());
+    }
     let mut through = None;
     if let Some(hole) = &part.hole {
         if hole.support.feature != part.solid.name
@@ -173,9 +175,10 @@ pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model,
             }
         }
     }
-    let height = dim(&part.solid.height)?;
-    Ok(Model {
-        frames: frames(part, &env, through.as_ref(), height)?,
+    let model = Model {
+        plane,
+        base,
+        frames: frames(part, &env, through.as_ref(), height, base)?,
         metadata: part.metadata.clone(),
         sketch: part.sketch.name.clone(),
         profile: part.sketch.profile_name.clone(),
@@ -186,7 +189,16 @@ pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model,
         section,
         height,
         feature: part.solid.name.clone(),
-    })
+    };
+    let m = model.measurements();
+    if m.volume <= 0.
+        || !m.volume.is_finite()
+        || !m.centroid.iter().all(|x| x.is_finite())
+        || !m.dimensions.iter().all(|x| x.is_finite() && *x > 0.)
+    {
+        return Err("invalid sketch measurements".into());
+    }
+    Ok(model)
 }
 
 fn unit(v: [f64; 3]) -> Result<[f64; 3], String> {
@@ -201,6 +213,7 @@ fn frames(
     env: &Env,
     hole: Option<&ThroughHole>,
     height: f64,
+    base: f64,
 ) -> Result<BTreeMap<String, Frame>, String> {
     let mut out = BTreeMap::new();
     let direction = |v: &[Expr; 3]| {
@@ -210,6 +223,7 @@ fn frames(
             scalar(&v[2], env)?,
         ])
     };
+    let plane = part.sketch.plane;
     let cap = |face: &FaceRef| -> Result<Frame, String> {
         let top = match face.role.as_str() {
             "top" | "end" => true,
@@ -220,9 +234,9 @@ fn frames(
             return Err(format!("unknown support {}", face.feature));
         }
         Ok(Frame {
-            origin: [0., 0., if top { height } else { 0. }],
-            z: [0., 0., if top { 1. } else { -1. }],
-            x: [1., 0., 0.],
+            origin: plane.world([0., 0.], base + if top { height } else { 0. }),
+            z: plane.world([0., 0.], if top { 1. } else { -1. }),
+            x: plane.world([1., 0.], 0.),
         })
     };
     for decl in &part.frames {
@@ -253,9 +267,15 @@ fn frames(
                 if !(2..=3).contains(&at.len()) {
                     return Err("expected 2 or 3 coordinates".into());
                 }
-                f.origin[0] = length(&at[0], env)?;
-                f.origin[1] = length(&at[1], env)?;
-                if at.len() == 3 && (length(&at[2], env)? - f.origin[2]).abs() > 1e-8 {
+                let w = plane.local(f.origin)[2];
+                let a = length(&at[0], env)?;
+                let b = length(&at[1], env)?;
+                f.origin = if at.len() == 3 {
+                    [a, b, length(&at[2], env)?]
+                } else {
+                    plane.world([a, b], w)
+                };
+                if (plane.local(f.origin)[2] - w).abs() > 1e-8 {
                     return Err("point outside frame plane".into());
                 }
                 f
@@ -268,7 +288,7 @@ fn frames(
                     .filter(|h| h.name == *name)
                     .ok_or_else(|| format!("unknown hole {name}"))?;
                 let mut f = cap(support)?;
-                f.origin[..2].copy_from_slice(&h.center);
+                f.origin = plane.world(h.center, plane.local(f.origin)[2]);
                 f
             }
         };

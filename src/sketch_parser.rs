@@ -1,0 +1,273 @@
+use super::Reader;
+use crate::ast::*;
+type R<T> = Result<T, String>;
+
+impl Reader<'_> {
+    fn arg(&mut self, key: &str) -> R<()> {
+        self.expect(",")?;
+        self.expect(key)?;
+        self.expect(":")
+    }
+    fn coord(&mut self) -> R<Coord> {
+        if self.take("[") {
+            let x = self.expr()?;
+            self.expect(",")?;
+            let y = self.expr()?;
+            self.expect("]")?;
+            Ok(Box::new([x, y]))
+        } else {
+            let start = self.offset();
+            let name = self.ident()?;
+            Ok(Box::new(["x", "y"].map(|axis| Expr {
+                span: start..self.offset(),
+                kind: ExprKind::Reference(format!("{name}.{axis}")),
+            })))
+        }
+    }
+    fn points(&mut self) -> R<Vec<Coord>> {
+        self.expect("[")?;
+        let mut pts = vec![self.coord()?];
+        while self.take(",") {
+            pts.push(self.coord()?);
+        }
+        self.expect("]")?;
+        Ok(pts)
+    }
+    fn options2d(&mut self, corner: bool, turn: bool) -> R<Options> {
+        let mut o = Options::default();
+        while self.take(",") {
+            let k = self.ident()?;
+            self.expect(":")?;
+            match k {
+                "center" if o.center.is_none() => o.center = Some(self.coord()?),
+                "turn" if turn && o.turn.is_none() => o.turn = Some(self.expr()?),
+                "corner" if corner && o.corners.is_empty() => {
+                    if self.take("[") {
+                        o.corners.push(self.expr()?);
+                        while self.take(",") {
+                            o.corners.push(self.expr()?);
+                        }
+                        self.expect("]")?;
+                    } else {
+                        o.corners.push(self.expr()?);
+                    }
+                }
+                _ => return Err(self.error("unknown or duplicate profile option")),
+            }
+        }
+        Ok(o)
+    }
+    fn way(&mut self) -> R<bool> {
+        self.arg("way")?;
+        if self.take("cw") {
+            Ok(true)
+        } else {
+            self.expect("ccw")?;
+            Ok(false)
+        }
+    }
+    fn path2d(&mut self, stroke: bool) -> R<Profile> {
+        self.skip();
+        // A stroke may begin with either a point list or a single point followed by path steps.
+        if stroke && self.rest.starts_with('[') {
+            let mark = self.rest;
+            if let Ok(pts) = self.points()
+                && self.arg("width").is_ok()
+            {
+                let mut pts = pts.into_iter();
+                return Ok(Profile::Path(
+                    pts.next().ok_or("empty stroke")?,
+                    pts.map(Step::Line).collect(),
+                    Some(self.expr()?),
+                ));
+            }
+            self.rest = mark;
+        }
+        let first = self.coord()?;
+        let mut steps = vec![];
+        while self.take(",") {
+            if stroke && self.take("width") {
+                self.expect(":")?;
+                return Ok(Profile::Path(first, steps, Some(self.expr()?)));
+            }
+            let kind = self.ident()?;
+            self.expect("(")?;
+            let end = self.coord()?;
+            let step = match kind {
+                "line" => Step::Line(end),
+                "arc" => {
+                    self.expect(",")?;
+                    let spec = self.ident()?;
+                    self.expect(":")?;
+                    Step::Arc(
+                        end,
+                        match spec {
+                            "through" => ArcSpec::Through(self.coord()?),
+                            "center" => ArcSpec::Center(self.coord()?, self.way()?),
+                            "radius" => ArcSpec::Radius(self.expr()?, self.way()?),
+                            _ => return Err(self.error("expected through, center or radius")),
+                        },
+                    )
+                }
+                _ => return Err(self.error("expected line or arc")),
+            };
+            steps.push(step);
+            self.expect(")")?;
+        }
+        if stroke {
+            return Err(self.error("missing stroke width"));
+        }
+        Ok(Profile::Path(first, steps, None))
+    }
+    fn pattern(&mut self) -> R<Transform> {
+        self.arg("at")?;
+        self.skip();
+        if self.rest.starts_with('[') {
+            return Ok(Transform::Repeat(self.points()?));
+        }
+        let k = self.ident()?;
+        self.expect("(")?;
+        let pattern = match k {
+            "row" => {
+                self.expect("from")?;
+                self.expect(":")?;
+                let a = self.coord()?;
+                self.arg("to")?;
+                let b = self.coord()?;
+                self.arg("count")?;
+                Transform::Row(a, b, self.expr()?)
+            }
+            "grid" => {
+                self.expect("center")?;
+                self.expect(":")?;
+                let c = self.coord()?;
+                self.arg("count")?;
+                let n = self.coord()?;
+                self.arg("step")?;
+                Transform::Grid(c, n, self.coord()?)
+            }
+            "ring" => {
+                self.expect("center")?;
+                self.expect(":")?;
+                let c = self.coord()?;
+                self.arg("d")?;
+                let d = self.expr()?;
+                self.arg("count")?;
+                let n = self.expr()?;
+                let mut start = None;
+                let mut step = None;
+                while self.take(",") {
+                    let key = self.ident()?;
+                    self.expect(":")?;
+                    match key {
+                        "start" if start.is_none() => start = Some(self.expr()?),
+                        "step" if step.is_none() => step = Some(self.expr()?),
+                        _ => return Err(self.error("unknown or duplicate ring option")),
+                    }
+                }
+                Transform::Ring(c, d, n, start, step)
+            }
+            _ => return Err(self.error("unsupported pattern")),
+        };
+        self.expect(")")?;
+        Ok(pattern)
+    }
+    pub(super) fn shape(&mut self, depth: usize, prec: u8) -> R<Profile> {
+        if depth > 32 {
+            return Err(self.error("profile depth exceeded"));
+        }
+        let mut lhs = if self.take("(") {
+            let p = self.shape(depth + 1, 0)?;
+            self.expect(")")?;
+            p
+        } else {
+            let kind = self.ident()?;
+            if !self.take("(") {
+                Profile::Reference(kind.into())
+            } else {
+                let p = match kind {
+                    "rect" => {
+                        let w = self.expr()?;
+                        self.expect(",")?;
+                        Profile::Rect(w, self.expr()?, self.options2d(true, true)?)
+                    }
+                    "circle" => {
+                        let radius = self.take("r");
+                        if !radius {
+                            self.expect("d")?;
+                        }
+                        self.expect(":")?;
+                        Profile::Circle(self.expr()?, radius, self.options2d(false, false)?)
+                    }
+                    "ngon" => {
+                        let n = self.expr()?;
+                        self.arg("across")?;
+                        Profile::Ngon(n, self.expr()?, self.options2d(true, true)?)
+                    }
+                    "polygon" => Profile::Polygon(self.points()?, self.options2d(true, true)?),
+                    "path" | "stroke" => self.path2d(kind == "stroke")?,
+                    "slot" => {
+                        self.expect("from")?;
+                        self.expect(":")?;
+                        let a = self.coord()?;
+                        self.arg("to")?;
+                        let b = self.coord()?;
+                        self.arg("width")?;
+                        let w = self.expr()?;
+                        let end = if self.take(",") {
+                            self.expect("end_width")?;
+                            self.expect(":")?;
+                            Some(self.expr()?)
+                        } else {
+                            None
+                        };
+                        Profile::Slot(a, b, w, end)
+                    }
+                    "move" | "turn" | "rotate" | "mirror" | "repeat" | "spin" => {
+                        let p = self.shape(depth + 1, 0)?;
+                        let t = match kind {
+                            "move" => {
+                                self.arg("by")?;
+                                Transform::Move(self.coord()?)
+                            }
+                            "turn" | "rotate" => {
+                                self.expect(",")?;
+                                Transform::Turn(self.expr()?)
+                            }
+                            "mirror" => {
+                                self.arg("across")?;
+                                let x = self.take("x");
+                                if !x {
+                                    self.expect("y")?;
+                                }
+                                Transform::Mirror(x)
+                            }
+                            "spin" => {
+                                self.arg("count")?;
+                                Transform::Spin(self.expr()?)
+                            }
+                            _ => self.pattern()?,
+                        };
+                        Profile::Transform(Box::new(p), Box::new(t))
+                    }
+                    _ => return Err(self.error(&format!("unsupported profile {kind}"))),
+                };
+                self.expect(")")?;
+                p
+            }
+        };
+        for _ in 0..128 {
+            let (op, p) = if prec < 2 && (self.take("*") || self.take("&")) {
+                (Op::Multiply, 2)
+            } else if prec < 1 && self.take("+") {
+                (Op::Add, 1)
+            } else if prec < 1 && self.take("-") {
+                (Op::Subtract, 1)
+            } else {
+                return Ok(lhs);
+            };
+            lhs = Profile::Combine(Box::new(lhs), op, Box::new(self.shape(depth + 1, p)?));
+        }
+        Err(self.error("too many profile operators"))
+    }
+}

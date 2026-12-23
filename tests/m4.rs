@@ -141,7 +141,7 @@ fn reject_invalid_declarations() {
     ] {
         assert!(model(&BLOCK.replace(from, to)).is_err(), "{to}");
     }
-    let unsupported = BLOCK.replace("on xy", "on yz");
+    let unsupported = BLOCK.replace("on xy", "on unsupported_plane");
     assert!(check_preamble(&unsupported).is_ok());
     assert!(parse(&unsupported).is_err());
     assert!(check_preamble(&BLOCK.replace("sin(angle)", "sin(pitch)")).is_err());

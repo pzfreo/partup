@@ -144,7 +144,9 @@ fn label_faces(m: &Model, bytes: Vec<u8>, original: &Part, source: &Document) ->
         let Surface::Plane { frame } = &part.faces[i].surface else {
             return Err("expected planar cap".into());
         };
-        if (frame.origin[2] - z).abs() > 1e-7 || frame.z[2].abs() < 1. - 1e-9 {
+        if (m.plane.local(frame.origin)[2] - (z + m.base)).abs() > 1e-7
+            || m.plane.local(frame.z)[2].abs() < 1. - 1e-9
+        {
             return Err("cap geometry mismatch".into());
         }
         label(i, format!("{}.{role}", m.feature))?;
@@ -158,9 +160,9 @@ fn label_faces(m: &Model, bytes: Vec<u8>, original: &Part, source: &Document) ->
         };
         if !face.reversed
             || (2. * radius - diameter(m)?).abs() > 1e-7
-            || frame.z[2].abs() < 1. - 1e-9
-            || (frame.origin[0] - operation.center[0]).abs() > 1e-7
-            || (frame.origin[1] - operation.center[1]).abs() > 1e-7
+            || m.plane.local(frame.z)[2].abs() < 1. - 1e-9
+            || (m.plane.local(frame.origin)[0] - operation.center[0]).abs() > 1e-7
+            || (m.plane.local(frame.origin)[1] - operation.center[1]).abs() > 1e-7
         {
             return Err("bore geometry mismatch".into());
         }

@@ -4,7 +4,7 @@ use std::{f64::consts::PI, fs, process::Command};
 
 fn near(actual: f64, expected: f64) {
     assert!(
-        (actual - expected).abs() < 1e-6,
+        (actual - expected).abs() < 1e-6 + expected.abs() * 1e-10,
         "expected {expected}, got {actual}"
     );
 }
@@ -14,48 +14,72 @@ fn inspect(
     [w, d, h]: [f64; 3],
     volume: f64,
     centroid: [f64; 3],
-    bore: Option<f64>,
+    solids: usize,
+    normal: usize,
+    mut bores: Vec<f64>,
 ) {
     let part = kernel::read_step(&fs::read(path).unwrap()).unwrap();
-    assert_eq!(part.solids.len(), 1);
-    let mass = part.solid_inertia(0).unwrap();
-    near(mass.volume, volume);
-    let bounds = part.solid_bounds(0);
-    for (axis, size) in [w, d, h].into_iter().enumerate() {
-        near(bounds.max[axis] - bounds.min[axis], size);
-        near(mass.centroid[axis], centroid[axis]);
+    assert_eq!(part.solids.len(), solids);
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    let mut total = 0.;
+    let mut moment = [0.; 3];
+    for i in 0..solids {
+        let mass = part.solid_inertia(i).unwrap();
+        assert!(mass.volume > 0.);
+        total += mass.volume;
+        let bounds = part.solid_bounds(i);
+        for k in 0..3 {
+            lo[k] = lo[k].min(bounds.min[k]);
+            hi[k] = hi[k].max(bounds.max[k]);
+            moment[k] += mass.centroid[k] * mass.volume;
+        }
+    }
+    near(total, volume);
+    let dims = [w, d, h];
+    for k in 0..3 {
+        near(hi[k] - lo[k], dims[k]);
+        near(moment[k] / total, centroid[k]);
     }
     let recognition = correspondence::recognise(&part);
     let doc = recognition::document(&recognition, part.faces.len());
-    let holes: Vec<_> = doc.records.iter().filter(|r| r.family == "holes").collect();
-    assert_eq!(holes.len(), usize::from(bore.is_some()));
-    if let Some(diameter) = bore {
-        let hole = &holes[0].parameters;
+    let mut holes: Vec<_> = doc.records.iter().filter(|r| r.family == "holes").collect();
+    assert_eq!(holes.len(), bores.len());
+    holes.sort_by(|a, b| {
+        a.parameters["diameter"]
+            .as_f64()
+            .unwrap()
+            .total_cmp(&b.parameters["diameter"].as_f64().unwrap())
+    });
+    bores.sort_by(f64::total_cmp);
+    for (record, diameter) in holes.into_iter().zip(bores) {
+        let hole = &record.parameters;
         assert!(matches!(
-            holes[0].evidence_status,
+            record.evidence_status,
             recognition::EvidenceStatus::Verified
         ));
         assert_eq!(hole["bottom"], "through");
         near(hole["diameter"].as_f64().unwrap(), diameter);
-        near(hole["depth"].as_f64().unwrap(), h);
-        near(hole["axis"][2].as_f64().unwrap().abs(), 1.);
+        near(hole["depth"].as_f64().unwrap(), dims[normal]);
+        near(hole["axis"][normal].as_f64().unwrap().abs(), 1.);
     }
 }
 fn main() {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--inspect")) {
         let path = std::env::args_os().nth(2).unwrap();
-        let [w, d, h, volume, x, y, z, bore]: [f64; 8] = std::env::args()
-            .skip(3)
-            .map(|s| s.parse().unwrap())
-            .collect::<Vec<_>>()
-            .try_into()
-            .unwrap();
+        let mut args = std::env::args().skip(3);
+        let [w, d, h, volume, x, y, z] =
+            std::array::from_fn(|_| args.next().unwrap().parse::<f64>().unwrap());
+        let count = args.next().unwrap().parse().unwrap();
+        let axis = args.next().unwrap().parse().unwrap();
         inspect(
             std::path::Path::new(&path),
             [w, d, h],
             volume,
             [x, y, z],
-            (bore > 0.).then_some(bore),
+            count,
+            axis,
+            args.map(|s| s.parse().unwrap()).collect(),
         );
         return;
     }
@@ -106,7 +130,15 @@ fn main() {
         } else {
             [0., 0., h / 2.]
         };
-        inspect(&path, [w, d, h], volume, centroid, bore);
+        inspect(
+            &path,
+            [w, d, h],
+            volume,
+            centroid,
+            1,
+            2,
+            bore.into_iter().collect(),
+        );
         println!(
             "{name} {settings:?}: {:.6} mm³, {} holes",
             volume,

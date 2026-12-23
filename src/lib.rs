@@ -6,7 +6,7 @@ pub use partwright_ir as ir;
 pub struct Blank {
     pub name: String,
     pub parameters: Vec<Parameter>,
-    /// Width, depth and extrusion distance at default parameter values, in mm.
+    /// World-axis extents at default parameter values, in mm.
     pub dimensions: [f64; 3],
 }
 

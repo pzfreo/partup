@@ -1,5 +1,7 @@
 #[path = "declarations.rs"]
 mod declarations;
+#[path = "sketch_parser.rs"]
+mod sketch_parser;
 use crate::ast::*;
 use crate::ir::{Metadata, ParameterType};
 struct Reader<'a> {
@@ -187,10 +189,17 @@ impl<'a> Reader<'a> {
                 values.push(self.binary(0, depth + 1)?);
             }
             self.expect("]")?;
-            self.expect("[")?;
-            let index = self.binary(0, depth + 1)?;
-            self.expect("]")?;
-            ExprKind::Select(values, Box::new(index))
+            if self.take("[") {
+                let index = self.binary(0, depth + 1)?;
+                self.expect("]")?;
+                ExprKind::Select(values, Box::new(index))
+            } else {
+                ExprKind::Pair(Box::new(
+                    values
+                        .try_into()
+                        .map_err(|_| self.error("expected coordinate pair"))?,
+                ))
+            }
         } else if self.rest.starts_with(|c: char| c.is_ascii_digit()) {
             let n = self.number()?;
             let rest = self.rest;
@@ -253,36 +262,6 @@ impl<'a> Reader<'a> {
             };
         }
         Ok(lhs)
-    }
-    fn circle(&mut self) -> Result<Expr, String> {
-        self.expect("circle")?;
-        self.expect("(")?;
-        self.expect("d")?;
-        self.expect(":")?;
-        let d = self.expr()?;
-        self.expect(")")?;
-        Ok(d)
-    }
-    fn profile(&mut self) -> Result<Profile, String> {
-        if !self.take("rect") {
-            return Ok(Profile::Circle {
-                diameter: self.circle()?,
-            });
-        }
-        self.expect("(")?;
-        let width = self.expr()?;
-        self.expect(",")?;
-        let depth = self.expr()?;
-        self.expect(")")?;
-        if self.take("-") {
-            Ok(Profile::BoredRectangle {
-                width,
-                depth,
-                diameter: self.circle()?,
-            })
-        } else {
-            Ok(Profile::Rectangle { width, depth })
-        }
     }
 }
 fn ident_char(c: char) -> bool {
@@ -389,16 +368,37 @@ pub fn parse(source: &str) -> Result<Part, String> {
     ) = header(source)?;
     let id = r.ident()?.into();
     r.expect("on")?;
-    r.expect("xy")?;
+    use crate::ir::Plane;
+    let plane = match r.ident()? {
+        "xy" => Plane::Xy,
+        "xz" => Plane::Xz,
+        "yz" => Plane::Yz,
+        _ => return Err(r.error("expected xy, xz or yz")),
+    };
+    let offset = if r.take("(") {
+        let n = r.expr()?;
+        r.expect(")")?;
+        Some(n)
+    } else {
+        None
+    };
     r.expect("{")?;
-    let profile_name = r.ident()?.into();
-    r.expect("=")?;
-    let profile = r.profile()?;
-    r.expect("}")?;
+    let mut profiles = vec![];
+    loop {
+        let name = r.ident()?.to_owned();
+        r.expect("=")?;
+        profiles.push((name, r.shape(0, 0)?));
+        if r.take("}") {
+            break;
+        }
+    }
+    let profile_name = profiles.last().unwrap().0.clone();
     let sketch = Sketch {
         name: id,
+        plane,
+        offset,
         profile_name,
-        profile,
+        profiles,
     };
     let feature = r.ident()?.into();
     r.expect("=")?;
@@ -407,8 +407,25 @@ pub fn parse(source: &str) -> Result<Part, String> {
     let target = r.ident()?.into();
     r.expect(",")?;
     let height = r.expr()?;
+    let sweep = if r.take(",") {
+        let direction = match r.ident()? {
+            "down" => Sweep::Down,
+            "both" => Sweep::Both,
+            _ => return Err(r.error("unsupported extrusion option")),
+        };
+        r.expect(":")?;
+        if r.take("true") {
+            direction
+        } else {
+            r.expect("false")?;
+            Sweep::Up
+        }
+    } else {
+        Sweep::Up
+    };
     r.expect(")")?;
     let solid = Extrusion {
+        sweep,
         name: feature,
         sketch: target,
         height,

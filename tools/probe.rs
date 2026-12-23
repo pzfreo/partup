@@ -1,7 +1,7 @@
 //! One process per untrusted input. Output is a stage name and optional
 //! analytic reference measurements for the independent verifier.
-use partwright::{Section, check_preamble, evaluate, export_step, parse};
-use std::{env, f64::consts::PI, fs};
+use partwright::{check_preamble, evaluate, export_step, parse};
+use std::{env, fs};
 
 fn main() {
     let mut args = env::args_os().skip(1);
@@ -33,22 +33,21 @@ fn main() {
         }
     };
     fs::write(output, data).unwrap();
-    let [w, d, h] = model.dimensions();
-    let (area, bore) = match model.section {
-        Section::Rectangle { bore, .. } => (w * d, bore.unwrap_or(0.)),
-        Section::Circle { diameter } => (PI * diameter.powi(2) / 4., 0.),
-    };
-    let (diameter, [x, y]) = model
-        .hole
-        .as_ref()
-        .map_or((bore, [0., 0.]), |op| (op.diameter, op.center));
-    let removed = PI * diameter.powi(2) / 4.;
-    let volume = (area - removed) * h;
-    let scale = -removed / (area - removed);
-    println!(
-        "exported {w} {d} {h} {volume} {} {} {} {diameter}",
-        x * scale,
-        y * scale,
-        h / 2.
+    let m = model.measurements();
+    let [w, d, h] = m.dimensions;
+    let [x, y, z] = m.centroid;
+    let axis = model
+        .plane
+        .world([0., 0.], 1.)
+        .iter()
+        .position(|v| *v != 0.)
+        .unwrap();
+    print!(
+        "exported {w} {d} {h} {} {x} {y} {z} {} {axis}",
+        m.volume, m.solids
     );
+    for diameter in m.diameters {
+        print!(" {diameter}");
+    }
+    println!();
 }

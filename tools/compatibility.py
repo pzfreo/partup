@@ -37,10 +37,12 @@ def probe(source, step):
                          check=True, text=True, timeout=30)
     stage, *measurements = run.stdout.split()
     if stage == "exported":
-        if len(measurements) != 8:
+        if len(measurements) < 9:
             raise ValueError("invalid reference measurements")
-        subprocess.run([VERIFY, "--inspect", step, *measurements],
-                       check=True, capture_output=True, timeout=30)
+        readback = subprocess.run([VERIFY, "--inspect", step, *measurements],
+                                  capture_output=True, text=True, timeout=30)
+        if readback.returncode:
+            return "exported", readback.stderr.strip()[:400]
         return "verified", ""
     if stage not in STAGES[:4]:
         raise ValueError("invalid probe stage")
@@ -56,7 +58,7 @@ def run_case(item, directory, offline):
             raise ValueError("SHA-256 mismatch")
         source.write_bytes(data)
         stage, reason = probe(source, source.with_suffix(".step"))
-        return stage, reason, STAGES.index(stage) < STAGES.index(baseline)
+        return stage, reason, stage == "exported" or STAGES.index(stage) < STAGES.index(baseline)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         return "error", str(error), True
 
@@ -76,8 +78,8 @@ def main():
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        # Exercise all stages even if the public sample never reaches export.
-        for name in ("blank", "coupon", "mount"):
+        # Original controls include semantic PMI and an offset, patterned flange.
+        for name in ("blank", "coupon", "mount", "flange"):
             if probe(Path("examples") / f"{name}.part", root / f"{name}.step")[0] != "verified":
                 raise RuntimeError(f"failed positive control: {name}")
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
@@ -89,7 +91,11 @@ def main():
     for label, total in zip(("Tested", "Declarations through first sketch keyword",
                              "Full parse", "IR evaluation", "STEP export", "Verified STEP"), counts):
         summary.append(f"| {label} | {total} |")
-    summary.extend(["", f"Regressions or errors: {failures}. Positive controls excluded."])
+    summary.extend(["", f"Regressions or errors: {failures}. Positive controls excluded.", "",
+                    "### Independently verified exports", ""])
+    for (_, _, url), (stage, _, _) in zip(rows, results):
+        if stage == "verified":
+            summary.append(f"- [{url.rsplit('/', 1)[-1]}]({url})")
     print("\n".join(summary))
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:

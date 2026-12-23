@@ -28,9 +28,13 @@ PMI selects AP242 automatically. Geometry alone defaults to AP214 unless you pas
 
 ## What works
 
-One XY sketch containing a centred rectangle, a [circle](examples/pin.part), or a rectangle minus a concentric circle. One positive extrusion along +Z, with an optional named through-hole on a plain rectangular plate. Typed length, angle, count and ratio parameters, optional ranges, explicit units, arithmetic, trigonometry, material and procurement metadata, manufacturing alternatives and named frames. Unsupported syntax, including assemblies, fillets and multiple extrusions, produces an error.
+One sketch on XY, XZ or YZ with optional offset and forward, reverse or symmetric extrusion. Compose named regions from rectangles, circles, polygons, rounded corners, slots, strokes and line/arc paths. Combine regions with planar booleans, transforms and patterns. Disconnected profiles can produce multiple STEP solids. One named through-hole is supported on a plain rectangular plate.
 
-The library exposes `parse` for the typed syntax tree, `evaluate` for dimensional checks and override resolution, and `export_step` for SpringRep. The CLI's `check` stops before modelling. See [compatibility](docs/compatibility.md) and [provenance](PROVENANCE.md).
+Try `cargo run --locked -- build examples/flange.part -o flange.step` for an offset [slotted flange](examples/flange.part) with grid-patterned holes.
+
+Typed length, angle, count and ratio parameters, optional ranges, explicit units, arithmetic, trigonometry, material and procurement metadata, manufacturing alternatives and named frames. Unsupported syntax, including assemblies, fillets and multiple extrusions, produces an error.
+
+The library exposes `parse` for the typed syntax tree, `evaluate` for dimensional checks and override resolution, and `export_step` for SpringRep. The CLI's `check` resolves planar geometry and stops before solid generation. See [compatibility](docs/compatibility.md) and [provenance](PROVENANCE.md).
 
 ## Kernel-independent IR
 
@@ -40,7 +44,7 @@ The library exposes `parse` for the typed syntax tree, `evaluate` for dimensiona
 
 On pushes and pull requests, CI verifies [100 pinned design files](tools/designs.tsv) from six repositories. The manifest stores a minimum stage, SHA-256 and URL per file. Designs are downloaded into a temporary directory and never committed. The sample has 93 parts and seven assemblies. The files are observations of syntax with no independent certification of validity.
 
-The M4 baseline reaches the first sketch keyword and validates preceding binding defaults in 78 parts. No complete public design parses yet. CI reports full parsing, evaluation, export and verification separately. Unsupported input is expected at the recorded stage. Failures include per-file regression, compiler crash, unavailable input, changed content or failed verification. Raise each minimum after reviewing improvements. Three original positive controls exercise all stages outside the sample.
+The M5 baseline validates declarations through the first sketch keyword for 80 parts. Eight complete designs must pass independent STEP readback, up from zero in M4. They cover a valve stem, a connecting rod, a carbon-fibre base, two wing inserts, a fan rotor, paired headlights and a lock nut. CI reports full parsing, evaluation, export and verification separately. Unsupported input is expected at the recorded stage. Failures include per-file regression, compiler crash, unavailable input, changed content or failed verification. Raise each minimum after reviewing improvements. Four original positive controls exercise all stages outside the sample.
 
 ## Development
 

@@ -1,0 +1,533 @@
+//! SpringRep planar adapter. Resolve in sketch coordinates, then retain only
+//! oriented line and arc boundaries in the kernel-independent model.
+use super::math::*;
+use crate::{
+    ast::*,
+    ir::{Edge, ParameterType, Section},
+};
+use springrep::{
+    math::Vec2 as V,
+    profile::{
+        Profile as Native,
+        region::{Geom, Loop, Op as Bool, Region, Seg},
+    },
+};
+use std::{
+    collections::BTreeMap,
+    f64::consts::{PI, TAU},
+};
+type R<T> = Result<T, String>;
+fn error(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+fn angle(v: V) -> f64 {
+    v.y.atan2(v.x)
+}
+fn polar(a: f64) -> V {
+    V::new(a.cos(), a.sin())
+}
+fn array(v: V) -> [f64; 2] {
+    [v.x, v.y]
+}
+fn outline(edges: Vec<Geom>) -> R<Region> {
+    if edges.iter().any(|g| !g.len().is_finite() || g.len() < 1e-9) {
+        return Err("invalid or zero-length sketch edge".into());
+    }
+    let segs = edges
+        .into_iter()
+        .enumerate()
+        .map(|(i, geom)| Seg {
+            geom,
+            names: [i.to_string()].into_iter().collect(),
+        })
+        .collect();
+    let r = Region {
+        loops: vec![Loop { segs }],
+    }
+    .outline_ccw();
+    r.check_simple().map_err(error)?;
+    Ok(r)
+}
+fn polygon(pts: &[V], corners: &[f64]) -> R<Region> {
+    let n = pts.len();
+    if !(3..=1024).contains(&n) || !(corners.len() <= 1 || corners.len() == n) {
+        return Err("invalid number of vertices or corner radii".into());
+    }
+    let mut r = outline(
+        (0..n)
+            .map(|i| Geom::Line {
+                a: pts[i],
+                b: pts[(i + 1) % n],
+            })
+            .collect(),
+    )?;
+    for i in 0..n {
+        let radius = corners.get(i).or(corners.first()).copied().unwrap_or(0.);
+        if radius < 0. {
+            return Err("negative corner radius".into());
+        }
+        if radius > 0.
+            && r.fillet(&((i + n - 1) % n).to_string(), &i.to_string(), radius)
+                .map_err(error)?
+                != 1
+        {
+            return Err("could not round sketch corner".into());
+        }
+    }
+    r.check_simple().map_err(error)?;
+    Ok(r)
+}
+// Linear isometry followed by a translation. Reflection also reverses winding.
+fn transform(mut region: Region, delta: V, a: f64, mirror: bool) -> Region {
+    let x = polar(a);
+    let sign = if mirror { -1. } else { 1. };
+    let apply = |p: V| delta + x * p.x + x.perp() * (sign * p.y);
+    for lp in &mut region.loops {
+        for s in &mut lp.segs {
+            s.geom = match s.geom {
+                Geom::Line { a, b } => Geom::Line {
+                    a: apply(a),
+                    b: apply(b),
+                },
+                Geom::Arc { c, r, a0, sweep } => Geom::Arc {
+                    c: apply(c),
+                    r,
+                    a0: a + sign * a0,
+                    sweep: sign * sweep,
+                },
+            };
+            if mirror {
+                s.geom = s.geom.reversed();
+            }
+        }
+        if mirror {
+            lp.segs.reverse();
+        }
+    }
+    region
+}
+fn capsule(a: V, b: V, r: f64, s: f64) -> R<Region> {
+    let d = b - a;
+    if d.norm() <= (r - s).abs() {
+        return Err("slot endpoints overlap or coincide".into());
+    }
+    let t = angle(d);
+    let u = ((r - s) / d.norm()).acos();
+    let lo = polar(t - u);
+    let hi = polar(t + u);
+    outline(vec![
+        Geom::Line {
+            a: a + lo * r,
+            b: b + lo * s,
+        },
+        Geom::Arc {
+            c: b,
+            r: s,
+            a0: t - u,
+            sweep: 2. * u,
+        },
+        Geom::Line {
+            a: b + hi * s,
+            b: a + hi * r,
+        },
+        Geom::Arc {
+            c: a,
+            r,
+            a0: t + u,
+            sweep: TAU - 2. * u,
+        },
+    ])
+}
+fn stroke(edge: Geom, w: f64) -> R<Region> {
+    let h = w / 2.;
+    match edge {
+        Geom::Line { a, b } => capsule(a, b, h, h),
+        Geom::Arc { c, r, a0, sweep } => {
+            if r <= h {
+                return Err("stroke width exceeds bend diameter".into());
+            }
+            let t = if sweep < 0. { a0 + sweep } else { a0 };
+            let u = t + sweep.abs();
+            outline(vec![
+                Geom::Arc {
+                    c,
+                    r: r + h,
+                    a0: t,
+                    sweep: u - t,
+                },
+                Geom::Arc {
+                    c: c + polar(u) * r,
+                    r: h,
+                    a0: u,
+                    sweep: PI,
+                },
+                Geom::Arc {
+                    c,
+                    r: r - h,
+                    a0: u,
+                    sweep: t - u,
+                },
+                Geom::Arc {
+                    c: c + polar(t) * r,
+                    r: h,
+                    a0: t + PI,
+                    sweep: PI,
+                },
+            ])
+        }
+    }
+}
+fn combine(a: Region, b: Region, op: Bool) -> R<Region> {
+    if a.segs().count() + b.segs().count() > 8192 {
+        return Err("profile edge limit".into());
+    }
+    a.combine(&b, op).map_err(error)
+}
+fn union(mut regions: Vec<Region>) -> R<Region> {
+    if regions.is_empty() {
+        return Err("empty pattern or stroke".into());
+    }
+    while regions.len() > 1 {
+        let mut next = vec![];
+        let mut iter = regions.into_iter();
+        while let Some(a) = iter.next() {
+            next.push(if let Some(b) = iter.next() {
+                combine(a, b, Bool::Add)?
+            } else {
+                a
+            });
+        }
+        regions = next;
+    }
+    Ok(regions.pop().unwrap())
+}
+struct SketchEval<'a> {
+    env: &'a Env,
+    names: BTreeMap<String, Region>,
+}
+impl SketchEval<'_> {
+    fn p(&self, c: &[Expr; 2]) -> R<V> {
+        Ok(V::new(length(&c[0], self.env)?, length(&c[1], self.env)?))
+    }
+    fn positive(&self, e: &Expr) -> R<f64> {
+        let n = length(e, self.env)?;
+        if n <= 0. {
+            return Err("expected positive length".into());
+        }
+        Ok(n)
+    }
+    fn count(&self, e: &Expr) -> R<usize> {
+        let n = typed(e, self.env, ParameterType::Count)?;
+        if !(1. ..=1024.).contains(&n) {
+            return Err("count outside 1..1024".into());
+        }
+        Ok(n as usize)
+    }
+    fn radians(&self, e: &Expr) -> R<f64> {
+        Ok(typed(e, self.env, ParameterType::Angle)?.to_radians())
+    }
+    fn poly(&self, v: &[V], o: &Options) -> R<Region> {
+        let corners = o
+            .corners
+            .iter()
+            .map(|e| length(e, self.env))
+            .collect::<R<Vec<_>>>()?;
+        let center = o
+            .center
+            .as_ref()
+            .map(|c| self.p(c))
+            .transpose()?
+            .unwrap_or(V::ZERO);
+        let turn = o
+            .turn
+            .as_ref()
+            .map(|e| self.radians(e))
+            .transpose()?
+            .unwrap_or(0.);
+        Ok(transform(polygon(v, &corners)?, center, turn, false))
+    }
+    fn arc(&self, a: V, b: V, spec: &ArcSpec) -> R<Geom> {
+        let d = b - a;
+        if d.norm() < 1e-9 {
+            return Err("coincident arc endpoints".into());
+        }
+        let (c, cw) = match spec {
+            ArcSpec::Through(p) => {
+                let v = self.p(p)? - a;
+                let cross = d.cross(v);
+                if cross.abs() < 1e-12 {
+                    return Err("collinear arc points".into());
+                }
+                (
+                    a + (d.perp() * v.dot(v) - v.perp() * d.dot(d)) / (2. * cross),
+                    cross > 0.,
+                )
+            }
+            ArcSpec::Center(c, cw) => (self.p(c)?, *cw),
+            ArcSpec::Radius(r, cw) => {
+                let r = self.positive(r)?;
+                let h2 = r * r - d.dot(d) / 4.;
+                if h2 < -1e-10 {
+                    return Err("arc radius too small".into());
+                }
+                (
+                    (a + b) / 2.
+                        + d.perp() * (h2.max(0.).sqrt() / d.norm() * if *cw { -1. } else { 1. }),
+                    *cw,
+                )
+            }
+        };
+        let r = a.dist(c);
+        if (b.dist(c) - r).abs() > 1e-7 {
+            return Err("unequal arc radii".into());
+        }
+        let a0 = angle(a - c);
+        let delta = angle(b - c) - a0;
+        let sweep = if cw {
+            -(-delta).rem_euclid(TAU)
+        } else {
+            delta.rem_euclid(TAU)
+        };
+        Ok(Geom::Arc { c, r, a0, sweep })
+    }
+    fn path(&self, start: &[Expr; 2], steps: &[Step], width: Option<&Expr>) -> R<Region> {
+        let first = self.p(start)?;
+        let mut p = first;
+        let mut edges = vec![];
+        if steps.is_empty() || steps.len() > 1024 {
+            return Err("invalid path length".into());
+        }
+        for step in steps {
+            let edge = match step {
+                Step::Line(to) => Geom::Line {
+                    a: p,
+                    b: self.p(to)?,
+                },
+                Step::Arc(to, spec) => self.arc(p, self.p(to)?, spec)?,
+            };
+            p = edge.end();
+            edges.push(edge);
+        }
+        if let Some(w) = width {
+            let w = self.positive(w)?;
+            return union(edges.into_iter().map(|g| stroke(g, w)).collect::<R<_>>()?);
+        }
+        if p.dist(first) > 1e-8 {
+            edges.push(Geom::Line { a: p, b: first });
+        }
+        outline(edges)
+    }
+    fn pattern(&self, r: Region, t: &Transform) -> R<Region> {
+        use Transform::*;
+        let mut copies = vec![];
+        let mut add = |p: V, a: f64| -> R<()> {
+            if copies.len() >= 1024 || (copies.len() + 1) * r.segs().count() > 8192 {
+                return Err("pattern expansion limit".into());
+            }
+            copies.push(transform(r.clone(), p, a, false));
+            Ok(())
+        };
+        match t {
+            Move(c) => return Ok(transform(r, self.p(c)?, 0., false)),
+            Turn(e) => return Ok(transform(r, V::ZERO, self.radians(e)?, false)),
+            Mirror(x) => return Ok(transform(r, V::ZERO, if *x { 0. } else { PI }, true)),
+            Spin(n) => {
+                let n = self.count(n)?;
+                for i in 0..n {
+                    add(V::ZERO, TAU * i as f64 / n as f64)?;
+                }
+            }
+            Repeat(pts) => {
+                for pt in pts {
+                    add(self.p(pt)?, 0.)?;
+                }
+            }
+            Row(a, b, n) => {
+                let (a, b, n) = (self.p(a)?, self.p(b)?, self.count(n)?);
+                for i in 0..n {
+                    add(a.lerp(b, i as f64 / (n - 1).max(1) as f64), 0.)?;
+                }
+            }
+            Grid(c, n, s) => {
+                let (c, s) = (self.p(c)?, self.p(s)?);
+                let (nx, ny) = (self.count(&n[0])?, self.count(&n[1])?);
+                for i in 0..nx {
+                    for j in 0..ny {
+                        let f = |i: usize, n: usize| i as f64 - (n - 1) as f64 / 2.;
+                        add(c + V::new(f(i, nx) * s.x, f(j, ny) * s.y), 0.)?;
+                    }
+                }
+            }
+            Ring(c, d, n, start, step) => {
+                let (c, r, n) = (self.p(c)?, self.positive(d)? / 2., self.count(n)?);
+                let start = start
+                    .as_ref()
+                    .map(|e| self.radians(e))
+                    .transpose()?
+                    .unwrap_or(0.);
+                let step = step
+                    .as_ref()
+                    .map(|e| self.radians(e))
+                    .transpose()?
+                    .unwrap_or(TAU / n as f64);
+                for i in 0..n {
+                    add(c + polar(start + step * i as f64) * r, 0.)?;
+                }
+            }
+        }
+        union(copies)
+    }
+    fn region(&self, profile: &Profile, depth: usize) -> R<Region> {
+        if depth > 64 {
+            return Err("sketch nesting limit".into());
+        }
+        let child = |p| self.region(p, depth + 1);
+        match profile {
+            Profile::Reference(name) => self
+                .names
+                .get(name)
+                .cloned()
+                .ok_or_else(|| format!("unknown sketch region {name}")),
+            Profile::Rect(w, d, o) => {
+                let (x, y) = (self.positive(w)? / 2., self.positive(d)? / 2.);
+                self.poly(
+                    &[V::new(-x, -y), V::new(x, -y), V::new(x, y), V::new(-x, y)],
+                    o,
+                )
+            }
+            Profile::Circle(d, r, o) => {
+                let c = o
+                    .center
+                    .as_ref()
+                    .map(|c| self.p(c))
+                    .transpose()?
+                    .unwrap_or(V::ZERO);
+                Region::of(&Native::circle(
+                    c,
+                    self.positive(d)? * if *r { 2. } else { 1. },
+                ))
+                .map_err(error)
+            }
+            Profile::Polygon(pts, o) => {
+                self.poly(&pts.iter().map(|p| self.p(p)).collect::<R<Vec<_>>>()?, o)
+            }
+            Profile::Ngon(n, d, o) => {
+                let n = self.count(n)?;
+                if n < 3 {
+                    return Err("ngon needs at least 3 sides".into());
+                }
+                let half = PI / n as f64;
+                let r = self.positive(d)? / 2. / half.cos();
+                self.poly(
+                    &(0..n)
+                        .map(|i| polar((2 * i + 1) as f64 * half) * r)
+                        .collect::<Vec<_>>(),
+                    o,
+                )
+            }
+            Profile::Slot(a, b, w, s) => {
+                let r = self.positive(w)? / 2.;
+                capsule(
+                    self.p(a)?,
+                    self.p(b)?,
+                    r,
+                    if let Some(e) = s {
+                        self.positive(e)? / 2.
+                    } else {
+                        r
+                    },
+                )
+            }
+            Profile::Path(a, steps, w) => self.path(a, steps, w.as_ref()),
+            Profile::Combine(a, op, b) => combine(
+                child(a)?,
+                child(b)?,
+                match op {
+                    Op::Add => Bool::Add,
+                    Op::Subtract => Bool::Cut,
+                    Op::Multiply => Bool::Intersect,
+                    _ => return Err("invalid profile operator".into()),
+                },
+            ),
+            Profile::Transform(a, t) => self.pattern(child(a)?, t),
+        }
+    }
+}
+pub(super) fn section(sketch: &Sketch, env: &Env) -> R<Section> {
+    let mut ctx = SketchEval {
+        env,
+        names: BTreeMap::new(),
+    };
+    let plain = |o: &Options| o == &Options::default();
+    if let [(_, p)] = sketch.profiles.as_slice() {
+        match p {
+            Profile::Rect(w, d, o) if plain(o) => {
+                return Ok(Section::Rectangle {
+                    width: ctx.positive(w)?,
+                    depth: ctx.positive(d)?,
+                    bore: None,
+                });
+            }
+            Profile::Circle(d, r, o) if plain(o) => {
+                return Ok(Section::Circle {
+                    diameter: ctx.positive(d)? * if *r { 2. } else { 1. },
+                });
+            }
+            Profile::Combine(a, Op::Subtract, b) => {
+                if let (Profile::Rect(w, d, o), Profile::Circle(dia, r, k)) = (&**a, &**b)
+                    && plain(o)
+                    && plain(k)
+                {
+                    let (width, depth) = (ctx.positive(w)?, ctx.positive(d)?);
+                    let diameter = ctx.positive(dia)? * if *r { 2. } else { 1. };
+                    if diameter >= width.min(depth) {
+                        return Err("bore must lie strictly inside rectangle".into());
+                    }
+                    return Ok(Section::Rectangle {
+                        width,
+                        depth,
+                        bore: Some(diameter),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    for (name, p) in &sketch.profiles {
+        let r = ctx.region(p, 0)?;
+        if ctx.names.insert(name.clone(), r).is_some() {
+            return Err(format!("duplicate region {name}"));
+        }
+    }
+    let region = ctx
+        .names
+        .remove(&sketch.profile_name)
+        .ok_or("missing result region")?
+        .merged();
+    region.check_simple().map_err(error)?;
+    let mut islands = vec![];
+    for (outer, holes) in region.faces() {
+        let mut contours = vec![];
+        for lp in std::iter::once(outer).chain(holes) {
+            contours.push(
+                lp.segs
+                    .into_iter()
+                    .map(|s| match s.geom {
+                        Geom::Line { a, b } => Edge::Line(array(a), array(b)),
+                        Geom::Arc { c, r, a0, sweep } => Edge::Arc {
+                            center: array(c),
+                            radius: r,
+                            start: a0,
+                            sweep,
+                        },
+                    })
+                    .collect(),
+            );
+        }
+        islands.push(contours);
+    }
+    if islands.is_empty() {
+        return Err("empty sketch result".into());
+    }
+    Ok(Section::Contours(islands))
+}

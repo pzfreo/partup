@@ -6,10 +6,9 @@ Experimental rules for Partwright. No claim of complete Partdown compatibility.
 file   = "partdown" "2" "part" string "{" { param | binding | metadata | frame } sketch solid { metadata | frame | hole | datum | size | position } "}" EOF ;
 param  = "param" id ":" ("length" | "angle" | "ratio" | "count") "=" expr [ "in" expr ".." expr ] [ string ] ;
 binding = "let" id "=" expr ;
-sketch = "sketch" id "on" "xy" "{" id "=" profile "}" ;
-profile = circle | "rect" "(" expr "," expr ")" [ "-" circle ] ;
-circle = "circle" "(" "d" ":" expr ")" ;
-solid  = id "=" "extrude" "(" id "," expr ")" ;
+sketch = "sketch" id "on" ("xy" | "xz" | "yz") [ "(" expr ")" ] "{" id "=" profile { id "=" profile } "}" ;
+profile = primitive | id | transform | "(" profile ")" | profile ("+" | "-" | "*" | "&") profile ;
+solid  = id "=" "extrude" "(" id "," expr [ "," ("down" | "both") ":" ("true" | "false") ] ")" ;
 expr   = term { ("+" | "-") term } ;
 term   = unary { ("*" | "/") unary } ;
 unary  = "-" unary | number [ unit ] | id [ "(" expr { "," expr } ")" ] | "(" expr ")" | "[" expr { "," expr } "]" "[" expr "]" ;
@@ -20,8 +19,8 @@ Names use ASCII letters, digits and underscores and cannot start with a digit. S
 ## Local semantics
 
 - Resolve unique bindings in source order. A parameter default and its override must each satisfy the inclusive range computed with earlier overrides. Only parameters can be overridden.
-- Arithmetic uses finite f64 values. A bare numeric expression can supply millimetres where a length is required. In multiplication or division with a dimensioned operand a bare number acts as a scalar. Track integer powers of length and reject incompatible additions, dimensional mismatches and division by zero. Binary operations at equal precedence associate left. Explicit unit suffixes are unsupported.
-- Dimensions are strictly positive. Profiles are centred at the origin. A bore must be strictly smaller than both rectangle dimensions. Its cutter extends 1 mm beyond both end faces. The extrusion must reference the declared sketch.
+- Arithmetic uses finite f64 values. A bare numeric expression can supply millimetres where a length is required. In multiplication or division with a dimensioned operand a bare number acts as a scalar. Track integer powers of length and angle and reject incompatible additions, dimensional mismatches and division by zero. Binary operations at equal precedence associate left.
+- Dimensions are strictly positive. Circles and rectangles default to the sketch origin. A bore must be strictly smaller than both rectangle dimensions. Its cutter extends 1 mm beyond both end faces. The extrusion must reference the declared sketch.
 - The front end limits expression recursion and operator counts. Unrecognised constructs fail the entire input. The older parse_blank entry point accepts plain rectangular profiles only.
 
 ## M4 declarations and local conventions
@@ -32,12 +31,24 @@ See [the locator block](../examples/mount.part). The IR is an evaluated, single-
 - Functions include `sin`, `cos`, `tan` (bare angles in degrees), `asin`, `acos`, `atan` (degrees out), `abs`, binary `min` and `max`, and `sqrt` for nonnegative quantities with even dimension powers. Inline numeric lists support zero-based integer selection. All entries must evaluate and have compatible dimensions. General vectors, formula declarations and imports are unsupported.
 - Metadata accepts one `material "name"` with optional positive literal properties `density` in g/mm3 and `modulus` and `ultimate` in MPa, a part-wide `color "#RRGGBB"`, positive `mass` in g or kg, `bought` and `designation "text"`. Per-face colour is unsupported.
 - A primary `made by` route excludes `bought`. Alternatives start with `or made by`. Steps are identifiers or quoted names joined by `then`. Options are `process` (string), `walls` (positive integer), and `infill` (0 to 100 percent). Routes can carry comma-prefixed material overrides and warning strings and a final `as` label. Routes describe intent only.
-- Named frames resolve after geometry. Explicit `place(origin: [x,y,z], z: [a,b,c], x: [u,v,w])` normalises Z and projects X perpendicular to it. Omitted X uses global X or global Y near the X axis. Zero and parallel directions fail. Y is Z cross X. `place(body.bottom, at: [x,y])` uses model XY and outward cap normal. A third coordinate must lie on the plane. Frame supports accept top/end and bottom/start. `axis(hole, at: body.top)` uses the named hole centre on that cap.
+- Named frames resolve after geometry. Explicit `place(origin: [x,y,z], z: [a,b,c], x: [u,v,w])` normalises Z and projects X perpendicular to it. Omitted X uses global X or global Y near the X axis. Zero and parallel directions fail. Y is Z cross X. `place(body.bottom, at: [x,y])` uses sketch coordinates and the outward cap normal. A three-coordinate point is in world coordinates and must lie on the plane. Frame supports accept top/end and bottom/start. `axis(hole, at: body.top)` uses the named hole centre on that cap.
 - Metadata and frames can precede the sketch or follow the extrusion. STEP carries geometry and supported semantic PMI. Other M4 declarations remain available in the IR. The CLI warns on export. A named through-hole remains separate from a sketch subtraction in the IR.
+
+## M5 sketches and sweeps
+
+These are Partwright conventions inferred from designs or chosen for the local subset. See [flange.part](../examples/flange.part) and [the M5 tests](../tests/m5.rs).
+
+- A sketch uses a right-handed basis. Local (u,v,w) maps to (u,v,w) on XY, (u,−w,v) on XZ and (w,u,v) on YZ. An optional plane offset is signed along the normal. The extrusion distance is total thickness. With offset c and thickness h, the default interval is [c,c+h], `down: true` selects [c−h,c], and `both: true` selects [c−h/2,c+h/2]. Cap names bottom/start and top/end identify lower and higher normal coordinates respectively. Only one direction flag is accepted.
+- The last named region in the sketch is extruded. Earlier regions may be reused by name. Forward references and duplicate names fail. A point is a pair of lengths or a named pair declared by `let`. Scalar expressions and point pairs are distinct.
+- `rect(w,h)`, `ngon(n, across: d)` and `polygon([[x,y],...])` allow a centre translation, rotation via `turn` and a common `corner` radius or list in vertex order. For a regular polygon d is twice the apothem, with a flat facing +u. `circle(d: d)` or `circle(r: r)` accepts an optional `center`.
+- A slot joins two round ends with straight common tangents. Supply `from`, `to`, `width` and optionally `end_width`. A stroke sweeps a round pen along a point list or a sequence of line and arc steps. A path closes with a straight line if needed. Use `line([x,y])` or `arc([x,y], through: [a,b])`. Arcs using `center` or `radius` require `way: cw` or `way: ccw`. A radius selects the minor arc.
+- Use `+` for union, `-` for subtraction and `*` or `&` for intersection. Intersection binds more tightly. Operations at equal precedence associate left. Parentheses group regions. The legacy plain rectangle minus concentric circle requires a strictly contained bore.
+- `move(region, by: [x,y])`, `turn(region, angle)` (alias `rotate`) and `mirror(region, across: x)` or `y` apply local transforms. Positive angles turn counterclockwise. `spin(region, count: n)` unions n evenly rotated copies about the origin. `repeat(region, at: ...)` translates copies without rotation. Positions may be a list, an inclusive `row(from: a, to: b, count: n)`, a centred `grid(center: c, count: [nx,ny], step: [dx,dy])` or `ring(center: c, d: diameter, count: n)` with optional start and step angles.
+- Planar operations use SpringRep's line and circular arc regions. Resolved boundaries in the IR have no kernel references. Disconnected islands produce separate solids in one AP214 file. AP242 labelling requires a single solid. Empty results, invalid corners and unsupported curves fail. Patterns are limited to 1024 copies and 8192 input edges per expansion. Splines, multiple sketches, further solid operations and assemblies are outside this subset.
 
 ## Measurement references
 
-Reference volumes in cubic millimetres are 2368 for the blank, 135π for the pin, 4000 − 80π for the coupon and 7500 − 150π for the wider coupon. Centroids are at half height on Z. The independent verifier compares absolute errors against 1e-6 in each measured unit. These checks cover the examples and local rules only.
+Reference volumes in cubic millimetres are 2368 for the blank, 135π for the pin, 4000 − 80π for the coupon and 7500 − 150π for the wider coupon. Centroids are at half height on Z. The independent verifier allows 1e-6 absolute plus 1e-10 relative error. The probe integrates triangles and circular segments on the IR boundaries. Haecceity recomputes mass properties and world bounds from STEP. Quiddity checks the number, diameter, depth and axis of round through-holes. These checks cover the examples and local rules only.
 
 ## Named hole and semantic PMI
 
@@ -51,7 +62,7 @@ size = "tolerance" id "=" "size" "(" wall "," "fit" ":" '"H7"' ")" ;
 position = "tolerance" id "=" "position" "(" wall "," "within" ":" expr "," "from" ":" "[" id "]" ")" ;
 ```
 
-A single named hole passes through a plain rectangular plate along Z. Its centre is in the original XY coordinates. The entire circle must lie inside the plate. The compiler resolves the extrusion's top and bottom and the named hole's wall. Named declaration IDs must be unique within the requirements. Tolerance names are source identifiers only.
+A single named hole passes through a plain rectangular plate along the sketch normal. Its centre is in sketch coordinates. The entire circle must lie inside the plate. The compiler resolves the extrusion's top and bottom and the named hole's wall. Named declaration IDs must be unique within the requirements. Tolerance names are source identifiers only.
 
 A datum attaches to one planar cap. A position declaration references one previously declared datum and applies a cylindrical zone to the bore, with the stated diameter in mm. H7 is encoded as an ISO 286 hole class on a diameter dimension. No numeric limits, basic locating dimensions or extra datums are inferred. The example demonstrates data exchange and does not fully constrain the bore's XY position. Graphical callouts are outside this milestone.
 

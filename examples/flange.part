@@ -1,0 +1,12 @@
+partdown 2
+part "Slotted flange" {
+    param pitch: length = 40 in 36..46 "Bolt pitch"
+    param bore: length = 16 in 10..20 "Centre bore"
+    sketch plan on xz(3) {
+        stock = rect(64, 56, corner: 6)
+        bolts = repeat(circle(r: 2), at: grid(center: [0, 0], count: [2, 2], step: [pitch, pitch]))
+        vent = slot(from: [15, -5], to: [15, 5], width: 3)
+        outline = stock - circle(d: bore) - bolts - vent - mirror(vent, across: y)
+    }
+    flange = extrude(plan, 5, both: true)
+}

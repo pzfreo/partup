@@ -31,25 +31,60 @@ pub enum BindingKind {
 pub struct Sketch {
     pub name: String,
     pub profile_name: String,
-    pub profile: Profile,
+    pub profiles: Vec<(String, Profile)>,
+    pub plane: crate::ir::Plane,
+    pub offset: Option<Expr>,
 }
 #[derive(Debug, PartialEq)]
 pub enum Profile {
-    Rectangle {
-        width: Expr,
-        depth: Expr,
-    },
-    Circle {
-        diameter: Expr,
-    },
-    BoredRectangle {
-        width: Expr,
-        depth: Expr,
-        diameter: Expr,
-    },
+    Reference(String),
+    Rect(Expr, Expr, Options),
+    Circle(Expr, bool, Options),
+    Polygon(Vec<Coord>, Options),
+    Ngon(Expr, Expr, Options),
+    Path(Coord, Vec<Step>, Option<Expr>),
+    Slot(Coord, Coord, Expr, Option<Expr>),
+    Combine(Box<Profile>, Op, Box<Profile>),
+    Transform(Box<Profile>, Box<Transform>),
+}
+#[derive(Debug, PartialEq, Default)]
+pub struct Options {
+    pub center: Option<Coord>,
+    pub corners: Vec<Expr>,
+    pub turn: Option<Expr>,
+}
+pub type Coord = Box<[Expr; 2]>;
+#[derive(Debug, PartialEq)]
+pub enum Step {
+    Line(Coord),
+    Arc(Coord, ArcSpec),
+}
+#[derive(Debug, PartialEq)]
+pub enum ArcSpec {
+    Through(Coord),
+    Center(Coord, bool),
+    Radius(Expr, bool),
+}
+#[derive(Debug, PartialEq)]
+pub enum Transform {
+    Move(Coord),
+    Turn(Expr),
+    Mirror(bool),
+    Spin(Expr),
+    Repeat(Vec<Coord>),
+    Row(Coord, Coord, Expr),
+    Grid(Coord, Coord, Coord),
+    Ring(Coord, Expr, Expr, Option<Expr>, Option<Expr>),
+}
+#[derive(Debug, PartialEq)]
+pub enum Sweep {
+    Up,
+    Down,
+    Both,
 }
 #[derive(Debug, PartialEq)]
 pub struct Extrusion {
+    pub sweep: Sweep,
     pub name: String,
     pub sketch: String,
     pub height: Expr,
@@ -65,6 +100,7 @@ pub enum ExprKind {
     Quantity(f64, Unit),
     Call(String, Vec<Expr>),
     Select(Vec<Expr>, Box<Expr>),
+    Pair(Box<[Expr; 2]>),
     Reference(String),
     Negate(Box<Expr>),
     Binary(Box<Expr>, Op, Box<Expr>),
