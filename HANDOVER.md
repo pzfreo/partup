@@ -10,7 +10,7 @@ The remaining 65 are 59 rejection contracts, 3 placed partial turns and 3 perfor
 
 ### CI investigation
 
-Conformance run 51461336837 failed during expanded regeneration on Ubuntu 26.04. The full log shows 21 changes of one or two floating-point steps across 13 cone programs (4 areas, 4 area limits and 13 volume limits). The upstream cone area uses system hypot. Debian 13 with glibc 2.41 reproduced the published directory exactly, including manifest SHA-256 6de9a3c2e08593d292dd14771569c580cabef13326d719250f3cb0052604d413. Conformance 8f5177d pins Ubuntu 24.04, keeps strict byte comparison and also verifies evidence regeneration. Check remote CI before claiming resolution.
+Conformance run 51461336837 failed during expanded regeneration on Ubuntu 26.04. The full log shows 21 changes of one or two floating-point steps across 13 cone programs (4 areas, 4 area limits and 13 volume limits). The upstream cone area uses system hypot. Debian 13 with glibc 2.41 reproduced the published directory exactly, including manifest SHA-256 6de9a3c2e08593d292dd14771569c580cabef13326d719250f3cb0052604d413. Conformance 8f5177d pins Ubuntu 24.04, keeps strict byte comparison and also verifies evidence regeneration. The successful CI runs are linked below.
 
 ## Previous rotary milestone
 
@@ -59,3 +59,9 @@ Starting from 929d083 and 1ef1d03, reviewed another search sample of 177 public 
 ## Finishing trial verified
 
 Nine further shell and angle candidates brought the new search to 186 public files. No direct evidence settles perforated shell walls, placed partial turn sign or rejection contracts. Original paired-rim and concentric-sector tests pass. Trial rescoring of 101 new translations gave 101 passes with the original checker. Open Cascade volume and centroid comparisons agree to below 1.18e−14 relative and 4.75e−14 mm respectively. Next finalize the audit links, distribution and validation checks.
+
+## Verified CI and follow-up search
+
+[Conformance 8f5177d](https://github.com/pzfreo/partdown-conformance/actions/runs/51463539399) passed on Ubuntu 24.04 with exact corpus and evidence comparisons. [Rust](https://github.com/pzfreo/uppart/actions/runs/51463531707) and [wheels](https://github.com/pzfreo/uppart/actions/runs/51463531881) passed on b78eddf. The runner pin resolved the recurring failure. No expected result or tolerance changed.
+
+The [additional search](docs/remaining-evidence.md) screened 1728 new design URLs in 38 repositories. Two related shells establish opening syntax but neither starts with a bore. No placed angular example or required rejection was identified. Counts remain 5376/5387 OBSERVED and 65/65 INFERRED. Use docs/remaining-sources.tsv to avoid rescreening the same revisions. Seek new public negative specifications or designs with dimensioned sleeves and asymmetric swept endpoints.

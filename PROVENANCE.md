@@ -141,3 +141,7 @@ The original tilted boss regression in [m6.rs](tests/m6.rs) uses a separately or
 ## Fillet dimensions and mixed paths
 
 The [finishing review](docs/finishing.md) records the public evidence for R048a, R108a and R109a. We used only design inputs. The original M7 tests integrate the removed rim volume and check a quarter annulus with two through arcs and an absolute radial line. No compiler changes were required. Decomposing touching profiles into separate extrusions or rotary tools is a benchmark translation decision under R066 and R079a. It leaves direct self-contact syntax inferred.
+
+## Follow-up evidence screen
+
+The [additional search](docs/remaining-evidence.md) records pinned source digests, selection and negative findings. Only public design text supplied language evidence. The two related shell examples leave through-hole handling unresolved. No classifications or compiler behavior changed.
