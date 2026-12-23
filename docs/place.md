@@ -19,3 +19,5 @@ The watch-arm post starts at the seat minus 32 times its normal and extrudes by 
 The public dimensions cannot choose projection versus rejection of skew vectors, normalization policy, omitted-X roll, fallback thresholds or invalid-frame diagnostics. A circular section alone cannot establish roll. The review found no decisive example for a revolution on a placed plane or an unrestricted placed through cut. Finite outside intersections are a separate R071/R074 question. No compiler change follows from this narrower finding.
 
 For classification the translator requires three finite components per triple and allows at most 1e-12 for each squared-length residual and the absolute dot product. This is a filter for roundoff in generated data, not a Partdown tolerance. The translator retains the original vectors.
+
+The later [rotary review](rotary.md) supersedes the placed full-turn finding above for local y (R031b). The frame checks and through-cut uncertainty remain unchanged.

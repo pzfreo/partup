@@ -131,3 +131,9 @@ These are geometry implementation changes. No Partdown direction, sign, default 
 ## Explicit frames in finite sweeps
 
 [Placement evidence](docs/place.md) separates the observed orthonormal frame and finite linear operations (R030a and R031a) from the remaining frame policies. The implementation already agrees with this evidence.
+
+## Full-turn rotary operations
+
+The [rotary evidence review](docs/rotary.md) adds six pinned public design inputs, including a dish from a repository of generated designs. We used only design text, dimensions and comments. No generating service, other compiler or reference geometry was consulted. R031b, R074a and R079a distinguish the placed axis and full-turn stock operations. Combining these rules on an offset placed cutter is a compositional interpretation. Two related partial-turn examples raise an unresolved sign question.
+
+The original tilted boss regression in [m6.rs](tests/m6.rs) uses a separately oriented cylindrical base and checks the two annular volumes after trimming and boring. No implementation change was needed for full turns.

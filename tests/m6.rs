@@ -296,3 +296,22 @@ fn a_circular_hole_can_touch_one_straight_side() {
         model("sketch s on xy {p=polygon([[0,0],[5,4],[0,4],[3,0]])} bar=extrude(s,2)").is_err()
     );
 }
+
+#[test]
+fn tilted_rotary_tools_trim_and_bore_a_later_boss() {
+    // X=(.8,0,.6), local Y=(-.6,0,.8). An independent axial extrusion
+    // runs from station 0 to 3, then the larger boss spans 2 to 6.
+    let frame = "place(origin:[7,1,-3],z:[0,-1,0],x:[0.8,0,0.6])";
+    let m = model(&format!(
+        "sketch a on place(origin:[7,1,-3],z:[-0.6,0,0.8],x:[0.8,0,0.6]) {{ p=circle(r:2) }}
+         base=extrude(a,3)
+         sketch b on {frame} {{ p=rect(4,4,center:[2,4]) }}
+         boss=revolve(b,axis:y)
+         sketch c on {frame} {{ p=rect(3,7,center:[1.5,2.5]) }}
+         trim=cut(c,axis:y,at:0,outside:true)
+         sketch d on {frame} {{ p=rect(1,8,center:[0.5,3]) }}
+         bore=cut(d,axis:y)"
+    ))
+    .unwrap();
+    verify(&m, (2. * (4. - 1.) + 4. * (9. - 1.)) * PI);
+}

@@ -162,3 +162,7 @@ This can preserve slivers thinner than a receiving CAD system's sewing tolerance
 ## Explicit frames in finite sweeps
 
 [Placement evidence](place.md) separates the observed orthonormal frame and finite linear operations (R030a and R031a) from the remaining frame policies. The implementation already agrees with this evidence.
+
+### Full-turn rotary operations
+
+For explicit orthonormal X and Z, a full turn around local y at a uses the line O + aX + t(Z × X). A later revolution adds to stock. A rotary cut subtracts unless outside is true, which keeps only the common volume. See [rotary evidence](rotary.md) for the separate observations, their composition and the unresolved direction of partial sweeps. The full-turn findings do not resolve finite linear outside cuts.
