@@ -62,6 +62,13 @@ To reproduce the four families alone, use the paths above and run
 
 ## UpPart file results
 
-In a single-worker run with the upstream default limit of 120 seconds per call, **99/100** files passed. The watch arm (63) timed out on read. With `--step-timeout 600`, that same file passed both checks in isolation with zero checker issues. For a separate slower run, append `--step-timeout 600` to the custom command and use a fresh report path. The workflow's timeout choice applies to the custom run only. Neither mode changes the 1e-7 mm kernel tolerance.
+The [per-file results](springrep-readback.tsv) include SHA-256 hashes of the STEP exports and elapsed case times from two complete local runs with [this compiler revision](https://github.com/pzfreo/uppart/commit/02e372bab6acf4cdf042fc74f41b182b8ba78a50). Both used one worker and identical files.
+
+| Limit per call | Passed | Timeout | Total elapsed |
+|---|---:|---:|---:|
+| 120 s (upstream default) | 99/100 | Watch arm (63) | 245.6 s |
+| 600 s | 100/100 | None | 262.6 s |
+
+The watch arm took 151.4 s in the extended run. All 100 files passed both Q1 and Q2 with zero checker issues. Timings depend on available CPU and memory. For a separate slower run, append `--step-timeout 600` to the custom command and use a fresh report path. The workflow's timeout choice applies to the custom run only. Neither mode changes the 1e-7 mm kernel tolerance.
 
 The orbital harbour (91) initially failed on union of the core and armour. The [numerical conventions](compatibility.md#numerical-conventions-for-assemblies) address rounded polygon rails and radial frames. The revised export contains 894 solids and passed both the independent readback and upstream Q1/Q2 checks. Omitting optional pcurves reduced the watch-arm snapshot from 116 MiB to 54 MiB while retaining its five solids and 65,476 faces.
