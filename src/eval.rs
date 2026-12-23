@@ -1,120 +1,34 @@
-use crate::{Parameter, ast::*};
+use crate::{ast::*, ir::*};
 use std::collections::BTreeMap;
 
-#[derive(Debug)]
-pub enum Section {
-    Rectangle {
-        width: f64,
-        depth: f64,
-        bore: Option<f64>,
-    },
-    Circle {
-        diameter: f64,
-    },
+#[path = "math.rs"]
+mod math;
+use math::*;
+pub(crate) fn check_bindings(items: &[Binding]) -> Result<(), String> {
+    bindings(items, &Default::default()).map(|_| ())
 }
-#[derive(Debug)]
-pub struct Model {
-    pub hole_name: Option<String>,
-    pub center: [f64; 2],
-    pub pmi: Requirements,
-    pub name: String,
-    pub parameters: Vec<Parameter>,
-    pub section: Section,
-    pub height: f64,
-    pub feature: String,
-}
-impl Model {
-    pub fn dimensions(&self) -> [f64; 3] {
-        match self.section {
-            Section::Rectangle { width, depth, .. } => [width, depth, self.height],
-            Section::Circle { diameter } => [diameter, diameter, self.height],
-        }
-    }
-}
-
-// A literal can acquire length context on addition. In a product it is a scalar.
-#[derive(Clone, Copy)]
-struct Value {
-    n: f64,
-    power: Option<i32>,
-}
-type Env = BTreeMap<String, Value>;
-fn eval(e: &Expr, env: &Env) -> Result<Value, String> {
-    let err = |msg: &str| format!("byte {}: {msg}", e.span.start);
-    let v = match &e.kind {
-        ExprKind::Number(n) => Value { n: *n, power: None },
-        ExprKind::Reference(id) => *env
-            .get(id)
-            .ok_or_else(|| err(&format!("unknown binding {id}")))?,
-        ExprKind::Negate(a) => {
-            let x = eval(a, env)?;
-            Value { n: -x.n, ..x }
-        }
-        ExprKind::Binary(a, op, b) => {
-            let x = eval(a, env)?;
-            let y = eval(b, env)?;
-            match op {
-                Op::Add | Op::Subtract => {
-                    if matches!((x.power,y.power),(Some(i),Some(j)) if i!=j) {
-                        return Err(err("incompatible dimensions"));
-                    }
-                    Value {
-                        n: if *op == Op::Add { x.n + y.n } else { x.n - y.n },
-                        power: x.power.or(y.power),
-                    }
-                }
-                Op::Multiply | Op::Divide => {
-                    let div = *op == Op::Divide;
-                    if div && y.n == 0. {
-                        return Err(err("division by zero"));
-                    }
-                    let power = if x.power.is_none() && y.power.is_none() {
-                        None
-                    } else {
-                        let i = x.power.unwrap_or(0);
-                        let j = y.power.unwrap_or(0);
-                        Some(
-                            if div {
-                                i.checked_sub(j)
-                            } else {
-                                i.checked_add(j)
-                            }
-                            .ok_or_else(|| err("dimension overflow"))?,
-                        )
-                    };
-                    Value {
-                        n: if div { x.n / y.n } else { x.n * y.n },
-                        power,
-                    }
-                }
-            }
-        }
-    };
-    if !v.n.is_finite() {
-        return Err(err("non-finite result"));
-    }
-    Ok(v)
-}
-fn length(e: &Expr, env: &Env) -> Result<f64, String> {
-    let v = eval(e, env)?;
-    if !matches!(v.power, None | Some(1)) {
-        return Err(format!("byte {}: expected length", e.span.start));
-    }
-    Ok(v.n)
-}
-pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model, String> {
+fn bindings(
+    items: &[Binding],
+    overrides: &BTreeMap<String, f64>,
+) -> Result<(Env, Vec<Parameter>), String> {
     let mut env = Env::new();
     let mut parameters = vec![];
-    for b in &part.bindings {
+    for b in items {
         if env.contains_key(&b.name) {
             return Err(format!("duplicate binding {}", b.name));
         }
         let val = match &b.kind {
             BindingKind::Let => eval(&b.value, &env)?,
-            BindingKind::Length { range, label } => {
-                let default = length(&b.value, &env)?;
-                let range = [length(&range[0], &env)?, length(&range[1], &env)?];
+            BindingKind::Parameter { kind, range, label } => {
+                let default = typed(&b.value, &env, *kind)?;
+                let bounded = range.is_some();
+                let range = if let Some([a, b]) = range {
+                    [typed(a, &env, *kind)?, typed(b, &env, *kind)?]
+                } else {
+                    [f64::NEG_INFINITY, f64::INFINITY]
+                };
                 let n = *overrides.get(&b.name).unwrap_or(&default);
+                let value = parameter(n, *kind)?;
                 for v in [default, n] {
                     if !(range[0]..=range[1]).contains(&v) {
                         return Err(format!("{}: {v} outside range {range:?}", b.name));
@@ -125,8 +39,11 @@ pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model,
                     label: label.clone(),
                     range,
                     default,
+                    kind: *kind,
+                    value: n,
+                    bounded,
                 });
-                Value { n, power: Some(1) }
+                value
             }
         };
         env.insert(b.name.clone(), val);
@@ -136,6 +53,10 @@ pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model,
             return Err(format!("unknown parameter {id}"));
         }
     }
+    Ok((env, parameters))
+}
+pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model, String> {
+    let (env, parameters) = bindings(&part.bindings, overrides)?;
     if part.solid.sketch != part.sketch.name {
         return Err(format!("unknown sketch {}", part.solid.sketch));
     }
@@ -150,7 +71,7 @@ pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model,
             Ok(n)
         }
     };
-    let mut section = match &part.sketch.profile {
+    let section = match &part.sketch.profile {
         Profile::Rectangle { width, depth } => Section::Rectangle {
             width: dim(width)?,
             depth: dim(depth)?,
@@ -175,8 +96,7 @@ pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model,
             }
         }
     };
-    let mut hole_name = None;
-    let mut center = [0., 0.];
+    let mut through = None;
     if let Some(hole) = &part.hole {
         if hole.support.feature != part.solid.name
             || hole.support.role != "top"
@@ -192,18 +112,18 @@ pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model,
         else {
             return Err("named hole requires a plain rectangle".into());
         };
-        center = [length(&hole.at[0], &env)?, length(&hole.at[1], &env)?];
+        let center = [length(&hole.at[0], &env)?, length(&hole.at[1], &env)?];
         let d = dim(&hole.diameter)?;
         if center[0].abs() + d / 2. >= width / 2. || center[1].abs() + d / 2. >= depth / 2. {
             return Err("hole must lie strictly inside plate".into());
         }
-        hole_name = Some(hole.name.clone());
-        section = Section::Rectangle {
-            width,
-            depth,
-            bore: Some(d),
-        };
+        through = Some(ThroughHole {
+            name: hole.name.clone(),
+            center,
+            diameter: d,
+        });
     }
+    let hole_name = through.as_ref().map(|h| &h.name);
     let mut pmi = Requirements::default();
     let mut names = std::collections::BTreeSet::new();
     for req in &part.requirements {
@@ -211,26 +131,39 @@ pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model,
             return Err(format!("duplicate requirement {}", req.name));
         }
         let face = &req.target;
-        let wall = Some(&face.feature) == hole_name.as_ref() && face.role == "wall";
+        let wall = Some(&face.feature) == hole_name && face.role == "wall";
         match &req.kind {
             RequirementKind::Datum
                 if face.feature == part.solid.name
                     && matches!(face.role.as_str(), "top" | "bottom") =>
             {
-                let top = face.role == "top";
-                if pmi.datums.iter().any(|(_, side)| *side == top) {
+                let cap = if face.role == "top" {
+                    Cap::Top
+                } else {
+                    Cap::Bottom
+                };
+                if pmi.datums.iter().any(|d| d.cap == cap) {
                     return Err("duplicate datum face".into());
                 }
-                pmi.datums.push((req.name.clone(), top));
+                pmi.datums.push(DatumFace {
+                    name: req.name.clone(),
+                    cap,
+                });
             }
-            RequirementKind::Fit(class) if wall && class == "H7" && !pmi.h7 => pmi.h7 = true,
+            RequirementKind::Fit(class) if wall && class == "H7" && pmi.h7.is_none() => {
+                pmi.h7 = Some(req.name.clone())
+            }
             RequirementKind::Position { within, datum } if wall && pmi.position.is_none() => {
                 let index = pmi
                     .datums
                     .iter()
-                    .position(|(id, _)| id == datum)
+                    .position(|d| &d.name == datum)
                     .ok_or_else(|| format!("unknown datum {datum}"))?;
-                pmi.position = Some((dim(within)?, index));
+                pmi.position = Some(PositionZone {
+                    name: req.name.clone(),
+                    diameter: dim(within)?,
+                    datum: index,
+                });
             }
             _ => {
                 return Err(format!(
@@ -240,28 +173,108 @@ pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model,
             }
         }
     }
+    let height = dim(&part.solid.height)?;
     Ok(Model {
-        hole_name,
-        center,
+        frames: frames(part, &env, through.as_ref(), height)?,
+        metadata: part.metadata.clone(),
+        sketch: part.sketch.name.clone(),
+        profile: part.sketch.profile_name.clone(),
+        hole: through,
         pmi,
         name: part.name.clone(),
         parameters,
         section,
-        height: dim(&part.solid.height)?,
+        height,
         feature: part.solid.name.clone(),
     })
 }
 
-#[derive(Debug, Default)]
-pub struct Requirements {
-    /// Datum label and whether it uses the upper face.
-    pub datums: Vec<(String, bool)>,
-    pub h7: bool,
-    /// Zone diameter in mm and index in datums.
-    pub position: Option<(f64, usize)>,
-}
-impl Requirements {
-    pub fn is_empty(&self) -> bool {
-        self.datums.is_empty() && !self.h7 && self.position.is_none()
+fn unit(v: [f64; 3]) -> Result<[f64; 3], String> {
+    let norm = v[0].hypot(v[1]).hypot(v[2]);
+    if norm == 0. || !norm.is_finite() {
+        return Err("invalid frame direction".into());
     }
+    Ok(v.map(|a| a / norm))
+}
+fn frames(
+    part: &Part,
+    env: &Env,
+    hole: Option<&ThroughHole>,
+    height: f64,
+) -> Result<BTreeMap<String, Frame>, String> {
+    let mut out = BTreeMap::new();
+    let direction = |v: &[Expr; 3]| {
+        unit([
+            scalar(&v[0], env)?,
+            scalar(&v[1], env)?,
+            scalar(&v[2], env)?,
+        ])
+    };
+    let cap = |face: &FaceRef| -> Result<Frame, String> {
+        let top = match face.role.as_str() {
+            "top" | "end" => true,
+            "bottom" | "start" => false,
+            _ => return Err("expected a planar extrusion cap".into()),
+        };
+        if face.feature != part.solid.name {
+            return Err(format!("unknown support {}", face.feature));
+        }
+        Ok(Frame {
+            origin: [0., 0., if top { height } else { 0. }],
+            z: [0., 0., if top { 1. } else { -1. }],
+            x: [1., 0., 0.],
+        })
+    };
+    for decl in &part.frames {
+        let frame = match &decl.definition {
+            Placement::Explicit { origin, z, x } => {
+                let origin = [
+                    length(&origin[0], env)?,
+                    length(&origin[1], env)?,
+                    length(&origin[2], env)?,
+                ];
+                let z = direction(z)?;
+                let x = if let Some(v) = x {
+                    direction(v)?
+                } else if z[0].abs() < 0.9 {
+                    [1., 0., 0.]
+                } else {
+                    [0., 1., 0.]
+                };
+                let dot = x[0] * z[0] + x[1] * z[1] + x[2] * z[2];
+                if dot.abs() > 1. - 1e-12 {
+                    return Err("parallel frame directions".into());
+                }
+                let x = unit(std::array::from_fn(|i| x[i] - dot * z[i]))?;
+                Frame { origin, x, z }
+            }
+            Placement::Face { support, at } => {
+                let mut f = cap(support)?;
+                if !(2..=3).contains(&at.len()) {
+                    return Err("expected 2 or 3 coordinates".into());
+                }
+                f.origin[0] = length(&at[0], env)?;
+                f.origin[1] = length(&at[1], env)?;
+                if at.len() == 3 && (length(&at[2], env)? - f.origin[2]).abs() > 1e-8 {
+                    return Err("point outside frame plane".into());
+                }
+                f
+            }
+            Placement::Axis {
+                hole: name,
+                support,
+            } => {
+                let h = hole
+                    .filter(|h| h.name == *name)
+                    .ok_or_else(|| format!("unknown hole {name}"))?;
+                let mut f = cap(support)?;
+                f.origin[..2].copy_from_slice(&h.center);
+                f
+            }
+        };
+        if out.insert(decl.name.clone(), frame).is_some() {
+            return Err(format!("duplicate frame {}", decl.name));
+        }
+    }
+    Ok(out)
 }

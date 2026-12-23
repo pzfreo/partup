@@ -28,20 +28,32 @@ PMI selects AP242 automatically. Geometry alone defaults to AP214 unless you pas
 
 ## What works
 
-One XY sketch containing a centred rectangle, a [circle](examples/pin.part), or a rectangle minus a concentric circle. One positive extrusion along +Z, with an optional named through-hole on a plain rectangular plate. Ranged length parameters, let bindings, arithmetic and parentheses. Unsupported syntax, including assemblies, fillets and multiple extrusions, produces an error.
+One XY sketch containing a centred rectangle, a [circle](examples/pin.part), or a rectangle minus a concentric circle. One positive extrusion along +Z, with an optional named through-hole on a plain rectangular plate. Typed length, angle, count and ratio parameters, optional ranges, explicit units, arithmetic, trigonometry, material and procurement metadata, manufacturing alternatives and named frames. Unsupported syntax, including assemblies, fillets and multiple extrusions, produces an error.
 
 The library exposes `parse` for the typed syntax tree, `evaluate` for dimensional checks and override resolution, and `export_step` for SpringRep. The CLI's `check` stops before modelling. See [compatibility](docs/compatibility.md) and [provenance](PROVENANCE.md).
+
+## Kernel-independent IR
+
+`evaluate` lowers syntax to `partwright::ir::Model`. The [partwright-ir crate](ir/src/lib.rs) has no dependencies. SpringRep and Haecceity consume the same resolved geometry, named features and PMI. The [locator block](examples/mount.part) demonstrates M4. Try `cargo run --locked -- check examples/mount.part --set angle=45`. Manufacturing metadata, appearance and frames are IR-only. The CLI warns when STEP export omits them.
+
+## Public compatibility tests
+
+On pushes and pull requests, CI verifies [100 pinned design files](tools/designs.tsv) from six repositories. The manifest stores a minimum stage, SHA-256 and URL per file. Designs are downloaded into a temporary directory and never committed. The sample has 93 parts and seven assemblies. The files are observations of syntax with no independent certification of validity.
+
+The M4 baseline reaches the first sketch keyword and validates preceding binding defaults in 78 parts. No complete public design parses yet. CI reports full parsing, evaluation, export and verification separately. Unsupported input is expected at the recorded stage. Failures include per-file regression, compiler crash, unavailable input, changed content or failed verification. Raise each minimum after reviewing improvements. Three original positive controls exercise all stages outside the sample.
 
 ## Development
 
 ```sh
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked
 cargo build --locked
 cargo run --locked --manifest-path verify/Cargo.toml -- target/debug/partwright
+cargo build --locked --example probe
+python3 tools/compatibility.py
 ```
 
-The last command builds an independent Rust verifier. It runs the CLI on five cases, reopens each STEP with Haecceity and checks solid count, dimensions, volume and centroid. Quiddity checks through-hole classification, diameter, direction and depth. The verifier has its own lockfile. Quiddity is only used for verification.
+The verify package builds an independent Rust verifier. It runs the CLI on five cases, reopens each STEP with Haecceity and checks solid count, dimensions, volume and centroid. Quiddity checks through-hole classification, diameter, direction and depth. The verifier has its own lockfile. Quiddity is only used for verification. The Python standard-library runner orchestrates downloads and Rust subprocesses. Use `--offline DIR` with files numbered 0 through 99 in manifest order to repeat the same checks locally. The probe computes reference measurements from the IR. Haecceity also compares semantic PMI on AP242 readback. These checks test internal consistency, not equivalence with another compiler.
 
 Independent project, unaffiliated with Anthropic. [Apache-2.0](LICENSE).

@@ -1,4 +1,7 @@
+#[path = "declarations.rs"]
+mod declarations;
 use crate::ast::*;
+use crate::ir::{Metadata, ParameterType};
 struct Reader<'a> {
     nodes: usize,
     source: &'a str,
@@ -178,10 +181,48 @@ impl<'a> Reader<'a> {
             let inner = self.binary(0, depth + 1)?;
             self.expect(")")?;
             inner.kind
+        } else if self.take("[") {
+            let mut values = vec![self.binary(0, depth + 1)?];
+            while self.take(",") {
+                values.push(self.binary(0, depth + 1)?);
+            }
+            self.expect("]")?;
+            self.expect("[")?;
+            let index = self.binary(0, depth + 1)?;
+            self.expect("]")?;
+            ExprKind::Select(values, Box::new(index))
         } else if self.rest.starts_with(|c: char| c.is_ascii_digit()) {
-            ExprKind::Number(self.number()?)
+            let n = self.number()?;
+            let rest = self.rest;
+            let unit = if self.take("mm") {
+                Some(Unit::Mm)
+            } else if self.take("cm") {
+                Some(Unit::Cm)
+            } else if self.take("m") {
+                Some(Unit::Metre)
+            } else if self.take("deg") {
+                Some(Unit::Degree)
+            } else if self.take("rad") {
+                Some(Unit::Radian)
+            } else {
+                self.rest = rest;
+                None
+            };
+            unit.map_or(ExprKind::Number(n), |u| ExprKind::Quantity(n, u))
         } else {
-            ExprKind::Reference(self.ident()?.into())
+            let id = self.ident()?;
+            let rest = self.rest;
+            if self.take("(") {
+                let mut args = vec![self.binary(0, depth + 1)?];
+                while self.take(",") {
+                    args.push(self.binary(0, depth + 1)?);
+                }
+                self.expect(")")?;
+                ExprKind::Call(id.into(), args)
+            } else {
+                self.rest = rest;
+                ExprKind::Reference(id.into())
+            }
         };
         let mut lhs = Expr {
             span: start..self.offset(),
@@ -247,7 +288,13 @@ impl<'a> Reader<'a> {
 fn ident_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
-pub fn parse(source: &str) -> Result<Part, String> {
+struct Header {
+    name: String,
+    metadata: Metadata,
+    bindings: Vec<Binding>,
+    frames: Vec<FrameDecl>,
+}
+fn header(source: &str) -> Result<(Header, Reader<'_>), String> {
     let mut r = Reader {
         source,
         rest: source,
@@ -259,27 +306,50 @@ pub fn parse(source: &str) -> Result<Part, String> {
     let name = r.string()?;
     r.expect("{")?;
     let mut bindings = vec![];
+    let mut metadata = Metadata::default();
+    let mut frames = vec![];
     loop {
+        if r.metadata(&mut metadata)? {
+            continue;
+        }
+        if r.take("frame") {
+            frames.push(r.frame()?);
+            continue;
+        }
         let param = r.take("param");
         if !param && !r.take("let") {
             break;
         }
         let id = r.ident()?.to_owned();
-        if param {
+        let ty = if param {
             r.expect(":")?;
-            r.expect("length")?;
-        }
+            Some(match r.ident()? {
+                "length" => ParameterType::Length,
+                "angle" => ParameterType::Angle,
+                "count" => ParameterType::Count,
+                "ratio" => ParameterType::Ratio,
+                _ => return Err(r.error("unsupported parameter type")),
+            })
+        } else {
+            None
+        };
         r.expect("=")?;
         let value = r.expr()?;
-        let kind = if param {
-            r.expect("in")?;
-            let low = r.expr()?;
-            r.expect("..")?;
-            let high = r.expr()?;
-            BindingKind::Length {
-                range: [Box::new(low), Box::new(high)],
-                label: r.string()?,
-            }
+        let kind = if let Some(kind) = ty {
+            let range = if r.take("in") {
+                let low = r.expr()?;
+                r.expect("..")?;
+                Some([Box::new(low), Box::new(r.expr()?)])
+            } else {
+                None
+            };
+            r.skip();
+            let label = if r.rest.starts_with('"') {
+                r.string()?
+            } else {
+                id.clone()
+            };
+            BindingKind::Parameter { kind, range, label }
         } else {
             BindingKind::Let
         };
@@ -290,6 +360,33 @@ pub fn parse(source: &str) -> Result<Part, String> {
         });
     }
     r.expect("sketch")?;
+    Ok((
+        Header {
+            name,
+            metadata,
+            bindings,
+            frames,
+        },
+        r,
+    ))
+}
+/// Diagnostic only: validate declarations and binding defaults through the
+/// first sketch keyword. No geometry or frame resolution is attempted.
+pub fn check_preamble(source: &str) -> Result<(), String> {
+    let (head, _) = header(source)?;
+    crate::eval::check_bindings(&head.bindings)?;
+    Ok(())
+}
+pub fn parse(source: &str) -> Result<Part, String> {
+    let (
+        Header {
+            name,
+            mut metadata,
+            bindings,
+            mut frames,
+        },
+        mut r,
+    ) = header(source)?;
     let id = r.ident()?.into();
     r.expect("on")?;
     r.expect("xy")?;
@@ -319,7 +416,11 @@ pub fn parse(source: &str) -> Result<Part, String> {
     let mut hole = None;
     let mut requirements = vec![];
     while !r.take("}") {
-        if r.take("datum") {
+        if r.take("frame") {
+            frames.push(r.frame()?);
+        } else if r.metadata(&mut metadata)? {
+            continue;
+        } else if r.take("datum") {
             requirements.push(r.requirement(true)?);
         } else if r.take("tolerance") {
             requirements.push(r.requirement(false)?);
@@ -335,6 +436,8 @@ pub fn parse(source: &str) -> Result<Part, String> {
     }
     Ok(Part {
         name,
+        metadata,
+        frames,
         bindings,
         sketch,
         solid,

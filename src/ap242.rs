@@ -1,5 +1,5 @@
 //! Bridge SpringRep operation names to Haecceity topology, then check the written file.
-use crate::{Model, Section};
+use crate::Model;
 use haecceity::{
     brep::Part,
     brep_write::{self, WriteOptions},
@@ -48,23 +48,36 @@ fn attach(p: &mut PartPmi, index: usize) -> FeatureId {
     id
 }
 fn diameter(m: &Model) -> Result<f64> {
-    match m.section {
-        Section::Rectangle { bore: Some(d), .. } => Ok(d),
-        _ => Err("expected a bore".into()),
-    }
+    m.hole
+        .as_ref()
+        .map(|h| h.diameter)
+        .ok_or_else(|| "expected a bore".into())
 }
 fn author(m: &Model, part: &Part, doc: &Document) -> Result<PartPmi> {
     let mut p = PartPmi::default();
-    for (label, top) in &m.pmi.datums {
-        let key = format!("{}.{}", m.feature, if *top { "end" } else { "start" });
+    for face in &m.pmi.datums {
+        let label = &face.name;
+        let key = format!(
+            "{}.{}",
+            m.feature,
+            if face.cap == crate::ir::Cap::Top {
+                "end"
+            } else {
+                "start"
+            }
+        );
         let feature = attach(&mut p, named(part, doc, &key)?);
         p.datums
             .push(Datum::new(DatumLabel::new(label)?, Some(feature), vec![])?);
     }
-    if m.pmi.h7 || m.pmi.position.is_some() {
-        let name = m.hole_name.as_ref().ok_or("missing named bore")?;
+    if m.pmi.h7.is_some() || m.pmi.position.is_some() {
+        let name = m
+            .hole
+            .as_ref()
+            .map(|h| &h.name)
+            .ok_or("missing named bore")?;
         let wall = attach(&mut p, named(part, doc, &format!("{name}.side"))?);
-        if m.pmi.h7 {
+        if m.pmi.h7.is_some() {
             let class = Iso286Class::new(
                 FundamentalDeviation::new(DeviationLetter::H, FitFeature::Hole),
                 ToleranceGrade::It7,
@@ -84,15 +97,15 @@ fn author(m: &Model, part: &Part, doc: &Document) -> Result<PartPmi> {
             size.nominal = Some(mm(diameter(m)?)?);
             p.dimensions.push(size);
         }
-        if let Some((amount, datum)) = m.pmi.position {
+        if let Some(zone) = &m.pmi.position {
             let mut pos =
                 GeometricTolerance::new(ToleranceKind::Position, ToleranceTarget::Feature(wall));
-            pos.magnitude = Some(mm(amount)?);
+            pos.magnitude = Some(mm(zone.diameter)?);
             pos.zone = Some(Zone::new(ZoneForm::WithinACylinder));
             let mut reference = Compartment::default();
             reference
                 .references
-                .push(DatumReference::new(DatumId(datum)));
+                .push(DatumReference::new(DatumId(zone.datum)));
             pos.datums = Some(DatumSystem::new(vec![reference])?);
             p.tolerances.push(pos);
         }
@@ -136,7 +149,8 @@ fn label_faces(m: &Model, bytes: Vec<u8>, original: &Part, source: &Document) ->
         }
         label(i, format!("{}.{role}", m.feature))?;
     }
-    if let Some(hole) = &m.hole_name {
+    if let Some(operation) = &m.hole {
+        let hole = &operation.name;
         let i = named(original, source, &format!("{hole}.side"))?;
         let face = &part.faces[i];
         let Surface::Cylinder { frame, radius } = &face.surface else {
@@ -145,8 +159,8 @@ fn label_faces(m: &Model, bytes: Vec<u8>, original: &Part, source: &Document) ->
         if !face.reversed
             || (2. * radius - diameter(m)?).abs() > 1e-7
             || frame.z[2].abs() < 1. - 1e-9
-            || (frame.origin[0] - m.center[0]).abs() > 1e-7
-            || (frame.origin[1] - m.center[1]).abs() > 1e-7
+            || (frame.origin[0] - operation.center[0]).abs() > 1e-7
+            || (frame.origin[1] - operation.center[1]).abs() > 1e-7
         {
             return Err("bore geometry mismatch".into());
         }

@@ -9,7 +9,57 @@ fn near(actual: f64, expected: f64) {
     );
 }
 
+fn inspect(
+    path: &std::path::Path,
+    [w, d, h]: [f64; 3],
+    volume: f64,
+    centroid: [f64; 3],
+    bore: Option<f64>,
+) {
+    let part = kernel::read_step(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(part.solids.len(), 1);
+    let mass = part.solid_inertia(0).unwrap();
+    near(mass.volume, volume);
+    let bounds = part.solid_bounds(0);
+    for (axis, size) in [w, d, h].into_iter().enumerate() {
+        near(bounds.max[axis] - bounds.min[axis], size);
+        near(mass.centroid[axis], centroid[axis]);
+    }
+    let recognition = correspondence::recognise(&part);
+    let doc = recognition::document(&recognition, part.faces.len());
+    let holes: Vec<_> = doc.records.iter().filter(|r| r.family == "holes").collect();
+    assert_eq!(holes.len(), usize::from(bore.is_some()));
+    if let Some(diameter) = bore {
+        let hole = &holes[0].parameters;
+        assert!(matches!(
+            holes[0].evidence_status,
+            recognition::EvidenceStatus::Verified
+        ));
+        assert_eq!(hole["bottom"], "through");
+        near(hole["diameter"].as_f64().unwrap(), diameter);
+        near(hole["depth"].as_f64().unwrap(), h);
+        near(hole["axis"][2].as_f64().unwrap().abs(), 1.);
+    }
+}
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--inspect")) {
+        let path = std::env::args_os().nth(2).unwrap();
+        let [w, d, h, volume, x, y, z, bore]: [f64; 8] = std::env::args()
+            .skip(3)
+            .map(|s| s.parse().unwrap())
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        inspect(
+            std::path::Path::new(&path),
+            [w, d, h],
+            volume,
+            [x, y, z],
+            (bore > 0.).then_some(bore),
+        );
+        return;
+    }
+
     let cli = std::env::args_os()
         .nth(1)
         .expect("pass path to partwright executable");
@@ -50,40 +100,17 @@ fn main() {
             cmd.args(["--set", *s]);
         }
         assert!(cmd.status().unwrap().success());
-        let part = kernel::read_step(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(part.solids.len(), 1);
-        let mass = part.solid_inertia(0).unwrap();
-        near(mass.volume, volume);
         let centroid = if name == "bearing" {
             let ratio = 360. * PI / volume;
             [-5. * ratio, 3. * ratio, h / 2.]
         } else {
             [0., 0., h / 2.]
         };
-        let bounds = part.solid_bounds(0);
-        for (axis, size) in [w, d, h].into_iter().enumerate() {
-            near(bounds.max[axis] - bounds.min[axis], size);
-            near(mass.centroid[axis], centroid[axis]);
-        }
-        let recognition = correspondence::recognise(&part);
-        let doc = recognition::document(&recognition, part.faces.len());
-        let holes: Vec<_> = doc.records.iter().filter(|r| r.family == "holes").collect();
-        assert_eq!(holes.len(), usize::from(bore.is_some()));
-        if let Some(diameter) = bore {
-            let hole = &holes[0].parameters;
-            assert!(matches!(
-                holes[0].evidence_status,
-                recognition::EvidenceStatus::Verified
-            ));
-            assert_eq!(hole["bottom"], "through");
-            near(hole["diameter"].as_f64().unwrap(), diameter);
-            near(hole["depth"].as_f64().unwrap(), h);
-            near(hole["axis"][2].as_f64().unwrap().abs(), 1.);
-        }
+        inspect(&path, [w, d, h], volume, centroid, bore);
         println!(
             "{name} {settings:?}: {:.6} mm³, {} holes",
-            mass.volume,
-            holes.len()
+            volume,
+            usize::from(bore.is_some())
         );
         fs::remove_file(path).unwrap();
     }

@@ -1,0 +1,22 @@
+partdown 2
+part "Locator block" {
+    material "Tool steel" (density: 0.0078 g/mm3, modulus: 210000 MPa, ultimate: 900 MPa)
+    color "#416276"
+    made by saw then machine
+    or made by print(process: "SLM"), material "Stainless" as "Prototype"
+
+    param pitch: length = 2 cm in 15 mm..25 mm "Pitch"
+    param rows: count = 2 in 1..4 "Rows"
+    param angle: angle = 30 deg
+    param factor: ratio = 0.5
+    let height = pitch * sin(angle)
+    sketch plan on xy { stock = rect(rows * pitch, pitch) }
+    body = extrude(plan, height)
+    pilot = hole(body.top, at: [pitch * factor, 0], d: 4 mm)
+    frame mount = axis(pilot, at: body.top)
+    frame bed = place(body.bottom, at: [0, 0])
+    frame reference = place(origin: [0, 0, height], z: [0, 0, 2], x: [2, 0, 0])
+    datum A = face(body.bottom)
+    tolerance fit = size(pilot.wall, fit: "H7")
+    tolerance location = position(pilot.wall, within: 0.1 mm, from: [A])
+}

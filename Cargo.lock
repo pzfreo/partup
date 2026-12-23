@@ -207,8 +207,13 @@ name = "partwright"
 version = "0.1.0"
 dependencies = [
  "haecceity",
+ "partwright-ir",
  "springrep",
 ]
+
+[[package]]
+name = "partwright-ir"
+version = "0.1.0"
 
 [[package]]
 name = "proc-macro2"

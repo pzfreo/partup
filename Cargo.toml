@@ -11,6 +11,7 @@ publish = false
 unsafe_code = "forbid"
 
 [dependencies]
+partwright-ir = { path = "ir" }
 springrep = "2.6.1"
 
 [features]
@@ -21,3 +22,11 @@ ap242 = ["dep:haecceity"]
 version = "=0.7.3"
 optional = true
 default-features = false
+
+[[example]]
+name = "probe"
+path = "tools/probe.rs"
+
+[workspace]
+members = ["ir"]
+exclude = ["verify"]

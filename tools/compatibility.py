@@ -1,0 +1,104 @@
+"""Run from the repository root after building probe and partwright-verify."""
+import argparse
+import concurrent.futures
+import hashlib
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+import urllib.request
+
+STAGES = ["input", "preamble", "parsed", "evaluated", "exported", "verified"]
+PROBE = Path("target/debug/examples/probe")
+VERIFY = Path("verify/target/debug/partwright-verify")
+MANIFEST = Path(__file__).with_name("designs.tsv")
+PIN = re.compile(
+    r"https://github.com/([\w.-]+/[\w.-]+)/blob/([a-f0-9]{40}|[a-f0-9]{64})/([\w./-]+)"
+)
+
+
+def fetch(url):
+    repo, ref, path = PIN.fullmatch(url).groups()
+    raw = f"https://raw.githubusercontent.com/{repo}/{ref}/{path}"
+    for delay in (1, 3, None):
+        try:
+            with urllib.request.urlopen(raw, timeout=20) as response:
+                return response.read(1_048_577)
+        except OSError:
+            if delay is None:
+                raise
+            time.sleep(delay)
+
+
+def probe(source, step):
+    run = subprocess.run([PROBE, source, step], capture_output=True,
+                         check=True, text=True, timeout=30)
+    stage, *measurements = run.stdout.split()
+    if stage == "exported":
+        if len(measurements) != 8:
+            raise ValueError("invalid reference measurements")
+        subprocess.run([VERIFY, "--inspect", step, *measurements],
+                       check=True, capture_output=True, timeout=30)
+        return "verified", ""
+    if stage not in STAGES[:4]:
+        raise ValueError("invalid probe stage")
+    return stage, run.stderr.strip().splitlines()[0][:160]
+
+
+def run_case(item, directory, offline):
+    index, (baseline, digest, url) = item
+    source = directory / str(index)
+    try:
+        data = (offline / str(index)).read_bytes() if offline else fetch(url)
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError("SHA-256 mismatch")
+        source.write_bytes(data)
+        stage, reason = probe(source, source.with_suffix(".step"))
+        return stage, reason, STAGES.index(stage) < STAGES.index(baseline)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return "error", str(error), True
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--offline", type=Path, help="directory of inputs numbered 0..99")
+    args = parser.parse_args()
+    rows = [line.split("\t") for line in MANIFEST.read_text().splitlines()]
+    if len(rows) != 100:
+        raise ValueError("expected 100 designs")
+    if len({row[2] for row in rows}) != 100 or len({row[1] for row in rows}) != 100:
+        raise ValueError("duplicate design")
+    for stage, digest, url in rows:
+        if stage not in STAGES or not PIN.fullmatch(url) or not re.fullmatch("[a-f0-9]{64}", digest):
+            raise ValueError("invalid manifest row")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        # Exercise all stages even if the public sample never reaches export.
+        for name in ("blank", "coupon", "mount"):
+            if probe(Path("examples") / f"{name}.part", root / f"{name}.step")[0] != "verified":
+                raise RuntimeError(f"failed positive control: {name}")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda item: run_case(item, root, args.offline), enumerate(rows)))
+
+    counts = [sum(stage in STAGES[i:] for stage, _, _ in results) for i in range(len(STAGES))]
+    failures = sum(failed for _, _, failed in results)
+    summary = ["## Partdown 2 public sample", "", "| Stage | Files out of 100 |", "|---|---:|"]
+    for label, total in zip(("Tested", "Declarations through first sketch keyword",
+                             "Full parse", "IR evaluation", "STEP export", "Verified STEP"), counts):
+        summary.append(f"| {label} | {total} |")
+    summary.extend(["", f"Regressions or errors: {failures}. Positive controls excluded."])
+    print("\n".join(summary))
+    if os.getenv("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
+            print("\n".join(summary), file=report)
+    for index, (stage, reason, failed) in enumerate(results):
+        print(f"{index:02d} {stage} {'FAIL' if failed else ''} {reason!r}")
+    if failures:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

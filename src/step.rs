@@ -16,13 +16,18 @@ fn spring_step(model: &Model) -> Result<String, Box<dyn std::error::Error>> {
         Section::Circle { diameter } => (Profile::circle(Vec2::ZERO, diameter), None),
     };
     let mut solid = extrude(&profile, &base, model.height, &model.feature)?;
-    if let Some(d) = bore {
+    let cutter = model
+        .hole
+        .as_ref()
+        .map(|h| (h.diameter, h.center, h.name.as_str()))
+        .or_else(|| bore.map(|d| (d, [0., 0.], "_through")));
+    if let Some((d, center, name)) = cutter {
         let below = Frame::new(Vec3::new(0., 0., -1.), Vec3::Z, Vec3::X)?;
         let tool = extrude(
-            &Profile::circle(Vec2::new(model.center[0], model.center[1]), d),
+            &Profile::circle(Vec2::new(center[0], center[1]), d),
             &below,
             model.height + 2.,
-            model.hole_name.as_deref().unwrap_or("_through"),
+            name,
         )?;
         solid = difference(&solid, &tool)?;
     }

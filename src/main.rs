@@ -50,6 +50,11 @@ fn run(o: Options) -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|p| partwright::evaluate(&p, &o.overrides))
         .map_err(|e| format!("{}:{e}", o.input.display()))?;
     if let Some(path) = o.output {
+        if model.metadata != Default::default() || !model.frames.is_empty() {
+            eprintln!(
+                "warning: manufacturing metadata, colour and named frames are retained in the IR only and omitted from STEP"
+            );
+        }
         let data = if o.ap242 {
             partwright::export_ap242(&model)?
         } else {

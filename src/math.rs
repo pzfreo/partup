@@ -1,0 +1,182 @@
+//! Numeric evaluation. Bare literals acquire context on addition and assignment.
+use crate::{ast::*, ir::ParameterType};
+use std::collections::BTreeMap;
+
+type Dimension = [i32; 2];
+const LENGTH: Dimension = [1, 0];
+const ANGLE: Dimension = [0, 1];
+const SCALAR: Dimension = [0, 0];
+#[derive(Clone, Copy)]
+pub(super) struct Value {
+    n: f64,
+    dim: Option<Dimension>,
+}
+pub(super) type Env = BTreeMap<String, Value>;
+fn compatible(x: Value, y: Value) -> Result<Option<Dimension>, String> {
+    if matches!((x.dim,y.dim),(Some(a),Some(b)) if a!=b) {
+        return Err("incompatible dimensions".into());
+    }
+    Ok(x.dim.or(y.dim))
+}
+fn product(x: Value, y: Value, divide: bool) -> Result<Value, String> {
+    if divide && y.n == 0. {
+        return Err("division by zero".into());
+    }
+    let mut dim = None;
+    if x.dim.is_some() || y.dim.is_some() {
+        let a = x.dim.unwrap_or(SCALAR);
+        let b = y.dim.unwrap_or(SCALAR);
+        let mut d = SCALAR;
+        for i in 0..2 {
+            d[i] = if divide {
+                a[i].checked_sub(b[i])
+            } else {
+                a[i].checked_add(b[i])
+            }
+            .ok_or("dimension overflow")?;
+        }
+        dim = Some(d);
+    }
+    Ok(Value {
+        n: if divide { x.n / y.n } else { x.n * y.n },
+        dim,
+    })
+}
+fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value, String> {
+    match (name, args) {
+        ("sin" | "cos" | "tan", [a]) => {
+            let deg = typed(a, env, ParameterType::Angle)?;
+            let r = deg.to_radians();
+            let n = match name {
+                "sin" => r.sin(),
+                "cos" => r.cos(),
+                _ if deg.rem_euclid(180.) == 90. => return Err("undefined tangent".into()),
+                _ => r.tan(),
+            };
+            Ok(Value {
+                n,
+                dim: Some(SCALAR),
+            })
+        }
+        ("asin" | "acos" | "atan", [a]) => {
+            let n = scalar(a, env)?;
+            let r = match name {
+                "asin" => n.asin(),
+                "acos" => n.acos(),
+                _ => n.atan(),
+            };
+            Ok(Value {
+                n: r.to_degrees(),
+                dim: Some(ANGLE),
+            })
+        }
+        ("sqrt", [a]) => {
+            let v = eval(a, env)?;
+            if v.n < 0. || v.dim.is_some_and(|d| d.iter().any(|p| p % 2 != 0)) {
+                return Err("invalid square root".into());
+            }
+            Ok(Value {
+                n: v.n.sqrt(),
+                dim: v.dim.map(|d| d.map(|p| p / 2)),
+            })
+        }
+        ("abs", [a]) => {
+            let v = eval(a, env)?;
+            Ok(Value { n: v.n.abs(), ..v })
+        }
+        ("min" | "max", [a, b]) => {
+            let (x, y) = (eval(a, env)?, eval(b, env)?);
+            Ok(Value {
+                n: if name == "min" {
+                    x.n.min(y.n)
+                } else {
+                    x.n.max(y.n)
+                },
+                dim: compatible(x, y)?,
+            })
+        }
+        _ => Err(format!("unknown function or wrong argument count: {name}")),
+    }
+}
+pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value, String> {
+    let err = |msg: &str| format!("byte {}: {msg}", e.span.start);
+    let v = match &e.kind {
+        ExprKind::Number(n) => Value { n: *n, dim: None },
+        ExprKind::Quantity(n, u) => {
+            let (n, d) = match u {
+                Unit::Mm => (*n, LENGTH),
+                Unit::Cm => (n * 10., LENGTH),
+                Unit::Metre => (n * 1000., LENGTH),
+                Unit::Degree => (*n, ANGLE),
+                Unit::Radian => (n.to_degrees(), ANGLE),
+            };
+            Value { n, dim: Some(d) }
+        }
+        ExprKind::Call(name, args) => call(name, args, env).map_err(|s| err(&s))?,
+        ExprKind::Select(values, index) => {
+            let i = typed(index, env, ParameterType::Count)?;
+            if i < 0. || i >= values.len() as f64 {
+                return Err(err("index outside list"));
+            }
+            let mut selected = eval(&values[i as usize], env)?;
+            for (j, item) in values.iter().enumerate() {
+                if j == i as usize {
+                    continue;
+                }
+                let value = eval(item, env)?;
+                selected.dim = compatible(selected, value).map_err(|msg| err(&msg))?;
+            }
+            selected
+        }
+        ExprKind::Reference(id) => *env
+            .get(id)
+            .ok_or_else(|| err(&format!("unknown binding {id}")))?,
+        ExprKind::Negate(a) => {
+            let x = eval(a, env)?;
+            Value { n: -x.n, ..x }
+        }
+        ExprKind::Binary(a, op, b) => {
+            let (x, y) = (eval(a, env)?, eval(b, env)?);
+            match op {
+                Op::Add | Op::Subtract => Value {
+                    n: if *op == Op::Add { x.n + y.n } else { x.n - y.n },
+                    dim: compatible(x, y).map_err(|s| err(&s))?,
+                },
+                Op::Multiply | Op::Divide => {
+                    product(x, y, *op == Op::Divide).map_err(|s| err(&s))?
+                }
+            }
+        }
+    };
+    if !v.n.is_finite() {
+        return Err(err("non-finite result"));
+    }
+    Ok(v)
+}
+pub(super) fn parameter(n: f64, kind: ParameterType) -> Result<Value, String> {
+    if !n.is_finite()
+        || (kind == ParameterType::Count && (n.fract() != 0. || n.abs() > 9007199254740991.))
+    {
+        return Err(format!("invalid {kind:?} value {n}"));
+    }
+    let d = match kind {
+        ParameterType::Length => LENGTH,
+        ParameterType::Angle => ANGLE,
+        _ => SCALAR,
+    };
+    Ok(Value { n, dim: Some(d) })
+}
+pub(super) fn typed(e: &Expr, env: &Env, kind: ParameterType) -> Result<f64, String> {
+    let v = eval(e, env)?;
+    let expected = parameter(v.n, kind)?;
+    if v.dim.is_some() && v.dim != expected.dim {
+        return Err(format!("byte {}: expected {kind:?}", e.span.start));
+    }
+    Ok(v.n)
+}
+pub(super) fn length(e: &Expr, env: &Env) -> Result<f64, String> {
+    typed(e, env, ParameterType::Length)
+}
+pub(super) fn scalar(e: &Expr, env: &Env) -> Result<f64, String> {
+    typed(e, env, ParameterType::Ratio)
+}

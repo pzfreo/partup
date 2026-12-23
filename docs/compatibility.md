@@ -3,8 +3,8 @@
 Experimental rules for Partwright. No claim of complete Partdown compatibility.
 
 ```ebnf
-file   = "partdown" "2" "part" string "{" { param | binding } sketch solid "}" EOF ;
-param  = "param" id ":" "length" "=" expr "in" expr ".." expr string ;
+file   = "partdown" "2" "part" string "{" { param | binding | metadata | frame } sketch solid { metadata | frame | hole | datum | size | position } "}" EOF ;
+param  = "param" id ":" ("length" | "angle" | "ratio" | "count") "=" expr [ "in" expr ".." expr ] [ string ] ;
 binding = "let" id "=" expr ;
 sketch = "sketch" id "on" "xy" "{" id "=" profile "}" ;
 profile = circle | "rect" "(" expr "," expr ")" [ "-" circle ] ;
@@ -12,7 +12,7 @@ circle = "circle" "(" "d" ":" expr ")" ;
 solid  = id "=" "extrude" "(" id "," expr ")" ;
 expr   = term { ("+" | "-") term } ;
 term   = unary { ("*" | "/") unary } ;
-unary  = "-" unary | number | id | "(" expr ")" ;
+unary  = "-" unary | number [ unit ] | id [ "(" expr { "," expr } ")" ] | "(" expr ")" | "[" expr { "," expr } "]" "[" expr "]" ;
 ```
 
 Names use ASCII letters, digits and underscores and cannot start with a digit. Strings are double quoted, single line and unescaped. Use decimal numbers with digits before and after any decimal point. Whitespace and // line comments separate tokens. Expression spans use zero-based UTF-8 byte offsets. Syntax errors use one-based line and column positions.
@@ -23,6 +23,17 @@ Names use ASCII letters, digits and underscores and cannot start with a digit. S
 - Arithmetic uses finite f64 values. A bare numeric expression can supply millimetres where a length is required. In multiplication or division with a dimensioned operand a bare number acts as a scalar. Track integer powers of length and reject incompatible additions, dimensional mismatches and division by zero. Binary operations at equal precedence associate left. Explicit unit suffixes are unsupported.
 - Dimensions are strictly positive. Profiles are centred at the origin. A bore must be strictly smaller than both rectangle dimensions. Its cutter extends 1 mm beyond both end faces. The extrusion must reference the declared sketch.
 - The front end limits expression recursion and operator counts. Unrecognised constructs fail the entire input. The older parse_blank entry point accepts plain rectangular profiles only.
+
+## M4 declarations and local conventions
+
+See [the locator block](../examples/mount.part). The IR is an evaluated, single-extrusion design. Its dimensions and frames use millimetres and its angles use degrees. Parameters keep the evaluated default, effective value, type, bounds and label. Missing bounds use an unbounded interval with `bounded = false`. Omitted labels default to the identifier. CLI overrides are numeric in the canonical units.
+
+- Length literals accept `mm`, `cm`, `m` and angle literals accept `deg`, `rad`, separated from a decimal number by whitespace. The keyword `in` introduces a parameter range. Count parameters accept exact signed integers within ±(2^53 − 1). Ratio and count are dimensionless.
+- Functions include `sin`, `cos`, `tan` (bare angles in degrees), `asin`, `acos`, `atan` (degrees out), `abs`, binary `min` and `max`, and `sqrt` for nonnegative quantities with even dimension powers. Inline numeric lists support zero-based integer selection. All entries must evaluate and have compatible dimensions. General vectors, formula declarations and imports are unsupported.
+- Metadata accepts one `material "name"` with optional positive literal properties `density` in g/mm3 and `modulus` and `ultimate` in MPa, a part-wide `color "#RRGGBB"`, positive `mass` in g or kg, `bought` and `designation "text"`. Per-face colour is unsupported.
+- A primary `made by` route excludes `bought`. Alternatives start with `or made by`. Steps are identifiers or quoted names joined by `then`. Options are `process` (string), `walls` (positive integer), and `infill` (0 to 100 percent). Routes can carry comma-prefixed material overrides and warning strings and a final `as` label. Routes describe intent only.
+- Named frames resolve after geometry. Explicit `place(origin: [x,y,z], z: [a,b,c], x: [u,v,w])` normalises Z and projects X perpendicular to it. Omitted X uses global X or global Y near the X axis. Zero and parallel directions fail. Y is Z cross X. `place(body.bottom, at: [x,y])` uses model XY and outward cap normal. A third coordinate must lie on the plane. Frame supports accept top/end and bottom/start. `axis(hole, at: body.top)` uses the named hole centre on that cap.
+- Metadata and frames can precede the sketch or follow the extrusion. STEP carries geometry and supported semantic PMI. Other M4 declarations remain available in the IR. The CLI warns on export. A named through-hole remains separate from a sketch subtraction in the IR.
 
 ## Measurement references
 

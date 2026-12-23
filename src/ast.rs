@@ -4,6 +4,8 @@ use std::ops::Range;
 #[derive(Debug, PartialEq)]
 pub struct Part {
     pub name: String,
+    pub metadata: crate::ir::Metadata,
+    pub frames: Vec<FrameDecl>,
     pub bindings: Vec<Binding>,
     pub sketch: Sketch,
     pub solid: Extrusion,
@@ -19,8 +21,9 @@ pub struct Binding {
 #[derive(Debug, PartialEq)]
 pub enum BindingKind {
     Let,
-    Length {
-        range: [Box<Expr>; 2],
+    Parameter {
+        kind: crate::ir::ParameterType,
+        range: Option<[Box<Expr>; 2]>,
         label: String,
     },
 }
@@ -59,6 +62,9 @@ pub struct Expr {
 #[derive(Debug, PartialEq)]
 pub enum ExprKind {
     Number(f64),
+    Quantity(f64, Unit),
+    Call(String, Vec<Expr>),
+    Select(Vec<Expr>, Box<Expr>),
     Reference(String),
     Negate(Box<Expr>),
     Binary(Box<Expr>, Op, Box<Expr>),
@@ -94,4 +100,34 @@ pub enum RequirementKind {
     Datum,
     Fit(String),
     Position { within: Expr, datum: String },
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Unit {
+    Mm,
+    Cm,
+    Metre,
+    Degree,
+    Radian,
+}
+#[derive(Debug, PartialEq)]
+pub struct FrameDecl {
+    pub name: String,
+    pub definition: Placement,
+}
+#[derive(Debug, PartialEq)]
+pub enum Placement {
+    Explicit {
+        origin: Box<[Expr; 3]>,
+        z: Box<[Expr; 3]>,
+        x: Option<Box<[Expr; 3]>>,
+    },
+    Face {
+        support: FaceRef,
+        at: Vec<Expr>,
+    },
+    Axis {
+        hole: String,
+        support: FaceRef,
+    },
 }
