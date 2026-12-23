@@ -38,7 +38,31 @@ impl<'a> Reader<'a> {
             self.expect(",")?;
         }
         self.expect(":")?;
-        let body = self.shape(0, 0)?;
+        self.skip();
+        let body = if self.take("plot") {
+            self.expect("(")?;
+            let var = self.ident()?.to_string();
+            let mut val = vec![];
+            for k in ["from", "to", "count", "at"] {
+                self.expect(",")?;
+                self.expect(k)?;
+                self.expect(":")?;
+                if k != "at" {
+                    val.push(self.expr()?);
+                }
+            }
+            let point = self.triple()?;
+            self.expect(")")?;
+            Profile::Plot {
+                var,
+                range: Box::new(val.try_into().unwrap()),
+                point,
+            }
+        } else if self.rest.starts_with('[') {
+            Profile::Point(self.coord()?)
+        } else {
+            self.shape(0, 0)?
+        };
         self.expect(")")?;
         if self.formulas.insert(name.into(), args.len()).is_some() {
             return Err(self.error("duplicate formula"));
@@ -252,15 +276,26 @@ impl<'a> Reader<'a> {
                 self.expect(")")?;
                 ExprKind::Call(id.into(), args)
             } else if self.take("[") {
-                let axis = if self.take("0") {
+                let index = self.number()?;
+                if index.fract() != 0. || index > 1023. {
+                    return Err(self.error("invalid point index"));
+                }
+                self.expect("]")?;
+                let (prefix, axis) = if self.take("[") {
+                    let axis = self.number()?;
+                    self.expect("]")?;
+                    (format!("{id}.{index}"), axis)
+                } else {
+                    (id.to_owned(), index)
+                };
+                let axis = if axis == 0. {
                     "x"
-                } else if self.take("1") {
+                } else if axis == 1. {
                     "y"
                 } else {
                     return Err(self.error("pair index out of bounds"));
                 };
-                self.expect("]")?;
-                ExprKind::Reference(format!("{id}.{axis}"))
+                ExprKind::Reference(format!("{prefix}.{axis}"))
             } else {
                 self.rest = rest;
                 if self.rest.starts_with('.') && !self.rest.starts_with("..") {
@@ -401,7 +436,9 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>),
     if !declarations_only && !r.take("sketch") {
         r.ident()?;
         r.expect("=")?;
-        r.expect("tube")?;
+        if !r.take("import") && !r.take("sculpt") {
+            r.expect("tube")?;
+        }
         r.expect("(")?;
     }
     r.rest = before;
@@ -440,6 +477,20 @@ pub fn parse(source: &str) -> Result<Part, String> {
     while !r.take("}") {
         if r.take("frame") {
             frames.push(r.frame()?);
+        } else if r.take("use") {
+            let id = r.ident()?.to_string();
+            r.expect("=")?;
+            r.expect("part")?;
+            r.expect("(")?;
+            let file = r.string()?;
+            let mut params = vec![];
+            while r.take(",") {
+                let k = r.ident()?.to_string();
+                r.expect(":")?;
+                params.push((k, r.expr()?));
+            }
+            r.expect(")")?;
+            history.push(Statement::Tool(id, file, params));
         } else if r.metadata(&mut metadata)? {
             continue;
         } else if r.take("datum") {
@@ -454,14 +505,276 @@ pub fn parse(source: &str) -> Result<Part, String> {
             let value = r.binding_value(&id)?;
             history.push(Statement::Let(id, value));
         } else if r.take("sketch") {
-            history.push(Statement::Sketch(sketch(&mut r)?));
+            let s = sketch(&mut r)?;
+            if let Support::Frame(key) = &s.support
+                && !frames.iter().any(|f| f.name == *key)
+            {
+                return Err(r.error("unknown sketch frame"));
+            }
+            history.push(Statement::Sketch(s));
         } else {
             let name = r.ident()?.to_owned();
             r.expect("=")?;
             let op = r.ident()?;
             r.expect("(")?;
             match op {
-                "loft" => {
+                "sculpt" => {
+                    r.expect("[")?;
+                    if !r.take("group") {
+                        let mut brushes = vec![];
+                        while !r.take("]") {
+                            let raised = r.take("raise");
+                            if raised {
+                                r.expect("(")?;
+                            }
+                            let ball = r.take("ball");
+                            if !ball {
+                                r.expect("limb")?;
+                            }
+                            r.expect("(")?;
+                            let mut centers = vec![];
+                            let mut sizes = vec![];
+                            if ball {
+                                centers.push(*r.triple()?);
+                            } else {
+                                r.expect("[")?;
+                                loop {
+                                    centers.push(*r.triple()?);
+                                    if !r.take(",") {
+                                        break;
+                                    }
+                                }
+                                r.expect("]")?;
+                            }
+                            for k in [",", "d", ":"] {
+                                r.expect(k)?;
+                            }
+                            if ball {
+                                sizes.push(Vec::from(*r.triple()?));
+                            } else {
+                                r.expect("[")?;
+                                loop {
+                                    r.skip();
+                                    sizes.push(if r.rest.starts_with('[') {
+                                        Vec::from(*r.triple()?)
+                                    } else {
+                                        vec![r.expr()?]
+                                    });
+                                    if !r.take(",") {
+                                        break;
+                                    }
+                                }
+                                r.expect("]")?;
+                            }
+                            let turn = if ball && raised && r.take(",") {
+                                r.expect("turn")?;
+                                r.expect(":")?;
+                                Some(r.triple()?)
+                            } else {
+                                None
+                            };
+                            let by = if raised {
+                                for k in [")", ",", "by", ":"] {
+                                    r.expect(k)?;
+                                }
+                                Some(r.expr()?)
+                            } else {
+                                None
+                            };
+                            let blend = if r.take(",") {
+                                r.expect("blend")?;
+                                r.expect(":")?;
+                                Some(r.expr()?)
+                            } else {
+                                None
+                            };
+                            r.expect(")")?;
+                            brushes.push(Brush {
+                                centers,
+                                sizes,
+                                turn,
+                                by,
+                                blend,
+                            });
+                            if !r.take(",") {
+                                r.expect("]")?;
+                                break;
+                            }
+                        }
+                        for k in [",", "blend", ":"] {
+                            r.expect(k)?;
+                        }
+                        let blend = r.expr()?;
+                        for k in [",", "detail", ":"] {
+                            r.expect(k)?;
+                        }
+                        let detail = r.expr()?;
+                        r.expect(")")?;
+                        history.push(Statement::Limbs(name, brushes, Box::new([blend, detail])));
+                    } else {
+                        for k in ["(", "[", "slab", "("] {
+                            r.expect(k)?;
+                        }
+                        let shape = r.shape(0, 0)?;
+                        r.expect(",")?;
+                        let thickness = r.expr()?;
+                        for k in [",", "on", ":", "xy", ",", "round", ":"] {
+                            r.expect(k)?;
+                        }
+                        let radius = r.expr()?;
+                        for k in [")", "]", ",", "at", ":"] {
+                            r.expect(k)?;
+                        }
+                        let origin = r.triple()?;
+                        for k in [")", ",", "ball", "("] {
+                            r.expect(k)?;
+                        }
+                        let center = r.triple()?;
+                        for k in [",", "d", ":"] {
+                            r.expect(k)?;
+                        }
+                        let diameters = r.triple()?;
+                        let blend = if r.take(",") {
+                            r.expect("blend")?;
+                            r.expect(":")?;
+                            Some(r.expr()?)
+                        } else {
+                            None
+                        };
+                        for k in [")", "]", ",", "blend", ":"] {
+                            r.expect(k)?;
+                        }
+                        let default_blend = r.expr()?;
+                        for k in [",", "detail", ":"] {
+                            r.expect(k)?;
+                        }
+                        let detail = r.expr()?;
+                        r.expect(")")?;
+                        let outline = Sketch {
+                            name: name.clone(),
+                            profile_name: name.clone(),
+                            profiles: vec![(name.clone(), shape)],
+                            support: Support::Plane(crate::ir::Plane::Xy),
+                            offset: None,
+                        };
+                        history.push(Statement::Sculpt(
+                            name,
+                            Box::new(Sculpt {
+                                outline,
+                                thickness,
+                                radius,
+                                origin,
+                                center,
+                                diameters,
+                                blend,
+                                default_blend,
+                                detail,
+                            }),
+                        ));
+                    }
+                }
+                "import"
+                    if {
+                        r.skip();
+                        r.rest.starts_with('"')
+                    } =>
+                {
+                    let path = r.string()?;
+                    r.expect(")")?;
+                    history.push(Statement::Mesh(name, path));
+                }
+                "import" => {
+                    let id = r.ident()?.to_string();
+                    r.expect(")")?;
+                    history.push(Statement::Import(name, id));
+                }
+                "split" | "cut"
+                    if op == "split" || {
+                        let rest = r.rest;
+                        let yes = (r.take("below") || r.take("above")) && r.take(":");
+                        r.rest = rest;
+                        yes
+                    } =>
+                {
+                    let how = r.ident()?;
+                    r.expect(":")?;
+                    let plane = match r.ident()? {
+                        "xy" => crate::ir::Plane::Xy,
+                        "yz" => crate::ir::Plane::Yz,
+                        "xz" => crate::ir::Plane::Xz,
+                        _ => return Err(r.error("expected principal plane")),
+                    };
+                    let offset = if r.take("(") {
+                        let e = r.expr()?;
+                        r.expect(")")?;
+                        Some(e)
+                    } else {
+                        None
+                    };
+                    let half = if op == "split" {
+                        if how != "by" {
+                            return Err(r.error("expected by"));
+                        }
+                        r.expect(",")?;
+                        r.expect("half")?;
+                        r.expect(":")?;
+                        r.expr()?
+                    } else {
+                        Expr {
+                            span: r.offset()..r.offset(),
+                            kind: ExprKind::Number(if how == "below" { 1. } else { 0. }),
+                        }
+                    };
+                    r.expect(")")?;
+                    history.push(Statement::Split(name, plane, offset, half));
+                }
+                "cut" if r.take("sew") => {
+                    r.expect(":")?;
+                    r.expect("[")?;
+                    let mut strips = vec![];
+                    loop {
+                        r.expect("[")?;
+                        let a = r.expr()?;
+                        r.expect(",")?;
+                        let b = r.expr()?;
+                        r.expect("]")?;
+                        strips.push([a, b]);
+                        if !r.take(",") {
+                            break;
+                        }
+                    }
+                    r.expect("]")?;
+                    r.expect(")")?;
+                    history.push(Statement::Sew(name, strips));
+                }
+                "cut" if r.take("import") => {
+                    r.expect(":")?;
+                    let id = r.ident()?.to_string();
+                    let pose = if r.take(",") {
+                        for token in ["origin", ":", "place", "(", "origin"] {
+                            r.expect(token)?
+                        }
+                        let pose = r.explicit_place()?;
+                        r.expect(")")?;
+                        Some(pose)
+                    } else {
+                        None
+                    };
+                    r.expect(")")?;
+                    history.push(Statement::CutTool(name, id, pose));
+                }
+                "loft" | "cut"
+                    if op == "loft" || {
+                        let rest = r.rest;
+                        let ok = r.take("loft") && r.take(":");
+                        r.rest = rest;
+                        ok
+                    } =>
+                {
+                    if op == "cut" {
+                        r.expect("loft")?;
+                        r.expect(":")?;
+                    }
                     r.expect("[")?;
                     let mut sections = vec![];
                     loop {
@@ -472,7 +785,11 @@ pub fn parse(source: &str) -> Result<Part, String> {
                     }
                     r.expect("]")?;
                     r.expect(")")?;
-                    history.push(Statement::Loft { name, sections });
+                    history.push(Statement::Loft {
+                        name,
+                        sections,
+                        cut: op == "cut",
+                    });
                 }
                 "shell" => {
                     r.expect("open")?;
@@ -604,7 +921,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         loop {
                             caps.push(
                                 match r.ident()? {
-                                    "start" | "bottom" => "start",
+                                    "start" | "bottom" | "front" => "start",
                                     "end" | "top" => "end",
                                     _ => return Err(r.error("expected cap")),
                                 }
@@ -616,9 +933,70 @@ pub fn parse(source: &str) -> Result<Part, String> {
                             r.expect(&feature)?;
                             r.expect(".")?;
                         }
+                        if r.take(")") {
+                            let mut ends = vec![(feature, caps)];
+                            while r.take("+") {
+                                r.expect("edges")?;
+                                r.expect("(")?;
+                                let k = r.ident()?.to_string();
+                                r.expect(".")?;
+                                let c = r.ident()?;
+                                if !matches!(c, "start" | "end") {
+                                    return Err(r.error("expected start or end"));
+                                }
+                                r.expect(")")?;
+                                ends.push((k, vec![c.to_owned()]));
+                            }
+                            r.expect(",")?;
+                            let start = r.rest;
+                            let radius = r.expr()?;
+                            r.expect(")")?;
+                            let mut last = Some(radius);
+                            for (i, (feature, caps)) in ends.into_iter().rev().enumerate() {
+                                let radius = if let Some(e) = last.take() {
+                                    e
+                                } else {
+                                    let rest = r.rest;
+                                    r.rest = start;
+                                    let value = r.expr()?;
+                                    r.rest = rest;
+                                    value
+                                };
+                                history.push(Statement::Finish {
+                                    name: if i == 0 {
+                                        name.clone()
+                                    } else {
+                                        format!("{name}#{i}")
+                                    },
+                                    feature,
+                                    caps,
+                                    radius,
+                                    fillet: op == "fillet",
+                                });
+                            }
+                            continue;
+                        }
                         r.expect(",")?;
-                        r.expect(&feature)?;
+                        let other = r.ident()?.to_owned();
                         r.expect(".")?;
+                        if feature != other {
+                            if caps != ["start"] {
+                                return Err(r.error("expected bottom cap"));
+                            }
+                            r.expect("walls")?;
+                            r.expect(")")?;
+                            r.expect(",")?;
+                            let radius = r.expr()?;
+                            r.expect(")")?;
+                            history.push(Statement::WallFinish(
+                                name,
+                                feature,
+                                other,
+                                radius,
+                                op == "fillet",
+                            ));
+                            continue;
+                        }
                         r.expect("sides")?;
                     } else {
                         r.expect(",")?;
@@ -637,7 +1015,13 @@ pub fn parse(source: &str) -> Result<Part, String> {
                     });
                 }
                 "hole" => {
-                    let support = r.face_ref()?;
+                    let feature = r.ident()?.to_string();
+                    let role = if r.take(".") {
+                        r.ident()?.to_string()
+                    } else {
+                        String::new()
+                    };
+                    let support = FaceRef { feature, role };
                     let before = r.rest;
                     for t in [",", "at", ":"] {
                         r.expect(t)?;
@@ -656,17 +1040,30 @@ pub fn parse(source: &str) -> Result<Part, String> {
                     }
                     let diameter = r.expr()?;
                     let (mut depth, mut sink) = (None, None);
+                    let (mut cb, mut cb_depth) = (None, None);
                     while r.take(",") {
                         let key = r.ident()?;
                         r.expect(":")?;
                         match key {
                             "depth" if depth.is_none() => depth = Some(r.expr()?),
                             "countersink_d" if sink.is_none() => sink = Some(r.expr()?),
+                            "counterbore_d" if cb.is_none() => cb = Some(r.expr()?),
+                            "counterbore_depth" if cb_depth.is_none() => cb_depth = Some(r.expr()?),
                             _ => return Err(r.error("invalid hole option")),
                         }
                     }
                     r.expect(")")?;
-                    if simple && depth.is_none() && sink.is_none() && support.role == "top" {
+                    let bore = match (cb, cb_depth) {
+                        (None, None) => None,
+                        (Some(d), Some(h)) if sink.is_none() => Some(Box::new([d, h])),
+                        _ => return Err(r.error("expected counterbore diameter and depth")),
+                    };
+                    if simple
+                        && bore.is_none()
+                        && depth.is_none()
+                        && sink.is_none()
+                        && support.role == "top"
+                    {
                         let Transform::Repeat(coords) = &mut at else {
                             unreachable!()
                         };
@@ -684,6 +1081,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
                             diameter,
                             depth,
                             sink,
+                            bore,
                         });
                     }
                 }
@@ -747,12 +1145,16 @@ fn sketch(r: &mut Reader) -> Result<Sketch, String> {
             role: r.ident()?.into(),
         })
     } else {
-        Support::Plane(match key {
-            "xy" => Plane::Xy,
-            "xz" => Plane::Xz,
-            "yz" => Plane::Yz,
-            _ => return Err(r.error("expected xy, xz or yz")),
-        })
+        if !matches!(key, "xy" | "xz" | "yz") {
+            Support::Frame(key.into())
+        } else {
+            Support::Plane(match key {
+                "xy" => Plane::Xy,
+                "xz" => Plane::Xz,
+                "yz" => Plane::Yz,
+                _ => unreachable!(),
+            })
+        }
     };
     let offset = if r.take("(") {
         let n = r.expr()?;
@@ -786,6 +1188,7 @@ use crate::ir::Boolean;
 fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl, String> {
     let sketch = r.ident()?.to_owned();
     let mut result = SweepDecl {
+        wrap: None,
         helix: None,
         name,
         sketch,
@@ -813,6 +1216,11 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl, String> 
         }
         r.expect(":")?;
         match key {
+            "wrap" if kind == "extrude" => {
+                result.wrap = Some(r.ident()?.to_string());
+                r.expect(".")?;
+                r.expect("sides")?;
+            }
             "down" | "both" if kind != "revolve" => {
                 if seen.contains("both") && seen.contains("down") {
                     return Err(r.error("conflicting sweep directions"));
@@ -898,5 +1306,38 @@ pub(crate) fn declarations_of(source: &str) -> Result<Declarations, String> {
     if opening.trim().is_empty() {
         return Err("missing imported declarations".into());
     }
-    Ok((h.imports, h.bindings))
+    // Capture self-contained point literals declared between features.
+    let mut bindings = h.bindings;
+    for line in opening.lines() {
+        let mut q = Reader {
+            source: line,
+            rest: line,
+            nodes: 0,
+            formulas: Default::default(),
+        };
+        if q.take("let")
+            && let Ok(key) = q.ident()
+            && q.take("=")
+            && q.rest.trim_start().starts_with('[')
+            && let Ok(value) = q.expr()
+            && let ExprKind::Pair(pair) = &value.kind
+        {
+            let number = |v: &Expr| {
+                matches!(v.kind, ExprKind::Number(_))
+                    || matches!(&v.kind,ExprKind::Negate(x) if matches!(x.kind,ExprKind::Number(_)))
+            };
+            q.skip();
+            if q.rest.is_empty() && pair.iter().all(number) {
+                bindings.push(Binding {
+                    name: key.to_owned(),
+                    kind: BindingKind::Let,
+                    value,
+                });
+            }
+        }
+    }
+    Ok((h.imports, bindings))
 }
+
+#[path = "assembly.rs"]
+pub(crate) mod assembly;

@@ -17,7 +17,11 @@ impl Reader<'_> {
             Ok(Box::new([x, y]))
         } else {
             let start = self.offset();
-            let name = self.ident()?;
+            let mut name = self.ident()?.to_string();
+            if self.take(".") {
+                name.push('.');
+                name.push_str(self.ident()?);
+            }
             Ok(Box::new(["x", "y"].map(|axis| Expr {
                 span: start..self.offset(),
                 kind: ExprKind::Reference(format!("{name}.{axis}")),
@@ -247,7 +251,47 @@ impl Reader<'_> {
                         self.arg("across")?;
                         Profile::Ngon(n, self.expr()?, self.options2d(true, true)?)
                     }
-                    "polygon" => Profile::Polygon(self.points()?, self.options2d(true, true)?),
+                    "polygon"
+                        if {
+                            self.skip();
+                            !self.rest.starts_with('[')
+                        } =>
+                    {
+                        Profile::BoundPolygon(
+                            self.ident()?.to_string(),
+                            self.options2d(true, true)?,
+                        )
+                    }
+                    "polygon" => {
+                        self.expect("[")?;
+                        let mut v = vec![];
+                        loop {
+                            let start = self.rest;
+                            if let Ok(id) = self.ident()
+                                && self.take("(")
+                            {
+                                let mut args = vec![self.expr()?];
+                                while self.take(",") {
+                                    args.push(self.expr()?);
+                                }
+                                self.expect(")")?;
+                                v.push(Vertex::Call(id.into(), args));
+                            } else {
+                                self.rest = start;
+                                v.push(Vertex::Direct(self.coord()?))
+                            }
+                            if !self.take(",") {
+                                break;
+                            }
+                        }
+                        self.expect("]")?;
+                        Profile::Polygon(v, self.options2d(true, true)?)
+                    }
+                    "round" => {
+                        let child = self.shape(depth + 1, 0)?;
+                        self.expect(",")?;
+                        Profile::Round(Box::new(child), self.expr()?)
+                    }
                     "path" | "stroke" => self.path2d(kind == "stroke")?,
                     "slot" => {
                         self.expect("from")?;

@@ -1,0 +1,540 @@
+//! Sample the complete sculpt and its subsequent prismatic features as
+//! one implicit solid. Surface nets use one dual vertex per crossing cell.
+use super::*;
+use springrep::profile::region::Region;
+fn regions(s: &Section) -> Result6<Vec<Region>> {
+    profiles_for(s)?
+        .iter()
+        .map(|p| Ok(Region::of(p)?))
+        .collect()
+}
+fn distance(shapes: &[Region], p: Vec2) -> f64 {
+    shapes
+        .iter()
+        .map(|r| {
+            let d = r
+                .segs()
+                .map(|s| s.geom.closest(p).0)
+                .fold(f64::INFINITY, f64::min);
+            if r.contains(p) { -d } else { d }
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+fn box_distance(a: f64, b: f64) -> f64 {
+    a.max(0.).hypot(b.max(0.)) + a.max(b).min(0.)
+}
+pub(super) fn build(m: &Model) -> Result6<Brep> {
+    let Motion::Sculpt {
+        origin,
+        radius,
+        center,
+        diameters,
+        blend,
+        detail,
+    } = m.motion
+    else {
+        unreachable!()
+    };
+    if m.hole.is_some() {
+        return Err("named holes on sculpts unsupported".into());
+    }
+    let slab = regions(&m.section)?;
+    let mut low = [f64::INFINITY; 3];
+    let mut high = [f64::NEG_INFINITY; 3];
+    let mut extend = |q: [f64; 3]| {
+        for k in 0..3 {
+            low[k] = low[k].min(q[k]);
+            high[k] = high[k].max(q[k]);
+        }
+    };
+    let radii = diameters.map(|d| d / 2.);
+    let shortest = radii.into_iter().fold(f64::INFINITY, f64::min);
+    for sign in [-1., 1.] {
+        extend(std::array::from_fn(|k| center[k] + sign * radii[k]));
+    }
+    let mut bounds =
+        |regions: &[Region], plane: crate::ir::Plane, base: f64, height: f64, shift: [f64; 3]| {
+            for r in regions {
+                for s in r.segs() {
+                    let (a, b) = match s.geom {
+                        springrep::profile::region::Geom::Line { a, b } => (a, b),
+                        springrep::profile::region::Geom::Arc { c, r, .. } => {
+                            (c - Vec2::new(r, r), c + Vec2::new(r, r))
+                        }
+                    };
+                    for p in [a, b] {
+                        for w in [base, base + height] {
+                            extend(array(vector(shift) + vector(plane.world([p.x, p.y], w))));
+                        }
+                    }
+                }
+            }
+        };
+    bounds(&slab, m.plane, -m.height / 2., m.height, origin);
+    let mut ops = vec![];
+    for op in &m.following {
+        let Operation::Sweep(f) = op else {
+            return Err("sculpt requires prismatic tools".into());
+        };
+        if !matches!(f.motion, Motion::Linear | Motion::Through) {
+            return Err("unsupported sculpt tool".into());
+        }
+        let shapes = regions(&f.section)?;
+        if f.op == Boolean::Add {
+            bounds(&shapes, f.plane, f.base, f.height, [0.; 3]);
+        }
+        ops.push((f, shapes));
+    }
+    let field = |q: [f64; 3]| {
+        let p = array(vector(q) - vector(origin));
+        let slab_d = box_distance(
+            distance(&slab, Vec2::new(p[0], p[1])) + radius,
+            p[2].abs() - m.height / 2. + radius,
+        ) - radius;
+        let ball =
+            (vector(std::array::from_fn(|k| (q[k] - center[k]) / radii[k])).norm() - 1.) * shortest;
+        let mut d = slab_d.min(ball);
+        if blend > 0. {
+            d -= (blend - (slab_d - ball).abs()).max(0.).powi(2) / (4. * blend);
+        }
+        for (f, shapes) in &ops {
+            if d > detail * 2. && f.op != Boolean::Add {
+                continue;
+            }
+            let [x, y, w] = f.plane.local(q);
+            let z = if f.motion == Motion::Through {
+                f64::NEG_INFINITY
+            } else {
+                (f.base - w).max(w - f.base - f.height)
+            };
+            let tool = box_distance(distance(shapes, Vec2::new(x, y)), z);
+            d = match f.op {
+                Boolean::Cut => d.max(-tool),
+                Boolean::Add => d.min(tool),
+                Boolean::Intersect => d.max(tool),
+            };
+        }
+        d
+    };
+    let padding = blend + 2.317 * detail;
+    nets(
+        low.map(|x| x - padding),
+        high.map(|x| x + padding),
+        detail,
+        field,
+    )
+}
+fn nets(lo: [f64; 3], hi: [f64; 3], h: f64, field: impl Fn([f64; 3]) -> f64) -> Result6<Brep> {
+    let [nx, ny, nz] = std::array::from_fn(|i| ((hi[i] - lo[i]) / h).ceil() as usize);
+    let n = nx.saturating_mul(ny).saturating_mul(nz);
+    if n > 4_000_000 || nx < 3 || ny < 3 || nz < 3 {
+        return Err("sculpt sampling limit".into());
+    }
+    let pos = |i: usize| {
+        [
+            lo[0] + (i % nx) as f64 * h,
+            lo[1] + (i / nx % ny) as f64 * h,
+            lo[2] + (i / (nx * ny)) as f64 * h,
+        ]
+    };
+    let values = (0..n).map(|i| field(pos(i))).collect::<Vec<_>>();
+    surface(lo, [nx, ny, nz], h, values, false)
+}
+fn surface(
+    lo: [f64; 3],
+    [nx, ny, nz]: [usize; 3],
+    h: f64,
+    values: Vec<f64>,
+    reduce: bool,
+) -> Result6<Brep> {
+    let n = values.len();
+    let strides = [1, nx, nx * ny];
+    let pos = |i: usize| {
+        [
+            lo[0] + (i % nx) as f64 * h,
+            lo[1] + (i / nx % ny) as f64 * h,
+            lo[2] + (i / (nx * ny)) as f64 * h,
+        ]
+    };
+    let mut ids = vec![u32::MAX; n];
+    let mut points = vec![];
+    let mut faces = vec![];
+    for z in 1..nz {
+        for y in 1..ny {
+            for x in 1..nx {
+                let i = x + y * nx + z * nx * ny;
+                let mut total = Vec3::ZERO;
+                let mut count = 0;
+                for (k, &s) in strides.iter().enumerate() {
+                    let a = strides[(k + 1) % 3];
+                    let b = strides[(k + 2) % 3];
+                    for j in [i, i - a, i - b, i - a - b] {
+                        let (p, q) = (values[j], values[j - s]);
+                        if (p < 0.) == (q < 0.) {
+                            continue;
+                        }
+                        total +=
+                            vector(pos(j)) + (vector(pos(j - s)) - vector(pos(j))) * (p / (p - q));
+                        count += 1;
+                    }
+                }
+                if count == 0 {
+                    continue;
+                }
+                ids[i] = points.len() as u32;
+                points.push(total * (1. / count as f64));
+                for (k, &s) in strides.iter().enumerate() {
+                    let a = strides[(k + 1) % 3];
+                    let b = strides[(k + 2) % 3];
+                    let j = i - a - b;
+                    if (values[j] < 0.) == (values[j - s] < 0.) {
+                        continue;
+                    }
+                    let mut quad = [ids[j], ids[i - b], ids[i], ids[i - a]];
+                    if quad.contains(&u32::MAX) {
+                        return Err("sculpt surface reaches sampling boundary".into());
+                    }
+                    if values[j] < 0. {
+                        quad.reverse();
+                    }
+                    let [a, b, c, d] = quad;
+                    faces.extend([[a, b, c], [a, c, d]]);
+                }
+            }
+        }
+    }
+    if reduce {
+        let mut sums = vec![(Vec3::ZERO, 0usize); points.len()];
+        for face in &faces {
+            for k in 0..3 {
+                let (s, n) = &mut sums[face[k] as usize];
+                *s += points[face[(k + 1) % 3] as usize];
+                *n += 1;
+            }
+        }
+        for (p, (s, n)) in points.iter_mut().zip(sums) {
+            if n > 0 {
+                *p = *p * 0.55 + s * (0.45 / n as f64);
+            }
+        }
+        simplify::reduce(&points, &mut faces, h);
+    }
+    Ok(springrep::mesh::solid(&points, &faces)?)
+}
+
+// Evaluate a swept, variable-radius ellipsoid in coordinates scaled by
+// the mean segment radii. A single station represents an ellipsoid.
+type P = [f64; 3];
+fn brush(b: &crate::ir::Brush, mut p: P) -> f64 {
+    let mut best = f64::INFINITY;
+    if b.stations.len() == 1 {
+        let (c, r) = b.stations[0];
+        for k in 0..3 {
+            p[k] -= c[k];
+        }
+        for k in (0..3).rev() {
+            let (s, t) = b.turn[k].sin_cos();
+            let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+            (p[i], p[j]) = (p[i] * t + p[j] * s, p[j] * t - p[i] * s);
+        }
+        return ellipsoid(p, r);
+    }
+    for pair in b.stations.windows(2) {
+        let [(a, r), (c, u)] = [pair[0], pair[1]];
+        let mut numerator = 0.;
+        let mut denominator = 0.;
+        for k in 0..3 {
+            let scale = (r[k] + u[k]).recip();
+            let delta = (c[k] - a[k]) * scale;
+            numerator += (p[k] - a[k]) * delta * scale;
+            denominator += delta * delta;
+        }
+        let t = (numerator / denominator.max(1e-20)).clamp(0., 1.);
+        best = best.min(ellipsoid(
+            std::array::from_fn(|k| p[k] - a[k] - t * (c[k] - a[k])),
+            std::array::from_fn(|k| r[k] + t * (u[k] - r[k])),
+        ));
+    }
+    best
+}
+fn ellipsoid(p: P, r: P) -> f64 {
+    let v = vector(std::array::from_fn(|i| p[i] / r[i]));
+    let n = v.norm();
+    if n < 1e-9 {
+        return -r.into_iter().fold(f64::INFINITY, f64::min);
+    }
+    n * (n - 1.) / vector(std::array::from_fn(|i| p[i] / (r[i] * r[i]))).norm()
+}
+fn bounds(b: &crate::ir::Brush) -> (P, P) {
+    let mut low = [f64::INFINITY; 3];
+    let mut high = [f64::NEG_INFINITY; 3];
+    for (c, r) in &b.stations {
+        for k in 0..3 {
+            let radius = if b.turn == [0.; 3] {
+                r[k]
+            } else {
+                vector(*r).norm()
+            };
+            let pad = radius + b.blend + b.by.unwrap_or(0.).abs();
+            low[k] = low[k].min(c[k] - pad);
+            high[k] = high[k].max(c[k] + pad);
+        }
+    }
+    (low, high)
+}
+struct Grid {
+    lo: P,
+    h: f64,
+    size: [usize; 3],
+    v: Vec<f64>,
+}
+impl Grid {
+    fn new(low: P, high: P, h: f64) -> Result6<Self> {
+        let lo = low.map(|x| x - 3.317 * h);
+        let size = std::array::from_fn(|k| ((high[k] - lo[k]) / h + 6.) as usize);
+        let n = size.into_iter().fold(1usize, usize::saturating_mul);
+        if n > 48_000_000 || size.iter().any(|s| *s < 5) {
+            return Err("sampling limit".into());
+        }
+        Ok(Self {
+            lo,
+            h,
+            size,
+            v: vec![f64::INFINITY; n],
+        })
+    }
+    fn range(&self, k: usize, a: f64, b: f64) -> std::ops::Range<usize> {
+        (((a - self.lo[k]) / self.h) as usize)
+            ..(((b - self.lo[k]) / self.h + 2.) as usize).min(self.size[k])
+    }
+    fn paint(&mut self, b: &crate::ir::Brush) {
+        let (a, c) = bounds(b);
+        let [nx, ny, _] = self.size;
+        for z in self.range(2, a[2], c[2]) {
+            for y in self.range(1, a[1], c[1]) {
+                for x in self.range(0, a[0], c[0]) {
+                    let p = std::array::from_fn(|i| self.lo[i] + [x, y, z][i] as f64 * self.h);
+                    let d = &mut self.v[x + nx * (y + ny * z)];
+                    let shape = brush(b, p);
+                    if let Some(by) = b.by {
+                        let t = (1. - shape.max(0.) / b.blend.max(1e-9)).clamp(0., 1.);
+                        *d -= by * t * t * (3. - 2. * t);
+                    } else {
+                        let smooth = (b.blend - (*d - shape).abs()).max(0.).powi(2)
+                            / (4. * b.blend.max(1e-9));
+                        *d = d.min(shape) - smooth;
+                    }
+                }
+            }
+        }
+    }
+    fn cut(&mut self, op: &Operation) -> Result6<()> {
+        let [nx, ny, _] = self.size;
+        let mut changed = false;
+        let tool = match op {
+            Operation::Sweep(f) if f.op == Boolean::Cut => Some(match &f.motion {
+                Motion::Linear | Motion::Placed(_) => {
+                    (f.base, f.base + f.height, regions(&f.section)?, None)
+                }
+                Motion::Loft { sections } if sections.len() == 2 => (
+                    sections[0].0,
+                    sections[1].0,
+                    regions(&sections[0].1)?,
+                    Some(regions(&sections[1].1)?),
+                ),
+                _ => return Err("unsupported sculpt sweep".into()),
+            }),
+            Operation::Split { .. } => None,
+            _ => return Err("unsupported sculpt operation".into()),
+        };
+        for (i, d) in self.v.iter_mut().enumerate() {
+            if *d > self.h * 2. {
+                continue;
+            }
+            let p = std::array::from_fn(|k| {
+                self.lo[k] + [i % nx, i / nx % ny, i / nx / ny][k] as f64 * self.h
+            });
+            let cut = match (op, &tool) {
+                (
+                    Operation::Split {
+                        plane,
+                        positive,
+                        at,
+                        ..
+                    },
+                    _,
+                ) => (plane.local(p)[2] - at) * if *positive { 1. } else { -1. },
+                (Operation::Sweep(f), Some((a, b, r, s))) => {
+                    let [x, y, w] = if let Motion::Placed(frame) = &f.motion {
+                        let q = vector(p) - vector(frame.origin);
+                        let z = vector(frame.z);
+                        let u = vector(frame.x);
+                        [q.dot(u), q.dot(z.cross(u)), q.dot(z)]
+                    } else {
+                        f.plane.local(p)
+                    };
+                    let end = (a.min(*b) - w).max(w - a.max(*b));
+                    if end > self.h * 2. {
+                        continue;
+                    }
+                    let q = Vec2::new(x, y);
+                    let mut dist = distance(r, q);
+                    if let Some(top) = s {
+                        dist += ((w - a) / (b - a)).clamp(0., 1.) * (distance(top, q) - dist);
+                    }
+                    box_distance(dist, end)
+                }
+                _ => unreachable!(),
+            };
+            changed |= *d < 0. && cut < 0.;
+            *d = d.max(-cut);
+        }
+        if !changed {
+            return Err(format!(
+                "sampled tool misses stock: {}",
+                match op {
+                    Operation::Sweep(f) => &f.feature,
+                    _ => "split",
+                }
+            )
+            .into());
+        }
+        Ok(())
+    }
+}
+pub(super) fn sample(m: &Model) -> Result6<Brep> {
+    if m.hole.is_some() {
+        return Err("unsupported sampled hole".into());
+    }
+    let mut grid = match &m.motion {
+        Motion::Limbs(brushes, h) => {
+            let mut a = [f64::INFINITY; 3];
+            let mut c = [f64::NEG_INFINITY; 3];
+            for b in brushes {
+                let (l, u) = bounds(b);
+                for k in 0..3 {
+                    a[k] = a[k].min(l[k]);
+                    c[k] = c[k].max(u[k]);
+                }
+            }
+            let mut grid = Grid::new(a, c, *h)?;
+            for b in brushes {
+                grid.paint(b)
+            }
+            grid
+        }
+        Motion::Mesh(facets) => raster(facets)?,
+        _ => unreachable!(),
+    };
+    for op in &m.following {
+        grid.cut(op)?;
+    }
+    for v in &mut grid.v {
+        *v = v.clamp(-grid.h * 2., grid.h * 2.);
+    }
+    grid.resolve_saddles();
+    surface(grid.lo, grid.size, grid.h, grid.v, true)
+}
+// Scan Y crossings of the projected triangles using nonzero winding.
+fn raster(facets: &[[P; 3]]) -> Result6<Grid> {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for p in facets.iter().flatten() {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let h = (vector(hi) - vector(lo)).norm() / 450.;
+    let mut g = Grid::new(lo, hi, h)?;
+    let [nx, ny, nz] = g.size;
+    let mut rays = vec![vec![]; nx * nz];
+    for &[a, b, c] in facets {
+        let det = (b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2]);
+        if det.abs() < 1e-14 {
+            continue;
+        }
+        let range = |i: usize| g.range(i, a[i].min(b[i]).min(c[i]), a[i].max(b[i]).max(c[i]));
+        for z in range(2) {
+            for x in range(0) {
+                let dx = g.lo[0] + x as f64 * h - a[0];
+                let dz = g.lo[2] + z as f64 * h - a[2];
+                let t = (dx * (c[2] - a[2]) - dz * (c[0] - a[0])) / det;
+                let u = (dz * (b[0] - a[0]) - dx * (b[2] - a[2])) / det;
+                if t >= 0. && u >= 0. && t + u <= 1. {
+                    rays[x + nx * z].push((
+                        a[1] + t * (b[1] - a[1]) + u * (c[1] - a[1]),
+                        det.signum() as i32,
+                    ));
+                }
+            }
+        }
+    }
+    for (i, ray) in rays.iter_mut().enumerate() {
+        ray.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if ray.iter().map(|v| v.1).sum::<i32>() != 0 {
+            return Err("open STL winding".into());
+        }
+        for y in 0..ny {
+            let w = g.lo[1] + h * y as f64;
+            let mut winding = 0;
+            let mut d = h;
+            for &(hit, sign) in ray.iter() {
+                if hit < w {
+                    winding += sign;
+                }
+                d = d.min((hit - w).abs());
+            }
+            g.v[i % nx + nx * (y + ny * (i / nx))] = if winding == 0 { d } else { -d };
+        }
+    }
+    let old = g.v.clone();
+    for z in 1..nz - 1 {
+        for y in 1..ny - 1 {
+            for x in 1..nx - 1 {
+                let i = x + nx * (y + ny * z);
+                g.v[i] = (old[i] * 4.
+                    + [1, nx, nx * ny]
+                        .iter()
+                        .map(|s| old[i - s] + old[i + s])
+                        .sum::<f64>())
+                    / 10.;
+            }
+        }
+    }
+    Ok(g)
+}
+
+#[path = "simplify.rs"]
+mod simplify;
+impl Grid {
+    // Resolve ambiguous checkerboard faces before making dual edges.
+    // Erode the shallower interior sample. Each change removes one
+    // negative sample, so subsequent passes cannot oscillate.
+    fn resolve_saddles(&mut self) {
+        let [nx, ny, nz] = self.size;
+        for _ in 0..8 {
+            let mut dirty = false;
+            for z in 1..nz {
+                for y in 1..ny {
+                    for x in 1..nx {
+                        let i = x + nx * (y + ny * z);
+                        for (a, b) in [(1, nx), (nx, nx * ny), (1, nx * ny)] {
+                            let ids = [i, i - a, i - b, i - a - b];
+                            let [p, q, r, s] = ids.map(|k| self.v[k] < 0.);
+                            if p == s && q == r && p != q {
+                                let [u, v] = if p { [i, i - a - b] } else { [i - a, i - b] };
+                                let k = if self.v[u] > self.v[v] { u } else { v };
+                                self.v[k] = self.h * 0.2;
+                                dirty = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if !dirty {
+                break;
+            }
+        }
+    }
+}

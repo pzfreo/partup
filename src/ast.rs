@@ -28,6 +28,26 @@ pub enum BindingKind {
     },
 }
 #[derive(Debug, PartialEq)]
+pub struct Brush {
+    pub centers: Vec<[Expr; 3]>,
+    pub sizes: Vec<Vec<Expr>>,
+    pub turn: Option<Box<[Expr; 3]>>,
+    pub by: Option<Expr>,
+    pub blend: Option<Expr>,
+}
+#[derive(Debug, PartialEq)]
+pub struct Sculpt {
+    pub outline: Sketch,
+    pub thickness: Expr,
+    pub radius: Expr,
+    pub origin: Box<[Expr; 3]>,
+    pub center: Box<[Expr; 3]>,
+    pub diameters: Box<[Expr; 3]>,
+    pub blend: Option<Expr>,
+    pub default_blend: Expr,
+    pub detail: Expr,
+}
+#[derive(Debug, PartialEq)]
 pub struct Sketch {
     pub name: String,
     pub profile_name: String,
@@ -37,6 +57,11 @@ pub struct Sketch {
 }
 #[derive(Debug, PartialEq)]
 pub enum Profile {
+    Plot {
+        var: String,
+        range: Box<[Expr; 3]>,
+        point: Box<[Expr; 3]>,
+    },
     Gear {
         teeth: Expr,
         module: Expr,
@@ -47,7 +72,10 @@ pub enum Profile {
     Reference(String),
     Rect(Expr, Expr, Options),
     Circle(Expr, bool, Options),
-    Polygon(Vec<Coord>, Options),
+    Point(Coord),
+    Round(Box<Profile>, Expr),
+    Polygon(Vec<Vertex>, Options),
+    BoundPolygon(String, Options),
     Ngon(Expr, Expr, Options),
     Path(Coord, Vec<Step>, Option<Expr>),
     Slot(Coord, Coord, Expr, Option<Expr>),
@@ -59,6 +87,11 @@ pub struct Options {
     pub center: Option<Coord>,
     pub corners: Vec<Expr>,
     pub turn: Option<Expr>,
+}
+#[derive(Debug, PartialEq)]
+pub enum Vertex {
+    Direct(Coord),
+    Call(String, Vec<Expr>),
 }
 pub type Coord = Box<[Expr; 2]>;
 #[derive(Debug, PartialEq)]
@@ -94,12 +127,22 @@ pub enum Sweep {
 }
 #[derive(Debug, PartialEq)]
 pub enum Support {
+    Frame(String),
     Placed(Box<Placement>),
     Plane(crate::ir::Plane),
     Face(FaceRef),
 }
 #[derive(Debug, PartialEq)]
 pub enum Statement {
+    Limbs(String, Vec<Brush>, Box<[Expr; 2]>),
+    Mesh(String, String),
+    Sculpt(String, Box<Sculpt>),
+    Sew(String, Vec<[Expr; 2]>),
+    Import(String, String),
+    Split(String, crate::ir::Plane, Option<Expr>, Expr),
+    WallFinish(String, String, String, Expr, bool),
+    Tool(String, String, Vec<(String, Expr)>),
+    CutTool(String, String, Option<Placement>),
     PathSweep {
         name: String,
         sketch: String,
@@ -119,6 +162,7 @@ pub enum Statement {
         diameter: Expr,
         depth: Option<Expr>,
         sink: Option<Expr>,
+        bore: Option<Coord>,
     },
     Mirror {
         name: String,
@@ -131,6 +175,7 @@ pub enum Statement {
         wall: Expr,
     },
     Loft {
+        cut: bool,
         name: String,
         sections: Vec<String>,
     },
@@ -166,6 +211,7 @@ pub enum Axis {
 }
 #[derive(Debug, PartialEq)]
 pub struct SweepDecl {
+    pub wrap: Option<String>,
     pub helix: Option<(Expr, Expr, String)>,
     pub name: String,
     pub sketch: String,

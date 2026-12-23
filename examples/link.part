@@ -1,0 +1,8 @@
+partdown 2
+part "Link" {
+  param span: length = 4 in 2..12 "Distance between ends"
+  sketch outline on xy { bar = rect(span, 2, center: [span / 2, 0]) }
+  body = extrude(outline, 1)
+  frame pivot = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+  frame tip = place(origin: [span, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

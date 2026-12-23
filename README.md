@@ -5,7 +5,7 @@
 [![Rust CI](https://github.com/pzfreo/uppart/actions/workflows/ci.yml/badge.svg)](https://github.com/pzfreo/uppart/actions/workflows/ci.yml)
 [![Licence](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
 
-**86 of 100 public designs** compile unchanged and pass independent STEP readback. The [test corpus](#the-100-design-corpus) includes 93 parts and seven assemblies. Assembly support is still to come.
+**100 of 100 public designs** compile unchanged and pass independent STEP readback. The [test corpus](#the-100-design-corpus) includes 93 parts and seven assemblies. Assemblies export as static sets of solids. Some surfaces are approximate. This measures STEP transfer, not agreement with another compiler.
 
 ## What is Partdown?
 
@@ -78,7 +78,9 @@ Open the two STEP files in a CAD viewer. The plate grows from 34 × 18 × 6 mm t
 
 UpPart also supports typed parameters, units, arithmetic and trigonometry, reusable profile formulas, oriented sketch planes, solid booleans, fillets, helical cuts, ruled lofts, planar shells, mirrors and circular arrays. Disconnected parts can be exported as multiple STEP solids.
 
-**Current limits.** Assemblies, imported solids, booleans on spline profiles and some complex surface operations remain unsupported. Unsupported geometry produces an error. Materials, manufacturing routes, colours and named frames remain in the intermediate representation. The CLI warns when export omits them. See the [compatibility notes](docs/compatibility.md) for exact syntax, limits and interpretation choices.
+Try a [two-link assembly](examples/pair.asm) with a cylindrical joint using `uppart build examples/pair.asm -o pair.step`. UpPart resolves sibling parts, applies component parameters and places each solid at its declared joint position.
+
+**Current limits.** Assembly STEP files flatten the hierarchy and omit motion. Sculpted and reconstructed mesh surfaces are faceted approximations. Verify critical fits separately. Booleans on spline profiles and some complex surface operations remain unsupported. Unsupported geometry produces an error. Materials, manufacturing routes, colours and named frames remain in the intermediate representation. The CLI warns when export omits them. See the [compatibility notes](docs/compatibility.md) for exact syntax, limits and interpretation choices.
 
 ### Manufacturing data in STEP
 
@@ -110,17 +112,17 @@ The [manifest](tools/designs.tsv) pins each input to a repository revision and a
 
 | Public source | Parts | Assemblies | Verified STEP |
 |---|---:|---:|---:|
-| [TurkisiEngineering/turkisi-cad-hub](https://github.com/TurkisiEngineering/turkisi-cad-hub) | 39 | 1 | 34 |
-| [makesgamessteve-hash/fukuruma](https://github.com/makesgamessteve-hash/fukuruma) | 29 | 4 | 28 |
-| [Tom0Brien/evin](https://github.com/Tom0Brien/evin) | 15 | 0 | 14 |
-| [bmelton/chambermaid](https://github.com/bmelton/chambermaid) | 9 | 1 | 9 |
-| [elkuku/watch-arm](https://github.com/elkuku/watch-arm) | 0 | 1 | 0 |
+| [TurkisiEngineering/turkisi-cad-hub](https://github.com/TurkisiEngineering/turkisi-cad-hub) | 39 | 1 | 40 |
+| [makesgamessteve-hash/fukuruma](https://github.com/makesgamessteve-hash/fukuruma) | 29 | 4 | 33 |
+| [Tom0Brien/evin](https://github.com/Tom0Brien/evin) | 15 | 0 | 15 |
+| [bmelton/chambermaid](https://github.com/bmelton/chambermaid) | 9 | 1 | 10 |
+| [elkuku/watch-arm](https://github.com/elkuku/watch-arm) | 0 | 1 | 1 |
 | [YiannisBourkelis/autoptis](https://github.com/YiannisBourkelis/autoptis) | 1 | 0 | 1 |
-| **Total** | **93** | **7** | **86** |
+| **Total** | **93** | **7** | **100** |
 
-At M9, 92 inputs pass the initial declaration check, 88 parse completely and 86 produce verified STEP files. The verified count rose from **8** with planar sketches (M5) to **47** with ordered solid features (M6), **65** with edge finishing and advanced sweeps (M7), then **80** with formulas, patterned drilling and oriented frames (M8). M9 adds spline outlines, profile sweeps, gear sketches and references to scalar declarations in neighbouring files.
+The verified count rose from **8** with planar sketches (M5) to **47** with ordered solid features (M6), **65** with edge finishing and advanced sweeps (M7), then **80** with formulas, patterned drilling and oriented frames (M8). Spline outlines, profile sweeps, gears and linked declarations took M9 to **86**. M10 reached **100** with assembly placement, imported tools, plotted surfaces, wraps and sculpting.
 
-These numbers describe this fixed sample. They do not predict the success rate for all Partdown files. The remaining seven parts and seven assemblies stay in the denominator. A separate [dependency manifest](tools/dependencies.tsv) tracks 30 referenced files, of which 19 pass STEP readback. Neither these files nor the eleven original positive controls add to the score.
+These numbers describe this fixed sample. They do not predict the success rate for all Partdown files. A separate [dependency manifest](tools/dependencies.tsv) tracks 30 referenced files, of which 29 pass STEP readback. The duck head supplies declarations to another design but cannot yet compile independently. The [mesh asset](tools/assets.tsv) is also pinned and excluded from the score. Neither these files nor the eleven original positive controls add to the score.
 
 ### What counts as verified?
 
@@ -139,11 +141,12 @@ cargo test --locked
 cargo test --locked --no-default-features
 cargo build --locked
 cargo run --locked --manifest-path verify/Cargo.toml -- target/debug/uppart
-cargo build --locked --example probe
+cargo build --release --locked --example probe
+cargo build --release --locked --manifest-path verify/Cargo.toml
 python3 tools/compatibility.py
 ```
 
-Use `python3 tools/compatibility.py --offline DIR` with files numbered 0 through 99 for designs and 100 through 129 for dependencies, each in manifest order to reuse a local copy. [CI](https://github.com/pzfreo/uppart/actions/workflows/ci.yml) tracks each file separately, so a newly supported part cannot hide a regression in another. Changed inputs, unavailable sources, crashes and failed readbacks also fail the run.
+Use `python3 tools/compatibility.py --offline DIR` with files numbered 0 through 99 for designs and 100 through 129 for dependencies, each in manifest order, plus 130 for the encoded STL to reuse a local copy. [CI](https://github.com/pzfreo/uppart/actions/workflows/ci.yml) tracks each file separately, so a newly supported part cannot hide a regression in another. Changed inputs, unavailable sources, crashes and failed readbacks also fail the run.
 
 CI checks the Rust library on `wasm32-unknown-unknown` with and without AP242. A browser API is not packaged yet.
 

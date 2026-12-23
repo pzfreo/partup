@@ -1,4 +1,4 @@
-//! Read numeric declarations only. Imports never execute another compiler.
+//! Resolve sibling declarations and geometry inputs within the design directory.
 use super::*;
 use std::{collections::BTreeSet, fs, path::Path};
 
@@ -8,7 +8,12 @@ pub fn evaluate_at(
     overrides: &BTreeMap<String, f64>,
     source: &Path,
 ) -> Result<Model, String> {
-    if part.imports.is_empty() {
+    if part.imports.is_empty()
+        && !part
+            .history
+            .iter()
+            .any(|s| matches!(s, Statement::Tool(..) | Statement::Mesh(..)))
+    {
         return evaluate(part, overrides);
     }
     let src = source.canonicalize().map_err(|e| e.to_string())?;
@@ -18,7 +23,24 @@ pub fn evaluate_at(
         stack: BTreeSet::from([src.clone()]),
         remaining: 64,
     };
-    resolve(part, overrides, loader.imports(&part.imports)?)
+    resolve(part, overrides, loader.imports(&part.imports)?, Some(root))
+}
+pub(super) fn sibling(root: &Path, file: &str) -> Result<std::path::PathBuf, String> {
+    if file.contains(['/', '\\', ':']) || !file.ends_with(".part") {
+        return Err(format!("expected sibling .part file: {file}"));
+    }
+    let mut path = root.join(file);
+    if !path.exists() {
+        path = root.join(format!("{file}.txt"));
+    }
+    let path = path.canonicalize().map_err(|e| format!("{file}: {e}"))?;
+    if path.parent() != Some(root)
+        || !path.is_file()
+        || path.metadata().map_err(|e| e.to_string())?.len() > 1_048_576
+    {
+        return Err(format!("invalid dependency {file}"));
+    }
+    Ok(path)
 }
 struct Loader<'a> {
     root: &'a Path,
@@ -33,20 +55,7 @@ impl Loader<'_> {
                 return Err("part dependency limit".into());
             }
             self.remaining -= 1;
-            if file.contains(['/', '\\', ':']) || !file.ends_with(".part") {
-                return Err(format!("expected sibling .part file: {file}"));
-            }
-            let mut path = self.root.join(file);
-            if !path.exists() {
-                path = self.root.join(format!("{file}.txt"));
-            }
-            let path = path.canonicalize().map_err(|e| format!("{file}: {e}"))?;
-            if path.parent() != Some(self.root)
-                || !path.is_file()
-                || path.metadata().map_err(|e| e.to_string())?.len() > 1_048_576
-            {
-                return Err(format!("invalid dependency {file}"));
-            }
+            let path = sibling(self.root, file)?;
             if !self.stack.insert(path.clone()) {
                 return Err(format!("cyclic dependency {file}"));
             }
@@ -57,7 +66,11 @@ impl Loader<'_> {
             let (values, _, _) = bindings(&items, &Default::default(), inherited)
                 .map_err(|e| format!("{file}: {e}"))?;
             for (name, value) in values {
-                if !name.contains('.') {
+                if !name.contains('.')
+                    || name
+                        .split_once('.')
+                        .is_some_and(|(_, s)| matches!(s, "x" | "y"))
+                {
                     env.insert(format!("{id}.{name}"), value);
                 }
             }
@@ -65,4 +78,50 @@ impl Loader<'_> {
         }
         Ok(env)
     }
+}
+
+pub(super) fn stl(root: &Path, file: &str) -> Result<Vec<[[f64; 3]; 3]>, String> {
+    use base64::Engine;
+    if file.contains(['/', ':', '\\']) || !file.ends_with(".stl") {
+        return Err("expected sibling STL file".into());
+    }
+    let mut p = root.join(file);
+    let encoded = !p.exists();
+    if encoded {
+        p = root.join(format!("{file}.txt"))
+    }
+    let path = p.canonicalize().map_err(|e| e.to_string())?;
+    if path.parent() != Some(root)
+        || !path.is_file()
+        || path.metadata().map_err(|e| e.to_string())?.len() > 16_777_216
+    {
+        return Err("invalid mesh dependency".into());
+    }
+    let mut data = fs::read(path).map_err(|e| e.to_string())?;
+    if encoded {
+        data.retain(|b| !b.is_ascii_whitespace());
+        data = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map_err(|e| e.to_string())?;
+    }
+    let n = u32::from_le_bytes(data.get(80..84).ok_or("short STL")?.try_into().unwrap()) as usize;
+    if !(4..=200000).contains(&n) || data.len() != 84 + 50 * n {
+        return Err("invalid binary STL length".into());
+    }
+    let mut facets = Vec::with_capacity(n);
+    for record in data[84..].as_chunks::<50>().0 {
+        let mut facet = [[0.; 3]; 3];
+        for (x, bytes) in facet
+            .iter_mut()
+            .flatten()
+            .zip(record[12..48].as_chunks::<4>().0)
+        {
+            *x = f32::from_le_bytes(*bytes) as f64;
+            if !x.is_finite() {
+                return Err("invalid STL coordinate".into());
+            }
+        }
+        facets.push(facet);
+    }
+    Ok(facets)
 }

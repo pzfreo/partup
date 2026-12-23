@@ -8,6 +8,36 @@ fn main() {
     let path = std::path::PathBuf::from(args.next().unwrap());
     let input = fs::read_to_string(&path).unwrap();
     let output = args.next().unwrap();
+    if uppart::is_assembly(&input) {
+        let a = match uppart::compile_assembly(&input, &path) {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("{e}");
+                println!("input");
+                return;
+            }
+        };
+        match a.export_step() {
+            Ok(data) => fs::write(output, data).unwrap(),
+            Err(e) => {
+                eprintln!("{e}");
+                println!("evaluated");
+                return;
+            }
+        }
+        let m = a.measurements;
+        let [w, d, h] = m.dimensions;
+        let [x, y, z] = m.centroid;
+        print!(
+            "exported {w} {d} {h} {} {x} {y} {z} {} brep {}",
+            m.volume, m.solids, a.faces
+        );
+        for n in a.cylinders.iter().flatten() {
+            print!(" {n}");
+        }
+        println!();
+        return;
+    }
     let preamble = check_preamble(&input).is_ok();
     let ast = match parse(&input) {
         Ok(ast) => ast,

@@ -1,6 +1,6 @@
 use serde_json::json;
 use std::{collections::BTreeMap, env, fs, io::Write, path::PathBuf, process::ExitCode};
-use uppart::Model;
+use uppart::ir::{Measurements, Parameter};
 
 const USAGE: &str = "UpPart  |  Partdown 2 to STEP
 
@@ -41,7 +41,7 @@ fn help(cmd: &str) -> Result<(), String> {
             "Usage: uppart info FILE [--set NAME=VALUE]... [--json]\n\nShow the resolved dimensions, volume, solid count, parameters and ranges.\n  --json    Emit machine-readable output."
         ),
         "build" => println!(
-            "Usage: uppart build FILE [-o OUTPUT.step] [--set NAME=VALUE]... [--ap242]\n\n  -o, --output PATH    Write to PATH (default: FILE with .step extension)\n  --ap242              Request AP242 even without manufacturing data\n\nExisting files are never replaced. Geometry defaults to AP214. PMI selects AP242."
+            "Usage: uppart build FILE [-o OUTPUT.step] [--set NAME=VALUE]... [--ap242]\n\n  -o, --output PATH    Write to PATH (default: FILE with .step extension)\n  --ap242              Request AP242 even without manufacturing data\n\nExisting files are never replaced. Geometry defaults to AP214. PMI selects AP242.\nAssembly files produce a flat AP214 snapshot of the declared pose."
         ),
         "example" => {
             println!(
@@ -153,25 +153,31 @@ fn options() -> Result<Option<Options>, String> {
     }
     Ok(Some(o))
 }
-fn info(m: &Model, as_json: bool) {
-    let g = m.measurements();
+fn info(
+    name: &str,
+    g: &Measurements,
+    faces: usize,
+    parameters: &[Parameter],
+    pmi: bool,
+    as_json: bool,
+) {
     if as_json {
-        let parameters=m.parameters.iter().map(|p|json!({"name":p.name,"label":p.label,"kind":format!("{:?}",p.kind),"default":p.default,"value":p.value,"range":p.bounded.then_some(p.range)})).collect::<Vec<_>>();
+        let parameters=parameters.iter().map(|p|json!({"name":p.name,"label":p.label,"kind":format!("{:?}",p.kind),"default":p.default,"value":p.value,"range":p.bounded.then_some(p.range)})).collect::<Vec<_>>();
         println!(
             "{}",
-            json!({"name":m.name,"dimensions_mm":g.dimensions,"volume_mm3":g.volume,"centroid_mm":g.centroid,"solids":g.solids,"faces":m.topology.face_count,"parameters":parameters,"has_pmi":!m.pmi.is_empty()})
+            json!({"name":name,"dimensions_mm":g.dimensions,"volume_mm3":g.volume,"centroid_mm":g.centroid,"solids":g.solids,"faces":faces,"parameters":parameters,"has_pmi":pmi})
         );
         return;
     }
     let [x, y, z] = g.dimensions;
     println!(
         "{}\n  Size     {x:.3} × {y:.3} × {z:.3} mm\n  Volume   {:.3} mm³\n  Solids   {}\n  Faces    {}",
-        m.name, g.volume, g.solids, m.topology.face_count
+        name, g.volume, g.solids, faces
     );
-    if !m.parameters.is_empty() {
+    if !parameters.is_empty() {
         println!("\nParameters (override with --set NAME=VALUE)");
     }
-    for p in &m.parameters {
+    for p in parameters {
         let bounds = if p.bounded {
             format!("   range {}..{}", p.range[0], p.range[1])
         } else {
@@ -185,11 +191,42 @@ fn info(m: &Model, as_json: bool) {
 }
 fn run(o: Options) -> Result<(), Box<dyn std::error::Error>> {
     let source = fs::read_to_string(&o.input).map_err(|e| format!("{}: {e}", o.input.display()))?;
+    if uppart::is_assembly(&source) {
+        if !o.overrides.is_empty() || o.ap242 {
+            return Err("assembly export supports the declared pose and AP214 only".into());
+        }
+        let a = uppart::compile_assembly(&source, &o.input)?;
+        if a.uses_facets {
+            warn_facets();
+        }
+        if o.cmd == "info" {
+            info(&a.name, &a.measurements, a.faces, &[], false, o.json)
+        } else if let Some(path) = o.output {
+            eprintln!(
+                "warning: exporting all solids in the declared pose without assembly hierarchy, joints or metadata"
+            );
+            write_step(path, &a.export_step()?)?;
+        } else {
+            let [w, d, h] = a.measurements.dimensions;
+            println!("{}: {w} x {d} x {h} mm", a.name);
+        }
+        return Ok(());
+    }
     let model = uppart::parse(&source)
         .and_then(|p| uppart::evaluate_at(&p, &o.overrides, &o.input))
         .map_err(|e| format!("{}:{e}", o.input.display()))?;
+    if model.uses_facets() {
+        warn_facets();
+    }
     if o.cmd == "info" {
-        info(&model, o.json);
+        info(
+            &model.name,
+            &model.measurements(),
+            model.topology.face_count,
+            &model.parameters,
+            !model.pmi.is_empty(),
+            o.json,
+        );
     } else if let Some(path) = o.output {
         if model.metadata != Default::default()
             || !model.frames.is_empty()
@@ -204,14 +241,7 @@ fn run(o: Options) -> Result<(), Box<dyn std::error::Error>> {
         } else {
             uppart::export_step(&model)?
         };
-        let mut file =
-            fs::File::create_new(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        if let Err(e) = file.write_all(data.as_bytes()) {
-            drop(file);
-            let _ = fs::remove_file(&path);
-            return Err(e.into());
-        }
-        println!("Wrote {}", path.display());
+        write_step(path, &data)?;
     } else {
         let [w, d, h] = model.dimensions();
         println!("{}: {w} x {d} x {h} mm", model.name);
@@ -235,4 +265,21 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn write_step(path: std::path::PathBuf, data: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let mut file = fs::File::create_new(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Err(e) = file.write_all(data.as_bytes()) {
+        drop(file);
+        let _ = fs::remove_file(&path);
+        return Err(e.into());
+    }
+    println!("Wrote {}", path.display());
+    Ok(())
+}
+
+fn warn_facets() {
+    eprintln!(
+        "warning: faceted geometry. Sculpts and reconstructed STL surfaces are approximate. Check fits and small features before manufacture."
+    );
 }

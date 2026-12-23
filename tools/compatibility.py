@@ -11,8 +11,8 @@ import time
 import urllib.request
 
 STAGES = ["input", "preamble", "parsed", "evaluated", "exported", "verified"]
-PROBE = Path("target/debug/examples/probe")
-VERIFY = Path("verify/target/debug/uppart-verify")
+PROBE = Path("target/release/examples/probe")
+VERIFY = Path("verify/target/release/uppart-verify")
 MANIFEST = Path(__file__).with_name("designs.tsv")
 PIN = re.compile(
     r"https://github.com/([\w.-]+/[\w.-]+)/blob/([a-f0-9]{40}|[a-f0-9]{64})/([\w./-]+)"
@@ -25,7 +25,7 @@ def fetch(url):
     for delay in (1, 3, None):
         try:
             with urllib.request.urlopen(raw, timeout=20) as response:
-                return response.read(1_048_577)
+                return response.read(5_242_881)
         except OSError:
             if delay is None:
                 raise
@@ -79,7 +79,7 @@ def run_case(item):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--offline", type=Path, help="directory of inputs numbered 0..99 and dependencies 100..129")
+    parser.add_argument("--offline", type=Path, help="directory of inputs numbered 0..99 and dependencies 100..129 and asset 130")
     args = parser.parse_args()
     rows = [line.split("\t") for line in MANIFEST.read_text().splitlines()]
     if len(rows) != 100:
@@ -90,7 +90,8 @@ def main():
     if len(deps) != 30:
         raise ValueError("expected 30 dependencies")
     all_rows = rows + deps
-    for stage, digest, url in all_rows:
+    asset = MANIFEST.with_name("assets.tsv").read_text().strip().split("\t")
+    for stage, digest, url in all_rows + [asset]:
         if stage not in STAGES or not PIN.fullmatch(url) or not re.fullmatch("[a-f0-9]{64}", digest):
             raise ValueError("invalid manifest row")
 
@@ -102,13 +103,14 @@ def main():
                 raise RuntimeError(f"failed positive control: {name}")
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             sources = list(pool.map(lambda item: stage_input(item, root, args.offline), enumerate(all_rows)))
+            stage_input((len(all_rows), asset), root, args.offline)
             all_results = list(pool.map(run_case, zip(sources, all_rows)))
             results, extra = all_results[:len(rows)], all_results[len(rows):]
 
     counts = [sum(stage in STAGES[i:] for stage, _, _ in results) for i in range(len(STAGES))]
     failures = sum(failed for _, _, failed in all_results)
     summary = ["## Partdown 2 public sample", "", "| Stage | Files out of 100 |", "|---|---:|"]
-    for label, total in zip(("Tested", "Declarations through first sketch or tube",
+    for label, total in zip(("Tested", "Declaration check or compiled assembly",
                              "Full parse", "IR evaluation", "STEP export", "Verified STEP"), counts):
         summary.append(f"| {label} | {total} |")
     groups = {"Language or evaluation": [], "Geometry kernel or STEP writer": [],

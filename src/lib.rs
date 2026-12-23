@@ -36,3 +36,4 @@ pub fn parse_blank(source: &str) -> Result<Blank, String> {
         dimensions: model.dimensions(),
     })
 }
+pub use parser::assembly::{Assembly, compile_assembly, is_assembly};

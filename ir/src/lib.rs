@@ -39,6 +39,7 @@ pub struct Process {
     pub process: Option<String>,
     pub walls: Option<u32>,
     pub infill_percent: Option<f64>,
+    pub layer_mm: Option<f64>,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Frame {
@@ -105,7 +106,26 @@ pub enum Boolean {
     Intersect,
 }
 #[derive(Debug, Clone, PartialEq)]
+pub struct Brush {
+    pub stations: Vec<([f64; 3], [f64; 3])>,
+    pub turn: [f64; 3],
+    pub by: Option<f64>,
+    pub blend: f64,
+}
+#[derive(Debug, Clone, PartialEq)]
 pub enum Motion {
+    Limbs(Vec<Brush>, f64),
+    Mesh(Vec<[[f64; 3]; 3]>),
+    Sculpt {
+        origin: [f64; 3],
+        radius: f64,
+        center: [f64; 3],
+        diameters: [f64; 3],
+        blend: f64,
+        detail: f64,
+    },
+    Wrap(String),
+    Imported(Box<Model>),
     Path {
         frame: Frame,
         points: Vec<[f64; 3]>,
@@ -159,9 +179,32 @@ pub struct DrillPattern {
     pub diameter: f64,
     pub depth: Option<f64>,
     pub countersink: Option<f64>,
+    pub counterbore: Option<[f64; 2]>,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum Operation {
+    SewCut {
+        name: String,
+        rails: Vec<Vec<[f64; 3]>>,
+    },
+    Split {
+        name: String,
+        plane: Plane,
+        at: f64,
+        positive: bool,
+    },
+    WallFinish {
+        name: String,
+        base: String,
+        cut: String,
+        radius: f64,
+        fillet: bool,
+    },
+    CutTool {
+        name: String,
+        tool: Box<Model>,
+        pose: Option<Frame>,
+    },
     Spin {
         name: String,
         inputs: Vec<String>,
@@ -238,6 +281,17 @@ impl Topology {
     }
 }
 impl Model {
+    /// Includes imported mesh stock, which may require sampled reconstruction.
+    pub fn uses_facets(&self) -> bool {
+        match &self.motion {
+            Motion::Limbs(..) | Motion::Sculpt { .. } | Motion::Mesh(_) => true,
+            Motion::Imported(m) => m.uses_facets(),
+            _ => self
+                .following
+                .iter()
+                .any(|op| matches!(op,Operation::CutTool{tool,..} if tool.uses_facets())),
+        }
+    }
     pub fn sweeps(&self) -> impl Iterator<Item = &SweepFeature> {
         std::iter::once(&self.first).chain(self.following.iter().filter_map(|op| match op {
             Operation::Sweep(f) => Some(f.as_ref()),

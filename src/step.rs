@@ -215,6 +215,30 @@ fn sweep(
     hole: Option<&crate::ir::ThroughHole>,
     target: Option<&Brep>,
 ) -> Result6<Brep> {
+    if let Motion::Wrap(key) = &model.motion {
+        return wrapped(model, target.ok_or("missing spherical stock")?, key);
+    }
+    if let Motion::Mesh(facets) = &model.motion {
+        let points = facets
+            .iter()
+            .flatten()
+            .copied()
+            .map(vector)
+            .collect::<Vec<_>>();
+        let triangles = (0..facets.len() as u32)
+            .map(|i| [3 * i, 3 * i + 1, 3 * i + 2])
+            .collect::<Vec<_>>();
+        return Ok(springrep::mesh::solid(&points, &triangles)?);
+    }
+    if let Motion::Imported(m) = &model.motion {
+        let mut b = build(m)?;
+        b.rename_faces(|n| {
+            let mut n = n.clone();
+            n.feature = model.feature.clone();
+            [n]
+        });
+        return Ok(b);
+    }
     let frame = |w: f64| {
         if let Motion::Placed(f) = &model.motion {
             return Frame::new(vector(f.origin) + vector(f.z) * w, vector(f.z), vector(f.x));
@@ -318,7 +342,70 @@ fn combine(a: &Brep, b: &Brep, op: Boolean) -> Result6<Brep> {
     }
     Ok(result)
 }
-fn build(m: &Model) -> Result6<Brep> {
+// Section-normal wall thickness for ruled lofts. Trim the inset loft
+// axially to leave the closed end at the requested thickness.
+fn loft_shell(stock: &Brep, f: &SweepFeature, cap: &str, wall: f64, name: &str) -> Result6<Brep> {
+    let Motion::Loft { sections } = &f.motion else {
+        return Err("expected loft".into());
+    };
+    let (a, b) = (sections[0].0, sections.last().unwrap().0);
+    let (open, end) = if cap == "start" { (a, b) } else { (b, a) };
+    let depth = (open - end).abs();
+    if wall >= depth {
+        return Err("wall consumes loft".into());
+    }
+    let plane = |w| {
+        Frame::new(
+            vector(f.plane.world([0., 0.], w)),
+            vector(f.plane.world([0., 0.], 1.)),
+            vector(f.plane.world([1., 0.], 0.)),
+        )
+    };
+    let mut levels = vec![];
+    for (w, s) in sections {
+        let profiles = profiles_for(s)?;
+        let [profile] = profiles.as_slice() else {
+            return Err("expected one loft section".into());
+        };
+        if profile.loops.len() != 1 {
+            return Err("expected a simple loft outline".into());
+        }
+        let mut inner = springrep::profile::region::Region::of(profile)?
+            .offset(-wall)?
+            .profiles()?;
+        if inner.len() != 1 || inner[0].loops.len() != 1 {
+            return Err("inset breaks loft".into());
+        }
+        levels.push(springrep::loft::Section::new(inner.remove(0), plane(*w)?));
+    }
+    let tool = springrep::loft::loft(&levels, true, name)?;
+    let bb = measure::bbox(stock);
+    let size = (bb.max - bb.min).norm() + 1.;
+    let [x, y, _] = f.plane.local(array((bb.max + bb.min) * 0.5));
+    let base = if end > open { end - wall } else { end - size };
+    let trim = extrude(
+        &Profile::rect(Vec2::new(x, y), size * 2., size * 2.),
+        &plane(base)?,
+        size + wall,
+        "end_trim",
+    )?;
+    let cavity = difference(&tool, &trim)?;
+    let out = difference(stock, &cavity)?;
+    if out.solid_ids().count() != 1 || measure::volume(&out) >= measure::volume(stock) {
+        return Err("invalid loft shell".into());
+    }
+    Ok(out)
+}
+
+pub(crate) fn build(m: &Model) -> Result6<Brep> {
+    if matches!(m.motion, Motion::Limbs(..))
+        || (matches!(m.motion, Motion::Mesh(_)) && sweep(&m.first, None, None).is_err())
+    {
+        return sculpt::sample(m);
+    }
+    if matches!(m.motion, Motion::Sculpt { .. }) {
+        return sculpt::build(m);
+    }
     let mut solid = sweep(&m.first, m.hole.as_ref(), None)?;
     // Only retain operands explicitly referenced by subsequent solid expressions.
     let needed: BTreeSet<_> = m
@@ -337,8 +424,103 @@ fn build(m: &Model) -> Result6<Brep> {
     if needed.contains(&m.feature) {
         named.insert(&m.feature, solid.clone());
     }
-    for op in &m.following {
+    for (op_index, op) in m.following.iter().enumerate() {
         solid = match op {
+            Operation::SewCut { name, rails } => {
+                let cutter = sewn_tool(rails, name)?;
+                let out = combine(&solid, &cutter, Boolean::Cut)?;
+                if needed.contains(name) {
+                    named.insert(name, cutter);
+                }
+                out
+            }
+            Operation::Split {
+                name,
+                plane,
+                at,
+                positive,
+            } => {
+                let bb = measure::bbox(&solid);
+                let size = (bb.max - bb.min).norm() + 1.;
+                let [x, y, z] = plane.local(array((bb.min + bb.max) * 0.5));
+                let h = size + (z - at).abs();
+                let frame = Frame::new(
+                    vector(plane.world([x, y], if *positive { *at } else { at - h })),
+                    vector(plane.world([0., 0.], 1.)),
+                    vector(plane.world([1., 0.], 0.)),
+                )?;
+                let tool = extrude(
+                    &Profile::rect(Vec2::ZERO, size * 2., size * 2.),
+                    &frame,
+                    h,
+                    name,
+                )?;
+                let result = combine(&solid, &tool, Boolean::Intersect)?;
+                if needed.contains(name) {
+                    named.insert(name, result.clone());
+                }
+                result
+            }
+            Operation::WallFinish {
+                name,
+                base,
+                cut,
+                radius,
+                fillet,
+            } => {
+                let mut edges = vec![];
+                let floor = measure::bbox(&solid).min.z;
+                for id in solid.edge_ids() {
+                    let mut bottom = false;
+                    let mut wall = false;
+                    for u in solid.edge_uses(id) {
+                        let face = solid.face(solid.coedge_face(*u));
+                        bottom |= face.names.iter().any(|n| n.feature == *base)
+                            && matches!(&face.surface,Surface::Plane(p) if p.frame.z.z.abs()>1.-1e-9&&(p.frame.origin.z-floor).abs()<1e-7);
+                        wall |= face
+                            .names
+                            .iter()
+                            .any(|n| n.feature == *cut && n.face != "start" && n.face != "end");
+                    }
+                    if bottom && wall {
+                        edges.push(id);
+                    }
+                }
+                if edges.is_empty() {
+                    return Err("missing wall intersection".into());
+                }
+                let out = if *fillet {
+                    springrep::blend::fillet_edges(&solid, &edges, *radius, name)
+                } else {
+                    springrep::blend::chamfer_edges(&solid, &edges, *radius, name)
+                }?;
+                if needed.contains(name) {
+                    named.insert(name, out.clone());
+                }
+                out
+            }
+            Operation::CutTool { name, tool, pose } => {
+                let mut tool = build(tool)?;
+                if let Some(f) = pose {
+                    // A tool origin specifies the attachment frame in tool coordinates.
+                    let x = vector(f.x);
+                    let z = vector(f.z);
+                    let y = z.cross(x);
+                    let p = vector(f.origin);
+                    tool.transform_similar(
+                        [f.x, array(y), f.z],
+                        -Vec3::new(p.dot(x), p.dot(y), p.dot(z)),
+                    )?;
+                }
+                let out = combine(&solid, &tool, Boolean::Cut)?;
+                if measure::volume(&out) >= measure::volume(&solid) {
+                    return Err(format!("{name}: tool misses stock").into());
+                }
+                if needed.contains(name) {
+                    named.insert(name, tool);
+                }
+                out
+            }
             Operation::Spin {
                 name,
                 inputs,
@@ -413,6 +595,11 @@ fn build(m: &Model) -> Result6<Brep> {
                         p.depth.unwrap_or(through),
                         &p.name,
                     )?;
+                    if let Some([d, h]) = p.counterbore {
+                        let head =
+                            springrep::primitive::cylinder(&frame(p.start)?, d / 2., h, &p.name)?;
+                        tool = combine(&tool, &head, Boolean::Add)?;
+                    }
                     if let Some(d) = p.countersink {
                         let cone = springrep::primitive::cone(
                             &frame(p.start)?,
@@ -443,7 +630,16 @@ fn build(m: &Model) -> Result6<Brep> {
                 cap,
                 wall,
             } => {
-                // Only planar shells have a bounded, tested inward offset here.
+                if op_index == 0
+                    && m.first.feature == *feature
+                    && matches!(m.first.motion, Motion::Loft { .. })
+                {
+                    solid = loft_shell(&solid, &m.first, cap, *wall, name)?;
+                    if needed.contains(name) {
+                        named.insert(name, solid.clone());
+                    }
+                    continue;
+                }
                 if solid
                     .face_ids()
                     .any(|id| !matches!(solid.face(id).surface, Surface::Plane(_)))
@@ -556,7 +752,12 @@ fn build(m: &Model) -> Result6<Brep> {
                 let result = if *fillet {
                     springrep::blend::fillet_edges(&solid, &selected, *radius, name)
                 } else {
-                    springrep::blend::chamfer_edges(&solid, &selected, *radius, name)
+                    match springrep::blend::chamfer_edges(&solid, &selected, *radius, name) {
+                        Err(_) if feature == &m.feature && caps == &["start"] => {
+                            return bevel_base(m, op_index, *radius);
+                        }
+                        r => r,
+                    }
                 }?;
                 if needed.contains(name) {
                     named.insert(name, result.clone());
@@ -564,15 +765,44 @@ fn build(m: &Model) -> Result6<Brep> {
                 result
             }
             Operation::Sweep(f) => {
+                let original_feature = &f.feature;
+                let mut adjusted;
+                let mut f = f.as_ref();
                 if let Some(key) = &f.support {
-                    topology(&solid, m).face(key)?;
+                    let t = topology(&solid, m);
+                    // A transverse extrusion clipped from both sides may have
+                    // lost its end cap but retain its horizontal roof.
+                    if !t.faces.contains_key(key)
+                        && f.plane != crate::ir::Plane::Xy
+                        && let Some(id) = key.strip_suffix(".top")
+                        && f.motion == Motion::Linear
+                        && let Some(stock) = m.sweeps().find(|s| s.feature == id)
+                    {
+                        let roof = measure::bbox(&solid).max.z;
+                        let count = solid.face_ids().filter(|&i| {
+                            let face = solid.face(i);
+                            matches!(&face.surface, Surface::Plane(p) if (p.frame.origin.z-roof).abs()<1e-7 && (if face.reversed {-p.frame.z.z} else {p.frame.z.z})>1.-1e-9)
+                            && face.names.iter().any(|n|n.feature==id)
+                        }).count();
+                        if count != 1 {
+                            return Err(
+                                format!("expected a unique horizontal roof for {key}").into()
+                            );
+                        }
+                        adjusted = f.clone();
+                        adjusted.plane = crate::ir::Plane::Xy;
+                        adjusted.base += roof - (stock.base + stock.height);
+                        f = &adjusted;
+                    } else {
+                        t.face(key)?;
+                    }
                 }
                 let tool =
                     sweep(f, None, Some(&solid)).map_err(|e| format!("{}: {e}", f.feature))?;
                 let result =
                     combine(&solid, &tool, f.op).map_err(|e| format!("{}: {e}", f.feature))?;
                 if needed.contains(&f.feature) {
-                    named.insert(&f.feature, tool);
+                    named.insert(original_feature, tool);
                 }
                 result
             }
@@ -731,4 +961,184 @@ pub fn export_ap242(model: &Model) -> Result<String, Box<dyn std::error::Error>>
         let _ = model;
         Err("rebuild with the ap242 feature to export semantic PMI".into())
     }
+}
+
+// The same uniform parameter grid on each interpolant makes adjacent
+// ruled strips share the entire rail, including its knot vector.
+fn sewn_tool(rails: &[Vec<[f64; 3]>], name: &str) -> Result6<Brep> {
+    use springrep::{
+        geom::{BSpline, NurbsSurface},
+        sew::{Piece, Span, sew},
+    };
+    let n = rails[0].len();
+    let knots = (0..n)
+        .map(|i| i as f64 / (n - 1) as f64)
+        .collect::<Vec<_>>();
+    let curves = rails
+        .iter()
+        .map(|r| {
+            BSpline::interpolate_at(&r.iter().copied().map(vector).collect::<Vec<_>>(), &knots)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut pieces = vec![];
+    let pairs = curves.iter().zip(curves.iter().cycle().skip(1));
+    for (i, (a, b)) in pairs.enumerate() {
+        let net = a
+            .control_points()
+            .iter()
+            .zip(b.control_points())
+            .flat_map(|(&x, &y)| [x, y])
+            .collect();
+        let surface = NurbsSurface::new(
+            (a.degree(), 1),
+            (a.knots().to_vec(), vec![0., 0., 1., 1.]),
+            (a.control_points().len(), 2),
+            net,
+            None,
+        )?;
+        pieces.push(Piece::whole(surface, &format!("strip_{i}"))?);
+    }
+    for k in [0, n - 1] {
+        let edges = rails
+            .iter()
+            .zip(rails.iter().cycle().skip(1))
+            .map(|(a, b)| Span::line(vector(a[k]), vector(b[k])))
+            .collect::<Result<Vec<_>, _>>()?;
+        pieces.push(Piece::planar(
+            vec![edges],
+            if k == 0 { "start" } else { "end" },
+        )?);
+    }
+    Ok(sew(&pieces, 1e-6, name)?)
+}
+
+// Exponential map from the planar sketch onto a spherical support.
+// Radial planes join mapped vertices. Clip the resulting frusta at
+// the outer radius so each raised polygon retains a spherical cap.
+fn wrapped(f: &SweepFeature, stock: &Brep, key: &str) -> Result6<Brep> {
+    let sphere = stock
+        .face_ids()
+        .find_map(|i| {
+            let face = stock.face(i);
+            if let Surface::Sphere(s) = &face.surface
+                && face.names.iter().any(|n| n.feature == key)
+            {
+                Some(s)
+            } else {
+                None
+            }
+        })
+        .ok_or("wrap needs a named sphere")?;
+    let r = sphere.radius;
+    let center = sphere.frame.origin;
+    let [cx, cy, w] = f.plane.local(array(center));
+    if (f.base - w).abs() > 1e-6 {
+        return Err("wrap sketch must pass through sphere centre".into());
+    }
+    let pole = vector(f.plane.world([0., 0.], 1.));
+    let Section::Contours(islands) = &f.section else {
+        return Err("wrap requires polygon outlines".into());
+    };
+    let mut tools = Brep::new();
+    for island in islands {
+        let [outline] = island.as_slice() else {
+            return Err("unsupported wrap holes".into());
+        };
+        let mut rays = vec![];
+        for edge in outline {
+            let crate::ir::Edge::Line([u, v], _) = *edge else {
+                return Err("wrap requires straight edges".into());
+            };
+            let tangent = vector(f.plane.world([u - cx, v - cy], 0.));
+            let angle = tangent.norm() / r;
+            if angle >= std::f64::consts::PI {
+                return Err("wrap extends past antipode".into());
+            }
+            rays.push(pole * angle.cos() + tangent.unit_or_zero() * angle.sin());
+        }
+        let normal = rays
+            .iter()
+            .fold(Vec3::ZERO, |s, p| s + *p)
+            .unit()
+            .ok_or("invalid wrapped polygon")?;
+        let x = normal
+            .cross(rays[0])
+            .unit()
+            .ok_or("degenerate wrapped edge")?;
+        let y = normal.cross(x);
+        let mut levels = vec![];
+        for distance in [r * 0.9, (r + f.height) * 1.05] {
+            let mut points = vec![];
+            for p in &rays {
+                if p.dot(normal) < 0.92 {
+                    return Err("wrap patch too broad".into());
+                }
+                points.push(Vec2::new(p.dot(x), p.dot(y)) * (distance / p.dot(normal)));
+            }
+            let profile = Profile::polygon(&points, &vec!["side"; points.len()]).normalized()?;
+            levels.push(springrep::loft::Section::new(
+                profile,
+                Frame::new(center + normal * distance, normal, x)?,
+            ));
+        }
+        tools.append(&springrep::loft::loft(&levels, true, &f.feature)?);
+    }
+    let outer = springrep::primitive::sphere(&sphere.frame, r + f.height, &f.feature)?;
+    combine(&tools, &outer, Boolean::Intersect)
+}
+
+#[path = "sculpt.rs"]
+mod sculpt;
+
+// A mitred start bevel on a prismatic base can be built before attaching
+// later features, even if the final solid no longer has sewable corners.
+fn bevel_base(m: &Model, index: usize, radius: f64) -> Result6<Brep> {
+    if m.motion != Motion::Linear
+        || radius >= m.height
+        || m.hole.is_some()
+        || index + 1 != m.following.len()
+    {
+        return Err("unsupported base bevel".into());
+    }
+    for op in &m.following[..index] {
+        match op {
+            Operation::Sweep(f)
+                if f.motion == Motion::Linear
+                    && f.plane == m.plane
+                    && f.base >= m.base + radius => {}
+            Operation::Finish { feature, .. } if feature != &m.feature => {}
+            _ => return Err("overlapping base bevel".into()),
+        }
+    }
+    let mut profiles = profiles_for(&m.section)?;
+    if profiles.len() != 1 {
+        return Err("bevel requires one island".into());
+    }
+    let outer = profiles.remove(0);
+    let mut inner = springrep::profile::region::Region::of(&outer)?
+        .offset(-radius)?
+        .profiles()?;
+    if inner.len() != 1 {
+        return Err("bevel splits profile".into());
+    }
+    let frame = |w| {
+        Frame::new(
+            vector(m.plane.world([0., 0.], w)),
+            vector(m.plane.world([0., 0.], 1.)),
+            vector(m.plane.world([1., 0.], 0.)),
+        )
+    };
+    let band = springrep::loft::loft(
+        &[
+            springrep::loft::Section::new(inner.remove(0), frame(m.base)?),
+            springrep::loft::Section::new(outer, frame(m.base + radius)?),
+        ],
+        true,
+        &m.feature,
+    )?;
+    let mut rest = m.clone();
+    rest.first.base += radius;
+    rest.first.height -= radius;
+    rest.following.pop();
+    combine(&build(&rest)?, &band, Boolean::Add)
 }

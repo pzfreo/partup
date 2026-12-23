@@ -54,3 +54,9 @@ Lexical capture, projection onto the support, axial extremities for placement, t
 Using zero-based manifest positions, design 28 shows a gear, 30 and 40 show spline point lists, 55 references declarations in 47 and 62 references head.part (100), which references servo.part (101). Design 73 gives world-space drill points. In the separate dependency sample, positions 110–112, 116 and 119–122 show section sweeps and 123 shows a loft.
 
 The interpolation rule, tooth construction, bend handling, plane projection and restricted declaration loader are local choices. The fin, rail and M9 tests are original. The additional manifest pins external inputs and keeps them outside the 100-design score.
+
+## M10 assembly snapshots and surface features
+
+Zero-based manifest positions 0, 24, 63, 65, 66, 69 and 91 show component imports, frame sets, placement, mirrored and nested assemblies, revolute and cylindrical limits and pose declarations. Inputs 3, 14, 32, 42, 57, 60 and 94 show plotted strips, spherical wraps, a shell on a loft, imported tools, sculpting and cuts on trimmed stock. Dependencies 102–109, 125 and 129 show imported solids, split planes, limbs, raised brushes, frame-based cutters, indexable point sets and a mesh reference. The separate asset manifest pins the base64 STL in the same directory and revision as the rim. It is an input to the design, never a reference output.
+
+Joint orientation, parameter binding, cap selection, plotted interpolation, the wrap mapping, section inset, distance fields, mesh reconstruction and reduction are independent interpretations. See the M10 compatibility notes for limits. The link, pair and M10 tests are original. No reference compiler output informed these implementations.

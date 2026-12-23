@@ -76,6 +76,10 @@ impl Reader<'_> {
                             }
                             self.set(&mut step.walls, n as u32)?;
                         }
+                        "layer" => {
+                            let n = self.positive()?;
+                            self.set(&mut step.layer_mm, n)?;
+                        }
                         "infill" => {
                             let n = self.number()?;
                             if n > 100. {

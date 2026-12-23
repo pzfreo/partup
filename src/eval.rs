@@ -126,7 +126,10 @@ fn history<'a>(
     part: &'a Part,
     env: &mut Env,
     mut formulas: Formulas<'a>,
+    root: Option<&std::path::Path>,
 ) -> Result<(SweepFeature, Vec<Operation>), String> {
+    let mut reversed = std::collections::BTreeSet::new();
+    let mut tools = BTreeMap::new();
     let mut sketches = BTreeMap::new();
     let mut placed = BTreeMap::new();
     let mut features = BTreeMap::<String, (Plane, f64, f64)>::new();
@@ -141,6 +144,260 @@ fn history<'a>(
     };
     for item in &part.history {
         match item {
+            Statement::Sculpt(name, d) => {
+                let height = length(&d.thickness, env)?;
+                let radius = length(&d.radius, env)?;
+                let origin = xyz(&d.origin, env)?;
+                let center = xyz(&d.center, env)?;
+                let diameters = xyz(&d.diameters, env)?;
+                let default_blend = length(&d.default_blend, env)?;
+                let blend = if let Some(b) = &d.blend {
+                    length(b, env)?
+                } else {
+                    default_blend
+                };
+                let detail = length(&d.detail, env)?;
+                if first.is_some()
+                    || !names.insert(name.clone())
+                    || height <= 0.
+                    || radius < 0.
+                    || radius > height * 0.5
+                    || diameters.iter().any(|n| *n <= 0.)
+                    || detail <= 0.
+                    || blend < 0.
+                    || default_blend < 0.
+                {
+                    return Err("invalid sculpt dimensions or placement".into());
+                }
+                first = Some(SweepFeature {
+                    feature: name.clone(),
+                    sketch: d.outline.name.clone(),
+                    profile: name.clone(),
+                    section: planar::section(&d.outline, env, &formulas)?,
+                    plane: Plane::Xy,
+                    base: origin[2] - height * 0.5,
+                    height,
+                    motion: Motion::Sculpt {
+                        origin,
+                        radius,
+                        center,
+                        diameters,
+                        blend,
+                        detail,
+                    },
+                    op: Boolean::Add,
+                    support: None,
+                });
+            }
+            Statement::Sew(name, strips) => {
+                if first.is_none()
+                    || !names.insert(name.clone())
+                    || !(3..=16).contains(&strips.len())
+                {
+                    return Err("expected closed ruled tool".into());
+                }
+                let plot = |expr: &Expr| -> Result<Vec<[f64; 3]>, String> {
+                    let ExprKind::Call(id, args) = &expr.kind else {
+                        return Err("expected plot call".into());
+                    };
+                    let (params, Profile::Plot { var, range, point }, captured) =
+                        formulas.get(id).ok_or("unknown plot")?
+                    else {
+                        return Err("expected plot formula".into());
+                    };
+                    if params.len() != args.len() || params.contains(var) {
+                        return Err("invalid plot arguments".into());
+                    }
+                    let mut local = captured.clone();
+                    for (k, v) in params.iter().zip(args) {
+                        local.insert(k.clone(), eval(v, env)?);
+                    }
+                    let a = scalar(&range[0], &local)?;
+                    let b = scalar(&range[1], &local)?;
+                    let n = typed(&range[2], &local, ParameterType::Count)? as usize;
+                    if !(4..=512).contains(&n) || a >= b {
+                        return Err("invalid plot range".into());
+                    }
+                    (0..n)
+                        .map(|i| {
+                            let t = a + (b - a) * i as f64 / (n - 1) as f64;
+                            local.insert(var.clone(), parameter(t, ParameterType::Ratio)?);
+                            xyz(point, &local)
+                        })
+                        .collect()
+                };
+                let mut rails = vec![];
+                for (i, [a, _]) in strips.iter().enumerate() {
+                    let pts = plot(a)?;
+                    if pts != plot(&strips[(i + strips.len() - 1) % strips.len()][1])?
+                        || rails
+                            .first()
+                            .is_some_and(|v: &Vec<[f64; 3]>| v.len() != pts.len())
+                    {
+                        return Err("disconnected plot strips".into());
+                    }
+
+                    rails.push(pts);
+                }
+                following.push(Operation::SewCut {
+                    name: name.clone(),
+                    rails,
+                });
+            }
+            Statement::Limbs(name, brushes, settings) => {
+                let default = length(&settings[0], env)?;
+                let detail = length(&settings[1], env)?;
+                if first.is_some()
+                    || !names.insert(name.clone())
+                    || default < 0.
+                    || detail <= 0.
+                    || brushes.is_empty()
+                    || brushes[0].by.is_some()
+                {
+                    return Err("invalid sculpt".into());
+                }
+                let mut out = vec![];
+                for b in brushes {
+                    let blend = b
+                        .blend
+                        .as_ref()
+                        .map(|e| length(e, env))
+                        .transpose()?
+                        .unwrap_or(default);
+                    let by = b.by.as_ref().map(|e| length(e, env)).transpose()?;
+                    if b.centers.len() != b.sizes.len() || blend < 0. {
+                        return Err("invalid limb dimensions".into());
+                    }
+                    let mut turn = [0.; 3];
+                    if let Some(t) = &b.turn {
+                        for (a, e) in turn.iter_mut().zip(t.iter()) {
+                            *a = typed(e, env, ParameterType::Angle)?.to_radians();
+                        }
+                    }
+                    let mut stations = vec![];
+                    for (c, d) in b.centers.iter().zip(&b.sizes) {
+                        let mut radii = [0.; 3];
+                        for (k, r) in radii.iter_mut().enumerate() {
+                            *r = length(&d[k % d.len()], env)? / 2.;
+                            if *r <= 0. {
+                                return Err("invalid brush diameter".into());
+                            }
+                        }
+                        stations.push((xyz(c, env)?, radii));
+                    }
+                    out.push(crate::ir::Brush {
+                        stations,
+                        turn,
+                        by,
+                        blend,
+                    });
+                }
+                first = Some(SweepFeature {
+                    feature: name.clone(),
+                    sketch: String::new(),
+                    profile: String::new(),
+                    section: Section::Contours(vec![]),
+                    plane: Plane::Xy,
+                    base: 0.,
+                    height: 0.,
+                    motion: Motion::Limbs(out, detail),
+                    op: Boolean::Add,
+                    support: None,
+                });
+            }
+            Statement::Mesh(name, path) => {
+                if first.is_some() || !names.insert(name.clone()) {
+                    return Err("mesh import requires empty stock".into());
+                }
+                let facets = imports::stl(root.ok_or("mesh requires path")?, path)?;
+                first = Some(SweepFeature {
+                    feature: name.clone(),
+                    sketch: String::new(),
+                    profile: String::new(),
+                    section: Section::Contours(vec![]),
+                    plane: Plane::Xy,
+                    base: 0.,
+                    height: 0.,
+                    motion: Motion::Mesh(facets),
+                    op: Boolean::Add,
+                    support: None,
+                });
+            }
+            Statement::Import(name, id) => {
+                if first.is_some() || !names.insert(name.clone()) {
+                    return Err("import requires empty stock".into());
+                }
+                let file = &part
+                    .imports
+                    .iter()
+                    .find(|(k, _)| k == id)
+                    .ok_or("unknown part")?
+                    .1;
+                let path = imports::sibling(root.ok_or("import requires a path")?, file)?;
+                let source = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+                let model = evaluate(&crate::parse(&source)?, &Default::default())?;
+                if !model.pmi.is_empty() {
+                    return Err("cannot flatten imported PMI".into());
+                }
+                let mut f = model.first.clone();
+                f.feature = name.clone();
+                f.motion = Motion::Imported(Box::new(model));
+                first = Some(f);
+            }
+            Statement::WallFinish(name, base, cut, radius, fillet) => {
+                let radius = length(radius, env)?;
+                if !names.contains(base)
+                    || !names.contains(cut)
+                    || !names.insert(name.clone())
+                    || radius <= 0.
+                {
+                    return Err("invalid wall finish".into());
+                }
+                following.push(Operation::WallFinish {
+                    name: name.clone(),
+                    base: base.clone(),
+                    cut: cut.clone(),
+                    radius,
+                    fillet: *fillet,
+                });
+            }
+            Statement::Split(name, plane, offset, half) => {
+                let side = scalar(half, env)?;
+                if first.is_none() || !names.insert(name.clone()) || !(side == 0. || side == 1.) {
+                    return Err("expected split half 0 or 1 and solid stock".into());
+                }
+                following.push(Operation::Split {
+                    name: name.clone(),
+                    plane: *plane,
+                    at: len(offset, env)?,
+                    positive: side == 1.,
+                });
+            }
+            Statement::Tool(id, file, params) => {
+                let mut overrides = BTreeMap::new();
+                for (k, e) in params {
+                    if overrides.insert(k.clone(), scalar(e, env)?).is_some() {
+                        return Err("duplicate tool override".into());
+                    }
+                }
+                if tools.insert(id, (file, overrides)).is_some() {
+                    return Err("duplicate tool".into());
+                }
+            }
+            Statement::CutTool(name, id, pose) => {
+                if first.is_none() || !names.insert(name.clone()) {
+                    return Err("invalid imported cut".into());
+                }
+                let (file, overrides) = tools.get(id).ok_or("unknown tool")?;
+                let path = imports::sibling(root.ok_or("tool requires source path")?, file)?;
+                let source = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                let tool = evaluate(&crate::parse(&source)?, overrides)?;
+                following.push(Operation::CutTool {
+                    name: name.clone(),
+                    tool: Box::new(tool),
+                    pose: pose.as_ref().map(|p| explicit_frame(p, env)).transpose()?,
+                });
+            }
             Statement::Let(id, expr) => {
                 if !bind_special(id, expr, env, &mut formulas)? {
                     env.insert(id.clone(), eval(expr, env)?);
@@ -153,7 +410,49 @@ fn history<'a>(
                 diameter,
                 depth,
                 sink,
+                bore,
             } => {
+                if support.role.is_empty() {
+                    let def = part
+                        .frames
+                        .iter()
+                        .find(|f| f.name == support.feature)
+                        .ok_or("unknown drill frame")?;
+                    let frame = explicit_frame(&def.definition, env)?;
+                    let diameter = length(diameter, env)?;
+                    let h = len(depth, env)?;
+                    if first.is_none()
+                        || bore.is_some()
+                        || sink.is_some()
+                        || h <= 0.
+                        || diameter <= 0.
+                        || !names.insert(name.clone())
+                    {
+                        return Err("expected blind frame drill".into());
+                    }
+                    let [a, b, c] = frame.x;
+                    let [u, v, w] = frame.z;
+                    let y = [v * c - w * b, w * a - u * c, u * b - v * a];
+                    for [dx, dy] in planar::centers(at, env)? {
+                        let mut f = frame.clone();
+                        for (i, o) in f.origin.iter_mut().enumerate() {
+                            *o += dx * frame.x[i] + dy * y[i]
+                        }
+                        following.push(Operation::Sweep(Box::new(SweepFeature {
+                            feature: name.clone(),
+                            sketch: support.feature.clone(),
+                            profile: name.clone(),
+                            section: Section::Circle { diameter },
+                            plane: Plane::Xy,
+                            base: -h,
+                            height: h,
+                            motion: Motion::Placed(f),
+                            op: Boolean::Cut,
+                            support: None,
+                        })));
+                    }
+                    continue;
+                }
                 let (key, top) = cap_key(support)?;
                 let &(plane, base, height) = features
                     .get(&support.feature)
@@ -163,6 +462,16 @@ fn history<'a>(
                 }
                 let diameter = length(diameter, env)?;
                 let depth = depth.as_ref().map(|e| length(e, env)).transpose()?;
+                let counterbore = if let Some(pair) = bore {
+                    let d = length(&pair[0], env)?;
+                    let h = length(&pair[1], env)?;
+                    if d <= diameter || h <= 0. || depth.is_some_and(|v| h >= v) {
+                        return Err("invalid counterbore".into());
+                    }
+                    Some([d, h])
+                } else {
+                    None
+                };
                 let countersink = sink.as_ref().map(|e| length(e, env)).transpose()?;
                 if !names.insert(name.clone())
                     || diameter <= 0.
@@ -193,10 +502,13 @@ fn history<'a>(
                     }
                 }
                 for (i, p) in centers.iter().enumerate() {
-                    if centers[..i]
-                        .iter()
-                        .any(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < countersink.unwrap_or(diameter))
-                    {
+                    if centers[..i].iter().any(|q| {
+                        (q[0] - p[0]).hypot(q[1] - p[1])
+                            < counterbore
+                                .map(|p| p[0])
+                                .or(countersink)
+                                .unwrap_or(diameter)
+                    }) {
                         return Err("overlapping holes".into());
                     }
                 }
@@ -210,10 +522,20 @@ fn history<'a>(
                     diameter,
                     depth,
                     countersink,
+                    counterbore,
                 }));
             }
             Statement::Sketch(s) => {
                 let (plane, offset, sign, support) = match &s.support {
+                    Support::Frame(id) => {
+                        let def = part
+                            .frames
+                            .iter()
+                            .find(|f| &f.name == id)
+                            .ok_or("unknown sketch frame")?;
+                        placed.insert(s.name.clone(), explicit_frame(&def.definition, env)?);
+                        (Plane::Xy, len(&s.offset, env)?, 1., None)
+                    }
                     Support::Placed(def) => {
                         placed.insert(s.name.clone(), explicit_frame(def, env)?);
                         (Plane::Xy, len(&s.offset, env)?, 1., None)
@@ -301,7 +623,14 @@ fn history<'a>(
                     following.push(Operation::Sweep(Box::new(f)));
                 }
             }
-            Statement::Loft { name, sections } => {
+            Statement::Loft {
+                name,
+                sections,
+                cut,
+            } => {
+                if *cut && first.is_none() {
+                    return Err("loft cut requires stock".into());
+                }
                 if !(2..=128).contains(&sections.len()) || !names.insert(name.clone()) {
                     return Err("invalid loft".into());
                 }
@@ -333,7 +662,7 @@ fn history<'a>(
                     base: *base,
                     height: 0.,
                     motion: Motion::Loft { sections: levels },
-                    op: Boolean::Add,
+                    op: if *cut { Boolean::Cut } else { Boolean::Add },
                     support: None,
                 };
                 if first.is_none() {
@@ -444,7 +773,20 @@ fn history<'a>(
                 following.push(Operation::Finish {
                     name: name.clone(),
                     feature: feature.clone(),
-                    caps: caps.clone(),
+                    caps: caps
+                        .iter()
+                        .map(|c| {
+                            if reversed.contains(feature) {
+                                if c == "start" {
+                                    "end".into()
+                                } else {
+                                    "start".into()
+                                }
+                            } else {
+                                c.clone()
+                            }
+                        })
+                        .collect(),
                     radius,
                     fillet: *fillet,
                 });
@@ -481,7 +823,20 @@ fn history<'a>(
                 {
                     return Err("placed sketches require finite linear motion".into());
                 }
-                let (base, height, motion) = if let Some((pitch, turns, about)) = &decl.helix {
+                let (base, height, motion) = if let Some(key) = &decl.wrap {
+                    let h = len(&decl.height, env)?;
+                    if first.is_none()
+                        || h <= 0.
+                        || !names.contains(key)
+                        || placement.is_some()
+                        || support.is_some()
+                        || !matches!(decl.sweep, Sweep::Up)
+                        || decl.from.is_some()
+                    {
+                        return Err("invalid wrap support or height".into());
+                    }
+                    (*offset, h, Motion::Wrap(key.clone()))
+                } else if let Some((pitch, turns, about)) = &decl.helix {
                     let Some(Placement::Explicit { origin, z, .. }) = part
                         .frames
                         .iter()
@@ -552,6 +907,11 @@ fn history<'a>(
                     let inward = decl.from.is_none() && decl.op != Boolean::Add;
                     let dir = if inward { -sign } else { *sign };
                     let start = offset + sign * len(&decl.from, env)?;
+                    if matches!(decl.sweep, Sweep::Down) && dir > 0.
+                        || matches!(decl.sweep, Sweep::Up) && dir < 0.
+                    {
+                        reversed.insert(decl.name.clone());
+                    }
                     let base = match decl.sweep {
                         Sweep::Both => start - h / 2.,
                         Sweep::Down if dir > 0. => start - h,
@@ -607,14 +967,19 @@ pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model,
     if !part.imports.is_empty() {
         return Err("imports require evaluate_at with a source path".into());
     }
-    resolve(part, overrides, Env::new())
+    resolve(part, overrides, Env::new(), None)
 }
 #[path = "imports.rs"]
 mod imports;
 pub use imports::evaluate_at;
-fn resolve(part: &Part, overrides: &BTreeMap<String, f64>, env: Env) -> Result<Model, String> {
+fn resolve(
+    part: &Part,
+    overrides: &BTreeMap<String, f64>,
+    env: Env,
+    root: Option<&std::path::Path>,
+) -> Result<Model, String> {
     let (mut env, parameters, formulas) = bindings(&part.bindings, overrides, env)?;
-    let (first, mut following) = history(part, &mut env, formulas)?;
+    let (first, mut following) = history(part, &mut env, formulas, root)?;
     let section = &first.section;
     let dim = |e: &Expr| {
         let n = length(e, &env)?;
@@ -639,6 +1004,10 @@ fn resolve(part: &Part, overrides: &BTreeMap<String, f64>, env: Env) -> Result<M
                 | Operation::Mirror { name, .. }
                 | Operation::Shell { name, .. }
                 | Operation::Finish { name, .. }
+                | Operation::WallFinish { name, .. }
+                | Operation::SewCut { name, .. }
+                | Operation::Split { name, .. }
+                | Operation::CutTool { name, .. }
                 | Operation::Combine { name, .. } => *name == hole.name,
             })
         {
@@ -880,11 +1249,35 @@ fn frames(part: &Part, env: &Env, model: &Model) -> Result<Frames, String> {
         let frame = match &decl.definition {
             Placement::Explicit { .. } => explicit_frame(&decl.definition, env)?,
             Placement::Face { support, at } => {
-                let (key, top) = cap_key(support)?;
-                let mut f = if let Some(end) = model.topology.extremities.get(&key) {
-                    end.clone()
+                let (mut f, top) = if support.role == "floor" {
+                    let Some(Operation::Split {
+                        plane: Plane::Xy,
+                        at,
+                        positive,
+                        ..
+                    }) = model
+                        .following
+                        .iter()
+                        .find(|o| matches!(o,Operation::Split{name,..} if *name==support.feature))
+                    else {
+                        return Err("missing planar split".into());
+                    };
+                    (
+                        Frame {
+                            origin: [0., 0., *at],
+                            x: [1., 0., 0.],
+                            z: [0., 0., if *positive { -1. } else { 1. }],
+                        },
+                        !*positive,
+                    )
                 } else {
-                    cap(support)?
+                    let (key, top) = cap_key(support)?;
+                    let f = if let Some(end) = model.topology.extremities.get(&key) {
+                        end.clone()
+                    } else {
+                        cap(support)?
+                    };
+                    (f, top)
                 };
                 if !(2..=3).contains(&at.len()) {
                     return Err("expected 2 or 3 coordinates".into());
@@ -929,4 +1322,8 @@ fn frames(part: &Part, env: &Env, model: &Model) -> Result<Frames, String> {
         }
     }
     Ok((out, sets))
+}
+
+pub(crate) fn assembly_frame(place: &Placement) -> Result<Frame, String> {
+    explicit_frame(place, &Env::new())
 }

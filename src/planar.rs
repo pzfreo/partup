@@ -547,8 +547,55 @@ impl SketchEval<'_> {
                 ))
                 .map_err(error)
             }
+            Profile::BoundPolygon(key, o) => {
+                self.poly(&self.positions(&Transform::Named(key.clone()))?, o)
+            }
+            Profile::Plot { .. } => Err("plot requires sew".into()),
+            Profile::Point(_) => Err("point formula needs a vertex context".into()),
+            Profile::Round(p, r) => {
+                let radius = self.positive(r)?;
+                let mut shape = child(p)?;
+                let mut pairs = vec![];
+                for (i, lp) in shape.loops.iter_mut().enumerate() {
+                    let n = lp.segs.len();
+                    for (k, s) in lp.segs.iter_mut().enumerate() {
+                        let id = format!("edge{i}_{k}");
+                        s.names.clear();
+                        s.names.insert(id.clone());
+                        if n > 1 {
+                            pairs.push((id, format!("edge{i}_{}", (k + 1) % n)));
+                        }
+                    }
+                }
+                for (a, b) in pairs {
+                    shape.fillet(&a, &b, radius).map_err(error)?;
+                }
+                Ok(shape)
+            }
             Profile::Polygon(pts, o) => {
-                self.poly(&pts.iter().map(|p| self.p(p)).collect::<R<Vec<_>>>()?, o)
+                let mut points = vec![];
+                for pt in pts {
+                    points.push(match pt {
+                        Vertex::Direct(c) => self.p(c)?,
+                        Vertex::Call(id, args) => {
+                            let (params, body, captured) =
+                                self.formulas.get(id).ok_or("unknown point formula")?;
+                            let Profile::Point(pair) = body else {
+                                return Err("expected point formula".into());
+                            };
+                            if args.len() != params.len() || self.budget.get() == 0 {
+                                return Err("invalid point formula call".into());
+                            }
+                            self.budget.set(self.budget.get() - 1);
+                            let mut env = captured.clone();
+                            for (k, v) in params.iter().zip(args) {
+                                env.insert(k.clone(), eval(v, self.env)?);
+                            }
+                            V::new(length(&pair[0], &env)?, length(&pair[1], &env)?)
+                        }
+                    });
+                }
+                self.poly(&points, o)
             }
             Profile::Ngon(n, d, o) => {
                 let n = self.count(n)?;
@@ -671,11 +718,18 @@ pub(super) fn section(sketch: &Sketch, env: &Env, formulas: &super::Formulas) ->
             return Err(format!("duplicate region {name}"));
         }
     }
-    let region = ctx
-        .names
-        .remove(&sketch.profile_name)
-        .ok_or("missing result region")?
-        .merged();
+    let region = if sketch
+        .profiles
+        .iter()
+        .all(|(_, p)| matches!(p, Profile::Rect(..)))
+    {
+        union(ctx.names.into_values().collect())?
+    } else {
+        ctx.names
+            .remove(&sketch.profile_name)
+            .ok_or("missing result region")?
+    }
+    .merged();
     region.check_simple().map_err(error)?;
     let mut islands = vec![];
     for (outer, holes) in region.faces() {

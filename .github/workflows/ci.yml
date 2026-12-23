@@ -20,8 +20,10 @@ jobs:
       - run: cargo +stable build --locked
       - run: cargo +stable fmt --manifest-path verify/Cargo.toml --check
       - run: cargo +stable run --locked --manifest-path verify/Cargo.toml -- target/debug/uppart
-      - name: Build compatibility probe
-        run: cargo +stable build --locked --example probe
+      - name: Build optimized geometry probe and verifier
+        run: |
+          cargo +stable build --release --locked --example probe
+          cargo +stable build --release --locked --manifest-path verify/Cargo.toml
       - name: Check 100 pinned public designs
         timeout-minutes: 20
         run: python3 tools/compatibility.py
