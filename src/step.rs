@@ -512,6 +512,53 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 }
                 result
             }
+            Operation::PointFinish {
+                name,
+                points,
+                radius,
+                fillet,
+            } => {
+                // Resolve against the current trimmed topology, before changing any edges.
+                let mut selected = Vec::new();
+                for point in points {
+                    let p = vector(*point);
+                    let mut matches = solid.edge_ids().filter(|&id| {
+                        let edge = solid.edge(id);
+                        let Some(curve) = &edge.curve else {
+                            return false;
+                        };
+                        let uses = solid.edge_uses(id);
+                        if edge.is_degenerate()
+                            || uses.len() != 2
+                            || solid.coedge_face(uses[0]) == solid.coedge_face(uses[1])
+                        {
+                            return false;
+                        }
+                        let (a, b) = edge.range;
+                        let t = curve.project(p, a.min(b), a.max(b));
+                        curve.eval(t).dist(p) <= springrep::tol::LINEAR
+                    });
+                    let id = matches
+                        .next()
+                        .ok_or_else(|| format!("{name}: no edge at {point:?}"))?;
+                    if matches.next().is_some() {
+                        return Err(format!("{name}: ambiguous edge at {point:?}").into());
+                    }
+                    if selected.contains(&id) {
+                        return Err(format!("{name}: duplicate edge at {point:?}").into());
+                    }
+                    selected.push(id);
+                }
+                let out = if *fillet {
+                    springrep::blend::fillet_edges(&solid, &selected, *radius, name)
+                } else {
+                    springrep::blend::chamfer_edges(&solid, &selected, *radius, name)
+                }?;
+                if needed.contains(name) {
+                    named.insert(name, out.clone());
+                }
+                out
+            }
             Operation::WallFinish {
                 name,
                 base,

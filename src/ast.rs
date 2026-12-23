@@ -140,6 +140,12 @@ pub enum Statement {
     Sew(String, Vec<[Expr; 2]>),
     Import(String, String),
     Split(String, crate::ir::Plane, Option<Expr>, Expr),
+    PointFinish {
+        name: String,
+        points: Vec<[Expr; 3]>,
+        radius: Expr,
+        fillet: bool,
+    },
     WallFinish(String, String, String, Expr, bool),
     Tool(String, String, Vec<(String, Expr)>),
     CutTool(String, String, Option<Placement>),

@@ -76,3 +76,7 @@ Independent Partdown benchmark generation exposed a restriction to linear motion
 ### Shells and larger pattern histories
 
 The independent benchmark also exposed an unnecessary planar-wall restriction in the shell operation. The selected opening must still be unique. An original cylindrical cup test checks both STEP volume and rejection of an excessive wall. We raised the history bound from 512 to 1,024 statements to fit generated patterns of up to 400 sequential tools, each with a sketch and a sweep.
+
+### World-space edge selector
+
+Springcraft's kernel-neutral conformance protocol describes some edge selections by points on the current solid. We independently designed `edges(at:[[x,y,z], ...])` to express those requests when the existing name selectors are insufficient. This syntax is an UpPart extension. We have no evidence that another Partdown implementation accepts it. Tests use an original rectangular block and drilled hole. The backend projects each point onto bounded SpringRep curves and requires a unique physical edge before applying a blend. The Partdown conformance repository reports this extension separately.

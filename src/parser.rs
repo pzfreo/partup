@@ -916,6 +916,31 @@ pub fn parse(source: &str) -> Result<Part, String> {
                     r.expect("edges")?;
                     r.expect("(")?;
                     let feature = r.ident()?.to_owned();
+                    if feature == "at" && r.take(":") {
+                        r.expect("[")?;
+                        let mut points = vec![];
+                        loop {
+                            points.push(*r.triple()?);
+                            if points.len() > 256 {
+                                return Err(r.error("edge selector limit"));
+                            }
+                            if !r.take(",") {
+                                break;
+                            }
+                        }
+                        r.expect("]")?;
+                        r.expect(")")?;
+                        r.expect(",")?;
+                        let radius = r.expr()?;
+                        r.expect(")")?;
+                        history.push(Statement::PointFinish {
+                            name,
+                            points,
+                            radius,
+                            fillet: op == "fillet",
+                        });
+                        continue;
+                    }
                     let mut caps = vec![];
                     if r.take(".") {
                         loop {

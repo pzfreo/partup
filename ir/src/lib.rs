@@ -195,6 +195,13 @@ pub enum Operation {
         at: f64,
         positive: bool,
     },
+    /// World-space witnesses on distinct edges of the current body.
+    PointFinish {
+        name: String,
+        points: Vec<[f64; 3]>,
+        radius: f64,
+        fillet: bool,
+    },
     WallFinish {
         name: String,
         base: String,

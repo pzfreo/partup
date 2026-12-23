@@ -759,6 +759,30 @@ fn history<'a>(
                     following.push(Operation::Sweep(Box::new(f)));
                 }
             }
+            Statement::PointFinish {
+                name,
+                points,
+                radius,
+                fillet,
+            } => {
+                let radius = length(radius, env)?;
+                if first.is_none()
+                    || points.is_empty()
+                    || radius <= 0.
+                    || !names.insert(name.clone())
+                {
+                    return Err(format!("invalid point edge finish {name}"));
+                }
+                following.push(Operation::PointFinish {
+                    name: name.clone(),
+                    points: points
+                        .iter()
+                        .map(|v| xyz(v, env))
+                        .collect::<Result<_, _>>()?,
+                    radius,
+                    fillet: *fillet,
+                });
+            }
             Statement::Finish {
                 name,
                 feature,
@@ -1005,6 +1029,7 @@ fn resolve(
                 | Operation::Mirror { name, .. }
                 | Operation::Shell { name, .. }
                 | Operation::Finish { name, .. }
+                | Operation::PointFinish { name, .. }
                 | Operation::WallFinish { name, .. }
                 | Operation::SewCut { name, .. }
                 | Operation::Split { name, .. }
