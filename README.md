@@ -7,13 +7,9 @@
 
 **100 of 100 public designs** compile unchanged and pass independent STEP readback. The [test corpus](#the-100-design-corpus) includes 93 parts and seven assemblies. Assemblies export as static sets of solids. Some surfaces are approximate. This measures STEP transfer, not agreement with another compiler.
 
-The [original Springcraft judge](https://github.com/pzfreo/partdown-conformance/tree/main/observed) passed **2,793 of 5,217 cases (53.54%)** with native UpPart and only syntax observed in public designs. That includes 2,781 strict geometry passes and 12 permitted refusals. A full test can require several builds, measurements and transformations. The separate program scores below measure individual files.
+The [original Springcraft judge](https://github.com/pzfreo/partdown-conformance/tree/main/results/combined) passed **3,011 of 5,217 cases (57.72%)** with native UpPart and syntax observed in public designs. That includes 2,999 strict geometry passes and 12 permitted refusals. A full case can require several builds, measurements and transformations. The separate program scores below measure individual files.
 
-The [family pilot](https://github.com/pzfreo/partdown-conformance/tree/main/observed/families) tested three examples from each of 38 groups. Four groups advanced to broader testing and passed 117 of 118 cases. These pilot results are separate from the published score.
-
-The [three largest families](https://github.com/pzfreo/partdown-conformance/tree/main/observed/families/largest) yielded 13 additional strict passes across 188 pilot attempts. Only joined solid edges passed all three initial samples.
-
-The [edge and conic pilot](https://github.com/pzfreo/partdown-conformance/tree/main/observed/families/rims) added 50 distinct strict passes in isolation. Partial selections passed 48/96 and curved edges passed 2/3. The published score is unchanged.
+The full run retained all 2,793 prior passes and added 218, including all 180 wins from the first three [family trials](https://github.com/pzfreo/partdown-conformance/tree/main/observed/families). The [new samples](https://github.com/pzfreo/partdown-conformance/tree/main/observed/families/sections) passed one of three each for lofts, variable or noncircular blends and corner transitions. Those three wins remain separate.
 
 The native Rust writer passes **5,452 of 5,452 expanded programs** and **387 of 387 shared programs** in the [evidence-track benchmark](https://github.com/pzfreo/partdown-conformance/tree/main/evidence). The overlapping suites are reported separately. Expanded includes 5,393 STEP checks and 59 required rejections. [Periodic face partitioning](docs/compatibility.md#native-periodic-step-export) runs inside the Rust writer with no Open Cascade dependency. The 65 inferred programs still need independent language evidence. See the [original benchmark](https://github.com/pzfreo/partdown-conformance/tree/main/results) for earlier measurements on different input files.
 

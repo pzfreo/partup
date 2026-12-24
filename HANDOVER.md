@@ -4,7 +4,11 @@ Start with AGENTS.md, PROVENANCE.md, docs/language-audit.md, docs/place.md and t
 
 ## Resume here
 
-December 24. The [extended evidence register](docs/dec24-designs.tsv) lists 38 new public files, including 13 using additive loft lists. R085a covers section syntax only. Keep curved interpolation separate. A rotated enclosing box demonstrated why the thin remainder retry can return a complete stock after an empty cut. Check strict containment before rescaling. Run tests/m6.rs including the thin box and cylinder controls. The conformance repository is combining the 180 isolated passes and tracking geometry fixes separately. Use the new native revision for the subsequent replay. Do not fold the additional sections trial into the published inputs.
+The [combined recording](https://github.com/pzfreo/partdown-conformance/tree/main/results/combined) with UpPart ec626ea reached 3011/5217 (2999 strict, 12 permitted refusals). All 2793 prior passes held. The previous native compiler reached 3003 with the combined translations, including all 180 distinct pilot wins and 30 other strict passes. Strict containment recovered three empty box cuts and separating tangent cuts recovered five refusals. All 32899 files passed the evidence validator and parsed with default features. Replay with suite/run.py and compare using suite/verify.py.
+
+Keep 35 failures, 14 uncredited refusals, 1729 unsupported and 428 excluded visible. Investigate the ten tight chains with four Q11 creases, eight moved plate refusals and B15 offset ambiguity documented in the report. Leave answers and tolerances untouched. Use only independent public evidence and default native Rust. The new UpPart docs/dec24-designs.tsv registers 38 more public files, 13 using additive loft lists. R085a covers named sections only. Keep general curved interpolation inferred.
+
+The [sections trial](https://github.com/pzfreo/partdown-conformance/tree/main/observed/families/sections) passed one of three per group. No expansion or credit in the combined run. Next try the frozen triples for face deletion and healing (78), height fields (65) and path sweeps (57). The largest remaining gaps are spline boundaries (204), joined solid edges (171) and cut or nested solid edges (138). Seek public spline control semantics and split edge cases by contact geometry. Older counts and plans below are historical.
 
 ## Edge and conic pilot
 
