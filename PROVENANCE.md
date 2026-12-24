@@ -152,6 +152,20 @@ Two original controls separate a tangent cylindrical pocket from an open slot an
 
 The optional exporter uses Open Cascade's [ShapeUpgrade_ShapeDivideClosed](https://dev.opencascade.org/doc/refman/html/class_shape_upgrade___shape_divide_closed.html) locally through cadquery-ocp 7.8.1.1.post1. The clipped ring and spindle in tools/test_uppart_split.py are original. These are file-transfer decisions. The independent tests and reader diagnostics supply no Partdown semantics.
 
+## 2026-12-23 · Owner's private ShapeKit comparison
+
+On 23 December 2026 the project owner used Claude to run ShapeKit privately on the partdown-conformance programs. The runs continued into 24 December. Claude had access to ShapeKit's command-line tool and its language reference.
+
+Before the public-design language audit, the owner learned from this comparison that ShapeKit and UpPart differed on two aspects of how cuts behave. The details are kept out of this repository so that they do not influence development.
+
+Claude suggested the prompts that led to the language audit, the split between observed and inferred rules, and the rewriting of programs to use observed rules only. The owner passed these to Codex as written. The audit prompt named ShapeKit only to say that it must not be consulted. It also warned that the benchmark's expected answers share UpPart's assumptions. The prompts did not mention ShapeKit's results or say which behaviour to expect.
+
+The first audit left the direction of cuts open. The owner then asked Codex to check cuts once more and gave it no other information. The owner already knew that ShapeKit differed, which may have influenced that request.
+
+The owner did not give Codex any ShapeKit output, scores, files or documentation, or the findings above. The language decisions recorded here rest on the public designs cited with them. No ShapeKit output was used to set expected answers or tolerances.
+
+The ShapeKit results have not been published. Claude drafted this section at the owner's request. It records what happened and does not claim formal clean-room development.
+
 ## Native periodic STEP partition
 
 SpringRep 2.6.1 supplies the plane split, contact imprint, bounded surface pieces, sewing, topological checks, measurements and STEP serialization. See the kernel's [plane split](https://docs.rs/springrep/2.6.1/springrep/boolean/fn.split.html), [contact contract](https://docs.rs/springrep/2.6.1/springrep/boolean/fn.imprint.html) and [sewing API](https://docs.rs/springrep/2.6.1/springrep/sew/fn.sew.html). The partition planes, eligibility checks and preservation checks are UpPart engineering decisions. The earlier optional export experiment established that face subdivision could help STEP readers. No Open Cascade code, files from another compiler, external modelling service or reference answers are used to construct the native solids.
