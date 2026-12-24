@@ -1,5 +1,12 @@
 # UpPart and partdown-conformance handover
 
+## Touching extrusions (issue #4)
+
+For a failed plane or cylinder union with face contact between bounding
+boxes, retry at enlarged scale and validate again in millimetres. Run
+`cargo test --locked --test touching_extrusions` for both orders and flat
+lengths. Keep the original error if the contact or volume checks fail.
+
 ## Placed revolution fix (issue #3)
 
 Commit f03ae9926afcc1251ec643bd0789d74f23cb0247 constructs placed turns

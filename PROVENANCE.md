@@ -205,3 +205,18 @@ straight length d = 6 − 2r and extrusion length L = 12 mm, each disk overlaps
 the rectangle in exactly one quadrant. Integrating the rectangle and remaining
 three quadrants gives L(πr²/2 + dr) + 3π(4r³/3 + dr²)/4. The tests also
 measure both axial trim positions after STEP readback.
+
+## Short flats at a shared interface
+
+[UpPart #4](https://github.com/pzfreo/uppart/issues/4) provides an original
+two-extrusion construction. The [placement](docs/place.md) and
+[mixed-path](docs/finishing.md) evidence gives perpendicular sweeps with
+quarter circles of radius 4. For flat length e, the smaller section has
+area A = 20 + 9e + 4π and perimeter P = 18 + 2e + 2π. The other section
+adds 54 to the area and 12 to the perimeter. The interiors are disjoint,
+so the volume is 6(54 + 2A). Removing both copies of the interface gives
+exterior area 2(54 + 2A) + 6(12 + 2P) − 108. The two perpendicular flats
+meet at a vertex and cannot be replaced by a diagonal. These geometric
+constraints are exact. The numerical cause is inferred from scale
+sensitivity and endpoint errors. The [tests](tests/touching_extrusions.rs)
+check the trimmed lines directly as well as both measures after STEP readback.

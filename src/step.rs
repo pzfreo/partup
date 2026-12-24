@@ -439,12 +439,15 @@ fn boolean_result(a: &Brep, b: &Brep, op: Boolean) -> Result6<Brep> {
         });
     }
     let result = match op {
-        Boolean::Add => return Ok(boolean::union(a, b)?),
+        Boolean::Add => {
+            return boolean::union(a, b)
+                .or_else(|err| recover_touching_union(a, b).ok_or_else(|| err.into()));
+        }
         Boolean::Cut => difference(a, b)?,
         Boolean::Intersect => boolean::intersection(a, b)?,
     };
     if result.solid_ids().next().is_none()
-        && let Some(recovered) = resolve_thin_remainder(a, b, op)
+        && let Some(recovered) = scaled_boolean(a, b, op)
     {
         return Ok(recovered);
     }
@@ -494,11 +497,38 @@ fn strictly_enclosed(stock: &Brep, tool: &Brep) -> bool {
     })
 }
 
+// A short edge at a shared interface can be lost to absolute coincidence
+// tests. Only retry when the bounding boxes meet along a plane, so the
+// interiors are disjoint and the union volume must be exactly additive.
+fn recover_touching_union(a: &Brep, b: &Brep) -> Option<Brep> {
+    if a.solid_ids().count() != 1 || b.solid_ids().count() != 1 {
+        return None;
+    }
+    let (x, y) = (measure::bbox(a), measure::bbox(b));
+    let overlap =
+        |lo: f64, hi: f64, other_lo: f64, other_hi: f64| hi.min(other_hi) - lo.max(other_lo);
+    let widths = [
+        overlap(x.min.x, x.max.x, y.min.x, y.max.x),
+        overlap(x.min.y, x.max.y, y.min.y, y.max.y),
+        overlap(x.min.z, x.max.z, y.min.z, y.max.z),
+    ];
+    if !widths.contains(&0.) || widths.iter().filter(|&&w| w > 0.).count() != 2 {
+        return None;
+    }
+    let out = scaled_boolean(a, b, Boolean::Add)?;
+    if out.solid_ids().count() != 1 || !springrep::check::check(&out).is_empty() {
+        return None;
+    }
+    let expected = measure::volume(a) + measure::volume(b);
+    let (area, volume) = measure::area_and_volume(&out);
+    (area.is_finite() && (volume - expected).abs() <= springrep::tol::LINEAR * area).then_some(out)
+}
+
 // SpringRep uses an absolute coincidence tolerance. An empty difference or
 // intersection can hide a thin overlap. Only retry analytic primitives, with
 // a smaller scale for curved faces to limit intersection conditioning errors.
 // Powers of two keep the unit conversion exact in floating point.
-fn resolve_thin_remainder(a: &Brep, b: &Brep, op: Boolean) -> Option<Brep> {
+fn scaled_boolean(a: &Brep, b: &Brep, op: Boolean) -> Option<Brep> {
     if op == Boolean::Cut && strictly_enclosed(a, b) {
         return None;
     }
@@ -522,7 +552,7 @@ fn resolve_thin_remainder(a: &Brep, b: &Brep, op: Boolean) -> Option<Brep> {
     let mut out = match op {
         Boolean::Cut => difference(&x, &y).ok()?,
         Boolean::Intersect => boolean::intersection(&x, &y).ok()?,
-        Boolean::Add => return None,
+        Boolean::Add => boolean::union(&x, &y).ok()?,
     };
     out.solid_ids().next()?;
     if !springrep::check::check(&out).is_empty() {

@@ -155,7 +155,16 @@ The [pair](../examples/pair.asm) uses two instances of the [link](../examples/li
 
 ### Very thin Boolean results
 
-SpringRep 2.6.1 has an absolute linear tolerance of 1e-7 mm. When subtraction or intersection returns an empty body, UpPart retries plane-only operands at 2¹⁷ scale, or planes and cylinders at 2⁵ scale. The smaller factor limits numerical error in curved intersections. This is a numerical heuristic. The large working size can exceed the kernel’s nominal 1,000 mm scale. A retry must pass the kernel checker at working scale and have finite positive volume after conversion back to millimetres. If it fails, the original empty result stands. Kernel errors on the original operation still propagate.
+SpringRep 2.6.1 has an absolute linear tolerance of 1e-7 mm. When subtraction or intersection returns an empty body, UpPart retries plane-only operands at 2¹⁷ scale, or planes and cylinders at 2⁵ scale. The smaller factor limits numerical error in curved intersections. This is a numerical heuristic. The large working size can exceed the kernel’s nominal 1,000 mm scale. A retry must pass the kernel checker at working scale and have finite positive volume after conversion back to millimetres. If it fails, the original empty result stands. Kernel errors on the original subtraction or intersection still propagate.
+
+For a failed union of two single solids, the same scaling can separate
+nearby vertices at a shared interface. The retry requires axis-aligned
+bounding boxes that meet exactly on one coordinate and overlap strictly
+on both others. This excludes positive-volume overlap and makes volume
+additive. The retry must produce one solid, pass the kernel checker at both
+scales and recover the volume sum within the kernel linear tolerance times
+exterior area. Otherwise UpPart returns the original error. Successful
+unions are unchanged. An oblique interface can fall outside this test.
 
 This can preserve slivers thinner than a receiving CAD system's sewing tolerance. A successful export does not guarantee that another kernel will keep them. The retry does not repair a partially lost feature when the original result is already nonempty.
 
