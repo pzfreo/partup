@@ -21,9 +21,13 @@ Send independent evidence and frozen tools downstream. Keep compatibility result
 
 ## What may cross back
 
-A tester can propose only a general question for independent review. A reviewer must remove design identities, links, examples, results, failure details, dimensions, coordinates, measurements, screenshots, geometry, suggested behaviour, code and proposed fixes. A safe question asks how an independently defined language feature can be tested from first principles. If the question would disclose the target behaviour, send nothing.
+**One question, one reviewer, one private log entry.** No ticket, new agent or automated transfer is required.
 
-Record who reviewed the wording, when, the exact released question and the recipient role in the restricted workspace. Do not automatically forward findings or open linked issues. The recipient must independently establish the specification from permitted evidence and record that basis before creating an original test. Leave uncertain behaviour explicitly inferred. Never turn reference observations into expected answers, tolerances, fixtures, compiler choices or scores.
+1. **Tester.** Privately propose a broad question about an independently documented feature. Use the form “How can we test [feature] from first principles?” Keep all findings private. Never contact compiler development directly.
+2. **Reviewer.** Someone other than the tester, such as the project owner, checks only the proposed wording without opening the report. Could the same question have been asked without seeing a comparison? Remove design identities, links, examples, results, failure details, dimensions, coordinates, measurements, screenshots, geometry, suggested behaviour, code and fixes. If the topic itself hints at the answer or identifies the case, send nothing. Anyone who sees restricted details stays out of the affected technical work.
+3. **Handoff.** The tester records the reviewer’s approval on one line in the private compatibility HANDOVER.md using `date | reviewer | conformance | exact approved question`. The reviewer manually copies only the question into a fresh conformance session. Never forward the log, conversation or attachments, link issues across the boundary or automate delivery.
+4. **Conformance.** Treat the question as a topic only. Independently establish and record the rule from permitted language evidence and mathematics before writing an original test. If evidence is insufficient, record the uncertainty and stop. For a reproducible defect, give UpPart only the independent test, derivation and reproduction steps. An ordinary compiler issue is optional.
+5. **Compiler and retest.** Verify that independent basis before making a change. Compatibility testers may rerun their private checks when the next frozen build is available. Keep retest results private. Never use reference observations to set expectations, change tolerances, design fixtures, choose fixes or alter scores.
 
 ## Exposure and review
 

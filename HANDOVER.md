@@ -2,6 +2,8 @@
 
 Start with AGENTS.md, PROVENANCE.md, docs/language-audit.md, docs/place.md and the sibling partdown-conformance/evidence/README.md. Keep public design research separate from compiler work. Never use other compilers, expected geometry or scores as language evidence, change answers or loosen tolerances.
 
+[Feedback procedure](CLEAN_ROOM.md#what-may-cross-back) — For compatibility-related work, accept only independently justified conformance reports. Verify the evidence and reproduce the defect before changing code.
+
 ## Session boundary
 
 Read [AGENTS.md](AGENTS.md) and [CLEAN_ROOM.md](CLEAN_ROOM.md) first. This checkout supports compiler development or language research. Choose one role per fresh session. Keep external comparison files, reports, prompts and scratch data confined to partdown-compatibility. Never resume technical work here from an exposed conversation. Use only independently sourced evidence and controls. Record milestones in this handover without reference-derived details.
