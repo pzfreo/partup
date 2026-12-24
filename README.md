@@ -7,7 +7,7 @@
 
 **100 of 100 public designs** compile unchanged and pass independent STEP readback. The [test corpus](#the-100-design-corpus) includes 93 parts and seven assemblies. Assemblies export as static sets of solids. Some surfaces are approximate. This measures STEP transfer, not agreement with another compiler.
 
-UpPart passed **5,440 of 5,452 programs** in the [geometry benchmark](https://github.com/pzfreo/partdown-conformance/tree/main/results), including 5,381 STEP checks and 59 expected rejections. All 5,393 positive inputs now produce STEP files. Seven programs with point discrepancies and five with mass-property read failures remain unresolved. See [thin Boolean results](docs/compatibility.md#very-thin-boolean-results) and [sketch contacts](docs/compatibility.md#empty-sweep-results-and-sketch-contacts).
+The native Rust writer passes **5,442 of 5,452** [evidence-track programs](https://github.com/pzfreo/partdown-conformance/tree/main/evidence), including 59 required rejections. Six point checks and four mass-property checks remain unresolved with native export. The [optional split-face exporter](docs/compatibility.md#optional-split-face-step-export) passed those ten cases with the same reader. See the [original benchmark](https://github.com/pzfreo/partdown-conformance/tree/main/results) for earlier measurements on different input files.
 
 ## What is Partdown?
 

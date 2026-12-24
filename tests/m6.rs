@@ -315,3 +315,20 @@ fn tilted_rotary_tools_trim_and_bore_a_later_boss() {
     .unwrap();
     verify(&m, (2. * (4. - 1.) + 4. * (9. - 1.)) * PI);
 }
+
+#[test]
+fn tangent_blind_cavity_uses_two_closed_shells() {
+    for (x, void) in [(-4., true), (-3., true), (-5., false)] {
+        let m = model(&format!(
+            "sketch block on xy {{p=rect(12,10)}} base=extrude(block,8)
+            sketch tool on xy(2) {{c=circle(r:2,center:[{x},0])}}
+            pocket=cut(tool,from:-4,depth:4)"
+        ))
+        .unwrap();
+        let text = export_step(&m).unwrap();
+        assert_eq!(text.contains("BREP_WITH_VOIDS"), void);
+        if void {
+            verify(&m, 960. - 16. * PI);
+        }
+    }
+}

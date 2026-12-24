@@ -4,6 +4,16 @@ Start with AGENTS.md, PROVENANCE.md, docs/language-audit.md, docs/place.md and t
 
 ## Resume here
 
+### STEP interoperability investigation
+
+Starting revisions are 57b937d (UpPart) and 8f5177d (conformance). The native writer now represents the blind cylindrical cavity tangent to planar stock as an oriented void. Both readers return 1000 − 24π mm³. The original 12 × 10 × 8 mm test exercises an enclosed, tangent and open cut. This fixes the slit in the file, with no change to the subtraction or its coordinates.
+
+All ten other files failed again without optional parameter curves. An ordinary Open Cascade round trip cleared four mass refusals but left six point failures. Splitting closed faces cleared all ten in a trial. The complete native rescore passed **5377/5387 OBSERVED, 65/65 INFERRED, 5442/5452 expanded and 387/387 shared**. The optional exporter recovered the ten in a focused check. Two additional tiny caps failed topology validation after splitting. The exporter now warns and retains the original STEP when validation fails. The native and split-face reports belong separately in the conformance repository. No evidence track or Partdown rule changes.
+
+Run cargo build --release --locked, set UPPART to that binary and follow docs/compatibility.md and the sibling evidence/README.md for the split-face rescore. See the latest conformance evidence report for full results and reproduction. Next investigate a native periodic face partitioner to remove the Open Cascade dependency for these trims. Keep the native unresolved cases visible until direct output passes. Local checks passed formatting, strict Clippy, 86 Rust tests and three exporter controls.
+
+### Previous finishing review
+
 UpPart evidence 10d21c8 and conformance 3630bd1 complete the finishing and profile review. See docs/finishing.md and evidence/README.md. Expanded passes are **5376/5387 OBSERVED, 65/65 INFERRED, 5441/5452 total**. Shared remains 387/387. All 101 newly translated cases passed. Every other result was reused only after checking source bytes and manifest entries. No score status, expected answer or tolerance changed. Stable Rust formatting, strict Clippy, 85 tests, 14 evidence tests and all checksums passed.
 
 The remaining 65 are 59 rejection contracts, 3 placed partial turns and 3 perforated shells. Seek publicly authored negative examples or a public specification for rejections. For shells look for a pre-existing hole with independently dimensioned wall and floor. For turns seek a placed asymmetric sector with independent endpoints. The same six point and five read failures remain. Keep all diagnostics separate from scoring.

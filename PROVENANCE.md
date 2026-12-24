@@ -145,3 +145,9 @@ The [finishing review](docs/finishing.md) records the public evidence for R048a,
 ## Follow-up evidence screen
 
 The [additional search](docs/remaining-evidence.md) records pinned source digests, selection and negative findings. Only public design text supplied language evidence. The two related shell examples leave through-hole handling unresolved. No classifications or compiler behavior changed.
+
+## STEP interoperability
+
+Two original controls separate a tangent cylindrical pocket from an open slot and a fully enclosed bore. The volume of the tangent subtraction follows directly from the disjoint interiors of the removed cylinder and the remaining material. SpringRep 2.6.1 writes an oriented inner shell for an ordinary void. We use that STEP convention for the tangent case. The writer adapter depends on SpringRep's generated record layout.
+
+The optional exporter uses Open Cascade's [ShapeUpgrade_ShapeDivideClosed](https://dev.opencascade.org/doc/refman/html/class_shape_upgrade___shape_divide_closed.html) locally through cadquery-ocp 7.8.1.1.post1. The clipped ring and spindle in tools/test_uppart_split.py are original. These are file-transfer decisions. The independent tests and reader diagnostics supply no Partdown semantics.

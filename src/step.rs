@@ -1,3 +1,4 @@
+mod cavity;
 use crate::{Model, Section};
 use springrep::{
     boolean::difference,
@@ -1115,7 +1116,11 @@ pub(crate) fn inspect(m: &mut Model) -> Result<(), String> {
     Ok(())
 }
 fn spring_step(m: &Model) -> Result6<String> {
-    Ok(step::write(&build(m)?, &m.name)?)
+    let body = build(m)?;
+    if let Some(text) = cavity::write(m, &body)? {
+        return Ok(text);
+    }
+    Ok(step::write(&body, &m.name)?)
 }
 pub fn export_step(model: &Model) -> Result<String, Box<dyn std::error::Error>> {
     if model.pmi.is_empty() {

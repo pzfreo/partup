@@ -170,3 +170,25 @@ For explicit orthonormal X and Z, a full turn around local y at a uses the line 
 ### Paired rims and mixed paths
 
 The [finishing review](finishing.md) supports fillet radius, paired cap perimeters on a plain extrusion and absolute line endpoints with through arcs. Selection of inner boundaries, meeting rounds, rejection policy and chamfer conventions retain their earlier status.
+
+## Tangent cavities and closed faces
+
+A cylinder can lie inside a polyhedron while touching a planar wall along one generator. The kernel can encode the contact as an inner loop of two straight edges that double back on the same segment. This creates a slit of zero area. For a single cylindrical subtraction we check that the two opposite uses meet the same inward cylinder, that the stock is convex and planar, and that both circular caps are contained in every stock half-space. We then emit the original shells as BREP_WITH_VOIDS with the tool shell reversed. This leaves the contact in place. A cut through the wall still uses the Boolean boundary. A tangent solid remains singular at contact and other CAD systems may impose stricter manifold requirements.
+
+### Optional split-face STEP export
+
+Some readers fail to integrate a trimmed surface of revolution at a pole or disagree on point containment across a doubly periodic trim. Removing optional parameter curves did not resolve the failures. An Open Cascade read and write alone recovered mass on four affected exports, but left the six point discrepancies. Dividing closed faces before writing recovered the point checks too. This comparison isolates a sensitivity to representation. It does not establish a unique defect in either kernel.
+
+For geometry transfer, build the release CLI and install the optional dependency in a Python 3.12 virtual environment. From the repository root run
+
+```sh
+cargo build --release --locked
+python -m pip install --only-binary=:all: cadquery-ocp==7.8.1.1.post1
+export UPPART="$PWD/target/release/uppart"
+python -B tools/test_uppart_split.py
+tools/uppart_split.py build examples/coupon.part -o coupon.step
+```
+
+The wrapper accepts an explicit output path and repeated `--set` options. It invokes the native compiler locally and never overwrites an existing file. The Open Cascade rewrite is geometry-only. It can change names, face counts, file metadata and numerical rounding. Keep the native writer when face identity matters. The helper passes through AP242. No verifier or benchmark data is used during export.
+
+Only trimmed surfaces of revolution with a seam and trimmed tori with at least two seams trigger the rewrite. The helper divides closed faces across the part, retains the native 1e−7 mm STEP uncertainty and reads the result again. Invalid topology or a changed solid count causes a warning and preserves the native file. This matters for very small caps. These checks are necessary but do not prove geometric equivalence.
