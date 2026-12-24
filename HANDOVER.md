@@ -6,6 +6,12 @@ Start with AGENTS.md, PROVENANCE.md, docs/language-audit.md, docs/place.md and t
 
 ### Original judge with observed syntax only
 
+The [largest three follow-up](https://github.com/pzfreo/partdown-conformance/tree/main/observed/families/largest) reused the nine frozen samples. Joined solid edges passed 3/3 then 8/179 more. Cuts passed 2/3. Splines passed 0/3. Only joined edges advanced. The 13 new strict passes in 188 attempts are separate from the 117 earlier wins and the 2793 published passes. No full rerun. All 444 programs parsed on the default compiler. The 30 controls passed.
+
+Use observed/families/largest.py and the pinned neutral export to reproduce. The pilot adds material at a pocket or boss root, clips a revolved round on a sphere and solves tangent arcs around a stepped rim. Recompute the inset edges of a convex polyhedron before adding the radius back. All 326 registered design hashes matched. R050 stays inferred. None of the 60 sampled polynomial spans reduces to an exact line or circular arc.
+
+Next subdivide the 171 unresolved joined cases by contact geometry. Start with 40 fillets on pairs of boxes. Keep the failed cut sample with intersecting channels and the spline samples fixed. Seek public knot and control-point semantics before attempting more spline cases. Keep experimental features off and preserve answers and tolerances.
+
 The [family pilot](https://github.com/pzfreo/partdown-conformance/tree/main/observed/families) froze 2387 unsupported and excluded IDs at conformance 133fbad. Keep the 37 failing or refused IDs separate. Three representatives from each of 38 families gave 12 strict passes, 89 unsupported, one uncredited refusal and 12 rejection-policy blocks. The blocked cases were also probed individually without credit. Observed selection can now load the NIST set for diagnostics. STEP import remains unsupported.
 
 Four families passed all three samples. The pilot then passed 105 of their other 106 cases, giving 117/118 at 1e-7. Convex prism rounds reached 44/44, drilled plate offsets 39/40, rounded shells 24/24 and cone offsets 10/10. All 117 wins have initial and edited source links in observed/families/reports/matches.csv. All 580 distinct archived inputs used the default compiler. Keep the pilot opt-in and separate from the published 5217 count. No expected answers or tolerances changed.
