@@ -21,10 +21,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Check optional periodic STEP export
+      - name: Check native periodic export and wrapper pass-through
         run: |
-          python -m venv "$RUNNER_TEMP/step"
-          "$RUNNER_TEMP/step/bin/pip" install --only-binary=:all: cadquery-ocp==7.8.1.1.post1
+          python -m venv --without-pip "$RUNNER_TEMP/step"
           UPPART="$PWD/target/debug/uppart" "$RUNNER_TEMP/step/bin/python" -B tools/test_uppart_split.py
       - run: cargo +stable fmt --manifest-path verify/Cargo.toml --check
       - run: cargo +stable run --locked --manifest-path verify/Cargo.toml -- target/debug/uppart

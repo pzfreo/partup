@@ -175,7 +175,19 @@ The [finishing review](finishing.md) supports fillet radius, paired cap perimete
 
 A cylinder can lie inside a polyhedron while touching a planar wall along one generator. The kernel can encode the contact as an inner loop of two straight edges that double back on the same segment. This creates a slit of zero area. For a single cylindrical subtraction we check that the two opposite uses meet the same inward cylinder, that the stock is convex and planar, and that both circular caps are contained in every stock half-space. We then emit the original shells as BREP_WITH_VOIDS with the tool shell reversed. This leaves the contact in place. A cut through the wall still uses the Boolean boundary. A tangent solid remains singular at contact and other CAD systems may impose stricter manifold requirements.
 
+### Native periodic STEP export
+
+The Rust writer can divide a trimmed periodic face so readers see smaller parameter domains. This runs after modelling. It leaves feature selection, measurement and later Boolean operations unchanged. No extra tool or CLI flag is required.
+
+For a torus with at least two seam edges and a trim shared with another face, the plane passes through the centre perpendicular to the rotation axis. For a circular meridian with a pole, seam and shared trim, a plane through the rotation axis divides the turn at right angles to the meridian plane. The face must span both sides of the circle centre along that axis. This keeps small tip caps intact.
+
+The writer works on each single-shell solid separately and chooses at most one plane per solid. SpringRep splits the solid into complementary halves. Imprinting aligns the subdivisions of matching cut faces. The writer discards both copies of each contact and sews the remaining faces with their original names. This can split neighbouring faces and repeat names. PMI-bearing models retain their original topology so a manufacturing reference can still identify a unique face.
+
+Sewing must succeed at the kernel's normal linear resolution. The writer checks the component, tunnel and cavity counts, face name set, bounding corners, centroid, area and volume. For area and volume it scales the linear resolution by the bounding diagonal and original surface area, respectively. If partition or validation fails the writer keeps the original geometry. These checks constrain a representation change and do not alter the independent scorer. They cannot guarantee equivalence for every possible trim.
+
 ### Optional split-face STEP export
+
+The legacy Python helper remains available for separate experiments. The native benchmark uses the Rust executable directly.
 
 Some readers fail to integrate a trimmed surface of revolution at a pole or disagree on point containment across a doubly periodic trim. Removing optional parameter curves did not resolve the failures. An Open Cascade read and write alone recovered mass on four affected exports, but left the six point discrepancies. Dividing closed faces before writing recovered the point checks too. This comparison isolates a sensitivity to representation. It does not establish a unique defect in either kernel.
 

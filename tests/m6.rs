@@ -332,3 +332,72 @@ fn tangent_blind_cavity_uses_two_closed_shells() {
         }
     }
 }
+
+#[test]
+fn clipped_ring_preserves_separate_solids_and_trim() {
+    let ring = "sketch s on xz { p=circle(r:2,center:[5,0]) } ring=revolve(s,axis:y)";
+    let full = export_step(&model(ring).unwrap()).unwrap();
+    assert_eq!(full.matches("TOROIDAL_SURFACE(").count(), 1);
+    let m = model(&format!(
+        "{ring}
+        sketch clip on xy(3) {{ p=rect(6,16,center:[-6,0]) }}
+        slot=cut(clip,depth:6)
+        sketch pad on xy {{ p=rect(2,2,center:[12,0]) }}
+        half=extrude(pad,2)"
+    ))
+    .unwrap();
+    let data = export_step(&m).unwrap();
+    assert_eq!(data.matches("ADVANCED_FACE('ring.side'").count(), 2);
+    assert!(data.contains("ADVANCED_FACE('half.start'"));
+    let read = springrep::step::read(data.as_bytes(), "ring").unwrap();
+    assert!(read.rejected.is_empty());
+    assert_eq!(read.brep.solid_ids().count(), 2);
+    near(
+        springrep::measure::volume(&read.brep),
+        m.measurements().volume,
+    );
+    #[cfg(feature = "ap242")]
+    {
+        use haecceity::classify::{Classifier, State};
+        let part = haecceity::step::read_step(data.as_bytes()).unwrap();
+        let classifier = Classifier::new(&part);
+        for z in [-1., 1.] {
+            for (x, y, want) in [
+                (5., 0., State::In),
+                (-5., 0., State::Out),
+                (0., 5., State::In),
+                (0., 0., State::Out),
+            ] {
+                assert_eq!(classifier.classify([x, y, z]), want);
+            }
+        }
+    }
+}
+
+#[test]
+fn spindle_partition_preserves_integrated_volume_and_leaves_tip_alone() {
+    let spindle = "sketch s on xz { p=path([0,-6],arc([0,6],through:[3,0])) }
+        spindle=revolve(s,axis:y)";
+    let cut = model(&format!(
+        "{spindle}
+        sketch trim on xy(7) {{p=rect(10,10)}} slot=cut(trim,depth:2)"
+    ))
+    .unwrap();
+    let data = export_step(&cut).unwrap();
+    assert_eq!(data.matches("SURFACE_OF_REVOLUTION(").count(), 2);
+    // Integrate pi * (sqrt(7.5^2 - z^2) - 4.5)^2 from -6 to 5.
+    let primitive = |z: f64| {
+        let r2 = 7.5_f64.powi(2);
+        PI * ((r2 + 4.5_f64.powi(2)) * z
+            - z.powi(3) / 3.
+            - 4.5 * (z * (r2 - z * z).sqrt() + r2 * (z / 7.5).asin()))
+    };
+    verify(&cut, primitive(5.) - primitive(-6.));
+    let tip = model(&format!(
+        "{spindle}
+        sketch trim on xy(5.99) {{p=rect(10,10)}} slot=cut(trim,depth:13)"
+    ))
+    .unwrap();
+    let data = export_step(&tip).unwrap();
+    assert_eq!(data.matches("SURFACE_OF_REVOLUTION(").count(), 1);
+}

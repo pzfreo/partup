@@ -39,6 +39,18 @@ class Export(unittest.TestCase):
             command = [sys.executable, EXPORTER, "build", part, "-o", dst]
             subprocess.run(command, check=True)
             before, after = src.read_bytes(), dst.read_bytes()
+            # The native writer can already partition both trimmed controls.
+            # In that case the optional wrapper must preserve every byte.
+            surface = (
+                b"TOROIDAL_SURFACE(" if body.startswith(RING) else b"SURFACE_OF_REVOLUTION("
+            )
+            if split and before.count(surface) > 1:
+                self.assertEqual(before.count(surface), 2)
+                self.assertIn(b"LENGTH_MEASURE(1.E-7)", before)
+                self.assertNotIn(b"SEAM_CURVE(", before)
+                self.assertFalse(needs_split(before))
+                self.assertEqual(before, after)
+                return
             self.assertEqual(needs_split(before), split)
             if split:
                 self.assertGreater(after.count(b"ADVANCED_FACE("), before.count(b"ADVANCED_FACE("))

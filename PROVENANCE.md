@@ -151,3 +151,9 @@ The [additional search](docs/remaining-evidence.md) records pinned source digest
 Two original controls separate a tangent cylindrical pocket from an open slot and a fully enclosed bore. The volume of the tangent subtraction follows directly from the disjoint interiors of the removed cylinder and the remaining material. SpringRep 2.6.1 writes an oriented inner shell for an ordinary void. We use that STEP convention for the tangent case. The writer adapter depends on SpringRep's generated record layout.
 
 The optional exporter uses Open Cascade's [ShapeUpgrade_ShapeDivideClosed](https://dev.opencascade.org/doc/refman/html/class_shape_upgrade___shape_divide_closed.html) locally through cadquery-ocp 7.8.1.1.post1. The clipped ring and spindle in tools/test_uppart_split.py are original. These are file-transfer decisions. The independent tests and reader diagnostics supply no Partdown semantics.
+
+## Native periodic STEP partition
+
+SpringRep 2.6.1 supplies the plane split, contact imprint, bounded surface pieces, sewing, topological checks, measurements and STEP serialization. See the kernel's [plane split](https://docs.rs/springrep/2.6.1/springrep/boolean/fn.split.html), [contact contract](https://docs.rs/springrep/2.6.1/springrep/boolean/fn.imprint.html) and [sewing API](https://docs.rs/springrep/2.6.1/springrep/sew/fn.sew.html). The partition planes, eligibility checks and preservation checks are UpPart engineering decisions. The earlier optional export experiment established that face subdivision could help STEP readers. No Open Cascade code, files from another compiler, external modelling service or reference answers are used to construct the native solids.
+
+The original clipped ring and spindle controls now include a disconnected pad, analytic point classifications, direct integration of the circular meridian and a short cap. These tests concern exchange geometry only. They establish no new Partdown rules.

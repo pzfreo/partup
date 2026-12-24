@@ -1,4 +1,5 @@
 mod cavity;
+mod partition;
 use crate::{Model, Section};
 use springrep::{
     boolean::difference,
@@ -1118,6 +1119,13 @@ pub(crate) fn inspect(m: &mut Model) -> Result<(), String> {
 fn spring_step(m: &Model) -> Result6<String> {
     let body = build(m)?;
     if let Some(text) = cavity::write(m, &body)? {
+        return Ok(text);
+    }
+    // PMI references unique source faces. Partition geometry-only exports.
+    if m.pmi.is_empty()
+        && let Some(divided) = partition::partition(&body)
+        && let Ok(text) = step::write(&divided, &m.name)
+    {
         return Ok(text);
     }
     Ok(step::write(&body, &m.name)?)

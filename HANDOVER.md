@@ -4,6 +4,14 @@ Start with AGENTS.md, PROVENANCE.md, docs/language-audit.md, docs/place.md and t
 
 ## Resume here
 
+### Native periodic STEP export complete
+
+The Rust release CLI passed **5387/5387 OBSERVED, 65/65 INFERRED, 5452/5452 expanded and 387/387 shared**. These are the evidence inputs with unchanged program archive, answers, verifier and tolerances. Shared overlaps expanded. Use the sibling evidence/README.md for the scoring commands and evidence/scores/native-changes.csv for the ten recoveries. The historical split-scores report used the optional exporter. The current native run never invokes that helper.
+
+All ten failures reproduced at e00c625 with conformance ef8fd53. The six random-chain files missed 32 of 1152 probes in total. Four trimmed revolutions failed mass readback. All now pass. See docs/compatibility.md and src/step/partition.rs. The first trial accidentally combined disconnected solids when sewing. The final implementation processes one solid at a time and validates topology and measurements. Keep the disconnected pad, small cap and analytic volume tests in tests/m6.rs. Formatting, strict Clippy, 88 default and 84 no-default-feature Rust tests passed. Three wrapper controls passed in a dependency-free Python environment.
+
+Next work is independent evidence for the 59 rejection rules, three partial turns and three perforated shells. Consult docs/remaining-evidence.md first. Remaining engineering limits include PMI face identity, multi-shell bodies and complex trims requiring more than one partition plane. Never infer language rules from a geometry pass. The previous milestones below are historical.
+
 ### Verified scores and Windows build
 
 [Conformance ef8fd53](https://github.com/pzfreo/partdown-conformance/tree/ef8fd532ae019a76be88bf5d418174fb8751ad4e/evidence) records both complete runs on UpPart 5d1954b. Native passed 5442/5452. The optional exporter passed **5452/5452** (5387 observed and 65 inferred). Both passed 387/387 shared. The two suites overlap. All expected answers, tolerances and programs remain frozen. Conformance CI passed exact regeneration and all 15 evidence tests. Rust CI passed including 100 public designs and optional exporter controls.
