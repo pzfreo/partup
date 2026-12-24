@@ -193,3 +193,15 @@ An independent rotated-box control reproduced an empty cut that regained stock d
 ## Isolation of black-box validation
 
 A separate public-export comparison was initially conducted in a session that had also performed development work. That session saw third-party outputs and is excluded from further implementation or language decisions. The compiler was frozen before comparison. No compiler changes were made for that exercise. Comparison materials were moved out of the development and mathematical test repositories. The [clean-room policy](CLEAN_ROOM.md) governs future sessions. This administrative separation does not retroactively certify prior work.
+
+## Placed turn with a narrow cylindrical band
+
+The user supplied the standalone [Corner input](tests/fixtures/Corner.part)
+and the quarter-disk construction. The [regression](tests/placed_turn.rs)
+combines the placed-axis and additive-turn evidence in [rotary](docs/rotary.md)
+with the mixed line and through-arc syntax in [finishing](docs/finishing.md).
+Both frames give local y = (−0.64, 0.48, −0.6). With radius r = 2.99999 mm,
+straight length d = 6 − 2r and extrusion length L = 12 mm, each disk overlaps
+the rectangle in exactly one quadrant. Integrating the rectangle and remaining
+three quadrants gives L(πr²/2 + dr) + 3π(4r³/3 + dr²)/4. The tests also
+measure both axial trim positions after STEP readback.

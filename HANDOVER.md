@@ -1,5 +1,14 @@
 # UpPart and partdown-conformance handover
 
+## Placed revolution fix (issue #3)
+
+Commit f03ae9926afcc1251ec643bd0789d74f23cb0247 constructs placed turns
+in sketch coordinates before rigid placement. The Corner regressions check
+the analytic union volume, closed topology and narrow cylindrical band in
+both orientations. Run `cargo test --locked --test placed_turn` to repeat.
+The verified default-feature Linux wheel is pinned to binary-artifacts
+commit ffcc35bbc0d8181512409733d1d974a570158ffb.
+
 Start with AGENTS.md, PROVENANCE.md, docs/language-audit.md, docs/place.md and the sibling partdown-conformance/evidence/README.md.
 
 ## Public evidence policy update

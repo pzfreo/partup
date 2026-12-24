@@ -355,6 +355,22 @@ fn sweep(
         };
         return along_path(points, *bend, profile, &model.feature, Some(frame));
     }
+    // Classify meridian segments before placement. Subtracting world-space
+    // endpoints of a short axial line can turn a cylinder into a shallow cone.
+    let (base, placement) = if let Motion::Revolve {
+        placement: Some(_), ..
+    } = model.motion
+    {
+        let local = Frame::new(Vec3::ZERO, Vec3::new(0., 0., 1.), Vec3::new(1., 0., 0.))?;
+        let (x, y, z) = (base.x, base.y, base.z);
+        let placement = springrep::math::Transform::rigid(
+            [[x.x, y.x, z.x], [x.y, y.y, z.y], [x.z, y.z, z.z]],
+            base.origin,
+        )?;
+        (local, Some(placement))
+    } else {
+        (base, None)
+    };
     let mut solids = profiles.iter().map(|p| match model.motion {
         Motion::Helix {
             origin,
@@ -391,6 +407,9 @@ fn sweep(
     let mut solid = solids.next().ok_or("empty profile")??;
     for s in solids {
         solid.append(&s?);
+    }
+    if let Some(placement) = placement {
+        solid.transform(&placement);
     }
     if let Some(h) = hole {
         let tool = extrude(

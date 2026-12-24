@@ -269,3 +269,13 @@ Original controls in tests/extensions.rs cover volume, missing and escaping depe
 The [38 additional designs](loft-evidence.md) support the additive loft list form. UpPart already accepts that syntax. Ruled interpolation between curved profiles remains an implementation choice. No third-party design files were copied into this repository.
 
 An independent rotated-box control reproduced an empty cut that regained stock during the scaled retry for thin material. A conservative half-space check now skips recovery only when a planar cutter with six quadrilateral faces strictly encloses a polyhedral stock. The roundoff margin makes containment harder to certify. It does not change tolerances for any measured geometry or judge check. The existing thin overlap and contact controls still apply.
+
+### Short axial lines in placed turns
+
+A straight segment parallel to the local turn axis sweeps a cylinder even
+when it joins two tangent arcs. Construct placed turns in sketch coordinates
+and apply the sketch's rigid placement, including its normal offset, before
+combining solids. This preserves the local axis, angle and offset without
+using differences of translated world coordinates to classify the segment.
+A full turn is invariant under changing the meridian about its axis. This
+invariance does not apply to a partial turn.
