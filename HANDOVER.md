@@ -4,6 +4,16 @@ Start with AGENTS.md, PROVENANCE.md, docs/language-audit.md, docs/place.md and t
 
 ## Resume here
 
+### Original Springcraft coverage
+
+Count original seed-1 IDs separately. The frozen 5452 programs map to 2067 of 5217 IDs. Shared overlaps expanded. The new target is all 3150 missing IDs including queries, rejection and STEP. Preserve the original judge as the authority for case outcomes.
+
+The new supplement maps 3150 previously empty IDs to 5482 additional programs. The join audit against the original expanded archive finds exactly 5217 distinct IDs. Of the 3150, 2475 request modelling operations, 299 supply query operands and query metadata, 190 require rejection, 185 read or sew STEP, and one checks validation. The 33 NIST dependencies are external. Only 408 of these 3150 use exclusively the basic translator, including 292 query inputs. That is a syntax inventory, not public confirmation. Do not add these counts to the evidence scores.
+
+The upstream judge baseline with point edges on the previous native compiler passed 955 of 2781 additional positive requests. It left 1786 unsupported, 24 refused and 16 failed. Rejection and STEP were outside this baseline. For the new experiment see the sibling supplement/README.md and its optional judge command. Check every cohort's outcome separately. File generation, STEP export, judge passes and independent semantic confirmation are four different claims.
+
+Engineering decisions include checking edge witnesses against trimmed physical edges, retaining signed sphere radii and real hole loops, periodic controls for single B-spline loops, separate full affine and rigid operations and restricted sibling STEP paths. Imported STEP and new editing syntax are experimental. Known limits include empty intersections, some blends at their limits, complex spline operations and STEP readback. Run the four original controls in UpPart tests/extensions.rs and the complete Rust checks before publishing changes. Keep the frozen manifests, expected answers, original judge and tolerances unchanged.
+
 ### Native periodic STEP export complete
 
 The Rust release CLI passed **5387/5387 OBSERVED, 65/65 INFERRED, 5452/5452 expanded and 387/387 shared**. These are the evidence inputs with unchanged program archive, answers, verifier and tolerances. Shared overlaps expanded. Use the sibling evidence/README.md for the scoring commands and evidence/scores/native-changes.csv for the ten recoveries. The historical split-scores report used the optional exporter. The current native run never invokes that helper.

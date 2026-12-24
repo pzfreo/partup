@@ -309,6 +309,27 @@ fn history<'a>(
                     support: None,
                 });
             }
+            Statement::StepFile(name, path, sew) => {
+                if first.is_some() || !names.insert(name.clone()) {
+                    return Err("STEP import requires empty stock".into());
+                }
+                if sew.is_some_and(|d| d <= 0.) {
+                    return Err("expected positive sewing tolerance".into());
+                }
+                let data = imports::step_file(root.ok_or("STEP requires path")?, path)?;
+                first = Some(SweepFeature {
+                    feature: name.clone(),
+                    sketch: String::new(),
+                    profile: String::new(),
+                    section: Section::Contours(vec![]),
+                    plane: Plane::Xy,
+                    base: 0.,
+                    height: 0.,
+                    motion: Motion::StepFile(data, *sew),
+                    op: Boolean::Add,
+                    support: None,
+                });
+            }
             Statement::Mesh(name, path) => {
                 if first.is_some() || !names.insert(name.clone()) {
                     return Err("mesh import requires empty stock".into());
@@ -768,6 +789,50 @@ fn history<'a>(
                     following.push(Operation::Sweep(Box::new(f)));
                 }
             }
+            Statement::Precision(name, data) => {
+                if !names.insert(name.clone()) {
+                    return Err(format!("duplicate sweep {name}"));
+                }
+                let f = SweepFeature {
+                    feature: name.clone(),
+                    sketch: String::new(),
+                    profile: name.clone(),
+                    section: Section::Contours(vec![]),
+                    plane: Plane::Xy,
+                    base: 0.,
+                    height: 0.,
+                    motion: Motion::Precision(data.clone()),
+                    op: Boolean::Add,
+                    support: None,
+                };
+                if first.is_none() {
+                    first = Some(f)
+                } else {
+                    following.push(Operation::Sweep(Box::new(f)))
+                }
+            }
+            Statement::DirectEdit {
+                name,
+                action,
+                points,
+                values,
+            } => {
+                if first.is_none() || !names.insert(name.clone()) {
+                    return Err(format!("invalid direct edit {name}"));
+                }
+                following.push(Operation::DirectEdit {
+                    name: name.clone(),
+                    action: action.clone(),
+                    points: points
+                        .iter()
+                        .map(|v| xyz(v, env))
+                        .collect::<Result<_, _>>()?,
+                    values: values
+                        .iter()
+                        .map(|v| scalar(v, env))
+                        .collect::<Result<_, _>>()?,
+                });
+            }
             Statement::PointFinish {
                 name,
                 points,
@@ -1044,6 +1109,7 @@ fn resolve(
                 | Operation::Mirror { name, .. }
                 | Operation::Shell { name, .. }
                 | Operation::Finish { name, .. }
+                | Operation::DirectEdit { name, .. }
                 | Operation::PointFinish { name, .. }
                 | Operation::WallFinish { name, .. }
                 | Operation::SewCut { name, .. }

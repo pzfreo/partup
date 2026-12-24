@@ -1,5 +1,7 @@
 mod cavity;
+mod edit;
 mod partition;
+mod precision;
 use crate::{Model, Section};
 use springrep::{
     boolean::difference,
@@ -263,6 +265,15 @@ fn sweep(
     hole: Option<&crate::ir::ThroughHole>,
     target: Option<&Brep>,
 ) -> Result6<Brep> {
+    if let Motion::StepFile(data, sew) = &model.motion {
+        return Ok(match sew {
+            Some(d) => step::sew(data, *d)?,
+            None => step::read_part(data, &model.feature)?,
+        });
+    }
+    if let Motion::Precision(data) = &model.motion {
+        return precision::make(data, &model.feature);
+    }
     if let Motion::Wrap(key) = &model.motion {
         return wrapped(model, target.ok_or("missing spherical stock")?, key);
     }
@@ -567,6 +578,18 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 }
                 result
             }
+            Operation::DirectEdit {
+                name,
+                action,
+                points,
+                values,
+            } => {
+                let out = edit::apply(&solid, name, action, points, values)?;
+                if needed.contains(name) {
+                    named.insert(name, out.clone());
+                }
+                out
+            }
             Operation::PointFinish {
                 name,
                 points,
@@ -576,29 +599,7 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 // Resolve against the current trimmed topology, before changing any edges.
                 let mut selected = Vec::new();
                 for point in points {
-                    let p = vector(*point);
-                    let mut matches = solid.edge_ids().filter(|&id| {
-                        let edge = solid.edge(id);
-                        let Some(curve) = &edge.curve else {
-                            return false;
-                        };
-                        let uses = solid.edge_uses(id);
-                        if edge.is_degenerate()
-                            || uses.len() != 2
-                            || solid.coedge_face(uses[0]) == solid.coedge_face(uses[1])
-                        {
-                            return false;
-                        }
-                        let (a, b) = edge.range;
-                        let t = curve.project(p, a.min(b), a.max(b));
-                        curve.eval(t).dist(p) <= springrep::tol::LINEAR
-                    });
-                    let id = matches
-                        .next()
-                        .ok_or_else(|| format!("{name}: no edge at {point:?}"))?;
-                    if matches.next().is_some() {
-                        return Err(format!("{name}: ambiguous edge at {point:?}").into());
-                    }
+                    let id = edit::edge(&solid, name, *point)?;
                     // An edge set may have several witnesses on the same curve.
                     // Resolve every point and preserve first occurrence order.
                     if !selected.contains(&id) {

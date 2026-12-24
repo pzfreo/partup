@@ -80,6 +80,8 @@ Open the two STEP files in a CAD viewer. The plate grows from 34 × 18 × 6 mm t
 
 UpPart also supports typed parameters, units, arithmetic and trigonometry, reusable profile formulas, oriented sketch planes, solid booleans, fillets, helical cuts, ruled lofts, shells with planar or curved walls, mirrors and circular arrays. Disconnected parts can be exported as multiple STEP solids.
 
+Experimental [control geometry, direct edits and STEP input](docs/compatibility.md#experimental-modelling-commands) are available as UpPart extensions. These commands do not establish Partdown language semantics.
+
 An [UpPart extension](docs/compatibility.md) lets you select edges on the current solid by a point on each edge, for example `rim = chamfer(edges(at:[[0,2,8]]),1)`. Use named selectors when sharing a design with other Partdown compilers.
 
 Try a [two-link assembly](examples/pair.asm) with a cylindrical joint using `uppart build examples/pair.asm -o pair.step`. UpPart resolves sibling parts, applies component parameters and places each solid at its declared joint position.

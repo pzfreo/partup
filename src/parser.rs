@@ -1,5 +1,7 @@
 #[path = "declarations.rs"]
 mod declarations;
+#[path = "precision_parser.rs"]
+mod precision_parser;
 #[path = "sketch_parser.rs"]
 mod sketch_parser;
 use crate::ast::*;
@@ -436,7 +438,11 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>),
     if !declarations_only && !r.take("sketch") {
         r.ident()?;
         r.expect("=")?;
-        if !r.take("import") && !r.take("sculpt") {
+        if !r.take("import")
+            && !r.take("sculpt")
+            && !r.take("precisionSweep")
+            && !r.take("readStep")
+        {
             r.expect("tube")?;
         }
         r.expect("(")?;
@@ -923,6 +929,63 @@ pub fn parse(source: &str) -> Result<Part, String> {
                             cut: op == "cut",
                         });
                     }
+                }
+                "readStep" => {
+                    let path = r.string()?;
+                    let sew = if r.take(",") {
+                        r.expect("sew")?;
+                        r.expect(":")?;
+                        Some(r.literal()?)
+                    } else {
+                        None
+                    };
+                    r.expect(")")?;
+                    history.push(Statement::StepFile(name, path, sew));
+                }
+                "precisionSweep" => {
+                    history.push(Statement::Precision(name, Box::new(r.precision()?)));
+                }
+                "directEdit" => {
+                    let action = r.ident()?.to_owned();
+                    for token in [",", "at", ":", "["] {
+                        r.expect(token)?;
+                    }
+                    let mut points = Vec::new();
+                    if !r.take("]") {
+                        loop {
+                            if points.len() >= 256 {
+                                return Err(r.error("direct edit point limit"));
+                            }
+                            points.push(*r.triple()?);
+                            if r.take("]") {
+                                break;
+                            }
+                            r.expect(",")?;
+                        }
+                    }
+                    for token in [",", "values", ":", "["] {
+                        r.expect(token)?;
+                    }
+                    let mut values = Vec::new();
+                    if !r.take("]") {
+                        loop {
+                            if values.len() >= 256 {
+                                return Err(r.error("direct edit parameter limit"));
+                            }
+                            values.push(r.expr()?);
+                            if r.take("]") {
+                                break;
+                            }
+                            r.expect(",")?;
+                        }
+                    }
+                    r.expect(")")?;
+                    history.push(Statement::DirectEdit {
+                        name,
+                        action,
+                        points,
+                        values,
+                    });
                 }
                 "fillet" | "chamfer" => {
                     r.expect("edges")?;

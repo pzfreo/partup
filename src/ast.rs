@@ -136,10 +136,18 @@ pub enum Support {
 pub enum Statement {
     Limbs(String, Vec<Brush>, Box<[Expr; 2]>),
     Mesh(String, String),
+    StepFile(String, String, Option<f64>),
+    Precision(String, Box<crate::ir::precise::Precision>),
     Sculpt(String, Box<Sculpt>),
     Sew(String, Vec<[Expr; 2]>),
     Import(String, String),
     Split(String, crate::ir::Plane, Option<Expr>, Expr),
+    DirectEdit {
+        name: String,
+        action: String,
+        points: Vec<[Expr; 3]>,
+        values: Vec<Expr>,
+    },
     PointFinish {
         name: String,
         points: Vec<[Expr; 3]>,

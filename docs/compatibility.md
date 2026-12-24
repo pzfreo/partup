@@ -204,3 +204,60 @@ tools/uppart_split.py build examples/coupon.part -o coupon.step
 The wrapper accepts an explicit output path and repeated `--set` options. It invokes the native compiler locally and never overwrites an existing file. The Open Cascade rewrite is geometry-only. It can change names, face counts, file metadata and numerical rounding. Keep the native writer when face identity matters. The helper passes through AP242. No verifier or benchmark data is used during export.
 
 Only trimmed surfaces of revolution with a seam and trimmed tori with at least two seams trigger the rewrite. The helper divides closed faces across the part, retains the native 1e−7 mm STEP uncertainty and reads the result again. Invalid topology or a changed solid count causes a warning and preserves the native file. This matters for very small caps. These checks are necessary but do not prove geometric equivalence.
+
+## Experimental modelling commands
+
+These three commands are UpPart extensions. They have no status in the public language audit. They use millimetres and radians for raw geometry. The explicit control data is literal. Edit values may also use scalar expressions.
+
+```
+partdown 2
+part "Rounded rail" {
+  stock = precisionSweep(extrude,origin:[0,0,0],z:[0,0,1],x:[1,0,0],[[arc([0,0],2,0,6.283185307179586)]],7)
+  wider = directEdit(affine,at:[],values:[2,0,0,0,0,1,0,0,0,0,1,0])
+}
+```
+
+### precisionSweep
+
+The initial arguments are a form name and a frame given by origin, z axis and x hint as above. A profile is a list of loops, outer loop first. Each loop consists of explicit segments in sketch coordinates. Use `line(a,b)`, `arc(center,radius,start,sweep)`, `conic(a,apex,b,weight)`, `smooth(a,apex,b,order,weight)` or `bspline(degree,knots,controls)`. A sole spline of degree one through three must be periodic with repeated knots and control points spanning its seam. Higher degrees use a unit-weight NURBS. All lists are nonempty, up to 4096 entries each.
+
+| Form | Remaining arguments |
+| --- | --- |
+| sphere | radius about the frame origin |
+| extrude | profile, distance along z |
+| turn | radial/axial profile, angle about z |
+| screw | radial/axial profile, rise per radian, angle |
+| path | profile, list of straight(length) and bend(radius,angle) legs beginning along z and turning about y |
+| rail | profile, local 3D bspline, twist in radians |
+| ruled, loft | list of section(height,profile) entries for ruled or smooth interpolation |
+| slab | size pair, u knots, v knots, rectangular grid of bicubic height coefficients |
+
+As with other additive sweeps, a later sweep adds to current stock. Named Boolean operands refer to the individual tools.
+
+### directEdit
+
+The edit applies to the current body. Supply `at` as a list of world-space witness triples and `values` as a list of scalars. Both lists have a limit of 256. Edges must resolve uniquely on the trimmed physical boundary. Use face interiors for face selections. A matrix is three consecutive rows of four numbers, including translation.
+
+| Action | Selection | Values |
+| --- | --- | --- |
+| offset | none | signed distance |
+| shell | open faces, possibly none | inward thickness |
+| offset_faces, thicken | faces | signed distance |
+| delete_faces | faces | empty |
+| move_faces | faces | rigid matrix |
+| draft | faces | neutral origin xyz, pull xyz, angle |
+| affine, move, affine_join | none | affine, rigid or affine matrix respectively. The last joins a transformed copy |
+| fillet_radii, chamfer_distances | edges | one value per witness |
+| fillet_faces, full_round | two faces or side, middle, side | radius or empty respectively |
+| chamfer_two | edge then reference face | two distances |
+| fillet_variable | edge then start vertex | initial and final radius |
+| fillet_conic, fillet_g2 | edges | setback and rho, or offset and centre radius |
+| fillet_setback, fillet_setback_g2 | edges | radius and setback |
+| split_positive, split_negative | none | plane origin xyz, normal xyz. Empty results cannot be exported |
+| exchange | none | empty. Write and reimport STEP in memory |
+
+### readStep
+
+Use `stock = readStep("stock.step")` as the initial solid. Add `sew:0.001` after the file name to sew loose faces at that explicit distance. Only a sibling .step or .stp file up to 16 MiB is accepted. The compiler resolves it against the design directory. STEP parsing uses SpringRep. Importing a model for further editing does not promise retention of metadata, PMI or assembly identity.
+
+Original controls in tests/extensions.rs cover volume, missing and escaping dependencies, malformed inputs, a periodic section and exchange. Consult the sibling conformance repository's supplement for the case inventory. File coverage and passing the upstream checks are separate measures.

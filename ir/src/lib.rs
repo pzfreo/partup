@@ -114,6 +114,8 @@ pub struct Brush {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum Motion {
+    StepFile(std::sync::Arc<[u8]>, Option<f64>),
+    Precision(Box<precise::Precision>),
     Limbs(Vec<Brush>, f64),
     Mesh(Vec<[[f64; 3]; 3]>),
     Sculpt {
@@ -196,6 +198,12 @@ pub enum Operation {
         plane: Plane,
         at: f64,
         positive: bool,
+    },
+    DirectEdit {
+        name: String,
+        action: String,
+        points: Vec<[f64; 3]>,
+        values: Vec<f64>,
     },
     /// World-space witnesses on distinct edges of the current body.
     PointFinish {
@@ -500,3 +508,4 @@ impl Model {
         }
     }
 }
+pub mod precise;

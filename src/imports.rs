@@ -9,10 +9,12 @@ pub fn evaluate_at(
     source: &Path,
 ) -> Result<Model, String> {
     if part.imports.is_empty()
-        && !part
-            .history
-            .iter()
-            .any(|s| matches!(s, Statement::Tool(..) | Statement::Mesh(..)))
+        && !part.history.iter().any(|s| {
+            matches!(
+                s,
+                Statement::Tool(..) | Statement::Mesh(..) | Statement::StepFile(..)
+            )
+        })
     {
         return evaluate(part, overrides);
     }
@@ -124,4 +126,18 @@ pub(super) fn stl(root: &Path, file: &str) -> Result<Vec<[[f64; 3]; 3]>, String>
         facets.push(facet);
     }
     Ok(facets)
+}
+
+pub(super) fn step_file(root: &Path, file: &str) -> Result<std::sync::Arc<[u8]>, String> {
+    if file.contains(['/', ':', '\\']) || !(file.ends_with(".step") || file.ends_with(".stp")) {
+        return Err("expected sibling STEP file".into());
+    }
+    let path = root.join(file).canonicalize().map_err(|e| e.to_string())?;
+    if path.parent() != Some(root)
+        || !path.is_file()
+        || path.metadata().map_err(|e| e.to_string())?.len() > 16_777_216
+    {
+        return Err("invalid STEP dependency".into());
+    }
+    fs::read(path).map(Into::into).map_err(|e| e.to_string())
 }
