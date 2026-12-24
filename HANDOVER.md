@@ -4,6 +4,12 @@ Start with AGENTS.md, PROVENANCE.md, docs/language-audit.md, docs/place.md and t
 
 ## Resume here
 
+### Verified scores and Windows build
+
+[Conformance ef8fd53](https://github.com/pzfreo/partdown-conformance/tree/ef8fd532ae019a76be88bf5d418174fb8751ad4e/evidence) records both complete runs on UpPart 5d1954b. Native passed 5442/5452. The optional exporter passed **5452/5452** (5387 observed and 65 inferred). Both passed 387/387 shared. The two suites overlap. All expected answers, tolerances and programs remain frozen. Conformance CI passed exact regeneration and all 15 evidence tests. Rust CI passed including 100 public designs and optional exporter controls.
+
+The additional cross-platform wheel run 51469696138 failed while rustc compiled step-io 0.4.0 on Windows with STATUS_STACK_OVERFLOW. Linux and macOS passed. The Windows wheel job now sets a 32 MiB compiler worker stack. This is a CI environment change only. See GitHub Actions for the latest checks. Next pursue native periodic partitions and independent evidence for the remaining inferred rules.
+
 ### STEP interoperability investigation
 
 Starting revisions are 57b937d (UpPart) and 8f5177d (conformance). The native writer now represents the blind cylindrical cavity tangent to planar stock as an oriented void. Both readers return 1000 − 24π mm³. The original 12 × 10 × 8 mm test exercises an enclosed, tangent and open cut. This fixes the slit in the file, with no change to the subtraction or its coordinates.
