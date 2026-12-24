@@ -432,11 +432,57 @@ fn boolean_result(a: &Brep, b: &Brep, op: Boolean) -> Result6<Brep> {
     Ok(result)
 }
 
+// An enclosing cutter leaves no sliver to recover. Scaling a very large
+// cutter can lose its containment relation and return the original stock.
+// Prove containment for polyhedra only. Every stock vertex must be strictly
+// behind every outward support plane, even allowing for arithmetic roundoff.
+fn strictly_enclosed(stock: &Brep, tool: &Brep) -> bool {
+    use springrep::geom::Curve;
+    if tool.solid_ids().count() != 1
+        || tool.face_ids().count() != 6
+        || tool.vertex_ids().count() != 8
+        || tool.edge_ids().count() != 12
+        || stock.vertex_ids().next().is_none()
+        || ![stock, tool].iter().all(|b| {
+            b.edge_ids()
+                .all(|i| matches!(b.edge(i).curve, Some(Curve::Line(_))))
+                && b.face_ids()
+                    .all(|i| matches!(b.face(i).surface, Surface::Plane(_)))
+        })
+    {
+        return false;
+    }
+    tool.face_ids().all(|i| {
+        let face = tool.face(i);
+        let Surface::Plane(p) = &face.surface else {
+            return false;
+        };
+        let [l] = face.loops.as_slice() else {
+            return false;
+        };
+        let edges = &tool.lp(*l).coedges;
+        if edges.len() != 4 {
+            return false;
+        }
+        let n = if face.reversed { -p.frame.z } else { p.frame.z };
+        let behind = |q: Vec3| {
+            let margin = 64. * f64::EPSILON * (1. + q.norm() + p.frame.origin.norm());
+            (q - p.frame.origin).dot(n) < -margin
+        };
+        tool.vertex_ids().all(|v| {
+            edges.iter().any(|&e| tool.coedge_start(e) == v) || behind(tool.vertex(v).point)
+        }) && stock.vertex_ids().all(|v| behind(stock.vertex(v).point))
+    })
+}
+
 // SpringRep uses an absolute coincidence tolerance. An empty difference or
 // intersection can hide a thin overlap. Only retry analytic primitives, with
 // a smaller scale for curved faces to limit intersection conditioning errors.
 // Powers of two keep the unit conversion exact in floating point.
 fn resolve_thin_remainder(a: &Brep, b: &Brep, op: Boolean) -> Option<Brep> {
+    if op == Boolean::Cut && strictly_enclosed(a, b) {
+        return None;
+    }
     let mut scale = 131072.;
     for body in [a, b] {
         for id in body.face_ids() {

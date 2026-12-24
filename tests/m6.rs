@@ -401,3 +401,17 @@ fn spindle_partition_preserves_integrated_volume_and_leaves_tip_alone() {
     let data = export_step(&tip).unwrap();
     assert_eq!(data.matches("SURFACE_OF_REVOLUTION(").count(), 1);
 }
+
+#[test]
+fn enclosing_cut_must_stay_empty_after_a_change_of_units() {
+    // The two origins differ by ten units along the common normal.
+    // In cutter coordinates the stock spans [10,14] inside [0,1000000].
+    let axes = "z:[0.2672612419124244,-0.5345224838248488,0.8017837257372732],x:[-0.8944271909999159,-0.4472135954999579,0]";
+    let body = format!(
+        "sketch a on place(origin:[-29055,-11923,24682],{axes}) {{p=rect(6,8)}}
+         stock=extrude(a,4)
+         sketch b on place(origin:[-29057.672612419123,-11917.65477516175,24673.982162742628],{axes}) {{p=rect(2000000,2000000)}}
+         gone=cut(b,from:-1000000,depth:1000000)"
+    );
+    assert!(model(&body).unwrap_err().contains("removed all material"));
+}

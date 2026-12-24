@@ -263,3 +263,9 @@ The edit applies to the current body. Supply `at` as a list of world-space witne
 Use `stock = readStep("stock.step")` as the initial solid. Add `sew:0.001` after the file name to sew loose faces at that explicit distance. Only a sibling .step or .stp file up to 16 MiB is accepted. The compiler resolves it against the design directory. STEP parsing uses SpringRep. Importing a model for further editing does not promise retention of metadata, PMI or assembly identity.
 
 Original controls in tests/extensions.rs cover volume, missing and escaping dependencies, malformed inputs, a periodic section and exchange. Consult the sibling conformance repository's supplement for the case inventory. File coverage and passing the upstream checks are separate measures.
+
+## December 24 follow-up
+
+The [38 additional designs](loft-evidence.md) support the additive loft list form. UpPart already accepts that syntax. Ruled interpolation between curved profiles remains an implementation choice. No third-party design files were copied into this repository.
+
+An independent rotated-box control reproduced an empty cut that regained stock during the scaled retry for thin material. A conservative half-space check now skips recovery only when a planar cutter with six quadrilateral faces strictly encloses a polyhedral stock. The roundoff margin makes containment harder to certify. It does not change tolerances for any measured geometry or judge check. The existing thin overlap and contact controls still apply.

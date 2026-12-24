@@ -4,6 +4,8 @@ Start with AGENTS.md, PROVENANCE.md, docs/language-audit.md, docs/place.md and t
 
 ## Resume here
 
+December 24. The [extended evidence register](docs/dec24-designs.tsv) lists 38 new public files, including 13 using additive loft lists. R085a covers section syntax only. Keep curved interpolation separate. A rotated enclosing box demonstrated why the thin remainder retry can return a complete stock after an empty cut. Check strict containment before rescaling. Run tests/m6.rs including the thin box and cylinder controls. The conformance repository is combining the 180 isolated passes and tracking geometry fixes separately. Use the new native revision for the subsequent replay. Do not fold the additional sections trial into the published inputs.
+
 ## Edge and conic pilot
 
 The next three modelling triples reached 3/3 on partial edge selections, 2/3 on curved prisms and 0/3 on conics. STEP import was also probed separately, 0/3. Partial selections added 45/93 further passes. Keep these 50 strict passes separate from the previous 117 and 13 and from the 2793 official passes. The sharp transition below the tight corner cap fails Q11. Preserve that failure. The standalone suite remains unchanged. Run observed/families/rims.py in partdown-conformance with a fresh output directory to record and verify the isolated pilot.

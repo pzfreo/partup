@@ -181,3 +181,9 @@ The syntax for precisionSweep, directEdit and readStep is new to UpPart. This wo
 ## Observed-only live adapter review
 
 For this review we rechecked all 326 local design texts against the SHA-256 entries in [language-sources.tsv](docs/language-sources.tsv). A case-insensitive scan using `\bedges\s*\(\s*at\s*:` and `\b(?:readStep|directEdit|precisionSweep)\s*\(` found no matches, including in comments. This describes the sample only. It does not establish a rejection policy. The conformance adapter constructs programs from request parameters with the existing evidence rules. Measurements of those programs contribute no new language evidence.
+
+## December 24 follow-up
+
+The [38 additional designs](docs/loft-evidence.md) support the additive loft list form. UpPart already accepts that syntax. Ruled interpolation between curved profiles remains an implementation choice. No third-party design files were copied into this repository.
+
+An independent rotated-box control reproduced an empty cut that regained stock during the scaled retry for thin material. A conservative half-space check now skips recovery only when a planar cutter with six quadrilateral faces strictly encloses a polyhedral stock. The roundoff margin makes containment harder to certify. It does not change tolerances for any measured geometry or judge check. The existing thin overlap and contact controls still apply.
