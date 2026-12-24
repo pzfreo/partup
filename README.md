@@ -7,6 +7,8 @@
 
 **100 of 100 public designs** compile unchanged and pass independent STEP readback. The [test corpus](#the-100-design-corpus) includes 93 parts and seven assemblies. Assemblies export as static sets of solids. Some surfaces are approximate. This measures STEP transfer, not agreement with another compiler.
 
+The [original Springcraft judge](https://github.com/pzfreo/partdown-conformance/tree/main/observed) passed **2,260 of 5,217 cases (43.32%)** with native UpPart and only syntax observed in public designs. That includes 2,249 strict geometry passes and 11 permitted refusals. A full test can require several builds, measurements and transformations. The separate program scores below measure individual files.
+
 The native Rust writer passes **5,452 of 5,452 expanded programs** and **387 of 387 shared programs** in the [evidence-track benchmark](https://github.com/pzfreo/partdown-conformance/tree/main/evidence). The overlapping suites are reported separately. Expanded includes 5,393 STEP checks and 59 required rejections. [Periodic face partitioning](docs/compatibility.md#native-periodic-step-export) runs inside the Rust writer with no Open Cascade dependency. The 65 inferred programs still need independent language evidence. See the [original benchmark](https://github.com/pzfreo/partdown-conformance/tree/main/results) for earlier measurements on different input files.
 
 See the [387 examples using observed syntax](https://github.com/pzfreo/partdown-conformance/tree/main/examples). [Experimental trials](https://github.com/pzfreo/partdown-conformance/tree/main/experimental) are excluded from the Partdown score.

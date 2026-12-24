@@ -177,3 +177,7 @@ The original clipped ring and spindle controls now include a disconnected pad, a
 The Cargo feature `experimental` isolates all three proposals below and the earlier point selector (R112). All four are disabled by default. Successful experimental trials cannot promote a rule to OBSERVED.
 
 The syntax for precisionSweep, directEdit and readStep is new to UpPart. This work uses the public geometry contracts of SpringRep 2.6.1 and the public [Springcraft benchmark protocol](https://github.com/springcraft-ai/brep-conformance/tree/a3d86dc4fd5d0bc3cbc825b92bcbac8c15006269/protocol). It adds no observations about independently authored Partdown. The examples and tests were written for this project. Geometry inputs, reader fixtures, queries and judge results remain in the separate conformance project. No code from any other Partdown compiler was used.
+
+## Observed-only live adapter review
+
+For this review we rechecked all 326 local design texts against the SHA-256 entries in [language-sources.tsv](docs/language-sources.tsv). A case-insensitive scan using `\bedges\s*\(\s*at\s*:` and `\b(?:readStep|directEdit|precisionSweep)\s*\(` found no matches, including in comments. This describes the sample only. It does not establish a rejection policy. The conformance adapter constructs programs from request parameters with the existing evidence rules. Measurements of those programs contribute no new language evidence.

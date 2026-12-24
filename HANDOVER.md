@@ -4,6 +4,14 @@ Start with AGENTS.md, PROVENANCE.md, docs/language-audit.md, docs/place.md and t
 
 ## Resume here
 
+### Original judge with observed syntax only
+
+Default UpPart 62762f6 with the observed adapter passed **2260/5217** original Springcraft 3.1.1 seed-1 IDs. There were 2249 strict 1e-7 passes and 11 permitted limit refusals. Keep 22 failures, 7 refusals, 2500 unsupported and 428 exclusions visible. The 249 rejection policies and 179 STEP cases have no credited pass. The 326 public texts matched their registered hashes. This is independent public design evidence, with no claim of official Anthropic verification. No experimental syntax or Open CASCADE was used.
+
+Use partdown-conformance/observed/README.md to reproduce the full run and audit the reports. The original judge saw 4789 IDs. Archive and CSV integrity checks cover all 30562 distinct programs and 5217 verdict rows. Of the original 3150 gaps, 578 passed. The 387 shared examples overlap the frozen set and 386 passed the full test. The reversed operand check for case-0345 failed topology validation. Reproduced the refusal with the default CLI on the archived reverse-intersection file. Preserve all answers and tolerances.
+
+Next investigate Boolean operations with composite right operands, repeated edits on existing solids and primitive profiles with curved boundaries. Separate ambiguous STEP point checks from actual construction errors using original analytic controls. Recheck the whole selection after changes. The public language audit remains the authority for accepted forms. Keep private compiler output out of language research.
+
 ### Default language boundary
 
 Keep UpPart's `experimental` Cargo feature off for Partdown conformance. The four opt-in proposals are `edges(at:…)`, `directEdit`, `precisionSweep` and `readStep`. Keep them available for feedback to Anthropic. Do not count these trials toward Partdown coverage. The goal is compatibility with independently evidenced syntax, even if some Springcraft requests cannot be expressed.
