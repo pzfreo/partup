@@ -13,6 +13,8 @@ The [family pilot](https://github.com/pzfreo/partdown-conformance/tree/main/obse
 
 The [three largest families](https://github.com/pzfreo/partdown-conformance/tree/main/observed/families/largest) yielded 13 additional strict passes across 188 pilot attempts. Only joined solid edges passed all three initial samples.
 
+The [edge and conic pilot](https://github.com/pzfreo/partdown-conformance/tree/main/observed/families/rims) added 50 distinct strict passes in isolation. Partial selections passed 48/96 and curved edges passed 2/3. The published score is unchanged.
+
 The native Rust writer passes **5,452 of 5,452 expanded programs** and **387 of 387 shared programs** in the [evidence-track benchmark](https://github.com/pzfreo/partdown-conformance/tree/main/evidence). The overlapping suites are reported separately. Expanded includes 5,393 STEP checks and 59 required rejections. [Periodic face partitioning](docs/compatibility.md#native-periodic-step-export) runs inside the Rust writer with no Open Cascade dependency. The 65 inferred programs still need independent language evidence. See the [original benchmark](https://github.com/pzfreo/partdown-conformance/tree/main/results) for earlier measurements on different input files.
 
 See the [387 examples using observed syntax](https://github.com/pzfreo/partdown-conformance/tree/main/examples). [Experimental trials](https://github.com/pzfreo/partdown-conformance/tree/main/experimental) are excluded from the Partdown score.

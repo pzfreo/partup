@@ -4,6 +4,12 @@ Start with AGENTS.md, PROVENANCE.md, docs/language-audit.md, docs/place.md and t
 
 ## Resume here
 
+## Edge and conic pilot
+
+The next three modelling triples reached 3/3 on partial edge selections, 2/3 on curved prisms and 0/3 on conics. STEP import was also probed separately, 0/3. Partial selections added 45/93 further passes. Keep these 50 strict passes separate from the previous 117 and 13 and from the 2793 official passes. The sharp transition below the tight corner cap fails Q11. Preserve that failure. The standalone suite remains unchanged. Run observed/families/rims.py in partdown-conformance with a fresh output directory to record and verify the isolated pilot.
+
+[Recorded examples and results](https://github.com/pzfreo/partdown-conformance/tree/main/observed/families/rims) cover 105 IDs, 475 requests and 272 standalone files. The recording and standalone replay agreed on every outcome and result. Run observed/families/rims.py observed/families/rims --replay-only to verify with no translator. Next take the frozen triples for lofts, variable or noncircular blends and corner transitions. Keep invalid constructions separate and unscored. For the 48 remaining partial selections, separate successive calls from edges ending at an inside corner before any further trials.
+
 ### Original judge with observed syntax only
 
 The [largest three follow-up](https://github.com/pzfreo/partdown-conformance/tree/main/observed/families/largest) reused the nine frozen samples. Joined solid edges passed 3/3 then 8/179 more. Cuts passed 2/3. Splines passed 0/3. Only joined edges advanced. The 13 new strict passes in 188 attempts are separate from the 117 earlier wins and the 2793 published passes. No full rerun. All 444 programs parsed on the default compiler. The 30 controls passed.
