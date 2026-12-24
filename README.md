@@ -9,6 +9,8 @@
 
 The native Rust writer passes **5,452 of 5,452 expanded programs** and **387 of 387 shared programs** in the [evidence-track benchmark](https://github.com/pzfreo/partdown-conformance/tree/main/evidence). The overlapping suites are reported separately. Expanded includes 5,393 STEP checks and 59 required rejections. [Periodic face partitioning](docs/compatibility.md#native-periodic-step-export) runs inside the Rust writer with no Open Cascade dependency. The 65 inferred programs still need independent language evidence. See the [original benchmark](https://github.com/pzfreo/partdown-conformance/tree/main/results) for earlier measurements on different input files.
 
+All 5,217 original IDs now have [matching inputs](https://github.com/pzfreo/partdown-conformance/tree/main/supplement). The original Springcraft judge passed **3,078 of 3,150 additional IDs (97.71%)** using native UpPart 0fb61a7 and the experimental adapter. It recorded 68 failures and 4 refusals from compiler timeouts. Of the failures, 39 report ambiguous STEP points. No requests were unsupported and none crashed. The passes include 2,883 at 1e-7, 190 required rejections and 5 permitted refusals. These extra inputs use experimental commands and have separate evidence status.
+
 ## What is Partdown?
 
 Partdown is the text-based CAD format used by Claude’s 3D Builds. A design can describe how to make a part, from a dimension or a sketch through to the features cut into it. It can also name faces and specify manufacturing requirements such as a bore fit.
