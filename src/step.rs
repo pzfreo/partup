@@ -1,6 +1,8 @@
 mod cavity;
+#[cfg(feature = "experimental")]
 mod edit;
 mod partition;
+#[cfg(feature = "experimental")]
 mod precision;
 use crate::{Model, Section};
 use springrep::{
@@ -265,12 +267,18 @@ fn sweep(
     hole: Option<&crate::ir::ThroughHole>,
     target: Option<&Brep>,
 ) -> Result6<Brep> {
+    #[cfg(not(feature = "experimental"))]
+    if matches!(model.motion, Motion::StepFile(..) | Motion::Precision(..)) {
+        return Err(crate::EXPERIMENTAL_DISABLED.into());
+    }
+    #[cfg(feature = "experimental")]
     if let Motion::StepFile(data, sew) = &model.motion {
         return Ok(match sew {
             Some(d) => step::sew(data, *d)?,
             None => step::read_part(data, &model.feature)?,
         });
     }
+    #[cfg(feature = "experimental")]
     if let Motion::Precision(data) = &model.motion {
         return precision::make(data, &model.feature);
     }
@@ -578,6 +586,11 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 }
                 result
             }
+            #[cfg(not(feature = "experimental"))]
+            Operation::DirectEdit { .. } | Operation::PointFinish { .. } => {
+                return Err(crate::EXPERIMENTAL_DISABLED.into());
+            }
+            #[cfg(feature = "experimental")]
             Operation::DirectEdit {
                 name,
                 action,
@@ -590,6 +603,7 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 }
                 out
             }
+            #[cfg(feature = "experimental")]
             Operation::PointFinish {
                 name,
                 points,

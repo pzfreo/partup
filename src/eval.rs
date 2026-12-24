@@ -309,6 +309,7 @@ fn history<'a>(
                     support: None,
                 });
             }
+            #[cfg(feature = "experimental")]
             Statement::StepFile(name, path, sew) => {
                 if first.is_some() || !names.insert(name.clone()) {
                     return Err("STEP import requires empty stock".into());
@@ -789,6 +790,7 @@ fn history<'a>(
                     following.push(Operation::Sweep(Box::new(f)));
                 }
             }
+            #[cfg(feature = "experimental")]
             Statement::Precision(name, data) => {
                 if !names.insert(name.clone()) {
                     return Err(format!("duplicate sweep {name}"));
@@ -811,6 +813,7 @@ fn history<'a>(
                     following.push(Operation::Sweep(Box::new(f)))
                 }
             }
+            #[cfg(feature = "experimental")]
             Statement::DirectEdit {
                 name,
                 action,
@@ -833,6 +836,7 @@ fn history<'a>(
                         .collect::<Result<_, _>>()?,
                 });
             }
+            #[cfg(feature = "experimental")]
             Statement::PointFinish {
                 name,
                 points,

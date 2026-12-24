@@ -10,6 +10,8 @@ pub struct Blank {
     pub dimensions: [f64; 3],
 }
 
+const EXPERIMENTAL_DISABLED: &str = "UpPart extension requires the Cargo feature `experimental`";
+
 pub mod ast;
 mod eval;
 mod parser;

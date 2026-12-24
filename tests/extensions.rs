@@ -1,3 +1,5 @@
+#![cfg(feature = "experimental")]
+
 //! UpPart-specific controls. These are not language evidence.
 use uppart::{evaluate, evaluate_at, export_step, parse};
 fn source(body: &str) -> String {

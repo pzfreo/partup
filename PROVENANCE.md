@@ -174,4 +174,6 @@ The original clipped ring and spindle controls now include a disconnected pad, a
 
 ## Experimental control geometry and direct edits
 
+The Cargo feature `experimental` isolates all three proposals below and the earlier point selector (R112). All four are disabled by default. Successful experimental trials cannot promote a rule to OBSERVED.
+
 The syntax for precisionSweep, directEdit and readStep is new to UpPart. This work uses the public geometry contracts of SpringRep 2.6.1 and the public [Springcraft benchmark protocol](https://github.com/springcraft-ai/brep-conformance/tree/a3d86dc4fd5d0bc3cbc825b92bcbac8c15006269/protocol). It adds no observations about independently authored Partdown. The examples and tests were written for this project. Geometry inputs, reader fixtures, queries and judge results remain in the separate conformance project. No code from any other Partdown compiler was used.

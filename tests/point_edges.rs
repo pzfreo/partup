@@ -1,3 +1,5 @@
+#![cfg(feature = "experimental")]
+
 use uppart::{Model, evaluate, export_step, parse};
 
 fn make(action: &str) -> Result<Model, String> {

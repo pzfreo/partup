@@ -14,7 +14,7 @@ solid  = id "=" ( "extrude" "(" id "," expr options ")" | ("revolve" | "cut") "(
 drill = "hole" "(" (cap | id) "," "at" ":" pattern "," "d" ":" expr { "," ("depth" | "countersink_d" | "counterbore_d" | "counterbore_depth") ":" expr } ")" ;
 spin = "spin" "(" id { "+" id } "," "count" ":" expr "," "about" ":" ("x" | "y" | "z") ")" ;
 placement = "place" "(" "origin" ":" triple "," "z" ":" triple [ "," "x" ":" triple ] ")" ;
-finish = ("fillet" | "chamfer") "(" "edges" "(" ("at" ":" "[" triple { "," triple } "]" | id "," "circular" | cap { "+" cap } "," id "." "sides") ")" "," expr ")" ;
+finish = ("fillet" | "chamfer") "(" "edges" "(" (id "," "circular" | cap { "+" cap } "," id "." "sides") ")" "," expr ")" ;
 cap = id "." ("top" | "bottom" | "start" | "end") ;
 tube = "tube" pathargs ;
 pathcut = "cut" pathargs ;
@@ -77,7 +77,7 @@ See the [hub](../examples/hub.part), [roller](../examples/roller.part) and [regr
 
 These rules describe UpPart's implementation. See [the M7 tests](../tests/m7.rs) for independent volume calculations and rejection cases.
 
-- **UpPart extension** — `round = fillet(edges(at:[[5,6,1],[-5,-6,4]]),1)` selects two edges by position. The same selector works with `chamfer`. Each triple contains three world-space length expressions. Supply 1–256 points lying on edges of the current body. Each must match exactly one trimmed edge within 10⁻⁷ mm. Seams and degenerate edges are ignored. Vertices shared by several physical edges and missing edges fail. Several points on the same edge select it once, in first occurrence order. Selection happens before the edit. Subsequent commands see the modified geometry. For portability use named selectors where possible.
+- **Requires the experimental feature** — `round = fillet(edges(at:[[5,6,1],[-5,-6,4]]),1)` selects two edges by position. The same selector works with `chamfer`. Each triple contains three world-space length expressions. Supply 1–256 points lying on edges of the current body. Each must match exactly one trimmed edge within 10⁻⁷ mm. Seams and degenerate edges are ignored. Vertices shared by several physical edges and missing edges fail. Several points on the same edge select it once, in first occurrence order. Selection happens before the edit. Subsequent commands see the modified geometry. For portability use named selectors where possible.
 - The [bushing](../examples/bushing.part) demonstrates cap selection. `edges(sleeve.top + sleeve.bottom, sleeve.sides)` selects surviving edges shared by those caps and the lateral faces of that feature, including inside rims. `edges(pin, circular)` selects circular curves incident to the named feature. The size argument is a positive equal-distance setback for a chamfer or a radius for a fillet. Empty selections and unmatched caps fail. SpringRep determines which blends it can construct.
 - The [bent rod](../examples/elbow.part) uses a solid circular cross section with diameter `d`. A tube can start the part. `cut(along: [[0,0,0],[4,5,6]], d: 1)` uses that same sweep as a cutter. Both use 2 to 256 world points in millimetres and stop at the endpoints. Corners use mitres by default. A specified bend radius must exceed the section radius. A turn through angle θ trims each adjoining straight by R tan(θ/2) for the tangent arc. Overlapping trims fail.
 - A helical cut sweeps a sketch about an explicit frame's Z axis. Pitch is the positive advance per right-handed turn. Fractional turn counts up to 100 are supported. The resulting threads are modelled geometry. No thread designation or tolerance is inferred.
@@ -206,6 +206,8 @@ The wrapper accepts an explicit output path and repeated `--set` options. It inv
 Only trimmed surfaces of revolution with a seam and trimmed tori with at least two seams trigger the rewrite. The helper divides closed faces across the part, retains the native 1e−7 mm STEP uncertainty and reads the result again. Invalid topology or a changed solid count causes a warning and preserves the native file. This matters for very small caps. These checks are necessary but do not prove geometric equivalence.
 
 ## Experimental modelling commands
+
+These proposals and the coordinate selector `edges(at:…)` require `cargo build --locked --features experimental`. Default builds reject them during parsing, before any STEP dependency is opened. The [trial inputs](https://github.com/pzfreo/partdown-conformance/tree/main/experimental) illustrate possible feedback for language designers. They provide no independent language evidence.
 
 These three commands are UpPart extensions. They have no status in the public language audit. They use millimetres and radians for raw geometry. The explicit control data is literal. Edit values may also use scalar expressions.
 

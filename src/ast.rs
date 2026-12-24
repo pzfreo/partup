@@ -136,18 +136,22 @@ pub enum Support {
 pub enum Statement {
     Limbs(String, Vec<Brush>, Box<[Expr; 2]>),
     Mesh(String, String),
+    #[cfg(feature = "experimental")]
     StepFile(String, String, Option<f64>),
+    #[cfg(feature = "experimental")]
     Precision(String, Box<crate::ir::precise::Precision>),
     Sculpt(String, Box<Sculpt>),
     Sew(String, Vec<[Expr; 2]>),
     Import(String, String),
     Split(String, crate::ir::Plane, Option<Expr>, Expr),
+    #[cfg(feature = "experimental")]
     DirectEdit {
         name: String,
         action: String,
         points: Vec<[Expr; 3]>,
         values: Vec<Expr>,
     },
+    #[cfg(feature = "experimental")]
     PointFinish {
         name: String,
         points: Vec<[Expr; 3]>,

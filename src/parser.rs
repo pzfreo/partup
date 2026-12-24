@@ -1,5 +1,6 @@
 #[path = "declarations.rs"]
 mod declarations;
+#[cfg(feature = "experimental")]
 #[path = "precision_parser.rs"]
 mod precision_parser;
 #[path = "sketch_parser.rs"]
@@ -128,6 +129,14 @@ impl<'a> Reader<'a> {
         let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
         let column = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
         format!("{line}:{column}: {message}")
+    }
+
+    fn require_experimental(&self) -> Result<(), String> {
+        if cfg!(feature = "experimental") {
+            Ok(())
+        } else {
+            Err(self.error(crate::EXPERIMENTAL_DISABLED))
+        }
     }
 
     fn take(&mut self, token: &str) -> bool {
@@ -438,11 +447,9 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>),
     if !declarations_only && !r.take("sketch") {
         r.ident()?;
         r.expect("=")?;
-        if !r.take("import")
-            && !r.take("sculpt")
-            && !r.take("precisionSweep")
-            && !r.take("readStep")
-        {
+        if r.take("precisionSweep") || r.take("readStep") {
+            r.require_experimental()?;
+        } else if !r.take("import") && !r.take("sculpt") {
             r.expect("tube")?;
         }
         r.expect("(")?;
@@ -930,6 +937,11 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         });
                     }
                 }
+                #[cfg(not(feature = "experimental"))]
+                "readStep" | "precisionSweep" | "directEdit" => {
+                    return Err(r.error(crate::EXPERIMENTAL_DISABLED));
+                }
+                #[cfg(feature = "experimental")]
                 "readStep" => {
                     let path = r.string()?;
                     let sew = if r.take(",") {
@@ -942,9 +954,11 @@ pub fn parse(source: &str) -> Result<Part, String> {
                     r.expect(")")?;
                     history.push(Statement::StepFile(name, path, sew));
                 }
+                #[cfg(feature = "experimental")]
                 "precisionSweep" => {
                     history.push(Statement::Precision(name, Box::new(r.precision()?)));
                 }
+                #[cfg(feature = "experimental")]
                 "directEdit" => {
                     let action = r.ident()?.to_owned();
                     for token in [",", "at", ":", "["] {
@@ -992,29 +1006,33 @@ pub fn parse(source: &str) -> Result<Part, String> {
                     r.expect("(")?;
                     let feature = r.ident()?.to_owned();
                     if feature == "at" && r.take(":") {
-                        r.expect("[")?;
-                        let mut points = vec![];
-                        loop {
-                            points.push(*r.triple()?);
-                            if points.len() > 256 {
-                                return Err(r.error("edge selector limit"));
+                        r.require_experimental()?;
+                        #[cfg(feature = "experimental")]
+                        {
+                            r.expect("[")?;
+                            let mut points = vec![];
+                            loop {
+                                points.push(*r.triple()?);
+                                if points.len() > 256 {
+                                    return Err(r.error("edge selector limit"));
+                                }
+                                if !r.take(",") {
+                                    break;
+                                }
                             }
-                            if !r.take(",") {
-                                break;
-                            }
+                            r.expect("]")?;
+                            r.expect(")")?;
+                            r.expect(",")?;
+                            let radius = r.expr()?;
+                            r.expect(")")?;
+                            history.push(Statement::PointFinish {
+                                name,
+                                points,
+                                radius,
+                                fillet: op == "fillet",
+                            });
+                            continue;
                         }
-                        r.expect("]")?;
-                        r.expect(")")?;
-                        r.expect(",")?;
-                        let radius = r.expr()?;
-                        r.expect(")")?;
-                        history.push(Statement::PointFinish {
-                            name,
-                            points,
-                            radius,
-                            fillet: op == "fillet",
-                        });
-                        continue;
                     }
                     let mut caps = vec![];
                     if r.take(".") {

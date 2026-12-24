@@ -4,7 +4,15 @@ Start with AGENTS.md, PROVENANCE.md, docs/language-audit.md, docs/place.md and t
 
 ## Resume here
 
-### Original Springcraft coverage
+### Default language boundary
+
+Keep UpPart's `experimental` Cargo feature off for Partdown conformance. The four opt-in proposals are `edges(at:…)`, `directEdit`, `precisionSweep` and `readStep`. Keep them available for feedback to Anthropic. Do not count these trials toward Partdown coverage. The goal is compatibility with independently evidenced syntax, even if some Springcraft requests cannot be expressed.
+
+In partdown-conformance, `examples/` is the byte-for-byte OBSERVED shared suite including its manifest. Keep `cases/` unchanged for historical comparisons. The former supplement now lives in `experimental/` with its own examples, archive and reports. The live adapter still uses the separate `supplement` Cargo feature. Run the default compiler on the main examples and use an explicitly enabled compiler for the experimental suite. Next investigate existing syntax for gaps with public design evidence before adding to the standard set.
+
+Local checks passed for all 387 main examples with the default CLI. The default parser rejected all 4631 extension programs in the trial archive with a feature diagnostic and parsed the other 851. Each of the four experimental examples failed as intended by default and passed with the feature. Rust tests passed with default features, no defaults and experimental enabled. The archived geometry results below predate the feature gate.
+
+## Original Springcraft coverage including experimental trials
 
 Count original seed-1 IDs separately. The frozen 5452 programs map to 2067 of 5217 IDs. Shared overlaps expanded. The supplement now covers the remaining 3150 IDs including queries, rejection and STEP. Preserve the original judge as the authority for case outcomes.
 
@@ -12,7 +20,7 @@ The new supplement maps 3150 previously empty IDs to 5482 additional programs. T
 
 The original Springcraft judge passed **3,078 of 3,150 additional IDs (97.71%)** using native UpPart 0fb61a7 and the experimental adapter. It recorded 68 failures and 4 refusals from compiler timeouts. Of the failures, 39 report ambiguous STEP points. No requests were unsupported and none crashed. The passes include 2,883 at 1e-7, 190 required rejections and 5 permitted refusals.
 
-All 5482 files parsed. A complete standalone build at 600 seconds per file recorded 5156 exports, 117 empty Boolean diagnostics and 209 other diagnostics including all 190 negative cases. The 33 locally restored NIST inputs matched their hashes. See supplement/README.md in partdown-conformance for reproduction. Check supplement/reports/issues.csv for unresolved IDs and the compressed JSON for individual checks. The adapter now preserves grouped tools after edits and uses affine_join for a union with a transformed copy of the same source. This resolved 20 unsupported mirror joins. UpPart passed 92 default and 88 no-default Rust tests and strict Clippy.
+All 5482 files parsed. A complete standalone build at 600 seconds per file recorded 5156 exports, 117 empty Boolean diagnostics and 209 other diagnostics including all 190 negative cases. The 33 locally restored NIST inputs matched their hashes. See experimental/README.md in partdown-conformance for reproduction. Check experimental/reports/issues.csv for unresolved IDs and the compressed JSON for individual checks. The adapter now preserves grouped tools after edits and uses affine_join for a union with a transformed copy of the same source. This resolved 20 unsupported mirror joins. UpPart passed 92 default and 88 no-default Rust tests and strict Clippy.
 
 Next isolate ambiguous STEP classifications using independent analytic controls, starting with thin annular walls, spline chamfers and fillets. Check the eight stretch failures against the affine transform, then investigate spheroid mass and classification, the sewn ball, and spline build cost under the unchanged live time limit. Temporary face splitting did not fix the thin-wall or spheroid probes. Do not infer a cause from a failing measurement alone. Recheck whole cohorts after changes. Run the other 2067 original IDs through the same adapter before reporting any combined live score.
 

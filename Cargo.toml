@@ -18,6 +18,7 @@ base64 = "0.22"
 
 [features]
 default = ["ap242"]
+experimental = []
 ap242 = ["dep:haecceity"]
 
 [dependencies.haecceity]

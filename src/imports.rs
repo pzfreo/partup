@@ -9,11 +9,11 @@ pub fn evaluate_at(
     source: &Path,
 ) -> Result<Model, String> {
     if part.imports.is_empty()
-        && !part.history.iter().any(|s| {
-            matches!(
-                s,
-                Statement::Tool(..) | Statement::Mesh(..) | Statement::StepFile(..)
-            )
+        && !part.history.iter().any(|s| match s {
+            Statement::Tool(..) | Statement::Mesh(..) => true,
+            #[cfg(feature = "experimental")]
+            Statement::StepFile(..) => true,
+            _ => false,
         })
     {
         return evaluate(part, overrides);
@@ -128,6 +128,7 @@ pub(super) fn stl(root: &Path, file: &str) -> Result<Vec<[[f64; 3]; 3]>, String>
     Ok(facets)
 }
 
+#[cfg(feature = "experimental")]
 pub(super) fn step_file(root: &Path, file: &str) -> Result<std::sync::Arc<[u8]>, String> {
     if file.contains(['/', ':', '\\']) || !(file.ends_with(".step") || file.ends_with(".stp")) {
         return Err("expected sibling STEP file".into());

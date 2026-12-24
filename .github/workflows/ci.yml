@@ -16,6 +16,8 @@ jobs:
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +stable test --locked
       - run: cargo +stable test --locked --no-default-features
+      - run: cargo +stable clippy --locked --workspace --all-targets --features experimental -- -D warnings
+      - run: cargo +stable test --locked --features experimental
       - run: cargo +stable run --locked -- check examples/blank.part
       - run: cargo +stable build --locked
       - uses: actions/setup-python@v5
