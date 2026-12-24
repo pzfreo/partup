@@ -2,24 +2,25 @@
 
 This is a working procedure for independent development. It gives no legal certification. It applies to people, AI agents, delegated work, build jobs and shared storage.
 
-## Roles and information flow
+## Public evidence
 
-| Role | Permitted inputs | Output |
-| --- | --- | --- |
-| Language research | Publicly available Partdown source text and public documentation, independent mathematics | Cited notes distinguishing observed syntax, established behaviour and unresolved assumptions |
-| Compiler development in `uppart` | Reviewed independent notes, standards, mathematics and original fixtures | Compiler code, provenance and frozen executable |
-| Mathematical testing in `partdown-conformance` | Publicly evidenced constructs, original designs, independent calculations and pinned benchmark contracts | Reproducible tests, readers, judge reports and independently derived diagnostics |
-| Black-box testing in `partdown-compatibility` | Frozen executables, pinned public source files and permitted published exports | Isolated comparison reports and screening records |
+Compiler and conformance contributors may directly inspect publicly available Partdown designs and the matching STEP files published with them. Use these sources to interpret language behaviour, improve the compiler and design conformance tests. Public evidence can be discussed directly in either project without a separate research session or private feedback review.
 
-Send independent evidence and frozen tools downstream. Keep compatibility results in the testing environment. A public file can be a valid research source when selected independently. Its association with a reference export must never guide implementation.
+Record one source entry per design in UpPart’s PROVENANCE.md or the conformance evidence notes. Cite the entry when reusing it.
 
-## Before starting a session
+`Partdown link | published STEP link (if used) | commit(s) | access date (YYYY-MM-DD) | licence(s) | observation and limits`
 
-1. Choose one role. Start a fresh conversation and a role-specific workspace with only the required repositories, files and credentials. Read the local AGENTS.md, this policy and the local HANDOVER.md. Keep implementation and validation histories separate.
-2. Restrict comparison storage and repository access to testers. Do not mount it in research, implementation or mathematical test jobs. Exclude it from search indexes, shared caches, memory, logs, prompts, artifacts, CI and subagents used by those roles. Separate folders alone cannot enforce this.
-3. Never use proprietary runtimes, extracted bundles, private references or another Partdown compiler's implementation. Do not upload designs to modelling services. Respect redistribution rights.
+Link directly to the publisher’s files. Verify that the STEP export matches the design revision and parameters. If the pairing is uncertain, use the source text alone. Record missing commit or licence information explicitly and pin a release or file hash where possible. Respect redistribution rights. Explain what the pair distinguishes and leave ambiguous behaviour inferred.
+
+## Excluded evidence
+
+Private test results and outputs of **any compiler we run ourselves** are excluded from language evidence, even if later published. This includes derived comparisons and measurements of those outputs. Use our runs only to check an implementation against an independently established expectation. Never use them, benchmark answers or scores to infer rules or set test targets. Preserve existing answers, checks and tolerances.
+
+Do not use other Partdown compiler implementations, proprietary runtimes, extracted bundles or private references. Do not upload designs to modelling services. Keep private compatibility reports, logs, prompts and scratch files in an isolated testing workspace. Keep that workspace and its credentials separate from development and conformance. Exclude private materials from shared caches, search indexes, prompts, CI and delegated work. Obtain public evidence directly from its publisher.
 
 ## What may cross back
+
+This procedure applies only to feedback originating in private testing. It does not restrict public evidence.
 
 **One question, one reviewer, one private log entry.** No ticket, new agent or automated transfer is required.
 
@@ -27,7 +28,7 @@ Send independent evidence and frozen tools downstream. Keep compatibility result
 2. **Reviewer.** Someone other than the tester, such as the project owner, checks only the proposed wording without opening the report. Could the same question have been asked without seeing a comparison? Remove design identities, links, examples, results, failure details, dimensions, coordinates, measurements, screenshots, geometry, suggested behaviour, code and fixes. If the topic itself hints at the answer or identifies the case, send nothing. Anyone who sees restricted details stays out of the affected technical work.
 3. **Handoff.** The tester records the reviewer’s approval on one line in the private compatibility HANDOVER.md using `date | reviewer | conformance | exact approved question`. The reviewer manually copies only the question into a fresh conformance session. Never forward the log, conversation or attachments, link issues across the boundary or automate delivery.
 4. **Conformance.** Treat the question as a topic only. Independently establish and record the rule from permitted language evidence and mathematics before writing an original test. If evidence is insufficient, record the uncertainty and stop. For a reproducible defect, give UpPart only the independent test, derivation and reproduction steps. An ordinary compiler issue is optional.
-5. **Compiler and retest.** Verify that independent basis before making a change. Compatibility testers may rerun their private checks when the next frozen build is available. Keep retest results private. Never use reference observations to set expectations, change tolerances, design fixtures, choose fixes or alter scores.
+5. **Compiler and retest.** Verify that independent basis before making a change. Compatibility testers may rerun their private checks when the next frozen build is available. Keep retest results private. Never use private observations or our own compiler outputs to set expectations, change tolerances, design fixtures, choose fixes or alter scores.
 
 ## Exposure and review
 
@@ -37,4 +38,4 @@ Before sharing changes, inspect staged files, links and logs for boundary violat
 
 ## Local compiler rules
 
-Use separate sessions for public design research and coding. Record source citations, alternatives and confidence in PROVENANCE.md and docs/compatibility.md. Keep implementation tests original and independently dimensioned. The public-design smoke tests and STEP readback of UpPart's own output remain available. Run any comparison against another producer only in the isolated testing environment with frozen tools. Do not fetch comparison artifacts, even to investigate a suspected defect.
+Record alternatives and confidence in PROVENANCE.md and docs/compatibility.md. Use original minimal fixtures. Keep implementation checks separate from the evidence for each rule.

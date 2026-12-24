@@ -4,7 +4,7 @@ This test takes STEP files from two producers. It runs offline with Quiddity and
 
 ## Session boundary
 
-Follow the [clean-room policy](../CLEAN_ROOM.md). Compiler sessions may run local controls and audit UpPart outputs. For external comparisons, transfer only frozen verifier binaries, the standalone comparison scripts and candidate outputs into a separate validation environment. Keep reference paths, reports and diagnostics there. Never stage them here.
+Follow the [clean-room policy](../CLEAN_ROOM.md). Compiler sessions may run local controls and audit UpPart outputs. For private comparisons, transfer only frozen verifier binaries, the standalone comparison scripts and candidate outputs into a separate validation environment. Keep private reference paths, reports and diagnostics there. Never stage them here. Publicly paired files may be studied directly under the [public evidence policy](../CLEAN_ROOM.md#public-evidence).
 
 ## Reproduce a run
 

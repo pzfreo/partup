@@ -1,12 +1,12 @@
 # UpPart and partdown-conformance handover
 
-Start with AGENTS.md, PROVENANCE.md, docs/language-audit.md, docs/place.md and the sibling partdown-conformance/evidence/README.md. Keep public design research separate from compiler work. Never use other compilers, expected geometry or scores as language evidence, change answers or loosen tolerances.
+Start with AGENTS.md, PROVENANCE.md, docs/language-audit.md, docs/place.md and the sibling partdown-conformance/evidence/README.md.
 
-[Feedback procedure](CLEAN_ROOM.md#what-may-cross-back) — For compatibility-related work, accept only independently justified conformance reports. Verify the evidence and reproduce the defect before changing code.
+## Public evidence policy update
 
-## Session boundary
+Public Partdown files and the matching STEP files published with them may inform compiler and conformance work. Record links, commit, access date and licence under the [public evidence policy](CLEAN_ROOM.md#public-evidence). Private test results and output from any compiler we run ourselves are excluded as language evidence.
 
-Read [AGENTS.md](AGENTS.md) and [CLEAN_ROOM.md](CLEAN_ROOM.md) first. This checkout supports compiler development or language research. Choose one role per fresh session. Keep external comparison files, reports, prompts and scratch data confined to partdown-compatibility. Never resume technical work here from an exposed conversation. Use only independently sourced evidence and controls. Record milestones in this handover without reference-derived details.
+Read [AGENTS.md](AGENTS.md) first. Use the new source record for the next evidence review. Keep private comparisons isolated and follow the [private feedback procedure](CLEAN_ROOM.md#what-may-cross-back) only for topics from private testing. Preserve existing answers and tolerances.
 
 ## Resume here
 
