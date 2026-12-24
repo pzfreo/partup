@@ -2,6 +2,10 @@
 
 This test takes STEP files from two producers. It runs offline with Quiddity and Haecceity. The verifier crate has no dependency on UpPart. Keep external production and its credentials outside the compiler workspace. Only use exports you have permission to test. Do not commit the public inputs or third-party exports.
 
+## Session boundary
+
+Follow the [clean-room policy](../CLEAN_ROOM.md). Compiler sessions may run local controls and audit UpPart outputs. For external comparisons, transfer only frozen verifier binaries, the standalone comparison scripts and candidate outputs into a separate validation environment. Keep reference paths, reports and diagnostics there. Never stage them here.
+
 ## Reproduce a run
 
 From the repository root, build the probe and independent verifier. The controls also need the UpPart CLI with its default features.
@@ -13,6 +17,11 @@ cargo build --release --locked --manifest-path verify/Cargo.toml
 python3 tools/conformance.py --controls target/release/uppart
 python3 tools/compatibility.py --keep-steps /tmp/uppart-steps
 python3 tools/conformance.py /tmp/uppart-steps > audit.jsonl
+```
+
+Only in the separate validation workspace with frozen tools and the same relative tool paths, run
+
+```sh
 python3 tools/conformance.py /tmp/uppart-steps /tmp/reference-steps > comparison.jsonl
 ```
 

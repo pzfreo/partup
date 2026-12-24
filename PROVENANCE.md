@@ -187,3 +187,7 @@ For this review we rechecked all 326 local design texts against the SHA-256 entr
 The [38 additional designs](docs/loft-evidence.md) support the additive loft list form. UpPart already accepts that syntax. Ruled interpolation between curved profiles remains an implementation choice. No third-party design files were copied into this repository.
 
 An independent rotated-box control reproduced an empty cut that regained stock during the scaled retry for thin material. A conservative half-space check now skips recovery only when a planar cutter with six quadrilateral faces strictly encloses a polyhedral stock. The roundoff margin makes containment harder to certify. It does not change tolerances for any measured geometry or judge check. The existing thin overlap and contact controls still apply.
+
+## Isolation of black-box validation
+
+A separate public-export comparison was initially conducted in a session that had also performed development work. That session saw third-party outputs and is excluded from further implementation or language decisions. The compiler was frozen before comparison. No compiler changes were made for that exercise. Comparison materials were moved out of the development and mathematical test repositories. The [clean-room policy](CLEAN_ROOM.md) governs future sessions. This administrative separation does not retroactively certify prior work.
