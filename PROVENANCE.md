@@ -187,3 +187,15 @@ For this review we rechecked all 326 local design texts against the SHA-256 entr
 The [38 additional designs](docs/loft-evidence.md) support the additive loft list form. UpPart already accepts that syntax. Ruled interpolation between curved profiles remains an implementation choice. No third-party design files were copied into this repository.
 
 An independent rotated-box control reproduced an empty cut that regained stock during the scaled retry for thin material. A conservative half-space check now skips recovery only when a planar cutter with six quadrilateral faces strictly encloses a polyhedral stock. The roundoff margin makes containment harder to certify. It does not change tolerances for any measured geometry or judge check. The existing thin overlap and contact controls still apply.
+
+### Placed turn with a narrow cylindrical band
+
+The user supplied the standalone [Corner input](tests/fixtures/Corner.part)
+and the quarter-disk construction. The [regression](tests/placed_turn.rs)
+combines the placed-axis and additive-turn evidence in [rotary](docs/rotary.md)
+with the mixed line and through-arc syntax in [finishing](docs/finishing.md).
+Both frames give local y = (−0.64, 0.48, −0.6). With radius r = 2.99999 mm,
+straight length d = 6 − 2r and extrusion length L = 12 mm, each disk overlaps
+the rectangle in exactly one quadrant. Integrating the rectangle and remaining
+three quadrants gives L(πr²/2 + dr) + 3π(4r³/3 + dr²)/4. The tests also
+measure both axial trim positions after STEP readback.
