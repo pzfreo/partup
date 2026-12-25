@@ -968,6 +968,13 @@ pub fn parse(source: &str) -> Result<Part, String> {
             {
                 return Err(r.error("unknown sketch frame"));
             }
+            for (name, shape) in &s.profiles {
+                if let Profile::Text { value, font, .. } = shape {
+                    metadata
+                        .lettering
+                        .insert(format!("{}.{name}", s.name), (font.clone(), value.clone()));
+                }
+            }
             history.push(Statement::Sketch(s));
         } else {
             let name = r.ident()?.to_owned();

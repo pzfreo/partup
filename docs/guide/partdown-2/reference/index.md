@@ -2,14 +2,14 @@
 
 Find a construct by name or search for an argument such as `counterbore_depth`. Every example is a complete file for PartUp with default features. New to Partdown? [Build a spacer](../index.md) first.
 
-[Download all 111 examples and their dependencies](examples.zip) · [Printable reference](../partdown-2.pdf)
+[Download all 112 examples and their dependencies](examples.zip) · [Printable reference](../partdown-2.pdf)
 
 ## Construct index
 
 | Chapter | Look up |
 | --- | --- |
 | [Names, types and expressions](expressions.md) | `param`, `let`, `formula`, `check` |
-| [Sketch profiles and region operators](profiles.md) | `rect`, `circle`, `ellipse`, `ngon`, `polygon`, `slot`, `gear`, `round`, `offset` |
+| [Sketch profiles and region operators](profiles.md) | `rect`, `circle`, `ellipse`, `ngon`, `polygon`, `slot`, `text`, `gear`, `round`, `offset` |
 | [Paths, strokes and placement patterns](paths.md) | `path`, `stroke`, `spline`, `move`, `turn`, `mirror`, `repeat`, `spread`, `spin`, `plot` |
 | [Planes and solid operations](features.md) | `extrude`, `cut`, `revolve`, `union`, `difference`, `intersection`, `split` |
 | [Holes, frames and shells](drilling.md) | `hole`, `frame`, `axis`, `place`, `shell` |

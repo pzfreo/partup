@@ -77,6 +77,12 @@ pub struct Sketch {
 }
 #[derive(Debug, PartialEq)]
 pub enum Profile {
+    Text {
+        value: String,
+        height: Expr,
+        font: String,
+        at: Coord,
+    },
     Plot {
         var: String,
         range: Box<[Expr; 3]>,

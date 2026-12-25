@@ -228,3 +228,24 @@ part "Elliptical tab" {
   tab = extrude(plan,2)
 }
 ```
+
+## Raised and engraved lettering
+
+Use `text("A",height:cap,font:bold,at:[x,y],align:center)` in a sketch. A positive length sets the capital H height. The point is the horizontal centre of the advance widths on the baseline. Text runs along local +X and ascends toward +Y. Spaces count toward alignment. Glyphs use proportional advances without kerning. Enclosed spaces in letters stay open.
+
+**`badge.part`**
+
+```text
+partdown 2
+part "Badge" {
+  param cap: length = 6
+  sketch plate on xy { base = rect(22,14) }
+  blank = extrude(plate,3)
+  sketch label on xy(3) {
+    word = text("A",height:cap,font:bold,at:[0,-3],align:center)
+  }
+  relief = extrude(label,1)
+}
+```
+
+Replace the relief line with `relief = cut(label,depth:1)` to engrave. Choose `bold` for PartUp Bold (DejaVu Sans Bold outlines) or `serif` for PartUp Serif (DejaVu Serif outlines). Both are built in and independent of installed fonts. Use printable ASCII on one line, up to 64 characters and 4096 outline segments. Curves are polygonal. The compiler rejects unknown faces and unsupported characters.

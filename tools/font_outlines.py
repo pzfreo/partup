@@ -1,0 +1,53 @@
+"""Regenerate the PartUp ASCII subsets from DejaVu 2.37 using fontTools."""
+import json
+import sys
+from pathlib import Path
+
+from fontTools.pens.basePen import BasePen
+from fontTools.ttLib import TTFont
+
+
+class PolygonPen(BasePen):
+    def __init__(self, glyphs):
+        super().__init__(glyphs)
+        self.loops = []
+
+    def _moveTo(self, p):
+        self.loops.append([p])
+
+    def _lineTo(self, p):
+        if self.loops[-1][-1] != p:
+            self.loops[-1].append(p)
+
+    def _qCurveToOne(self, p, b):
+        # At the midpoint the displacement from the chord is
+        # (2p-a-b)/4. It decreases fourfold at each subdivision.
+        a = self.loops[-1][-1]
+        n = 1
+        while sum((2*p[i]-a[i]-b[i])**2 for i in range(2)) > (8*n*n)**2:
+            n *= 2
+        for j in range(1, n+1):
+            t = j/n
+            self._lineTo(tuple((1-t)**2*x + 2*t*(1-t)*y + t*t*z
+                               for x, y, z in zip(a, p, b)))
+
+    def _closePath(self):
+        loop = self.loops[-1]
+        if loop[0] == loop[-1]:
+            loop.pop()
+        # Reverse TrueType winding for CCW material, CW counters.
+        loop.reverse()
+
+
+for key, source in [('bold', 'DejaVuSans-Bold'), ('serif', 'DejaVuSerif')]:
+    font = TTFont(Path(sys.argv[1]) / (source + '.ttf'))
+    glyphs = font.getGlyphSet()
+    cap = font['glyf']['H'].yMax
+    records = {}
+    for code in range(32, 127):
+        glyph = glyphs[font.getBestCmap()[code]]
+        pen = PolygonPen(glyphs)
+        glyph.draw(pen)
+        records[chr(code)] = [glyph.width, pen.loops]
+    out = Path(__file__).resolve().parents[1] / 'fonts' / (key + '.json')
+    out.write_text(json.dumps([cap, records], separators=(',', ':')) + '\n')

@@ -78,3 +78,30 @@ fn turning_rim() {
         assert!(body(&src.replace("sides),1", "sides),9")).is_err());
     }
 }
+
+// A gap can remove part of a lip before either neighbouring edge is rounded.
+#[test]
+fn gap_limits_lip() {
+    let src = "sketch base on xy {p=rect(10,10,center:[5,0])}
+ block=extrude(base,6)
+ sketch gap on xy(7) {q=rect(8,6,center:[2,3])}
+ notch=cut(gap,depth:8)
+ sketch lo on xy(-1) {a=rect(10,12,center:[-1.5,0])}
+ sketch hi on xy(7) {b=rect(10,12,center:[2.5,0])}
+ slope=cut(loft:[lo,hi])";
+    let b = body(src).unwrap();
+    // x=4+z/2 intersects x=6 at z=4. Above that height the
+    // continuation lies on a face shared across y=0, not on an edge.
+    let (id, d) = measure::edge_at(&b, Vec3::new(5., 0., 2.)).unwrap();
+    assert!(d < LINEAR);
+    let e = b.edge(id);
+    let (a, c) = (b.vertex(e.start).point.z, b.vertex(e.end).point.z);
+    assert!(a.min(c).abs() < LINEAR && (a.max(c) - 4.).abs() < LINEAR);
+    let p = Vec3::new(6.5, 0., 5.);
+    assert!(measure::face_at(&b, p).unwrap().1 < LINEAR);
+    assert!(measure::edge_at(&b, p).unwrap().1 > LINEAR);
+    let err = body(&format!("{src} rim=fillet(edges(near:[6.5,0,5]),0.2)"))
+        .err()
+        .unwrap();
+    assert!(err.contains("no edge"), "{err}");
+}

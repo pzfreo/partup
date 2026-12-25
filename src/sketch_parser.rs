@@ -355,6 +355,23 @@ impl Reader<'_> {
                 Profile::Reference(kind.into())
             } else {
                 let p = match kind {
+                    "text" => {
+                        let value = self.string()?;
+                        self.arg("height")?;
+                        let height = self.expr()?;
+                        self.arg("font")?;
+                        let font = self.ident()?.to_owned();
+                        self.arg("at")?;
+                        let at = self.coord()?;
+                        self.arg("align")?;
+                        self.expect("center")?;
+                        Profile::Text {
+                            value,
+                            height,
+                            font,
+                            at,
+                        }
+                    }
                     "gear" => {
                         let teeth = self.expr()?;
                         self.arg("module")?;

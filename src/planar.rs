@@ -1,5 +1,7 @@
 //! SpringRep planar adapter. Resolve in sketch coordinates, retaining lines,
 //! circular arcs and analytic ellipse parameters in the kernel-independent model.
+#[path = "lettering.rs"]
+mod lettering;
 use super::math::*;
 use crate::{
     ast::*,
@@ -910,6 +912,12 @@ impl SketchEval<'_> {
         }
         let child = |p| self.region(p, depth + 1);
         match profile {
+            Profile::Text {
+                value,
+                height,
+                font,
+                at,
+            } => lettering::region(value, font, self.positive(height)?, self.p(at)?),
             Profile::Formula(id, args) => {
                 let (params, body, captured) = self.formulas.get(id).ok_or("unknown formula")?;
                 if args.len() != params.len() || self.budget.get() == 0 {

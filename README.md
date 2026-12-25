@@ -261,3 +261,5 @@ For library use, start with [`parse`, `evaluate`, `export_step` and `export_ap24
 A useful compatibility report includes a small original design, the command you ran and the geometry you expected. Please keep [the implementation independent](AGENTS.md) and distinguish observed syntax from proposed semantics.
 
 PartUp is an independent project, unaffiliated with Anthropic. [Apache-2.0](LICENSE).
+
+PartUp includes two [lettering faces](https://pzfreo.github.io/partup/partdown-2/reference/profiles/#raised-and-engraved-lettering) derived from DejaVu. Their [font licence](fonts/LICENSE.txt) accompanies the distribution.

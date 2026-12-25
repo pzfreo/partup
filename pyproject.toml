@@ -8,7 +8,8 @@ dynamic = ["version"]
 description = "Independent Rust command-line compiler for Partdown 2 designs and STEP solids"
 readme = "README.md"
 requires-python = ">=3.9"
-license = "Apache-2.0"
+license = "Apache-2.0 AND Bitstream-Vera"
+license-files = ["LICENSE", "fonts/LICENSE.txt"]
 keywords = ["cad", "step", "partdown", "ap242"]
 
 [project.urls]

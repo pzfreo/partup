@@ -638,3 +638,25 @@ Partdown 3 supports both positional and named spatial spline paths for `tube`. P
 ### Ellipse unions
 
 Sketch addition joins an axis-aligned ellipse to an axis-aligned rectangle in either order. Intersections split both boundaries. Only the parts outside the other operand survive. Equally sized axes work as well. The operation does not extend to arbitrary pairs of ellipses.
+
+### Lettering
+
+PartUp supports centred, baseline-anchored text with a length for cap height. The [lettering reference](guide/partdown-2/reference/profiles.md#raised-and-engraved-lettering) details the two bundled faces. These font choices, cap metric and spacing are PartUp conventions. Direct sketch text retains its literal and face in `model.metadata.lettering`. STEP represents the resulting geometry. Curved strokes are subdivided into straight chords with at most two design units of deviation from the original quadratic (1493 units per capital H). The profile does not add support for wrapping arbitrary lettering onto curved surfaces.
+
+### Lip witness investigation
+
+In [#48](https://github.com/pzfreo/partup/issues/48), the upper lip ends at the rail gap before either round. On the positive side the sloping plane gives x = 46 − y tan(8°) + z − 11.5. At y = −13.5 the gap ends at x = 46.6, so the edge spans z = 9.9 to 10.20269873 mm. The root and knee rounds preserve those limits. At y = 2.5 the interval starts at 9.9 and ends at 11.5 before and after the root round, then 11.03233814 after the knee round. Reflection gives the same intervals on the opposite lips.
+
+The specified z = 10.7 is on the lower edges only. The upper points are on the sloping face beyond the gap edge. Selecting the closest edge would change the operation and can select a knee boundary after rounding. PartUp continues to require a unique edge through the witness. The separate gap regression checks the finite interval and rejects a point on its extension.
+
+### Compound blend limits
+
+The [#49](https://github.com/pzfreo/partup/issues/49) feature bisections found three distinct stops on 25 December 2026. Each preceding prefix built as one solid and passed the native solid check after STEP readback.
+
+| Part | Last successful operation | First failing operation | Remaining geometry |
+| --- | --- | --- | --- |
+| Pod shell | Front bevel (line 25) | Round between bevel and block (26) | Endpoint on multiple incident faces |
+| Cord anchor | Eye round (33) | Round on lug ends (34) | Turning chain and vanishing contact |
+| Rear mount | Bed bevel (23) | Round on bevel edges (24) | Tangentially meeting supports |
+
+Simple turning rims and trihedral corners have independent tests in tests/finish_controls.rs. They do not cover these compound cases.

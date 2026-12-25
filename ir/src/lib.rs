@@ -10,6 +10,8 @@ pub enum ParameterType {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Metadata {
+    /// Direct text profiles indexed by sketch and profile, with their face and literal.
+    pub lettering: std::collections::BTreeMap<String, (String, String)>,
     /// Declared internal thread by feature. The solid contains the pilot only.
     pub threads: std::collections::BTreeMap<String, String>,
     pub material: Option<Material>,

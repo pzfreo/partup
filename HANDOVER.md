@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Lettering and finite lip edges
+
+See tests/lettering.rs, tests/finish_controls.rs and the #48 interval calculation in docs/compatibility.md. The two bundled ASCII subsets require fonts/LICENSE.txt. The separate #49 blend failures remain open.
+
 ## Elliptical tabs and gear evidence
 
 See tests/ellipse_band.rs for #94. The Partdown 3 observations in #93 constrain tooth vertices only. The guard and the unresolved arcs convention in #51 are unchanged.
