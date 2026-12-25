@@ -1275,6 +1275,13 @@ pub(super) fn section(sketch: &Sketch, env: &Env, formulas: &super::Formulas) ->
                 } else if runs.len() == 1 {
                     return Err("single-spline loop requires a periodic curve, but spline(samples) uses open interpolation even when its endpoints coincide. Use separate segments to specify the intended outline".into());
                 }
+                // Reuse the planar path check for wholly linear outlines.
+                // A strictly advancing unconstrained spline on a line has
+                // affine chord-length interpolation. Merge adjacent spans
+                // before drafting or revolving, just as for literal lines.
+                if let Ok(region) = ctx.path(start, steps, None) {
+                    return contours(region.merged());
+                }
                 return Ok(Section::SplinePath(runs));
             }
             Profile::Ellipse(w, h, c) => {

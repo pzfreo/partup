@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Drafts and smooth rim seams
+
+See tests/linear_splines.rs for #87 and the straight case of #89. Curved spline drafts remain unsupported. The independent #88 stock and rejection control live in src/step/parabola.rs.
+
 ## Dimension reports and sketch diagnostics
 
 See tests/evidence_controls.rs for the original controls behind #83–#86. Keep version 3 dimension reports separate from the Partdown 2 audit. No general interacting blend or flange construction is implied.

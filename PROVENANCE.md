@@ -941,3 +941,9 @@ PartUp #52 describes a slab preceding limbs. The slab uses the existing grouped 
 The [Partdown 2 register](docs/language-audit.md#partdown-2-dimension-reports-from-december-25) records #83. The [Partdown 3 preview](docs/guide/partdown-3/index.md#partdown-3-dimension-reports) records #84 and #85 separately. All external links and reported dimensions came from those issues. No external files were opened. Original controls in tests/evidence_controls.rs exercise each constraint with independently chosen dimensions. The flange control uses straight extrusions and the interacting fillet control checks contact loci only.
 
 PartUp #86 provided a self-contained crossing and rectangle. The independent 6 × 4 test distinguishes an interior crossing from endpoint and near contacts using the existing linear and tangent thresholds.
+
+### Straight spline runs and split parabolic walls (2026-12-25)
+
+Only the self-contained text and mathematical constraints in PartUp [#87](https://github.com/pzfreo/partup/issues/87), [#88](https://github.com/pzfreo/partup/issues/88) and [#89](https://github.com/pzfreo/partup/issues/89) were used. No linked repositories were consulted. For the closed rim, tests/linear_splines.rs rotates the first radial moment of a square minus a quarter disk. For the drafted prism it integrates the product of two widths decreasing linearly with height.
+
+The test in src/step/parabola.rs cuts a prism with two independently constructed Bézier lofts. With k = 1 − z/20 the section spans −3 ≤ x ≤ 3 and has depth 8k + 0.015x²/k. Integration gives 48k + 0.27/k per layer. The test checks the volume before and after joining, both finishes and rejection of a mismatched curvature at a common tangent.

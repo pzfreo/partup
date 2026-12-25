@@ -622,3 +622,9 @@ One XY slab may precede limb and ball brushes. Its midplane is at zero and its r
 ### Crossed sketch boundaries
 
 When a single sketch outline fails the simplicity check and two straight segments strictly cross in their interiors, PartUp reports `invalid input` at their intersection. Touches, near contacts and unsupported curved cases retain the kernel diagnostic. The CLI still exits with failure and writes no solid in either case.
+
+### Straight spline stations and ruled loft rims
+
+A path made entirely of lines and unconstrained spline runs whose samples advance strictly along their chords uses the ordinary polygon construction. Adjacent collinear edges merge before drafting or revolving. The rule does not flatten a curved spline. Drafting a genuinely curved spline face remains unsupported.
+
+PartUp can finish a witnessed cap rim split across two parabolic loft faces on a centred cut with parallel side planes. The join requires aligned rulings and matching quadratic sections over the full clipped width. PartUp checks the reconstructed stock, retains the original face names, and resolves the witness again. A shared tangent alone is insufficient. Other lofts still use the existing finish operations.

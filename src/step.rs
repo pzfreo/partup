@@ -4,6 +4,7 @@ mod edit;
 mod ellipse;
 mod horn;
 mod lens;
+mod parabola;
 mod partition;
 #[cfg(feature = "experimental")]
 mod precision;
@@ -1123,7 +1124,14 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 if *stop_at_ends {
                     select::require_stops(&solid, &seen, *fillet)?;
                 }
-                let out = if *fillet {
+                // A planar cap can end on two trims of one ruled parabola.
+                // Keep the original selection checks and reselect on the joined wall.
+                let out = if !*stop_at_ends
+                    && let [crate::ir::EdgeSet::Near(w)] = edges.as_slice()
+                    && let Ok(rebuilt) = parabola::finish(&solid, *w, *radius, name, *fillet)
+                {
+                    Ok(rebuilt)
+                } else if *fillet {
                     springrep::blend::fillet_edges(&solid, &selected, *radius, name).or_else(
                         |err| {
                             rolling::finish(&solid, &selected, *radius, name)
