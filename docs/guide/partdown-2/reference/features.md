@@ -9,7 +9,9 @@ cut(sketch [, depth: length] [, from: length] [, outside: bool] [, down: bool | 
 cut(sketch, depth: length [, from: length] [, down: bool], draft: angle)
 revolve|cut(sketch, axis: x|y|pair [, at: length] [, angle: angle])
 union|difference|intersection(first, second)
-split(by: plane, half: 0|1) | cut(above: plane) | cut(below: plane)
+principal = (xy | xz | yz) [(offset)]
+split(by: principal, half: 0|1)
+cut(above: principal) | cut(below: principal)
 repeat(features, count: integer, by: triple)
 repeat(features, at: [triple, ...])
 spin(features, count: integer, about: x|y|z [, step: angle])
@@ -199,7 +201,9 @@ part "Intersection of named solids" {
 
 ## Plane clipping
 
-`split(by:plane,half:1)` retains the positive half, and `half:0` retains the negative half. For XY the equivalent cuts remove material below or above the named height. This sequence retains Z between 2 and 4 mm.
+Only `xy`, `xz` and `yz` with an optional signed length offset work in these three operations. Named frames, face references and `place(...)` are unavailable here. The offset defaults to zero and follows the plane normal (+Z for XY, −Y for XZ, +X for YZ).
+
+`half:1` and `cut(below:...)` keep the positive side. For example, `split(by:xz(3),half:1)` keeps Y ≤ −3 mm. Both `half:0` and `cut(above:...)` keep the negative side. The example below retains Z between 2 and 4 mm.
 
 **`clip.part`**
 

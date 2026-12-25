@@ -1014,3 +1014,7 @@ For [#53](https://github.com/pzfreo/partup/issues/53), inspected these pinned de
 These are syntax observations only. Tests use original frustum and triangular prism calculations. Draft direction follows PartUp’s existing pull convention. No external geometry is redistributed.
 
 The MIT solar cells source listed above under “Sculpt groups and colour points” uses a polygon formula with a spread centre. PartUp interprets the centre as a lattice anchor and the margin as Euclidean distance to the field boundary. The original triangular control checks clearance, periodicity, volume and both planar moments. No paired geometry established this interpretation.
+
+### Principal plane clips (2026-12-25)
+
+[PartUp #98](https://github.com/pzfreo/partup/issues/98) reports an ambiguous signature. Reproduced the placed plane rejection and XY control. The reference documents the existing parser and signed normal convention in R082. A separate rectangular block test checks volumes and first moments for all three axes, both halves and both cut spellings. No external inputs were needed.

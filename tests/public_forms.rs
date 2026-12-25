@@ -547,3 +547,26 @@ fn blind_cut_options_require_a_finite_linear_tool() {
         );
     }
 }
+
+#[test]
+fn principal_clips_keep_the_signed_normal_half() {
+    // Bisect a 12 x 10 x 8 block. Volume alone cannot detect reversed normals.
+    for (plane, axis, delta) in [("xy(4)", 2, 2.), ("yz", 0, 3.), ("xz(0)", 1, -2.5)] {
+        for (op, sign) in [
+            (format!("split(by:{plane},half:1)"), 1.),
+            (format!("split(by:{plane},half:0)"), -1.),
+            (format!("cut(below:{plane})"), 1.),
+            (format!("cut(above:{plane})"), -1.),
+        ] {
+            let m = model(&format!(
+                "sketch s on xy {{ blank=rect(12,10) }} block=extrude(s,8) piece={op}"
+            ));
+            verify_step(&m, 1, 480.);
+            let mut expected = [0., 0., 4.];
+            expected[axis] += sign * delta;
+            for (a, b) in m.measurements().centroid.into_iter().zip(expected) {
+                close(a, b);
+            }
+        }
+    }
+}
