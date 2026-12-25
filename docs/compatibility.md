@@ -10,7 +10,7 @@ param  = "param" id ":" ("length" | "angle" | "ratio" | "count") "=" expr [ "in"
 binding = "let" id "=" (expr | "formula" "(" { id "," } "is" ":" profile ")") ;
 sketch = "sketch" id "on" (("xy" | "xz" | "yz") [ "(" expr ")" ] | id "." id | placement) "{" id "=" profile { id "=" profile } "}" ;
 profile = primitive | id | id "(" [expr {"," expr}] ")" | transform | "(" profile ")" | profile ("+" | "-" | "*" | "&") profile ;
-solid  = id "=" ( "extrude" "(" id "," expr options ")" | ("revolve" | "cut") "(" id options ")" | drill | spin | finish | tube | loft | mirror | shell | pathcut | threadcut | ("union" | "difference" | "intersection") "(" id "," id ")" ) ;
+solid  = id "=" ( "extrude" "(" id "," expr options ")" | ("revolve" | "cut") "(" id options ")" | drill | spin | finish | tube | loft | mirror | shell | pathcut | helical | ("union" | "difference" | "intersection") "(" id "," id ")" ) ;
 drill = "hole" "(" (cap | id) "," "at" ":" pattern "," "d" ":" expr { "," ("depth" | "countersink_d" | "counterbore_d" | "counterbore_depth") ":" expr } ")" ;
 spin = "spin" "(" id { "+" id } "," "count" ":" expr "," "about" ":" ("x" | "y" | "z") ")" ;
 placement = "place" "(" "origin" ":" triple "," "z" ":" triple [ "," "x" ":" triple ] ")" ;
@@ -20,7 +20,7 @@ tube = "tube" pathargs ;
 pathcut = "cut" pathargs ;
 pathargs = "(" "along" ":" "[" triple { "," triple } "]" "," "d" ":" expr [ "," "bend" ":" expr ] ")" ;
 triple = "[" expr "," expr "," expr "]" ;
-threadcut = "cut" "(" id "," "along" ":" "helix" "(" "pitch" ":" expr "," "turns" ":" expr "," "about" ":" id ")" ")" ;
+helical = ("cut" | "sweep") "(" id "," "along" ":" "helix" "(" "pitch" ":" expr "," "turns" ":" expr "," "about" ":" id ")" ")" ;
 loft = "loft" "(" "[" id { "," id } "]" ")" ;
 mirror = "mirror" "(" id { "+" id } "," "across" ":" ("xy" | "xz" | "yz") ")" ;
 shell = "shell" "(" "open" ":" cap "," "wall" ":" expr ")" ;
@@ -36,7 +36,7 @@ Names use ASCII letters, digits and underscores and cannot start with a digit. S
 
 - Resolve unique bindings in source order. A parameter default and its override must each satisfy the inclusive range computed with earlier overrides. Only parameters can be overridden.
 - Arithmetic uses finite f64 values. A bare numeric expression can supply millimetres where a length is required. In multiplication or division with a dimensioned operand a bare number acts as a scalar. Track integer powers of length and angle and reject incompatible additions, dimensional mismatches and division by zero. Binary operations at equal precedence associate left.
-- Dimensions are strictly positive. Circles and rectangles default to the sketch origin. A bore must be strictly smaller than both rectangle dimensions. Its cutter extends 1 mm beyond both end faces. The extrusion must reference the declared sketch.
+- Dimensions are strictly positive. Ellipses, circles and rectangles default to the sketch origin. A bore must be strictly smaller than both rectangle dimensions. Its cutter extends 1 mm beyond both end faces. The extrusion must reference the declared sketch.
 - The front end limits expression recursion and operator counts. Unrecognised constructs fail the entire input. The older parse_blank entry point accepts plain rectangular profiles only.
 
 ## M4 declarations and local conventions
@@ -80,6 +80,8 @@ These rules describe UpPart's implementation. See [the M7 tests](../tests/m7.rs)
 - **Requires the experimental feature** — `round = fillet(edges(at:[[5,6,1],[-5,-6,4]]),1)` selects two edges by position. The same selector works with `chamfer`. Each triple contains three world-space length expressions. Supply 1–256 points lying on edges of the current body. Each must match exactly one trimmed edge within 10⁻⁷ mm. Seams and degenerate edges are ignored. Vertices shared by several physical edges and missing edges fail. Several points on the same edge select it once, in first occurrence order. Selection happens before the edit. Subsequent commands see the modified geometry. For portability use named selectors where possible.
 - The [bushing](../examples/bushing.part) demonstrates cap selection. `edges(sleeve.top + sleeve.bottom, sleeve.sides)` selects surviving edges shared by those caps and the lateral faces of that feature, including inside rims. `edges(pin, circular)` selects circular curves incident to the named feature. The size argument is a positive equal-distance setback for a chamfer or a radius for a fillet. Empty selections and unmatched caps fail. SpringRep determines which blends it can construct.
 - The [bent rod](../examples/elbow.part) uses a solid circular cross section with diameter `d`. A tube can start the part. `cut(along: [[0,0,0],[4,5,6]], d: 1)` uses that same sweep as a cutter. Both use 2 to 256 world points in millimetres and stop at the endpoints. Corners use mitres by default. A specified bend radius must exceed the section radius. A turn through angle θ trims each adjoining straight by R tan(θ/2) for the tangent arc. Overlapping trims fail.
+- A standalone `ellipse(width,height,center:[x,y])` uses full dimensions on the sketch axes. The centre is optional. Four rational quadratic quarters preserve the ellipse under extrusion. Combining it with other planar regions is unsupported.
+- An additive `sweep(s,along:helix(pitch:3,turns:2,about:x))` uses the same rigid screw motion as a helical cut. It accepts an explicit frame or a world axis x, y or z through the origin. A named frame takes precedence. The transport follows UpPart's helical cut convention. A section kept perpendicular to the path tangent would generally give a different volume.
 - A helical cut sweeps a sketch about an explicit frame's Z axis. Pitch is the positive advance per right-handed turn. Fractional turn counts up to 100 are supported. The resulting threads are modelled geometry. No thread designation or tolerance is inferred.
 - A loft joins 2 to 128 named sketches on parallel principal planes in list order with ruled sides. Each section must have one island. A mirror reflects a named sweep tool or a sum of like tools across a principal plane through the origin, repeating their additive or subtractive action. `shell(open: block.top, wall: 1)` opens one cap and offsets inward. Curved walls are supported when the kernel can construct the offset. See M10 for the limited loft extension.
 - `color case.sides + case.end "#aabbcc"` and whole-feature colours retain the selectors and RGB value in the IR. Only the generating feature name is validated. Individual colour selectors are unresolved and STEP export omits appearance.
@@ -98,7 +100,7 @@ See the [drilling jig](../examples/jig.part) and [M8 tests](../tests/m8.rs).
 
 See the [fin](../examples/fin.part), [rail](../examples/rail.part) and [M9 tests](../tests/m9.rs).
 
-- A path segment `spline(edge)` interpolates the current point and at least two further points from a named list of pairs with a SpringRep Bessel cubic B-spline. A single line/spline outline closes automatically. Planar boolean operations on these curves are unsupported.
+- A path segment `spline(edge)` interpolates the current point and at least two further points from a named list of pairs or an inline list such as `spline([[8,2],[8,4],[8,6]])` with a SpringRep Bessel cubic B-spline. A single line/spline outline closes automatically. Planar boolean operations on these curves are unsupported.
 - `sweep(section, along: [[0,0,0], [0,0,30], [24,0,30]], bend: 8)` accepts a single region bounded by lines and circular arcs. The path has 2 to 256 points. It starts in the section plane and leaves along either normal. Offset sections keep their displacement. A zero bend gives sharp mitres and a positive radius rounds the corners. Ruled lofts also accept sections on successively offset parallel principal planes.
 - A grid, row or ring can be bound with `let`. World-space triples in drilling lists project onto the selected cap.
 - An explicit frame can replace a cap in `hole`. Use local pairs or a pattern. The drill starts at the frame plane and travels along negative frame Z. Plain holes can be blind or through. A blind hole may also take `counterbore_d` and `counterbore_depth`. The head recess starts on the same plane, must be wider than the pilot and must end before its floor. Frame countersinks, through counterbores and world triples on frames remain unsupported. In the Rust IR, `DrillPattern.placement` holds an explicit frame for the new forms and is `None` on a cap. Plain blind frame holes still lower to placed sweeps.

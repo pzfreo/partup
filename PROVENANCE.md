@@ -220,3 +220,31 @@ meet at a vertex and cannot be replaced by a diagonal. These geometric
 constraints are exact. The numerical cause is inferred from scale
 sensitivity and endpoint errors. The [tests](tests/touching_extrusions.rs)
 check the trimmed lines directly as well as both measures after STEP readback.
+
+## Additive helices, ellipses and inline lists
+
+Reviewed the original fixtures and evidence summaries in UpPart issues
+[#5](https://github.com/pzfreo/uppart/issues/5),
+[#6](https://github.com/pzfreo/uppart/issues/6) and
+[#7](https://github.com/pzfreo/uppart/issues/7) on 2026-12-25.
+The observations below rely on those reports and the existing UpPart
+conventions. No external design files or STEP exports were accessed.
+
+- The spring and ridge syntax in #5 supports a helix as the path of an
+  additive sweep. As with the existing helical cut, use a positive rigid
+  screw. Transport is a local choice. For a radial section at (u,0,r),
+  the map (u + pitch·t/(2π), −r sin t, r cos t) has absolute Jacobian r.
+  For a disk of radius a centred at R > a, volume per radian is πa²R.
+  The mean radial coordinate weighted by r is R + a²/(4R), so a quarter
+  turn tests the sign and transport separately from full-turn volume.
+- The clearance construction in #6 supports full width and height. Halving
+  them gives the semiaxes. Affine scaling of the rational unit circle
+  preserves its weights (1, 1/√2, 1) per quarter and multiplies disk area
+  by the product of the semiaxes. Translation changes only the centroid
+  and position of the bounds.
+- The list syntax in #7 is consistent with substituting a literal for the
+  existing named list. The current point begins the run and the last
+  supplied point ends it. Bessel interpolation is UpPart's existing choice.
+  Collinear equally spaced points give a straight side under either cubic
+  interpolation or cubic Bézier evaluation, so this control cannot identify
+  a general basis. A curved example checks equivalence to the named form.

@@ -205,6 +205,37 @@ fn along_path(
 }
 fn profiles_for(section: &Section) -> Result6<Vec<Profile>> {
     let mut profiles = match section {
+        Section::Ellipse {
+            center: [x, y],
+            radii: [a, b],
+        } => {
+            // Exact rational quadratic quarters. The middle pole is the
+            // intersection of the two endpoint tangents.
+            let mut edges = Vec::new();
+            let offsets = [(*a, 0.), (0., *b), (-a, 0.), (0., -b), (*a, 0.)];
+            for (i, pair) in offsets.windows(2).enumerate() {
+                let (u, v) = pair[0];
+                let (s, t) = pair[1];
+                let curve = springrep::geom::NurbsCurve::new(
+                    2,
+                    vec![0., 0., 0., 1., 1., 1.],
+                    vec![
+                        Vec3::new(x + u, y + v, 0.),
+                        Vec3::new(x + u + s, y + v + t, 0.),
+                        Vec3::new(x + s, y + t, 0.),
+                    ],
+                    Some(vec![1., std::f64::consts::FRAC_1_SQRT_2, 1.]),
+                )?;
+                edges.push(NamedSegment::new(
+                    springrep::profile::Segment::Nurbs {
+                        curve,
+                        reversed: false,
+                    },
+                    format!("quarter_{i}"),
+                ));
+            }
+            vec![Profile::outline(edges).normalized()?]
+        }
         Section::SplinePath(runs) => {
             let mut edges = vec![];
             for (i, run) in runs.iter().enumerate() {

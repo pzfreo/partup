@@ -593,6 +593,7 @@ impl SketchEval<'_> {
             Profile::BoundPolygon(key, o) => {
                 self.poly(&self.positions(&Transform::Named(key.clone()))?, o)
             }
+            Profile::Ellipse(..) => Err("ellipse requires a standalone outline".into()),
             Profile::Plot { .. } => Err("plot requires sew".into()),
             Profile::Point(_) => Err("point formula needs a vertex context".into()),
             Profile::Round(p, r) => {
@@ -776,8 +777,8 @@ pub(super) fn section(sketch: &Sketch, env: &Env, formulas: &super::Formulas) ->
                     let mut pts = vec![p];
                     match step {
                         Step::Line(end) => pts.push(ctx.p(end)?),
-                        Step::Spline(name) => {
-                            let points = ctx.positions(&Transform::Named(name.clone()))?;
+                        Step::Spline(list) => {
+                            let points = ctx.positions(list)?;
                             if points.len() < 2 {
                                 return Err("spline requires two further points".into());
                             }
@@ -795,6 +796,12 @@ pub(super) fn section(sketch: &Sketch, env: &Env, formulas: &super::Formulas) ->
                     runs.push(vec![array(p), array(first)]);
                 }
                 return Ok(Section::SplinePath(runs));
+            }
+            Profile::Ellipse(w, h, c) => {
+                return Ok(Section::Ellipse {
+                    center: array(c.as_ref().map(|p| ctx.p(p)).transpose()?.unwrap_or(V::ZERO)),
+                    radii: [ctx.positive(w)? / 2., ctx.positive(h)? / 2.],
+                });
             }
             Profile::Rect(w, d, o) if plain(o) => {
                 return Ok(Section::Rectangle {

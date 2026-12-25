@@ -875,6 +875,20 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         });
                     }
                 }
+                "sweep"
+                    if {
+                        let rest = r.rest;
+                        let helix = r.ident().is_ok()
+                            && r.take(",")
+                            && r.take("along")
+                            && r.take(":")
+                            && r.take("helix");
+                        r.rest = rest;
+                        helix
+                    } =>
+                {
+                    history.push(Statement::Sweep(Box::new(sweep(&mut r, name, op)?)))
+                }
                 "sweep" | "tube" | "cut"
                     if op != "cut" || {
                         let rest = r.rest;
@@ -1353,7 +1367,7 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl, String> 
                     r.expect("false")?;
                 }
             }
-            "along" if kind == "cut" => {
+            "along" if matches!(kind, "cut" | "sweep") => {
                 for t in ["helix", "(", "pitch", ":"] {
                     r.expect(t)?;
                 }

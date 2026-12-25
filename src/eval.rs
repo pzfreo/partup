@@ -939,30 +939,42 @@ fn history<'a>(
                     }
                     (*offset, h, Motion::Wrap(key.clone()))
                 } else if let Some((pitch, turns, about)) = &decl.helix {
-                    let Some(Placement::Explicit { origin, z, .. }) = part
+                    let (origin, axis) = match part
                         .frames
                         .iter()
                         .find(|f| f.name == *about)
                         .map(|f| &f.definition)
-                    else {
-                        return Err("helix requires an explicit axis frame".into());
+                    {
+                        Some(Placement::Explicit { origin, z, .. }) => (
+                            xyz(origin, env)?,
+                            unit([
+                                scalar(&z[0], env)?,
+                                scalar(&z[1], env)?,
+                                scalar(&z[2], env)?,
+                            ])?,
+                        ),
+                        None if decl.op == Boolean::Add => (
+                            [0.; 3],
+                            match about.as_str() {
+                                "x" => [1., 0., 0.],
+                                "y" => [0., 1., 0.],
+                                "z" => [0., 0., 1.],
+                                _ => return Err("unknown helix axis".into()),
+                            },
+                        ),
+                        _ => return Err("helix requires an explicit axis frame".into()),
                     };
                     let pitch = length(pitch, env)?;
                     let turns = scalar(turns, env)?;
                     if pitch <= 0. || !(0.0..=100.).contains(&turns) || turns == 0. {
                         return Err("invalid helix pitch or turn count".into());
                     }
-                    let axis = unit([
-                        scalar(&z[0], env)?,
-                        scalar(&z[1], env)?,
-                        scalar(&z[2], env)?,
-                    ])?;
                     (
                         *offset,
                         0.,
                         Motion::Helix {
                             axis,
-                            origin: xyz(origin, env)?,
+                            origin,
                             pitch,
                             turns,
                         },

@@ -71,6 +71,7 @@ pub enum Profile {
     Formula(String, Vec<Expr>),
     Reference(String),
     Rect(Expr, Expr, Options),
+    Ellipse(Expr, Expr, Option<Coord>),
     Circle(Expr, bool, Options),
     Point(Coord),
     Round(Box<Profile>, Expr),
@@ -96,7 +97,7 @@ pub enum Vertex {
 pub type Coord = Box<[Expr; 2]>;
 #[derive(Debug, PartialEq)]
 pub enum Step {
-    Spline(String),
+    Spline(Box<Transform>),
     Line(Coord),
     Arc(Coord, ArcSpec),
 }

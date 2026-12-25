@@ -1,0 +1,96 @@
+use std::f64::consts::PI;
+use uppart::{Model, evaluate, export_step, parse};
+
+fn model(body: &str) -> Result<Model, String> {
+    let p = parse(&format!("partdown 2 part \"Profile\" {{ {body} }}"))?;
+    evaluate(&p, &Default::default())
+}
+
+fn near(a: f64, b: f64) {
+    assert!((a - b).abs() < 1e-6, "{a} vs {b}");
+}
+
+fn check(m: &Model, volume: f64, center: [f64; 3]) -> String {
+    let mass = m.measurements();
+    assert_eq!(mass.solids, 1);
+    near(mass.volume, volume);
+    for (a, b) in mass.centroid.into_iter().zip(center) {
+        near(a, b);
+    }
+    let step = export_step(m).unwrap();
+    assert_eq!(step.matches("CLOSED_SHELL(").count(), 1);
+    #[cfg(feature = "ap242")]
+    {
+        let read = haecceity::step::read_step(step.as_bytes()).unwrap();
+        assert_eq!(read.solids.len(), 1);
+        near(read.solid_inertia(0).unwrap().volume, volume);
+    }
+    step
+}
+
+#[test]
+fn screw_motion_about_x() {
+    let coil = "sketch disk on xz { p=circle(d:1,center:[0,4]) }
+        wire=sweep(disk,along:helix(pitch:3,turns:2,about:x))";
+    // Rotation and axial translation have Jacobian r in the radial plane.
+    check(&model(coil).unwrap(), 4. * PI * PI, [3., 0., 0.]);
+    // The disk's second radial moment divided by the first is R + a²/(4R).
+    let c = (4. + 0.25 / 16.) * 2. / PI;
+    check(
+        &model(&coil.replace("turns:2", "turns:0.25")).unwrap(),
+        PI * PI / 2.,
+        [0.375, -c, c],
+    );
+    for bad in [
+        "pitch:0,turns:2,about:x",
+        "pitch:3,turns:0,about:x",
+        "pitch:3,turns:2,about:missing",
+    ] {
+        assert!(model(&coil.replace("pitch:3,turns:2,about:x", bad)).is_err());
+    }
+}
+
+#[test]
+fn exact_elliptical_extrusion() {
+    let oval = "sketch s on xy(0) {p=ellipse(12,8,center:[2,1])} body=extrude(s,3)";
+    let m = model(oval).unwrap();
+    let step = check(&m, 72. * PI, [2., 1., 1.5]);
+    assert!(step.contains("RATIONAL_B_SPLINE_CURVE"));
+    let read = springrep::step::read(step.as_bytes(), "oval").unwrap();
+    assert!(read.rejected.is_empty());
+    let bounds = springrep::measure::bbox(&read.brep);
+    for (a, b) in [
+        bounds.min.x,
+        bounds.max.x,
+        bounds.min.y,
+        bounds.max.y,
+        bounds.min.z,
+        bounds.max.z,
+    ]
+    .into_iter()
+    .zip([-4., 8., -3., 5., 0., 3.])
+    {
+        near(a, b);
+    }
+    check(
+        &model(&oval.replace("12,8,center:[2,1]", "8,12")).unwrap(),
+        72. * PI,
+        [0., 0., 1.5],
+    );
+    assert!(model(&oval.replace("12,8", "0,8")).is_err());
+}
+
+#[test]
+fn inline_spline_interpolates_like_a_named_list() {
+    let outline = "sketch p on xy { edge=path([0,0],line([8,0]),spline([[8,2],[8,4],[8,6]]),line([0,6])) } block=extrude(p,5)";
+    check(&model(outline).unwrap(), 240., [4., 3., 2.5]);
+    let curved = outline.replace("[8,2]", "[9,2]");
+    let list = "[[9,2],[8,4],[8,6]]";
+    let named = format!("let pts={list} {}", curved.replace(list, "pts"));
+    let m = model(&curved).unwrap();
+    assert_eq!(m.section, model(&named).unwrap().section);
+    assert!(export_step(&m).unwrap().contains("B_SPLINE_CURVE"));
+    for bad in ["[[8,2]]", "[[8,2],[8,2]]", "[]"] {
+        assert!(model(&curved.replace(list, bad)).is_err());
+    }
+}

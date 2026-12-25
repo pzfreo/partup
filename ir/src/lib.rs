@@ -68,6 +68,10 @@ pub struct Parameter {
 pub enum Section {
     /// A closed boundary. Two points denote a line, longer runs interpolate a cubic.
     SplinePath(Vec<Vec<Point>>),
+    Ellipse {
+        center: Point,
+        radii: Point,
+    },
     Contours(Vec<Island>),
     Rectangle {
         width: f64,
@@ -417,6 +421,15 @@ impl Model {
         let mut diameters = vec![];
         let mut solids = 1;
         match &self.section {
+            Section::Ellipse {
+                center: [x, y],
+                radii: [a, b],
+            } => {
+                include([x - a, y - b]);
+                include([x + a, y + b]);
+                area = PI * a * b;
+                moment = [x * area, y * area];
+            }
             Section::SplinePath(_) => unreachable!("spline measurements require a built model"),
             Section::Rectangle { width, depth, bore } => {
                 include([-width / 2., -depth / 2.]);

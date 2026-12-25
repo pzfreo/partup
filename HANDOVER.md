@@ -1,5 +1,12 @@
 # UpPart and partdown-conformance handover
 
+## Helical sweeps, ellipses and inline splines (issues #5–7)
+
+Run `cargo test --locked --test profile_forms` for the three default-feature
+forms. The new syntax reuses the existing screw and interpolation conventions.
+Ellipses use rational quadratic quarters. Planar combinations of ellipses and
+mixed arc/spline paths remain unsupported. See PROVENANCE.md for assumptions.
+
 ## Touching extrusions (issue #4)
 
 For a failed plane or cylinder union with face contact between bounding

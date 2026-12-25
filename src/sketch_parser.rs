@@ -97,9 +97,14 @@ impl Reader<'_> {
             let kind = self.ident()?;
             self.expect("(")?;
             if kind == "spline" {
-                let name = self.ident()?.to_owned();
+                self.skip();
+                let points = if self.rest.starts_with('[') {
+                    Transform::Repeat(self.points()?)
+                } else {
+                    Transform::Named(self.ident()?.to_owned())
+                };
                 self.expect(")")?;
-                steps.push(Step::Spline(name));
+                steps.push(Step::Spline(Box::new(points)));
                 continue;
             }
             let end = self.coord()?;
@@ -237,6 +242,11 @@ impl Reader<'_> {
                         let w = self.expr()?;
                         self.expect(",")?;
                         Profile::Rect(w, self.expr()?, self.options2d(true, true)?)
+                    }
+                    "ellipse" => {
+                        let w = self.expr()?;
+                        self.expect(",")?;
+                        Profile::Ellipse(w, self.expr()?, self.options2d(false, false)?.center)
                     }
                     "circle" => {
                         let radius = self.take("r");
