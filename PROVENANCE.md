@@ -797,3 +797,25 @@ are composition of existing operations and invariance under rigid placement.
 - A 45° draft on a 10 × 8 rectangle reduces each dimension by twice the
   pull distance. Integrating over 2 mm gives 296/3 mm³ and an axial first
   moment of 80 mm⁴ about the starting plane, independent of its placement.
+
+### Parallel geometry and face witnesses
+
+Original standalone reports #64–70 in the PartUp repository, reviewed
+2026-12-25. No external design files or reference exports were used.
+The following geometric assumptions are checked by new designs in
+`tests/parallels.rs`.
+
+- #64 treats an interior face point as a unique zero-distance witness.
+  Subtract a rectangular cavity extended to each requested opening.
+- #65 and #68 use disk dilation and half-plane erosion respectively.
+  A tangent inside fillet disappears at its centre. A convex inset
+  drops a clipped corner if its translated support is redundant.
+- #66 reflects the loft and witness across the shoulder plane. Volume
+  and transverse moments are invariant and the axial moment changes sign.
+- #67 uses perpendicular distance from the cone generator. A 3:4 slope
+  requires 5/4 of the requested wall as the radial difference.
+- #69 sums the inset core, face prisms, cylindrical sectors and spherical
+  normal cones. The three spherical patches together cover an octant.
+- #70 integrates ellipse speed independently by midpoint quadrature.
+  For regular inward distance t the area is A − tL + πt² by total curvature.
+  Integrate that area over the pull to test the draft.

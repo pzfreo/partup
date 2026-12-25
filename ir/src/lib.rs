@@ -78,6 +78,7 @@ pub struct Oval {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Section {
+    InsetEllipse(Oval, f64),
     OrientedEllipses(Vec<(Oval, f64)>),
     EllipticRegion {
         outer: Oval,
@@ -304,6 +305,7 @@ pub enum Operation {
         name: String,
         feature: String,
         caps: Vec<String>,
+        witnesses: Vec<[f64; 3]>,
         wall: f64,
     },
     Finish {
@@ -490,7 +492,8 @@ impl Model {
                 area = PI * a * b;
                 moment = [x * area, y * area];
             }
-            Section::OrientedEllipses(_)
+            Section::InsetEllipse(..)
+            | Section::OrientedEllipses(_)
             | Section::SplinePath(_)
             | Section::EllipticRegion { .. } => {
                 unreachable!("measurements require a built model")

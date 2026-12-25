@@ -330,3 +330,14 @@ New builds use partup, partup-ir and partup-verify. The STEP wrapper
 uses PARTUP and still accepts UPPART. Keep the existing AP242 namespace
 so previously issued feature identifiers remain stable. Earlier tagged
 builds and frozen wheels retain their historical names.
+
+### Issues #64–70
+
+See tests/parallels.rs and the parallel geometry section of the compatibility
+notes. The rounded polyhedron fallback is in src/step/rolling.rs. Ellipse
+parallels use quintic Hermite interpolation with shared knot vectors for
+both ends of a draft. The loft cut retry changes only the angular seam.
+
+All 150 locked default-feature workspace tests passed, including seven
+new regressions. Formatting and workspace Clippy with warnings denied
+also passed. Recheck with cargo test --locked --test parallels.

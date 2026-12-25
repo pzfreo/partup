@@ -216,3 +216,7 @@ for history counting, helix turns and import bounds.
 Placed sketches support single-direction drafted extrusions. Imported
 cutters retain their subtractive action in patterns and mirrors. See
 [patterned cutters and placed drafts](docs/compatibility.md#patterned-cutters-and-placed-drafts).
+
+See [shell witnesses and parallel geometry](docs/compatibility.md#shell-witnesses-and-parallel-geometry)
+for point-selected shell openings, conical wall thickness, disappearing
+offset edges, ellipse parallels and fillets meeting at corners.

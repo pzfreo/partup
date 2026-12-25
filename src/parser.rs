@@ -1156,12 +1156,24 @@ pub fn parse(source: &str) -> Result<Part, String> {
                 "shell" => {
                     r.expect("open")?;
                     r.expect(":")?;
-                    let mut open = vec![r.face_ref()?];
-                    while r.take("+") {
+                    let mut open = vec![];
+                    loop {
                         if open.len() >= 64 {
                             return Err(r.error("shell opening limit"));
                         }
-                        open.push(r.face_ref()?);
+                        let face = r.face_ref()?;
+                        let near = if face.role == "near" {
+                            r.expect("(")?;
+                            let point = r.triple()?;
+                            r.expect(")")?;
+                            Some(point)
+                        } else {
+                            None
+                        };
+                        open.push((face, near));
+                        if !r.take("+") {
+                            break;
+                        }
                     }
                     for t in [",", "wall", ":"] {
                         r.expect(t)?;

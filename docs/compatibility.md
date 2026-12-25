@@ -29,7 +29,8 @@ skin = "skin" "(" id "," "thick" ":" expr ")" ;
 helical = ("cut" | "sweep") "(" id "," "along" ":" "helix" "(" "pitch" ":" expr "," "turns" ":" expr "," "about" ":" id ")" ")" ;
 loft = "loft" "(" "[" id { "," id } "]" ")" ;
 mirror = "mirror" "(" id { "+" id } "," "across" ":" ("xy" | "xz" | "yz") ")" ;
-shell = "shell" "(" "open" ":" cap { "+" cap } "," "wall" ":" expr ")" ;
+shell = "shell" "(" "open" ":" opening { "+" opening } "," "wall" ":" expr ")" ;
+opening = cap | id "." "near" "(" "[" expr "," expr "," expr "]" ")" ;
 options = { "," id ":" (expr | "true" | "false" | "[" expr "," expr "]") } ;
 expr   = term { ("+" | "-") term } ;
 term   = unary { ("*" | "/") unary } ;
@@ -169,7 +170,7 @@ The [pair](../examples/pair.asm) uses two instances of the [link](../examples/li
 - Resolve sibling parts and assemblies from the input directory, optionally with a .txt suffix. Bind numeric overrides per instance. Anchor to world, an explicit assembly frame or the one undriven component. A joint aligns X, opposes Z by default and preserves Z with `same_way: true`. Rotate about parent Z in degrees and translate along it in mm. Fixed, revolute, prismatic and cylindrical joints support a static snapshot. Alternate pose coordinates are checked against the declared axes and limits. There is no motion solver or pose selection. Copies require a matching frame set or individual indexed joints. Mirroring reverses the attached frame's local Y.
 - AP214 contains the transformed solids together. Mass properties sum all instances, including any overlaps. Export does not preserve hierarchy, alternate poses, joints, materials or component PMI. Assemblies with PMI and AP242 assembly requests are rejected.
 - The declaration loader also recognises standalone literal point pairs after the header. A sibling part can be imported as stock or positioned as a subtractive tool with numeric overrides. Geometry imports require a standalone part. Other additions include point formulas, indexed points, sketches on named frames, rectangular island unions, counterbores, combined cap selections and clipping by principal planes. When the original stock roof is trimmed away, a finite cut can use its highest surviving horizontal roof. A prismatic start bevel can use a loft to an inward offset.
-- Plotted strips sample a formula uniformly and join interpolated boundaries with caps. Spherical wraps project polygon vertices along great circles and clip radial walls to an outer sphere. The loft shell insets individual sections and shortens the cavity at the closed end. This approximates wall thickness on slopes.
+- Plotted strips sample a formula uniformly and join interpolated boundaries with caps. Spherical wraps project polygon vertices along great circles and clip radial walls to an outer sphere. Two coaxial circular sections use the normal wall thickness and an axial floor. Other loft shells inset individual sections and shorten the cavity at the closed end, approximating wall thickness on slopes.
 - Sculpts use sampled signed fields at the specified detail in mm. Supported forms include a rounded slab with an ellipsoid, and variable-radius limbs with blended unions and local raises. Limbs interpolate ellipsoid stations along line segments. Raises use smooth falloff. Loft cutters interpolate section distances. These are inferred geometric rules.
 - Binary STL stock can also be supplied as base64 in a sibling .stl.txt file. If direct solid construction fails, the fallback samples nonzero winding along Y at a spacing of the bounding diagonal divided by 450 and smooths the field. Open scan columns fail. The rim uses this reconstruction because its triangles intersect.
 - Limb and reconstructed mesh surfaces resolve ambiguous grid faces, smooth dual vertices and simplify by plane error with connectivity and normal checks. SpringRep validates the resulting triangle solid. This creates a faceted B-rep. Grid spacing is not a bound on final surface error. Small features, clearances, and thread or mating fits need separate checks. A STEP readback pass measures transfer of the resulting geometry only.
@@ -499,3 +500,30 @@ the original stock. A single linear extrusion on a placed sketch can
 use draft in either pull direction. The sketch plane stays neutral and
 the pull follows its local normal. Two-sided draft and draft angles
 with magnitude at least 90° remain unsupported.
+
+### Shell witnesses and parallel geometry
+
+- `shell(open:base.near([-3,0,2]),wall:1)` selects a unique planar
+  polygon on the named feature using a world-space point. The point must
+  lie in its trimmed interior. Boundary points, duplicate openings and
+  points in holes fail. Witnesses may be combined with named openings.
+- For two concentric circular loft sections of radii a and b separated
+  by h, the inset is wall × hypot(h,b−a)/h. The floor thickness stays
+  axial. This correction is specific to straight conical meridians.
+- A convex polygon inset may discard redundant supports. A positive
+  offset can remove a concave tangent round between straight edges once
+  the offset reaches the radius. These fallback constructions require
+  a single simple loop.
+- For a single ellipse, an inset or drafted pull uses four piecewise
+  quintic curves per section. Each quarter has 64 spans. Intermediate
+  samples are checked against the analytic normal displacement. Inward
+  displacement must stay below the minimum radius of curvature. Large
+  or eccentric curves may exceed the interpolation budget.
+- On a witnessed fillet following a circular loft cut, a common quarter
+  turn of the section seams can avoid a periodic trim failure. The edge
+  witnesses are resolved again on the rebuilt cut.
+- Equal-radius fillets meeting on a convex, straight-edged solid can use
+  the inward parallel planes of the selected faces. This fallback needs
+  three incident planes per vertex, all shared edges between selected
+  supports, perpendicular end faces and an unchanged inset incidence
+  graph. It checks the sewn solid before accepting it.

@@ -128,3 +128,46 @@ pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> Result6<
     }
     Ok(selected)
 }
+
+// A witness must be strictly inside one trimmed planar polygon. Count
+// crossings over all loops so a point over a hole cannot select its rim.
+pub(super) fn shell_face(b: &Brep, feature: &str, p: Vec3) -> Result6<springrep::topo::FaceId> {
+    let mut selected = None;
+    'face: for id in b.face_ids() {
+        let face = b.face(id);
+        if !face.names.iter().any(|n| n.feature == feature) {
+            continue;
+        }
+        let Surface::Plane(plane) = &face.surface else {
+            continue;
+        };
+        let frame = &plane.frame;
+        if (p - frame.origin).dot(frame.z).abs() > springrep::tol::LINEAR {
+            continue;
+        }
+        let mut inside = false;
+        for &lp in &face.loops {
+            for &co in &b.lp(lp).coedges {
+                let e = b.edge(b.coedge(co).edge);
+                let Some(springrep::geom::Curve::Line(_)) = &e.curve else {
+                    continue 'face;
+                };
+                let a = b.vertex(b.coedge_start(co)).point - p;
+                let z = b.vertex(b.coedge_end(co)).point - p;
+                let d = z - a;
+                if (a + d * ((-a.dot(d) / d.dot(d)).clamp(0., 1.))).norm() <= springrep::tol::LINEAR
+                {
+                    return Err("shell witness on boundary".into());
+                }
+                let (u, v) = (a.dot(frame.y), z.dot(frame.y));
+                if (u > 0.) != (v > 0.) && (a - d * (u / (v - u))).dot(frame.x) > 0. {
+                    inside = !inside;
+                }
+            }
+        }
+        if inside && selected.replace(id).is_some() {
+            return Err("ambiguous shell witness".into());
+        }
+    }
+    selected.ok_or_else(|| "missing planar shell opening at witness".into())
+}

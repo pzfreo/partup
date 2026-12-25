@@ -962,11 +962,21 @@ fn history<'a>(
                 }
             }
             Statement::Shell { name, open, wall } => {
-                let feature = open.first().ok_or("missing shell opening")?.feature.clone();
+                let feature = open
+                    .first()
+                    .ok_or("missing shell opening")?
+                    .0
+                    .feature
+                    .clone();
                 let mut caps = vec![];
-                for open in open {
+                let mut witnesses = vec![];
+                for (open, point) in open {
                     if open.feature != feature {
                         return Err("shell openings must share a feature".into());
+                    }
+                    if let Some(p) = point {
+                        witnesses.push(xyz(p, env)?);
+                        continue;
                     }
                     let cap = if transverse(open) && open.role != "floor" {
                         open.role.clone()
@@ -985,6 +995,7 @@ fn history<'a>(
                     name: name.clone(),
                     feature,
                     caps,
+                    witnesses,
                     wall,
                 });
             }

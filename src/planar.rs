@@ -159,6 +159,114 @@ fn merged_round(pts: &[V], corners: &[f64]) -> Option<(Vec<V>, Vec<f64>)> {
     Some((points, radii))
 }
 
+// When an inset loses a support, intersect the translated half-planes.
+// This is exact for convex polygons. Never convexify a concave input.
+fn convex_inset(lp: &Loop, distance: f64) -> Option<Region> {
+    let mut points = vec![];
+    for s in &lp.segs {
+        let Geom::Line { a, .. } = s.geom else {
+            return None;
+        };
+        points.push(a);
+    }
+    let n = points.len();
+    if !(3..=1024).contains(&n)
+        || (0..n).any(|i| {
+            let a = points[i];
+            let b = points[(i + 1) % n];
+            (b - a).cross(points[(i + 2) % n] - b) < 0.
+        })
+    {
+        return None;
+    }
+    for seg in &lp.segs {
+        let t = seg.geom.tangent(0.);
+        let side = |p| t.cross(p - seg.geom.start()) - distance;
+        let mut prev = *points.last()?;
+        let mut clipped = vec![];
+        for p in points {
+            let (u, v) = (side(prev), side(p));
+            if (u < 0. && v > 0.) || (u > 0. && v < 0.) {
+                clipped.push(prev + (p - prev) * (u / (u - v)));
+            }
+            if v >= 0. {
+                clipped.push(p);
+            }
+            prev = p;
+        }
+        points = clipped;
+    }
+    polygon(&points, &[]).ok()
+}
+
+// A concave tangent fillet vanishes once its parallel reaches the
+// centre. Extend its two straight tangents to the original sharp corner,
+// then offset the equivalent sharp profile by the full distance.
+fn unround(lp: &Loop, distance: f64) -> Option<Region> {
+    let n = lp.segs.len();
+    let mut edges = vec![];
+    for i in 0..n {
+        let g = &lp.segs[i].geom;
+        if let Geom::Arc { r, sweep, .. } = *g
+            && sweep < 0.
+            && sweep > -PI
+            && r <= distance
+        {
+            let before = &lp.segs[(i + n - 1) % n].geom;
+            let after = &lp.segs[(i + 1) % n].geom;
+            if !matches!((before, after), (Geom::Line { .. }, Geom::Line { .. })) {
+                return None;
+            }
+            let u = before.tangent(1.);
+            let v = after.tangent(0.);
+            if u.dist(g.tangent(0.)) > springrep::tol::ANGULAR
+                || v.dist(g.tangent(1.)) > springrep::tol::ANGULAR
+            {
+                return None;
+            }
+            if u.cross(v) >= -springrep::tol::ANGULAR {
+                return None;
+            }
+            let corner = g.start() + u * ((g.end() - g.start()).cross(v) / u.cross(v));
+            if (corner - before.start()).dot(u) <= 0. || (after.end() - corner).dot(v) <= 0. {
+                return None;
+            }
+            edges.push((i, corner));
+        }
+    }
+    if edges.is_empty() {
+        return None;
+    }
+    let mut result: Vec<_> = lp.segs.iter().map(|s| Some(s.geom.clone())).collect();
+    for (i, corner) in edges {
+        if let Some(Geom::Line { b, .. }) = &mut result[(i + n - 1) % n] {
+            *b = corner;
+        }
+        if let Some(Geom::Line { a, .. }) = &mut result[(i + 1) % n] {
+            *a = corner;
+        }
+        result[i] = None;
+    }
+    outline(result.into_iter().flatten().collect())
+        .ok()?
+        .offset(distance)
+        .ok()
+}
+
+fn offset(region: Region, d: f64) -> R<Region> {
+    region.offset(d).map_err(error).or_else(|err| {
+        let [lp] = region.loops.as_slice() else {
+            return Err(err);
+        };
+        if d < 0. {
+            convex_inset(lp, -d)
+        } else {
+            unround(lp, d)
+        }
+        .ok_or(err)
+    })
+}
+
 fn polygon(pts: &[V], corners: &[f64]) -> R<Region> {
     let n = pts.len();
     if !(3..=1024).contains(&n) || !(corners.len() <= 1 || corners.len() == n) {
@@ -659,7 +767,7 @@ impl SketchEval<'_> {
             Profile::Ellipse(..) => Err("ellipse requires a standalone outline".into()),
             Profile::Plot { .. } => Err("plot requires sew".into()),
             Profile::Point(_) => Err("point formula needs a vertex context".into()),
-            Profile::Offset(p, d) => child(p)?.offset(length(d, self.env)?).map_err(error),
+            Profile::Offset(p, d) => offset(child(p)?, length(d, self.env)?),
             Profile::Round(p, r) => {
                 let radius = self.positive(r)?;
                 let mut shape = child(p)?;
@@ -1089,6 +1197,7 @@ fn elliptic_section(sketch: &Sketch, ctx: &SketchEval) -> R<Section> {
     use crate::ir::{Oval, Point};
     #[derive(Clone)]
     enum Shape {
+        Inset(Oval, f64),
         Band(Oval, Option<Oval>, Option<[Point; 2]>),
         Rect([Point; 2]),
     }
@@ -1105,6 +1214,12 @@ fn elliptic_section(sketch: &Sketch, ctx: &SketchEval) -> R<Section> {
                 .get(k)
                 .cloned()
                 .ok_or_else(|| format!("unknown profile {k}")),
+            Profile::Offset(p, d) => {
+                let Band(e, None, None) = resolve(p, ctx, names)? else {
+                    return Err("expected single ellipse".into());
+                };
+                Ok(Inset(e, -length(d, ctx.env)?))
+            }
             Profile::Ellipse(w, h, c) => Ok(Band(
                 Oval {
                     center: array(center(c)?),
@@ -1150,7 +1265,11 @@ fn elliptic_section(sketch: &Sketch, ctx: &SketchEval) -> R<Section> {
             return Err(format!("duplicate region {name}"));
         }
     }
-    let Some(Band(outer, inner, clip)) = names.remove(&sketch.profile_name) else {
+    let shape = names.remove(&sketch.profile_name);
+    if let Some(Inset(e, d)) = shape {
+        return Ok(Section::InsetEllipse(e, d));
+    }
+    let Some(Band(outer, inner, clip)) = shape else {
         return Err("expected an elliptical result".into());
     };
     Ok(Section::EllipticRegion { outer, inner, clip })

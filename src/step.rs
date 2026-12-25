@@ -6,6 +6,7 @@ mod horn;
 mod partition;
 #[cfg(feature = "experimental")]
 mod precision;
+mod rolling;
 mod select;
 mod transition;
 use crate::{Model, Section};
@@ -235,6 +236,7 @@ fn ellipse_profile([x, y]: [f64; 2], [a, b]: [f64; 2], angle: f64) -> Result6<Pr
 }
 fn profiles_for(section: &Section) -> Result6<Vec<Profile>> {
     let mut profiles = match section {
+        Section::InsetEllipse(e, d) => vec![ellipse::parallel(e, *d)?],
         Section::Ellipse { center, radii } => vec![ellipse_profile(*center, *radii, 0.)?],
         Section::OrientedEllipses(items) => items
             .iter()
@@ -387,6 +389,21 @@ fn sweep(
             levels.push(springrep::loft::Section::new(shapes.remove(0), frame(*w)?));
         }
         return Ok(springrep::loft::loft(&levels, true, &model.feature)?);
+    }
+    if let Motion::Draft { angle, down, .. } = model.motion
+        && let Section::Ellipse { center, radii } = model.section
+    {
+        if hole.is_some() {
+            return Err("secondary bore on drafted ellipse".into());
+        }
+        let e = crate::ir::Oval { center, radii };
+        let d = height * angle.tan();
+        let (lo, hi) = if down { (d, 0.) } else { (0., d) };
+        let sections = [
+            springrep::loft::Section::new(ellipse::parallel(&e, lo)?, base),
+            springrep::loft::Section::new(ellipse::parallel(&e, hi)?, frame(start + height)?),
+        ];
+        return Ok(springrep::loft::loft(&sections, true, &model.feature)?);
     }
     let profiles = profiles_for(&model.section)?;
     if let Motion::Tube {
@@ -685,6 +702,81 @@ fn scaled_boolean(a: &Brep, b: &Brep, op: Boolean) -> Option<Brep> {
     let volume = measure::volume(&out);
     (volume.is_finite() && volume > 0.).then_some(out)
 }
+fn circle_section(s: &Section) -> Option<([f64; 2], f64)> {
+    match s {
+        Section::Circle { diameter } => Some(([0., 0.], diameter / 2.)),
+        Section::Contours(islands) => {
+            let [island] = islands.as_slice() else {
+                return None;
+            };
+            let [ring] = island.as_slice() else {
+                return None;
+            };
+            let [
+                crate::ir::Edge::Arc {
+                    center,
+                    radius,
+                    sweep,
+                    ..
+                },
+            ] = ring.as_slice()
+            else {
+                return None;
+            };
+            (sweep.abs() == std::f64::consts::TAU).then_some((*center, *radius))
+        }
+        _ => None,
+    }
+}
+// A loft through full circles admits a common change of angular origin.
+// Rotate each section basis, counter-rotate its centre, and recompute the
+// cut and edge witnesses. Do not reuse edge IDs from a different seam.
+fn reseamed_fillet(
+    m: &Model,
+    edges: &[crate::ir::EdgeSet<[f64; 3]>],
+    radius: f64,
+    name: &str,
+) -> Result6<Brep> {
+    let [Operation::Sweep(cut), Operation::EdgeFinish { .. }] = m.following.as_slice() else {
+        return Err("expected a single cut before finish".into());
+    };
+    let Motion::Loft { sections } = &cut.motion else {
+        return Err("expected a loft".into());
+    };
+    if cut.op != Boolean::Cut
+        || !edges
+            .iter()
+            .all(|e| matches!(e, crate::ir::EdgeSet::Near(_)))
+    {
+        return Err("expected witnessed loft cut".into());
+    }
+    let mut levels = vec![];
+    for (h, s) in sections {
+        let ([x, y], r) = circle_section(s).ok_or("expected full circles")?;
+        let plane = Frame::new(
+            vector(cut.plane.world([0., 0.], *h)),
+            vector(cut.plane.world([0., 0.], 1.)),
+            vector(cut.plane.world([0., 1.], 0.)),
+        )?;
+        levels.push(springrep::loft::Section::new(
+            Profile::circle(Vec2::new(y, -x), 2. * r),
+            plane,
+        ));
+    }
+    let stock = sweep(&m.first, m.hole.as_ref(), None)?;
+    let tool = springrep::loft::loft(&levels, true, &cut.feature)?;
+    let body = combine(&stock, &tool, Boolean::Cut)?;
+    let mut ids = vec![];
+    for set in edges {
+        for id in select::resolve(&body, name, set)? {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    Ok(springrep::blend::fillet_edges(&body, &ids, radius, name)?)
+}
+
 // Section-normal wall thickness for ruled lofts. Trim the inset loft
 // axially to leave the closed end at the requested thickness.
 fn loft_shell(stock: &Brep, f: &SweepFeature, cap: &str, wall: f64, name: &str) -> Result6<Brep> {
@@ -704,6 +796,16 @@ fn loft_shell(stock: &Brep, f: &SweepFeature, cap: &str, wall: f64, name: &str) 
             vector(f.plane.world([1., 0.], 0.)),
         )
     };
+    // In the meridian, r - slope*z is constant along a cone.
+    // Offset the line along its unit normal before trimming the floor.
+    let inset = if let [(_, first), (_, last)] = sections.as_slice()
+        && let (Some((c, r)), Some((d, s))) = (circle_section(first), circle_section(last))
+        && c == d
+    {
+        wall * depth.hypot(s - r) / depth
+    } else {
+        wall
+    };
     let mut levels = vec![];
     for (w, s) in sections {
         let profiles = profiles_for(s)?;
@@ -714,7 +816,7 @@ fn loft_shell(stock: &Brep, f: &SweepFeature, cap: &str, wall: f64, name: &str) 
             return Err("expected a simple loft outline".into());
         }
         let mut inner = springrep::profile::region::Region::of(profile)?
-            .offset(-wall)?
+            .offset(-inset)?
             .profiles()?;
         if inner.len() != 1 || inner[0].loops.len() != 1 {
             return Err("inset breaks loft".into());
@@ -865,7 +967,13 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                     );
                 }
                 let out = if *fillet {
-                    springrep::blend::fillet_edges(&solid, &selected, *radius, name)
+                    springrep::blend::fillet_edges(&solid, &selected, *radius, name).or_else(
+                        |err| {
+                            rolling::finish(&solid, &selected, *radius, name)
+                                .or_else(|_| reseamed_fillet(m, edges, *radius, name))
+                                .map_err(|_| err)
+                        },
+                    )
                 } else {
                     springrep::blend::chamfer_edges(&solid, &selected, *radius, name).or_else(
                         |err| {
@@ -1067,9 +1175,11 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 name,
                 feature,
                 caps,
+                witnesses,
                 wall,
             } => {
-                if let [cap] = caps.as_slice()
+                if witnesses.is_empty()
+                    && let [cap] = caps.as_slice()
                     && matches!(cap.as_str(), "start" | "end")
                     && op_index == 0
                     && m.first.feature == *feature
@@ -1097,6 +1207,13 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                     let id = matches.next().ok_or("missing shell opening")?;
                     if matches.next().is_some() || faces.contains(&id) {
                         return Err("ambiguous or duplicate shell opening".into());
+                    }
+                    faces.push(id);
+                }
+                for point in witnesses {
+                    let id = select::shell_face(&solid, feature, vector(*point))?;
+                    if faces.contains(&id) {
+                        return Err("duplicate shell opening".into());
                     }
                     faces.push(id);
                 }
@@ -1438,7 +1555,10 @@ pub(crate) fn inspect(m: &mut Model) -> Result<(), String> {
         || m.motion != Motion::Linear
         || matches!(
             m.section,
-            Section::OrientedEllipses(_) | Section::SplinePath(_) | Section::EllipticRegion { .. }
+            Section::InsetEllipse(..)
+                | Section::OrientedEllipses(_)
+                | Section::SplinePath(_)
+                | Section::EllipticRegion { .. }
         )
     {
         let bb = measure::bbox(&b);

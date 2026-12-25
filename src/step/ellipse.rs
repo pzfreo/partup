@@ -155,3 +155,70 @@ pub(super) fn profiles(
     }
     Ok(profiles)
 }
+
+// E(t) - d N(t) has derivative E'(t)(1-d*kappa(t)). Match position,
+// tangent and second derivative at each knot. Both ends of a drafted
+// pull use the same parameter and knots, so rulings follow the normals.
+pub(super) fn parallel(e: &Oval, d: f64) -> Result6<Profile> {
+    // Fixed subdivision keeps the knot vectors identical across a loft.
+    const N: usize = 64;
+    let n = N;
+    let [a, b] = e.radii;
+    if d >= a.min(b).powi(2) / a.max(b) {
+        return Err("ellipse inset reaches the minimum curvature radius".into());
+    }
+    let h = FRAC_PI_2 / n as f64;
+    let jet = |t: f64| {
+        let (s, c) = t.sin_cos();
+        let speed = (a * s).hypot(b * c);
+        let k = d * a * b / speed.powi(3);
+        let p = Vec3::new(a * c, b * s, 0.);
+        let v = Vec3::new(-a * s, b * c, 0.);
+        let normal = Vec3::new(b * c, a * s, 0.) * (1. / speed);
+        let acc = v * (3. * k * (a * a - b * b) * s * c / speed.powi(2)) - p * (1. - k);
+        (
+            Vec3::new(e.center[0], e.center[1], 0.) + p - normal * d,
+            v * ((1. - k) * h),
+            acc * (h * h),
+        )
+    };
+    let mut edges = vec![];
+    for q in 0..4 {
+        let mut poles = vec![];
+        let mut knots = vec![0.; 6];
+        for i in 0..n {
+            let t = (q * n + i) as f64 * h;
+            let (p, v, w) = jet(t);
+            let (end, u, z) = jet(t + h);
+            if i == 0 {
+                poles.push(p);
+            } else {
+                knots.extend([i as f64 / n as f64; 5]);
+            }
+            poles.extend([
+                p + v * 0.2,
+                p + v * 0.4 + w * 0.05,
+                end - u * 0.4 + z * 0.05,
+                end - u * 0.2,
+                end,
+            ]);
+        }
+        knots.extend([1.; 6]);
+        let curve = springrep::geom::NurbsCurve::new(5, knots, poles, None)?;
+        for i in 0..n * 4 {
+            let t = i as f64 / (n * 4) as f64;
+            if curve.eval(t).dist(jet((q as f64 + t) * FRAC_PI_2).0) > springrep::tol::LINEAR * 0.01
+            {
+                return Err("ellipse parallel exceeds interpolation budget".into());
+            }
+        }
+        edges.push(NamedSegment::new(
+            springrep::profile::Segment::Nurbs {
+                curve,
+                reversed: false,
+            },
+            format!("quarter_{q}"),
+        ));
+    }
+    Ok(Profile::outline(edges).normalized()?)
+}

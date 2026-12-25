@@ -226,7 +226,7 @@ pub enum Statement {
     },
     Shell {
         name: String,
-        open: Vec<FaceRef>,
+        open: Vec<(FaceRef, Option<Box<[Expr; 3]>>)>,
         wall: Expr,
     },
     Loft {
