@@ -1,13 +1,12 @@
 //! Recover a failed meridian split at the singular point of a horn torus.
 use super::*;
 
-// A box removes precisely half the horn when one outward plane is the
-// generating sketch plane and every other half-space contains the torus.
-// Reuse the same meridian for a half-turn, retaining the point on the axis.
-pub(super) fn half(m: &Model, stock: &Brep, tool: &Brep, cut: &SweepFeature) -> Option<Brep> {
+// One meridian plane cuts off a half. A second perpendicular meridian
+// cuts off a quadrant. All remaining half-spaces must contain the horn.
+pub(super) fn sector(m: &Model, stock: &Brep, tool: &Brep, cut: &SweepFeature) -> Option<Brep> {
     use std::f64::consts::{PI, TAU};
     let Motion::Revolve {
-        placement: None,
+        ref placement,
         radians,
         ..
     } = m.motion
@@ -34,7 +33,12 @@ pub(super) fn half(m: &Model, stock: &Brep, tool: &Brep, cut: &SweepFeature) -> 
     if t.major != t.minor {
         return None;
     }
-    let normal = vector(m.plane.world([0., 0.], 1.));
+    let normal = vector(
+        placement
+            .as_ref()
+            .map_or_else(|| m.plane.world([0., 0.], 1.), |p| p.z),
+    );
+    let mut cross = None;
     let mut split = None;
     for id in tool.face_ids() {
         let f = tool.face(id);
@@ -65,31 +69,42 @@ pub(super) fn half(m: &Model, stock: &Brep, tool: &Brep, cut: &SweepFeature) -> 
                 return None;
             }
             split = Some((n, f.names.clone()));
+        } else if d == 0. && n.dot(normal) == 0. && n.dot(t.frame.z) == 0. {
+            if cross.is_some() {
+                return None;
+            }
+            cross = Some((n, f.names.clone()));
         } else if d + t.major * n.cross(t.frame.z).norm() + t.minor > 0. {
             return None;
         }
     }
     let (keep, names) = split?;
     let mut turn = m.first.clone();
-    for angle in [PI, -PI] {
+    let span = if cross.is_some() { 1.5 * PI } else { PI };
+    for angle in [span, -span] {
         if let Motion::Revolve { radians, .. } = &mut turn.motion {
             *radians = angle;
         }
         let mut body = sweep(&turn, None, None).ok()?;
         let mass = measure::mass_properties(&body);
-        if (mass.centre - t.frame.origin).dot(keep) <= 0. {
+        let offset = mass.centre - t.frame.origin;
+        if offset.dot(keep) <= 0. || cross.as_ref().is_some_and(|(n, _)| offset.dot(*n) <= 0.) {
             continue;
         }
         if !mass.volume.is_finite()
             || body.solid_ids().count() != 1
             || !springrep::check::check(&body).is_empty()
-            || (mass.volume - PI * PI * t.major * t.minor * t.minor).abs()
+            || (mass.volume - span * PI * t.major * t.minor * t.minor).abs()
                 > springrep::tol::LINEAR * measure::area_and_volume(&body).0
         {
             return None;
         }
         body.rename_faces(|name| {
-            if matches!(name.face.as_str(), "start" | "end") {
+            if name.face == "end"
+                && let Some((_, other)) = &cross
+            {
+                other.clone()
+            } else if matches!(name.face.as_str(), "start" | "end") {
                 names.clone()
             } else {
                 BTreeSet::from([name.clone()])

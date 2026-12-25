@@ -94,3 +94,46 @@ fn inline_spline_interpolates_like_a_named_list() {
         assert!(model(&curved.replace(list, bad)).is_err());
     }
 }
+
+#[test]
+fn rectangular_skin() {
+    let grid = "let h=3 let net=[[[1,2,4],[4,2,4],[7,2,4]],[[1,2,9],[4,2,9],[7,2,9]]] panel=skin(net,thick:h)";
+    check(&model(grid).unwrap(), 6. * 5. * 3., [4., 2., 6.5]);
+    for change in ["[4,3,9]", "[5,2,9]", "[4,2]"] {
+        assert!(model(&grid.replace("[4,2,9]", change)).is_err());
+    }
+    assert!(model(&grid.replace("thick:h", "thick:0")).is_err());
+    assert!(model(&grid.replace("[4,2,9],", "")).is_err());
+}
+
+#[test]
+fn rigid_helical_cut() {
+    // One complete turn, radius 3, cutter radius 1/2. The cavity's
+    // centroid lies halfway up the stock by integration over the turn.
+    let v = 7. * 7. * 8. * PI - 2. * PI * 3. * PI * 0.25;
+    for (x, z) in [("[1,0,0]", [0., 0., 1.]), ("[0.8,0,-0.6]", [0.6, 0., 0.8])] {
+        let axis = format!("place(origin:[1,2,3],z:{z:?},x:{x})");
+        let body = format!(
+            "frame axle={axis}
+        sketch base on {axis} {{r=circle(r:7)}} rod=extrude(base,8)
+        sketch section on place(origin:[1,2,3],z:[0,-1,0],x:{x}) {{d=circle(r:0.5,center:[3,2])}}
+        channel=cut(section,along:helix(pitch:4,turns:1,about:axle))"
+        );
+        let m = model(&body).unwrap();
+        near(m.measurements().volume, v);
+        for (actual, expected) in
+            m.measurements()
+                .centroid
+                .into_iter()
+                .zip([1. + 4. * z[0], 2., 3. + 4. * z[2]])
+        {
+            near(actual, expected)
+        }
+        let step = export_step(&m).unwrap();
+        let read = springrep::step::read(step.as_bytes(), "channel").unwrap();
+        assert!(read.rejected.is_empty());
+        assert_eq!(read.brep.solid_ids().count(), 1);
+        assert!(springrep::check::check(&read.brep).is_empty());
+        near(springrep::measure::volume(&read.brep), v);
+    }
+}

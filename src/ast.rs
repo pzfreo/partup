@@ -135,9 +135,10 @@ pub enum Support {
 }
 #[derive(Debug, PartialEq)]
 pub enum Statement {
+    Skin(String, String, Expr),
     EdgeFinish {
         name: String,
-        edges: crate::ir::EdgeSet<Box<[Expr; 3]>>,
+        edges: Vec<crate::ir::EdgeSet<Box<[Expr; 3]>>>,
         radius: Expr,
         fillet: bool,
     },
@@ -255,6 +256,7 @@ pub struct Expr {
 }
 #[derive(Debug, PartialEq)]
 pub enum ExprKind {
+    Grid(Vec<Vec<[Expr; 3]>>),
     Pattern(Box<Transform>),
     Formula(Vec<String>, Box<Profile>),
     Points(Vec<Coord>),

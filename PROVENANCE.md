@@ -310,3 +310,31 @@ Quiddity design. The root was generated once with Python uuid.uuid4().
 The reference values in tests/uuids.rs use Python uuid.uuid5() independently
 of the Rust implementation. Tests parse Part 21 targets and validate EXPRESS
 structure with the locked Haecceity dependency.
+
+## Placed operations, selection unions and planar grids
+
+Reviewed the original reports in UpPart on 2026-12-25. Only the reports
+and the existing UpPart materials were used. No linked designs or external
+STEP files were opened.
+
+- [#15](https://github.com/pzfreo/uppart/issues/15) extends the #13
+  meridian argument. For a horn of radius R, integrating the radial
+  coordinate over the tangent disk gives πR³ per radian. The weighted
+  mean radius is 5R/4. Integrating (cos θ, sin θ) over the retained arc
+  checks both the sweep sign and the quadrant. A placed frame determines
+  the same supporting plane by its normal.
+- [#16](https://github.com/pzfreo/uppart/issues/16) reports addition of
+  point selectors in both finishes. Interpret addition as set union on
+  the stock. Each independent unit corner removes area 1 − π/4 for a
+  fillet or 1/2 for a chamfer. Duplicate selection is idempotent.
+- [#17](https://github.com/pzfreo/uppart/issues/17) establishes row grids
+  of triples and a total thickness. On a uniform affine rectangular net
+  both uniform linear interpolation and Bernstein evaluation reproduce
+  the same rectangle. Volume is width times depth times thickness.
+  Symmetric thickening is an UpPart choice. Curved interpolation and
+  one-sided offset semantics remain undetermined.
+- [#18](https://github.com/pzfreo/uppart/issues/18) combines existing
+  placements and screw motion. Rigidly transforming both spindle and
+  radial section preserves the Jacobian r. One turn of a disk of radius
+  1/2 centred at radius 3 removes 2π × 3 × π/4. The translated and tilted
+  control also checks the centre of mass in world coordinates.

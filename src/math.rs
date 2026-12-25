@@ -117,7 +117,11 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value, String> {
             Value { n, dim: Some(d) }
         }
         ExprKind::Call(name, args) => call(name, args, env).map_err(|s| err(&s))?,
-        ExprKind::Pattern(_) | ExprKind::Points(_) | ExprKind::Formula(..) | ExprKind::Pair(_) => {
+        ExprKind::Grid(_)
+        | ExprKind::Pattern(_)
+        | ExprKind::Points(_)
+        | ExprKind::Formula(..)
+        | ExprKind::Pair(_) => {
             return Err(err("expected scalar expression"));
         }
         ExprKind::Select(values, index) => {

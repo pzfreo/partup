@@ -10,22 +10,42 @@ pub(crate) fn check_bindings(items: &[Binding]) -> Result<(), String> {
     bindings(items, &Default::default(), Env::new()).map(|_| ())
 }
 type Formulas<'a> = BTreeMap<String, (&'a [String], &'a Profile, Env)>;
+#[derive(Default)]
+struct Special<'a> {
+    formulas: Formulas<'a>,
+    grids: BTreeMap<String, Vec<Vec<[f64; 3]>>>,
+}
+
 fn bind_special<'a>(
     name: &str,
     expr: &'a Expr,
     env: &mut Env,
-    formulas: &mut Formulas<'a>,
+    special: &mut Special<'a>,
 ) -> Result<bool, String> {
     if env.contains_key(name)
         || env.contains_key(&format!("{name}.x"))
         || env.contains_key(&format!("{name}.0.x"))
-        || formulas.contains_key(name)
+        || special.formulas.contains_key(name)
+        || special.grids.contains_key(name)
     {
         return Err(format!("duplicate binding {name}"));
     }
     match &expr.kind {
+        ExprKind::Grid(rows) => {
+            let points = rows
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|p| xyz(p, env))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            special.grids.insert(name.into(), points);
+        }
         ExprKind::Formula(args, body) => {
-            formulas.insert(name.into(), (args, body, env.clone()));
+            special
+                .formulas
+                .insert(name.into(), (args, body, env.clone()));
         }
         ExprKind::Pattern(t) => {
             for (i, p) in planar::centers(t, env)?.iter().enumerate() {
@@ -57,12 +77,12 @@ fn bindings<'a>(
     items: &'a [Binding],
     overrides: &BTreeMap<String, f64>,
     mut env: Env,
-) -> Result<(Env, Vec<Parameter>, Formulas<'a>), String> {
-    let mut formulas = Formulas::new();
+) -> Result<(Env, Vec<Parameter>, Special<'a>), String> {
+    let mut special = Special::default();
 
     let mut parameters = vec![];
     for b in items {
-        if bind_special(&b.name, &b.value, &mut env, &mut formulas)? {
+        if bind_special(&b.name, &b.value, &mut env, &mut special)? {
             continue;
         }
         let val = match &b.kind {
@@ -101,7 +121,7 @@ fn bindings<'a>(
             return Err(format!("unknown parameter {id}"));
         }
     }
-    Ok((env, parameters, formulas))
+    Ok((env, parameters, special))
 }
 // Linear tools are stored with positive height. Only start/end follow
 // the original sweep direction. Top/bottom stay in plane coordinates.
@@ -126,10 +146,49 @@ fn xyz(v: &[Expr; 3], env: &Env) -> Result<[f64; 3], String> {
         length(&v[2], env)?,
     ])
 }
+// An affine rectangular net defines the same planar patch under uniform
+// interpolation and Bernstein evaluation. Check every sample before reducing.
+fn skin_frame(rows: &[Vec<[f64; 3]>]) -> Result<(Frame, f64, f64), String> {
+    use springrep::math::Vec3;
+    let point = |[x, y, z]: [f64; 3]| Vec3::new(x, y, z);
+    let array = |v: Vec3| [v.x, v.y, v.z];
+    let n = rows.first().map_or(0, Vec::len);
+    if rows.len() < 2 || n < 2 || rows.iter().any(|r| r.len() != n) {
+        return Err("invalid skin grid".into());
+    }
+    let o = point(rows[0][0]);
+    let u = point(rows[0][n - 1]) - o;
+    let v = point(rows[rows.len() - 1][0]) - o;
+    let (w, d) = (u.norm(), v.norm());
+    let x = point(unit(array(u))?);
+    let y = point(unit(array(v))?);
+    if x.dot(y).abs() > springrep::tol::ANGULAR {
+        return Err("skin requires rectangular axes".into());
+    }
+    for (j, row) in rows.iter().enumerate() {
+        for (i, p) in row.iter().enumerate() {
+            let expected =
+                o + u * (i as f64 / (n - 1) as f64) + v * (j as f64 / (rows.len() - 1) as f64);
+            if point(*p).dist(expected) > springrep::tol::LINEAR {
+                return Err("skin requires a uniform planar rectangular grid".into());
+            }
+        }
+    }
+    Ok((
+        Frame {
+            origin: array(o + (u + v) * 0.5),
+            x: array(x),
+            z: array(x.cross(y)),
+        },
+        w,
+        d,
+    ))
+}
+
 fn history<'a>(
     part: &'a Part,
     env: &mut Env,
-    mut formulas: Formulas<'a>,
+    mut special: Special<'a>,
     root: Option<&std::path::Path>,
     reversed: &mut BTreeSet<String>,
 ) -> Result<(SweepFeature, Vec<Operation>), String> {
@@ -148,6 +207,35 @@ fn history<'a>(
     };
     for item in &part.history {
         match item {
+            Statement::Skin(name, grid, thickness) => {
+                let points = special.grids.get(grid).ok_or("unknown skin grid")?;
+                let height = length(thickness, env)?;
+                if height <= 0. || !names.insert(name.clone()) {
+                    return Err("invalid skin feature or thickness".into());
+                }
+                let (frame, width, depth) = skin_frame(points)?;
+                let f = SweepFeature {
+                    feature: name.clone(),
+                    sketch: grid.clone(),
+                    profile: grid.clone(),
+                    section: Section::Rectangle {
+                        width,
+                        depth,
+                        bore: None,
+                    },
+                    plane: Plane::Xy,
+                    base: -height / 2.,
+                    height,
+                    motion: Motion::Placed(frame),
+                    op: Boolean::Add,
+                    support: None,
+                };
+                if first.is_none() {
+                    first = Some(f)
+                } else {
+                    following.push(Operation::Sweep(Box::new(f)))
+                }
+            }
             Statement::Sculpt(name, d) => {
                 let height = length(&d.thickness, env)?;
                 let radius = length(&d.radius, env)?;
@@ -177,7 +265,7 @@ fn history<'a>(
                     feature: name.clone(),
                     sketch: d.outline.name.clone(),
                     profile: name.clone(),
-                    section: planar::section(&d.outline, env, &formulas)?,
+                    section: planar::section(&d.outline, env, &special.formulas)?,
                     plane: Plane::Xy,
                     base: origin[2] - height * 0.5,
                     height,
@@ -205,7 +293,7 @@ fn history<'a>(
                         return Err("expected plot call".into());
                     };
                     let (params, Profile::Plot { var, range, point }, captured) =
-                        formulas.get(id).ok_or("unknown plot")?
+                        special.formulas.get(id).ok_or("unknown plot")?
                     else {
                         return Err("expected plot formula".into());
                     };
@@ -425,7 +513,7 @@ fn history<'a>(
                 });
             }
             Statement::Let(id, expr) => {
-                if !bind_special(id, expr, env, &mut formulas)? {
+                if !bind_special(id, expr, env, &mut special)? {
                     env.insert(id.clone(), eval(expr, env)?);
                 }
             }
@@ -595,7 +683,7 @@ fn history<'a>(
                             offset,
                             sign,
                             support,
-                            planar::section(s, env, &formulas)?,
+                            planar::section(s, env, &special.formulas)?,
                         ),
                     )
                     .is_some()
@@ -868,30 +956,33 @@ fn history<'a>(
                 fillet,
             } => {
                 let radius = length(radius, env)?;
-                let edges = match edges {
-                    EdgeSet::Near(p) if first.is_some() => EdgeSet::Near(xyz(p, env)?),
-                    EdgeSet::All(id) if names.contains(id) => EdgeSet::All(id.clone()),
-                    EdgeSet::Shared {
-                        first,
-                        second,
-                        lateral,
-                        convex,
-                    } if first != second && names.contains(first) && names.contains(second) => {
+                let mut selected = Vec::new();
+                for set in edges {
+                    selected.push(match set {
+                        EdgeSet::Near(p) if first.is_some() => EdgeSet::Near(xyz(p, env)?),
+                        EdgeSet::All(id) if names.contains(id) => EdgeSet::All(id.clone()),
                         EdgeSet::Shared {
-                            first: first.clone(),
-                            second: second.clone(),
-                            lateral: *lateral,
-                            convex: *convex,
+                            first,
+                            second,
+                            lateral,
+                            convex,
+                        } if first != second && names.contains(first) && names.contains(second) => {
+                            EdgeSet::Shared {
+                                first: first.clone(),
+                                second: second.clone(),
+                                lateral: *lateral,
+                                convex: *convex,
+                            }
                         }
-                    }
-                    _ => return Err(format!("invalid edge selection for {name}")),
-                };
+                        _ => return Err(format!("invalid edge selection for {name}")),
+                    });
+                }
                 if radius <= 0. || !names.insert(name.clone()) {
                     return Err(format!("invalid edge finish {name}"));
                 }
                 following.push(Operation::EdgeFinish {
                     name: name.clone(),
-                    edges,
+                    edges: selected,
                     radius,
                     fillet: *fillet,
                 });
@@ -966,9 +1057,13 @@ fn history<'a>(
                     .ok_or_else(|| format!("unknown sketch {}", decl.sketch))?;
                 let placement = placed.get(&decl.sketch);
                 if placement.is_some()
-                    && ((decl.height.is_none() && decl.axis.is_none()) || decl.helix.is_some())
+                    && decl.height.is_none()
+                    && decl.axis.is_none()
+                    && decl.helix.is_none()
                 {
-                    return Err("placed sketches require finite linear motion or revolution".into());
+                    return Err(
+                        "placed sketches require finite linear motion, revolution or helix".into(),
+                    );
                 }
                 let (base, height, motion) = if let Some(key) = &decl.wrap {
                     let h = len(&decl.height, env)?;
@@ -1018,6 +1113,7 @@ fn history<'a>(
                         *offset,
                         0.,
                         Motion::Helix {
+                            placement: placement.cloned().map(Box::new),
                             axis,
                             origin,
                             pitch,
@@ -1143,9 +1239,9 @@ fn resolve(
     env: Env,
     root: Option<&std::path::Path>,
 ) -> Result<Model, String> {
-    let (mut env, parameters, formulas) = bindings(&part.bindings, overrides, env)?;
+    let (mut env, parameters, special) = bindings(&part.bindings, overrides, env)?;
     let mut reversed = BTreeSet::new();
-    let (first, mut following) = history(part, &mut env, formulas, root, &mut reversed)?;
+    let (first, mut following) = history(part, &mut env, special, root, &mut reversed)?;
     let section = &first.section;
     let dim = |e: &Expr| {
         let n = length(e, &env)?;

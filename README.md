@@ -84,7 +84,7 @@ Open the two STEP files in a CAD viewer. The plate grows from 34 × 18 × 6 mm t
 | [Fin](examples/fin.part) | Extrude a smooth interpolating spline outlined by a list of points. |
 | [Bearing plate](examples/bearing.part) | Export a datum, H7 fit and positional tolerance as semantic STEP AP242 data. |
 
-UpPart also supports typed parameters, units, arithmetic and trigonometry, reusable profile formulas, oriented sketch planes, solid booleans, fillets, helical cuts and sweeps, ellipses with optional elliptical openings and rectangular clips, inline spline point lists, ruled lofts, shells with planar or curved walls, mirrors and circular arrays. Disconnected parts can be exported as multiple STEP solids.
+UpPart also supports typed parameters, units, arithmetic and trigonometry, reusable profile formulas, oriented sketch planes, solid booleans, combined edge selections for fillets and chamfers, planar rectangular skins, helical cuts and sweeps with placed sections, ellipses with optional elliptical openings and rectangular clips, inline spline point lists, ruled lofts, shells with planar or curved walls, mirrors and circular arrays. Disconnected parts can be exported as multiple STEP solids.
 
 Default builds reject four locally designed forms. To try the [experimental proposals](docs/compatibility.md#experimental-modelling-commands), build with `cargo build --release --locked --features experimental`. This enables `precisionSweep`, `directEdit`, `readStep` and `edges(at:…)`.
 

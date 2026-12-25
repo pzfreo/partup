@@ -158,6 +158,7 @@ pub enum Motion {
         bend: Option<f64>,
     },
     Helix {
+        placement: Option<Box<Frame>>,
         origin: [f64; 3],
         axis: [f64; 3],
         pitch: f64,
@@ -219,7 +220,7 @@ pub enum EdgeSet<P> {
 pub enum Operation {
     EdgeFinish {
         name: String,
-        edges: EdgeSet<[f64; 3]>,
+        edges: Vec<EdgeSet<[f64; 3]>>,
         radius: f64,
         fillet: bool,
     },

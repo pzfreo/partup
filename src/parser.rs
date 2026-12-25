@@ -64,6 +64,45 @@ impl<'a> Reader<'a> {
     fn binding_value(&mut self, name: &str) -> Result<Expr, String> {
         let start = self.offset();
         let mark = self.rest;
+        if self.take("[") && self.take("[") {
+            self.skip();
+            if self.rest.starts_with('[') {
+                let mut rows = vec![];
+                let mut count = 0;
+                loop {
+                    let mut row = vec![];
+                    loop {
+                        count += 1;
+                        if count > 16384 {
+                            return Err(self.error("skin grid point limit"));
+                        }
+                        row.push(*self.triple()?);
+                        if !self.take(",") {
+                            break;
+                        }
+                    }
+                    self.expect("]")?;
+                    if row.len() < 2 || rows.first().is_some_and(|r: &Vec<_>| r.len() != row.len())
+                    {
+                        return Err(self.error("expected rectangular skin grid"));
+                    }
+                    rows.push(row);
+                    if !self.take(",") {
+                        break;
+                    }
+                    self.expect("[")?;
+                }
+                self.expect("]")?;
+                if rows.len() < 2 {
+                    return Err(self.error("skin requires at least two rows"));
+                }
+                return Ok(Expr {
+                    span: start..self.offset(),
+                    kind: ExprKind::Grid(rows),
+                });
+            }
+        }
+        self.rest = mark;
         if (self.take("grid") || self.take("row") || self.take("ring")) && self.take("(") {
             self.rest = mark;
             let p = self.placements()?;
@@ -495,7 +534,7 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>),
         r.expect("=")?;
         if r.take("precisionSweep") || r.take("readStep") {
             r.require_experimental()?;
-        } else if !r.take("import") && !r.take("sculpt") {
+        } else if !r.take("import") && !r.take("sculpt") && !r.take("skin") {
             r.expect("tube")?;
         }
         r.expect("(")?;
@@ -589,6 +628,15 @@ pub fn parse(source: &str) -> Result<Part, String> {
             let op = r.ident()?;
             r.expect("(")?;
             match op {
+                "skin" => {
+                    let grid = r.ident()?.to_owned();
+                    r.expect(",")?;
+                    r.expect("thick")?;
+                    r.expect(":")?;
+                    let thickness = r.expr()?;
+                    r.expect(")")?;
+                    history.push(Statement::Skin(name, grid, thickness));
+                }
                 "sculpt" => {
                     r.expect("[")?;
                     if !r.take("group") {
@@ -1094,8 +1142,22 @@ pub fn parse(source: &str) -> Result<Part, String> {
                             continue;
                         }
                     }
-                    if let Some(edges) = r.edge_set(&feature)? {
+                    if let Some(first) = r.edge_set(&feature)? {
+                        let mut edges = vec![first];
                         r.expect(")")?;
+                        while r.take("+") {
+                            if edges.len() >= 256 {
+                                return Err(r.error("edge selector limit"));
+                            }
+                            r.expect("edges")?;
+                            r.expect("(")?;
+                            let key = r.ident()?;
+                            edges
+                                .push(r.edge_set(key)?.ok_or_else(|| {
+                                    r.error("unsupported combined edge selector")
+                                })?);
+                            r.expect(")")?;
+                        }
                         r.expect(",")?;
                         let radius = r.expr()?;
                         r.expect(")")?;

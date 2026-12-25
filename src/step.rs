@@ -346,7 +346,9 @@ fn sweep(
     let frame = |w: f64| {
         if let Some(f) = match &model.motion {
             Motion::Placed(f) => Some(f),
-            Motion::Revolve { placement, .. } => placement.as_deref(),
+            Motion::Revolve { placement, .. } | Motion::Helix { placement, .. } => {
+                placement.as_deref()
+            }
             _ => None,
         } {
             return Frame::new(vector(f.origin) + vector(f.z) * w, vector(f.z), vector(f.x));
@@ -414,6 +416,7 @@ fn sweep(
             axis,
             pitch,
             turns,
+            ..
         } => springrep::sweep::helix(
             p,
             &base,
@@ -768,7 +771,16 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 radius,
                 fillet,
             } => {
-                let selected = select::resolve(&solid, name, edges)?;
+                // Resolve every operand against the same pre-finish topology.
+                let mut selected = vec![];
+                let mut seen = BTreeSet::new();
+                for set in edges {
+                    selected.extend(
+                        select::resolve(&solid, name, set)?
+                            .into_iter()
+                            .filter(|id| seen.insert(*id)),
+                    );
+                }
                 let out = if *fillet {
                     springrep::blend::fillet_edges(&solid, &selected, *radius, name)
                 } else {
@@ -1127,7 +1139,7 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 let result = boolean_result(&solid, &tool, f.op)
                     .or_else(|err| {
                         if op_index == 0 {
-                            horn::half(m, &solid, &tool, f).ok_or(err)
+                            horn::sector(m, &solid, &tool, f).ok_or(err)
                         } else {
                             Err(err)
                         }

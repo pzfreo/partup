@@ -10,7 +10,7 @@ param  = "param" id ":" ("length" | "angle" | "ratio" | "count") "=" expr [ "in"
 binding = "let" id "=" (expr | "formula" "(" { id "," } "is" ":" profile ")") ;
 sketch = "sketch" id "on" (("xy" | "xz" | "yz") [ "(" expr ")" ] | id "." id | placement) "{" id "=" profile { id "=" profile } "}" ;
 profile = primitive | id | id "(" [expr {"," expr}] ")" | transform | "(" profile ")" | profile ("+" | "-" | "*" | "&") profile ;
-solid  = id "=" ( "extrude" "(" id "," expr options ")" | ("revolve" | "cut") "(" id options ")" | drill | spin | finish | tube | loft | mirror | shell | pathcut | helical | ("union" | "difference" | "intersection") "(" id "," id ")" ) ;
+solid  = id "=" ( "extrude" "(" id "," expr options ")" | ("revolve" | "cut") "(" id options ")" | drill | spin | finish | tube | loft | mirror | shell | pathcut | helical | skin | ("union" | "difference" | "intersection") "(" id "," id ")" ) ;
 drill = "hole" "(" (cap | id) "," "at" ":" pattern "," "d" ":" expr { "," ("depth" | "countersink_d" | "counterbore_d" | "counterbore_depth") ":" expr } ")" ;
 spin = "spin" "(" id { "+" id } "," "count" ":" expr "," "about" ":" ("x" | "y" | "z") ")" ;
 placement = "place" "(" "origin" ":" triple "," "z" ":" triple [ "," "x" ":" triple ] ")" ;
@@ -21,6 +21,7 @@ tube = "tube" pathargs ;
 pathcut = "cut" pathargs ;
 pathargs = "(" "along" ":" "[" triple { "," triple } "]" "," "d" ":" expr [ "," "bend" ":" expr ] ")" ;
 triple = "[" expr "," expr "," expr "]" ;
+skin = "skin" "(" id "," "thick" ":" expr ")" ;
 helical = ("cut" | "sweep") "(" id "," "along" ":" "helix" "(" "pitch" ":" expr "," "turns" ":" expr "," "about" ":" id ")" ")" ;
 loft = "loft" "(" "[" id { "," id } "]" ")" ;
 mirror = "mirror" "(" id { "+" id } "," "across" ":" ("xy" | "xz" | "yz") ")" ;
@@ -84,6 +85,8 @@ These rules describe UpPart's implementation. See [the M7 tests](../tests/m7.rs)
 - A standalone `ellipse(width,height,center:[x,y])` uses full dimensions on the sketch axes. The centre is optional. Four rational quadratic quarters preserve the ellipse under extrusion. Subtracting a strictly nested ellipse produces a through opening. For offset centres, the distance between centres in outer unit-circle coordinates plus the larger inner-to-outer radius ratio must be less than one. This conservative test can reject some contained offsets.
 - An ellipse or elliptical band may intersect one axis-aligned, square-cornered `rect` using `*` or `&` in either order. For example, `(ellipse(14,10) - ellipse(10,6)) * rect(16,2)` produces two disjoint pieces. Clipping retains exact rational arcs. Crossing ellipses and other ellipse booleans remain unsupported.
 - An additive `sweep(s,along:helix(pitch:3,turns:2,about:x))` uses the same rigid screw motion as a helical cut. It accepts an explicit frame or a world axis x, y or z through the origin. A named frame takes precedence. The transport follows UpPart's helical cut convention. A section kept perpendicular to the path tangent would generally give a different volume.
+- `let net = [[[0,0,0],[4,0,0]],[[0,3,0],[4,3,0]]]` supplies a row grid to `plate = skin(net,thick:2)`. Each triple contains lengths. The supported subset is a uniform planar rectangular grid in any orientation with at least two rows and two columns and at most 16,384 samples. The grid is the midplane of a slab of positive total thickness by local convention. Curved surfaces, irregular spacing and skew grids are unsupported.
+- A helical section on `place(...)` starts in its full sketch frame, including its origin and any offset. The named spindle axis stays in world coordinates.
 - A helical cut sweeps a sketch about an explicit frame's Z axis. Pitch is the positive advance per right-handed turn. Fractional turn counts up to 100 are supported. The resulting threads are modelled geometry. No thread designation or tolerance is inferred.
 - A loft joins 2 to 128 named sketches on parallel principal planes in list order with ruled sides. Each section must have one island. A mirror reflects a named sweep tool or a sum of like tools across a principal plane through the origin, repeating their additive or subtractive action. `shell(open: block.top, wall: 1)` opens one cap and offsets inward. Curved walls are supported when the kernel can construct the offset. See M10 for the limited loft extension.
 - `color case.sides + case.end "#aabbcc"` and whole-feature colours retain the selectors and RGB value in the IR. Only the generating feature name is validated. Individual colour selectors are unresolved and STEP export omits appearance.
@@ -330,14 +333,21 @@ invariance does not apply to a partial turn.
   tolerance of the world-space point. Ambiguous and missing points fail.
   The experimental list form `edges(at:...)` still requires opt-in.
 
+- In a fillet or chamfer, `edges(near:[...]) + edges(near:[...])` resolves
+  each operand on the original solid and blends the union once. Duplicate
+  edges count once. Up to 256 point, whole-feature or shared-feature sets
+  can be combined. The separate cap and circular grammars are unchanged.
+
 ### Horn torus cut in the meridian plane
 
 If the first cut of a single full horn torus fails, a convex six-face
-tool can be retried as a half-turn of the original profile. One tool plane
-must coincide with the generating sketch plane through the axis. For each
-other plane, the torus support measured from its centre along outward unit
-normal n is major radius times |n × axis| plus minor radius. Each half-space
-must contain the whole torus. The retained half must lie on the correct
-side, pass topology checks and match the analytic half-volume. Otherwise
-the original failure propagates. The fallback is limited to coordinate
-plane revolutions and does not perturb the throat.
+tool can be retried as a partial turn of the original profile. One tool
+plane must coincide with the generating sketch plane through the axis,
+including placed meridians. A second perpendicular plane through the axis
+can restrict the removed region to a quadrant. For each remaining plane,
+the torus support measured from its centre along outward unit normal n is
+major radius times |n × axis| plus minor radius. Its half-space must
+contain the whole torus. The retained half or three quarters must start
+on the original meridian, have the correct centroid signs, pass topology
+checks and match the analytic sector volume. Otherwise the original
+failure propagates. The fallback leaves the throat exactly on the axis.

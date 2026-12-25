@@ -1,5 +1,12 @@
 # UpPart and partdown-conformance handover
 
+## Horn sectors, edge unions, skins and screw motion (issues #15–18)
+
+Run `cargo test --locked --test edge_sets --test profile_forms`. The horn
+fallback covers aligned half and quadrant removals. Skin support is limited
+to uniform rectangular planar nets. The midplane convention is local.
+No evidence establishes a general curved interpolation or offset rule.
+
 ## Stable AP242 identifiers (issue #2)
 
 Run `cargo test --locked --test uuids --test ap242`. UUIDs are enabled
@@ -19,7 +26,7 @@ See docs/compatibility.md for the containment and clipping limits.
 Run `cargo test --locked --test edge_sets` for five selector families and
 a meridian split at exact axis contact. The default `near:` selector accepts
 a single unambiguous point. The experimental list spelling remains gated.
-For the limits of the half-turn fallback see docs/compatibility.md.
+For the limits of the sector fallback see docs/compatibility.md.
 
 ## Helical sweeps, ellipses and inline splines (issues #5–7)
 

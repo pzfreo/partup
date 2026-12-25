@@ -125,3 +125,46 @@ fn horn_meridian() {
         80. * PI * PI,
     );
 }
+
+#[test]
+fn combined_witnesses() {
+    let a = "edges(near:[-12,-10,3])";
+    let b = "edges(near:[12,-10,3])";
+    let c = "edges(near:[12,10,3])";
+    // The three deleted sections are disjoint unit squares less quarter disks.
+    let m = verify(
+        &format!("{BLOCK} f=fillet({a}+{b}+{c},1)"),
+        2880. - 18. * (1. - PI / 4.),
+    );
+    assert!(m.measurements().centroid[0] < 0. && m.measurements().centroid[1] > 0.);
+    for pair in [format!("{a}+{b}"), format!("{b}+{a}+{b}")] {
+        verify(&format!("{BLOCK} f=chamfer({pair},1)"), 2880. - 6.);
+    }
+    assert!(model(&format!("{BLOCK} f=fillet({a}+edges(near:[12,10,6]),1)")).is_err());
+}
+
+#[test]
+fn placed_horn_sectors() {
+    // For radius 3 the volume per radian is 27π. The radial second
+    // moment divided by the first is 15/4, averaged over the retained arc.
+    for plane in ["xz", "place(origin:[0,0,0],z:[0,-1,0],x:[1,0,0])"] {
+        for (rect, span, dx, dy) in [
+            ("16,8,center:[0,-4]", PI, 0., 2.),
+            ("8,8,center:[4,-4]", 1.5 * PI, -1., 1.),
+        ] {
+            let body=format!("sketch s on {plane} {{p=path([0,0],arc([6,0],through:[3,-3]),arc([0,0],through:[3,3]))}} ring=revolve(s,axis:y,at:0)
+            sketch q on xy {{r=rect({rect})}} trim=cut(q,from:-5,depth:10)");
+            let m = verify(&body, 27. * PI * span);
+            for (actual, k) in m.measurements().centroid.into_iter().zip([dx, dy, 0.]) {
+                assert!((actual - k * 3.75 / span).abs() < 1e-7);
+            }
+            let step = export_step(&m).unwrap();
+            let read = springrep::step::read(step.as_bytes(), "sector").unwrap();
+            assert!(
+                read.brep
+                    .vertex_ids()
+                    .any(|i| read.brep.vertex(i).point.norm() < 1e-10)
+            );
+        }
+    }
+}
