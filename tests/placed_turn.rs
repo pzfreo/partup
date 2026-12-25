@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 const CORNER: &str = include_str!("fixtures/Corner.part");
 
 fn check_corner(source: &str) {
-    let model = uppart::evaluate(&uppart::parse(source).unwrap(), &Default::default()).unwrap();
+    let model = partup::evaluate(&partup::parse(source).unwrap(), &Default::default()).unwrap();
     // Each axial slice includes a rectangle and the three quarters of
     // the disk outside it. The straight band contributes to both terms.
     let r: f64 = 2.99999;
@@ -14,7 +14,7 @@ fn check_corner(source: &str) {
     assert_eq!(m.solids, 1);
     assert!((m.volume - expected).abs() < 1e-8, "{}", m.volume);
 
-    let step = uppart::export_step(&model).unwrap();
+    let step = partup::export_step(&model).unwrap();
     assert_eq!(step.matches("CLOSED_SHELL(").count(), 1);
     let read = springrep::step::read(step.as_bytes(), "corner").unwrap();
     assert!(read.rejected.is_empty());

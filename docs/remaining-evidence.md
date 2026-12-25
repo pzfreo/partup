@@ -23,7 +23,7 @@ To repeat the screen, check each file's digest and run the following case-insens
 
 ## What the two shells establish
 
-In the [console lid, lines 59–75](https://github.com/jonathandanforth/z3-m-coupe-parts/blob/d6ef7be2652476cac4ffab0ab5038d52f0d9c088/console-lid/source/lid/lid.part.txt#L59-L75), the author explicitly describes the underside as open. A later hinge clearance cuts the already hollowed stock. In the related [test frame, lines 53–78](https://github.com/jonathandanforth/z3-m-coupe-parts/blob/d6ef7be2652476cac4ffab0ab5038d52f0d9c088/console-lid/source/test-fit/frame.part.txt#L53-L78), the opening names both caps. A ring and braces are added afterwards. This is evidence of two-cap syntax in a design using draft. UpPart support for that combination has not been established.
+In the [console lid, lines 59–75](https://github.com/jonathandanforth/z3-m-coupe-parts/blob/d6ef7be2652476cac4ffab0ab5038d52f0d9c088/console-lid/source/lid/lid.part.txt#L59-L75), the author explicitly describes the underside as open. A later hinge clearance cuts the already hollowed stock. In the related [test frame, lines 53–78](https://github.com/jonathandanforth/z3-m-coupe-parts/blob/d6ef7be2652476cac4ffab0ab5038d52f0d9c088/console-lid/source/test-fit/frame.part.txt#L53-L78), the opening names both caps. A ring and braces are added afterwards. This is evidence of two-cap syntax in a design using draft. PartUp support for that combination has not been established.
 
 The three pending shell cases name one cap on a placed extrusion with an existing circular through-hole. A decisive design would dimension the remaining floor and the sleeve around that hole. Neither new example distinguishes preserving a sleeve from allowing the cavity to meet the bore.
 

@@ -1,9 +1,9 @@
-use std::f64::consts::PI;
-use uppart::{
+use partup::{
     Model, evaluate, export_step,
     ir::{Boolean, Motion, Operation},
     parse,
 };
+use std::f64::consts::PI;
 
 fn model(body: &str) -> Result<Model, String> {
     evaluate(

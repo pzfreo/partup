@@ -1,4 +1,4 @@
-use uppart::{Model, evaluate, export_ap242, export_step, parse};
+use partup::{Model, evaluate, export_ap242, export_step, parse};
 const SOURCE: &str = include_str!("../examples/bearing.part");
 fn model(s: &str) -> Result<Model, String> {
     evaluate(&parse(s)?, &Default::default())

@@ -1,5 +1,5 @@
+use partup::{Model, evaluate, export_step, parse};
 use std::f64::consts::PI;
-use uppart::{Model, evaluate, export_step, parse};
 
 const BAND: &str = "ellipse(14,10) - ellipse(10,6)";
 

@@ -6,7 +6,7 @@ This is a working procedure for independent development. It gives no legal certi
 
 Compiler and conformance contributors may directly inspect publicly available Partdown designs and the matching STEP files published with them. Use these sources to interpret language behaviour, improve the compiler and design conformance tests. Public evidence can be discussed directly in either project without a separate research session or private feedback review.
 
-Record one source entry per design in UpPart’s PROVENANCE.md or the conformance evidence notes. Cite the entry when reusing it.
+Record one source entry per design in PartUp’s PROVENANCE.md or the conformance evidence notes. Cite the entry when reusing it.
 
 `Partdown link | published STEP link (if used) | commit(s) | access date (YYYY-MM-DD) | licence(s) | observation and limits`
 
@@ -27,7 +27,7 @@ This procedure applies only to feedback originating in private testing. It does 
 1. **Tester.** Privately propose a broad question about an independently documented feature. Use the form “How can we test [feature] from first principles?” Keep all findings private. Never contact compiler development directly.
 2. **Reviewer.** Someone other than the tester, such as the project owner, checks only the proposed wording without opening the report. Could the same question have been asked without seeing a comparison? Remove design identities, links, examples, results, failure details, dimensions, coordinates, measurements, screenshots, geometry, suggested behaviour, code and fixes. If the topic itself hints at the answer or identifies the case, send nothing. Anyone who sees restricted details stays out of the affected technical work.
 3. **Handoff.** The tester records the reviewer’s approval on one line in the private compatibility HANDOVER.md using `date | reviewer | conformance | exact approved question`. The reviewer manually copies only the question into a fresh conformance session. Never forward the log, conversation or attachments, link issues across the boundary or automate delivery.
-4. **Conformance.** Treat the question as a topic only. Independently establish and record the rule from permitted language evidence and mathematics before writing an original test. If evidence is insufficient, record the uncertainty and stop. For a reproducible defect, give UpPart only the independent test, derivation and reproduction steps. An ordinary compiler issue is optional.
+4. **Conformance.** Treat the question as a topic only. Independently establish and record the rule from permitted language evidence and mathematics before writing an original test. If evidence is insufficient, record the uncertainty and stop. For a reproducible defect, give PartUp only the independent test, derivation and reproduction steps. An ordinary compiler issue is optional.
 5. **Compiler and retest.** Verify that independent basis before making a change. Compatibility testers may rerun their private checks when the next frozen build is available. Keep retest results private. Never use private observations or our own compiler outputs to set expectations, change tolerances, design fixtures, choose fixes or alter scores.
 
 ## Exposure and review

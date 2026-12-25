@@ -7,7 +7,7 @@ import struct
 import sys
 import tempfile
 
-VERIFY = Path("verify/target/release/uppart-verify")
+VERIFY = Path("verify/target/release/partup-verify")
 MANIFEST = Path(__file__).with_name("designs.tsv")
 
 
@@ -68,7 +68,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("first", nargs="?", type=Path)
     parser.add_argument("second", nargs="?", type=Path)
-    parser.add_argument("--controls", type=Path, metavar="UPPART_CLI")
+    parser.add_argument("--controls", type=Path, metavar="PARTUP_CLI")
     args = parser.parse_args()
     if args.controls:
         controls(args.controls)

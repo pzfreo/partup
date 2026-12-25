@@ -1478,7 +1478,7 @@ pub fn export_step(model: &Model) -> Result<String, Box<dyn std::error::Error>> 
 /// Stable identifiers for AP242 exports.
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub enum UuidPolicy {
-    /// Derive the part namespace from its name under UpPart's fixed UUID.
+    /// Derive the part namespace from its name under PartUp's fixed UUID.
     #[default]
     PartName,
     /// Use this UUID directly as the part namespace.

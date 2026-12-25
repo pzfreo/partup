@@ -25,8 +25,8 @@ fn cap(e: f64, reverse: bool) -> String {
 }
 
 fn verify(e: f64, reverse: bool) {
-    let program = uppart::parse(&cap(e, reverse)).unwrap();
-    let model = uppart::evaluate(&program, &Default::default()).unwrap();
+    let program = partup::parse(&cap(e, reverse)).unwrap();
+    let model = partup::evaluate(&program, &Default::default()).unwrap();
     // Two disjoint interiors. The shared 6 x 9 rectangle disappears twice.
     let section = 20. + 9. * e + 4. * PI;
     let perimeter = 18. + 2. * e + 2. * PI;
@@ -34,7 +34,7 @@ fn verify(e: f64, reverse: bool) {
     let area = 2. * (54. + 2. * section) + 6. * (12. + 2. * perimeter) - 108.;
     assert_eq!(model.measurements().solids, 1);
     assert!((model.measurements().volume - volume).abs() < 1e-8);
-    let step = uppart::export_step(&model).unwrap();
+    let step = partup::export_step(&model).unwrap();
     assert_eq!(step.matches("CLOSED_SHELL(").count(), 1);
     let read = springrep::step::read(step.as_bytes(), "cap").unwrap();
     assert!(read.rejected.is_empty());

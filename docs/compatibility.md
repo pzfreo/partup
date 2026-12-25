@@ -1,6 +1,6 @@
 # Partdown 2 subset
 
-Experimental rules for UpPart. No claim of complete Partdown compatibility.
+Experimental rules for PartUp. No claim of complete Partdown compatibility.
 
 The [language audit](language-audit.md) distinguishes observed rules from assumptions, with [pinned designs](language-sources.tsv) and [searches by rule](language-search.tsv). The grammar below is a sketch. The audit covers additional accepted forms and records evidence for the specific readings. The [follow-up on explicit cut starts](cut-from.md) resolves R070 for ordinary depth cuts.
 
@@ -58,7 +58,7 @@ See [the locator block](../examples/mount.part). The IR is an evaluated feature 
 
 ## M5 sketches and sweeps
 
-These are UpPart conventions inferred from designs or chosen for the local subset. See [flange.part](../examples/flange.part) and [the M5 tests](../tests/m5.rs).
+These are PartUp conventions inferred from designs or chosen for the local subset. See [flange.part](../examples/flange.part) and [the M5 tests](../tests/m5.rs).
 
 - A sketch uses a right-handed basis. Local (u,v,w) maps to (u,v,w) on XY, (u,−w,v) on XZ and (w,u,v) on YZ. An optional plane offset is signed along the normal. The extrusion distance is total thickness. With offset c and thickness h, the default interval is [c,c+h], `down: true` selects [c−h,c], and `both: true` selects [c−h/2,c+h/2]. For linear sweep supports, `bottom` and `top` identify lower and higher normal coordinates. For a directed extrusion, `start` is the source and `end` the destination. They exchange their relationship to bottom and top when travel reverses. A centred sweep uses the lower cap as start. See R028–R029 for scope. Only one direction flag is accepted.
 - For line-and-arc regions, combine all named results that are not referenced by another expression in the sketch. A referenced region is construction geometry and remains available for reuse. Analytic ellipse combinations still use their final result. Forward references and duplicate names fail. A point is a pair of lengths or a named pair declared by `let`. Scalar expressions and point pairs are distinct.
@@ -75,20 +75,20 @@ See the [hub](../examples/hub.part), [roller](../examples/roller.part) and [regr
 - Start with an additive sweep. Sketches and local bindings resolve in source order. Later extrusions and revolutions add material to the running body. A sketch such as `sketch t on plate.top` requires a unique surviving supported plane at that step. A bottom support reverses the outward direction. The history limit is 1,024 statements.
 - `cut(t)` extends through the body's bounds with a 1 mm margin on each end. `cut(t, depth: 3)` goes inward. An ordinary finite cut measures `from` and `depth` in that same inward direction. With outward unit normal n and sketch point P the interval runs from P − n × from to P − n × (from + depth). Omitted `from` defaults to zero. Negative values start outside the plane. Additive extrusion offsets still follow the outward normal. See R071 for the unresolved combinations with true direction or intersection flags. The linear direction flags are `down` and `both`. A cut with `outside: true` keeps the intersection.
 - `revolve(s, axis: y, at: 2, angle: 180 deg)` rotates around the local line x = 2. For axis x, the offset specifies y. For a nonzero direction vector [u,v], the signed offset follows the normal [−v,u] divided by the vector length. Omitted offsets are zero. Signed turns must have magnitude greater than zero and at most 360 degrees. The default is a full turn. On XZ, positive partial turns about local y move a +u point toward negative world Y. Use `cut(s, axis: y)` for a revolved cutter.
-- UpPart also accepts explicit `union(a,b)`, `difference(a,b)` and `intersection(a,b)`. Operands name individual sweep tools or previous explicit boolean results. The result replaces the running body.
+- PartUp also accepts explicit `union(a,b)`, `difference(a,b)` and `intersection(a,b)`. Operands name individual sweep tools or previous explicit boolean results. The result replaces the running body.
 - In Rust, `model.topology.face(key)` checks a surviving face name. Raw topology labels use the stored positive-height sweep, so their start/end aliases can differ from the directed references in Partdown. `model.topology.edge(a,b)` finds a unique edge shared by two named faces and returns its endpoints. Missing or ambiguous matches fail. These references depend on surviving generating names. They cannot recover an arbitrary face after a split or deletion.
 - A terminal named through-hole can cut a multi-feature body. H7 and position support remains limited to the original plate case. A planar datum can reference a surviving later extrusion cap. AP242 requires one solid.
 
 ## M7 edge finishing and sweeps
 
-These rules describe UpPart's implementation. See [the M7 tests](../tests/m7.rs) for independent volume calculations and rejection cases.
+These rules describe PartUp's implementation. See [the M7 tests](../tests/m7.rs) for independent volume calculations and rejection cases.
 
 - **Requires the experimental feature** — `round = fillet(edges(at:[[5,6,1],[-5,-6,4]]),1)` selects two edges by position. The same selector works with `chamfer`. Each triple contains three world-space length expressions. Supply 1–256 points lying on edges of the current body. Each must match exactly one trimmed edge within 10⁻⁷ mm. Seams and degenerate edges are ignored. Vertices shared by several physical edges and missing edges fail. Several points on the same edge select it once, in first occurrence order. Selection happens before the edit. Subsequent commands see the modified geometry. For portability use named selectors where possible.
 - The [bushing](../examples/bushing.part) demonstrates cap selection. `edges(sleeve.top + sleeve.bottom, sleeve.sides)` selects surviving edges shared by those caps and the lateral faces of that feature, including inside rims. `edges(pin, circular)` selects circular curves incident to the named feature. The size argument is a positive equal-distance setback for a chamfer or a radius for a fillet. Empty selections and unmatched caps fail. SpringRep determines which blends it can construct.
 - The [bent rod](../examples/elbow.part) uses a solid circular cross section with diameter `d`. A tube can start the part. `cut(along: [[0,0,0],[4,5,6]], d: 1)` uses that same sweep as a cutter. Both use 2 to 256 world points in millimetres and stop at the endpoints. Corners use mitres by default. A specified bend radius must exceed the section radius. A turn through angle θ trims each adjoining straight by R tan(θ/2) for the tangent arc. Overlapping trims fail.
 - A standalone `ellipse(width,height,center:[x,y])` uses full dimensions on the sketch axes. The centre is optional. Four rational quadratic quarters preserve the ellipse under extrusion. Subtracting a strictly nested ellipse produces a through opening. For offset centres, the distance between centres in outer unit-circle coordinates plus the larger inner-to-outer radius ratio must be less than one. This conservative test can reject some contained offsets.
 - An ellipse or elliptical band may intersect one axis-aligned, square-cornered `rect` using `*` or `&` in either order. For example, `(ellipse(14,10) - ellipse(10,6)) * rect(16,2)` produces two disjoint pieces. Clipping retains exact rational arcs. Crossing ellipses and other ellipse booleans remain unsupported.
-- An additive `sweep(s,along:helix(pitch:3,turns:2,about:x))` uses the same rigid screw motion as a helical cut. It accepts an explicit frame or a world axis x, y or z through the origin. A named frame takes precedence. The transport follows UpPart's helical cut convention. A section kept perpendicular to the path tangent would generally give a different volume.
+- An additive `sweep(s,along:helix(pitch:3,turns:2,about:x))` uses the same rigid screw motion as a helical cut. It accepts an explicit frame or a world axis x, y or z through the origin. A named frame takes precedence. The transport follows PartUp's helical cut convention. A section kept perpendicular to the path tangent would generally give a different volume.
 - `let net = [[[0,0,0],[4,0,0]],[[0,3,0],[4,3,0]]]` supplies a row grid to `plate = skin(net,thick:2)`. Each triple contains lengths. The supported subset is a uniform planar rectangular grid in any orientation with at least two rows and two columns and at most 16,384 samples. The grid is the midplane of a slab of positive total thickness by local convention. Curved surfaces, irregular spacing and skew grids are unsupported.
 - A helical section on `place(...)` starts in its full sketch frame, including its origin and any offset. The named spindle axis stays in world coordinates.
 - A helical cut sweeps a sketch about an explicit frame's Z axis. Pitch is the positive advance per right-handed turn. Fractional turn counts up to 100 are supported. The resulting threads are modelled geometry. No thread designation or tolerance is inferred.
@@ -136,7 +136,7 @@ A single named hole passes through a rectangular plate or a single unperforated 
 
 A datum attaches to one planar cap. A position declaration references one previously declared datum and applies a cylindrical zone to the bore, with the stated diameter in mm. H7 is encoded as an ISO 286 hole class on a diameter dimension. No numeric limits, basic locating dimensions or extra datums are inferred. The example demonstrates data exchange and does not fully constrain the bore's XY position. Graphical callouts are outside this milestone.
 
-SpringRep names identify source faces. Haecceity writes semantic PMI and UpPart then labels the supported faces in the emitted Part 21 document. Export fails on missing or ambiguous names, changed face order, unexpected cap or bore geometry, refused items or readback differences. See [Quiddity #860](https://github.com/pzfreo/quiddity/issues/860). The resulting geometry and PMI are read back with Haecceity, so this check does not establish compatibility with other CAD readers.
+SpringRep names identify source faces. Haecceity writes semantic PMI and PartUp then labels the supported faces in the emitted Part 21 document. Export fails on missing or ambiguous names, changed face order, unexpected cap or bore geometry, refused items or readback differences. See [Quiddity #860](https://github.com/pzfreo/quiddity/issues/860). The resulting geometry and PMI are read back with Haecceity, so this check does not establish compatibility with other CAD readers.
 
 ### AP242 identifiers
 
@@ -164,7 +164,7 @@ with the override. AP214 remains unchanged.
 
 ## M10 static assemblies and advanced features
 
-The [pair](../examples/pair.asm) uses two instances of the [link](../examples/link.part). Run `uppart build examples/pair.asm -o pair.step`. The [M10 tests](../tests/m10.rs) check placement, limits, mass properties and rejection of invalid references.
+The [pair](../examples/pair.asm) uses two instances of the [link](../examples/link.part). Run `partup build examples/pair.asm -o pair.step`. The [M10 tests](../tests/m10.rs) check placement, limits, mass properties and rejection of invalid references.
 
 - Resolve sibling parts and assemblies from the input directory, optionally with a .txt suffix. Bind numeric overrides per instance. Anchor to world, an explicit assembly frame or the one undriven component. A joint aligns X, opposes Z by default and preserves Z with `same_way: true`. Rotate about parent Z in degrees and translate along it in mm. Fixed, revolute, prismatic and cylindrical joints support a static snapshot. Alternate pose coordinates are checked against the declared axes and limits. There is no motion solver or pose selection. Copies require a matching frame set or individual indexed joints. Mirroring reverses the attached frame's local Y.
 - AP214 contains the transformed solids together. Mass properties sum all instances, including any overlaps. Export does not preserve hierarchy, alternate poses, joints, materials or component PMI. Assemblies with PMI and AP242 assembly requests are rejected.
@@ -176,21 +176,21 @@ The [pair](../examples/pair.asm) uses two instances of the [link](../examples/li
 
 ### Numerical conventions for assemblies
 
-- For a mitered profile sweep along a regular polygon in a horizontal plane centred on the Z axis, UpPart can recover a common integer apothem and equally spaced tangent directions. This requires at least three legs, a whole number of sides from 3 through 4096, and a correction of at most 0.0000001 mm at **every** station. End legs may be partial. Otherwise the supplied polyline is used.
-- For an explicit frame on a radius from the Z axis, a horizontal tangential X axis and outward Z axis can specify a simple slope. UpPart uses a rise and run of at most 64 each only when all six direction cosines round back to the supplied values at seven decimal places. The origin never moves. This is an inference about source precision. Other explicit frames use normalisation and orthogonalisation.
+- For a mitered profile sweep along a regular polygon in a horizontal plane centred on the Z axis, PartUp can recover a common integer apothem and equally spaced tangent directions. This requires at least three legs, a whole number of sides from 3 through 4096, and a correction of at most 0.0000001 mm at **every** station. End legs may be partial. Otherwise the supplied polyline is used.
+- For an explicit frame on a radius from the Z axis, a horizontal tangential X axis and outward Z axis can specify a simple slope. PartUp uses a rise and run of at most 64 each only when all six direction cosines round back to the supplied values at seven decimal places. The origin never moves. This is an inference about source precision. Other explicit frames use normalisation and orthogonalisation.
 - AP214 assembly snapshots containing faceted geometry omit optional pcurves. The 3D edge and face geometry is retained. Readers reconstruct curves in surface coordinates on import.
 
 ### Empty sweep results and sketch contacts
 
 - A finite sweep cut or intersection can leave no stock. Later independent sweep tools are still evaluated. Further cuts and intersections leave the set empty and a subsequent addition can restore material. An empty final result, through cut on empty stock, wrap or request for a supporting face still fails.
-- For a convex polygon with exactly two adjacent equal positive corner radii, the fillets may consume the edge between them. UpPart rounds the intersection of the two flanking lines only if the tangent disk lies inside all original half-planes. Unequal radii and nonconvex profiles use the usual individual corner operations.
-- A single untransformed polygon written with direct coordinates can contain two strictly convex loops with the same winding and one repeated vertex. UpPart requires the contact to be unrounded and the loops to lie on opposite sides of a separating line through that vertex. They become separate profile islands. The extruded solids can touch along an edge. General crossings and overlapping loops remain unsupported.
+- For a convex polygon with exactly two adjacent equal positive corner radii, the fillets may consume the edge between them. PartUp rounds the intersection of the two flanking lines only if the tangent disk lies inside all original half-planes. Unequal radii and nonconvex profiles use the usual individual corner operations.
+- A single untransformed polygon written with direct coordinates can contain two strictly convex loops with the same winding and one repeated vertex. PartUp requires the contact to be unrounded and the loops to lie on opposite sides of a separating line through that vertex. They become separate profile islands. The extruded solids can touch along an edge. General crossings and overlapping loops remain unsupported.
 
-- A circular hole tangent at one point can be recovered when the planar subtraction embeds one clockwise full turn in a simple perimeter. UpPart separates the loops and leaves contact validation to the sweep. Linear extrusion and full revolution are tested. The contact can create non-manifold geometry that other STEP readers reject.
+- A circular hole tangent at one point can be recovered when the planar subtraction embeds one clockwise full turn in a simple perimeter. PartUp separates the loops and leaves contact validation to the sweep. Linear extrusion and full revolution are tested. The contact can create non-manifold geometry that other STEP readers reject.
 
 ### Very thin Boolean results
 
-SpringRep 2.6.1 has an absolute linear tolerance of 1e-7 mm. When subtraction or intersection returns an empty body, UpPart retries plane-only operands at 2¹⁷ scale, or planes and cylinders at 2⁵ scale. The smaller factor limits numerical error in curved intersections. This is a numerical heuristic. The large working size can exceed the kernel’s nominal 1,000 mm scale. A retry must pass the kernel checker at working scale and have finite positive volume after conversion back to millimetres. If it fails, the original empty result stands. Kernel errors on the original subtraction or intersection still propagate.
+SpringRep 2.6.1 has an absolute linear tolerance of 1e-7 mm. When subtraction or intersection returns an empty body, PartUp retries plane-only operands at 2¹⁷ scale, or planes and cylinders at 2⁵ scale. The smaller factor limits numerical error in curved intersections. This is a numerical heuristic. The large working size can exceed the kernel’s nominal 1,000 mm scale. A retry must pass the kernel checker at working scale and have finite positive volume after conversion back to millimetres. If it fails, the original empty result stands. Kernel errors on the original subtraction or intersection still propagate.
 
 For a failed union of two single solids, the same scaling can separate
 nearby vertices at a shared interface. The retry requires axis-aligned
@@ -198,7 +198,7 @@ bounding boxes that meet exactly on one coordinate and overlap strictly
 on both others. This excludes positive-volume overlap and makes volume
 additive. The retry must produce one solid, pass the kernel checker at both
 scales and recover the volume sum within the kernel linear tolerance times
-exterior area. Otherwise UpPart returns the original error. Successful
+exterior area. Otherwise PartUp returns the original error. Successful
 unions are unchanged. An oblique interface can fall outside this test.
 
 This can preserve slivers thinner than a receiving CAD system's sewing tolerance. A successful export does not guarantee that another kernel will keep them. The retry does not repair a partially lost feature when the original result is already nonempty.
@@ -240,9 +240,9 @@ For geometry transfer, build the release CLI and install the optional dependency
 ```sh
 cargo build --release --locked
 python -m pip install --only-binary=:all: cadquery-ocp==7.8.1.1.post1
-export UPPART="$PWD/target/release/uppart"
-python -B tools/test_uppart_split.py
-tools/uppart_split.py build examples/coupon.part -o coupon.step
+export PARTUP="$PWD/target/release/partup"
+python -B tools/test_partup_split.py
+tools/partup_split.py build examples/coupon.part -o coupon.step
 ```
 
 The wrapper accepts an explicit output path and repeated `--set` options. It invokes the native compiler locally and never overwrites an existing file. The Open Cascade rewrite is geometry-only. It can change names, face counts, file metadata and numerical rounding. Keep the native writer when face identity matters. The helper passes through AP242. No verifier or benchmark data is used during export.
@@ -253,7 +253,7 @@ Only trimmed surfaces of revolution with a seam and trimmed tori with at least t
 
 These proposals and the coordinate selector `edges(at:…)` require `cargo build --locked --features experimental`. Default builds reject them during parsing, before any STEP dependency is opened. The [trial inputs](https://github.com/pzfreo/partdown-conformance/tree/main/experimental) illustrate possible feedback for language designers. They provide no independent language evidence.
 
-These three commands are UpPart extensions. They have no status in the public language audit. They use millimetres and radians for raw geometry. The explicit control data is literal. Edit values may also use scalar expressions.
+These three commands are PartUp extensions. They have no status in the public language audit. They use millimetres and radians for raw geometry. The explicit control data is literal. Edit values may also use scalar expressions.
 
 ```
 partdown 2
@@ -310,7 +310,7 @@ Original controls in tests/extensions.rs cover volume, missing and escaping depe
 
 ## December 24 follow-up
 
-The [38 additional designs](loft-evidence.md) support the additive loft list form. UpPart already accepts that syntax. Ruled interpolation between curved profiles remains an implementation choice. No third-party design files were copied into this repository.
+The [38 additional designs](loft-evidence.md) support the additive loft list form. PartUp already accepts that syntax. Ruled interpolation between curved profiles remains an implementation choice. No third-party design files were copied into this repository.
 
 An independent rotated-box control reproduced an empty cut that regained stock during the scaled retry for thin material. A conservative half-space check now skips recovery only when a planar cutter with six quadrilateral faces strictly encloses a polyhedral stock. The roundoff margin makes containment harder to certify. It does not change tolerances for any measured geometry or judge check. The existing thin overlap and contact controls still apply.
 
@@ -359,7 +359,7 @@ failure propagates. The fallback leaves the throat exactly on the axis.
 ### Chamfer across a change of convexity
 
 When an ordinary chamfer fails on one straight edge between a planar
-quadrilateral and a bilinear quadrilateral, UpPart can construct an
+quadrilateral and a bilinear quadrilateral, PartUp can construct an
 equal-setback transition. The slope across the edge must change sign.
 The end rulings must be perpendicular to the seam, and the bilinear
 patch must have constant projected width. Both setbacks must fit. The
@@ -455,7 +455,7 @@ The [public audit](public-audit.md) describes the pre-fix compiler at adfc2b4.
   See [#31](https://github.com/pzfreo/uppart/issues/31).
 - **Partial turns**. The outside corner STEP confirms negative world Y for
   a positive quarter-turn of a positive-X profile on XZ about local y.
-  UpPart uses that sign for partial turns and cuts on this basis, including
+  PartUp uses that sign for partial turns and cuts on this basis, including
   an equivalent explicit frame. Reversing the signed angle reverses the sweep.
   This extrapolation preserves the observed quadrant and the distinction
   between the two directions. Other bases and full turns are unchanged.
@@ -485,7 +485,7 @@ Mixed or filtered selections do not use this fallback.
   the history count.
 - For a sketch swept or cut along a helix, pitch must be positive and turns
   must be greater than zero and at most 100. Fractional turns are allowed.
-  These bounds are UpPart resource limits, not claims about Partdown syntax.
+  These bounds are PartUp resource limits, not claims about Partdown syntax.
 
 A failed first cut on a full revolution with a revolution surface and no
 secondary hole can retry with the stock seam rotated by 90 degrees.

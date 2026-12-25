@@ -1,10 +1,10 @@
+use partup::ir::{Measurements, Parameter};
 use serde_json::json;
 use std::{collections::BTreeMap, env, fs, io::Write, path::PathBuf, process::ExitCode};
-use uppart::ir::{Measurements, Parameter};
 
-const USAGE: &str = "UpPart  |  Partdown 2 to STEP
+const USAGE: &str = "PartUp  |  Partdown 2 to STEP
 
-Usage: uppart <command> [options]
+Usage: partup <command> [options]
 
   example  List bundled designs or print their source
   check    Validate a design and show dimensions
@@ -12,11 +12,11 @@ Usage: uppart <command> [options]
   build    Write a new STEP file
 
 Quick start
-  uppart example jig > jig.part
-  uppart info jig.part
-  uppart build jig.part --set pitch=26 -o wide.step
+  partup example jig > jig.part
+  partup info jig.part
+  partup build jig.part --set pitch=26 -o wide.step
 
-Use uppart <command> --help for options, or --version for the version.";
+Use partup <command> --help for options, or --version for the version.";
 const EXAMPLES: &[(&str, &str)] = &[
     ("blank", include_str!("../examples/blank.part")),
     ("jig", include_str!("../examples/jig.part")),
@@ -35,17 +35,17 @@ const EXAMPLES: &[(&str, &str)] = &[
 fn help(cmd: &str) -> Result<(), String> {
     match cmd {
         "check" => println!(
-            "Usage: uppart check FILE [--set NAME=VALUE]...\n\nBuild the model in memory and print dimensions in mm. No file is written."
+            "Usage: partup check FILE [--set NAME=VALUE]...\n\nBuild the model in memory and print dimensions in mm. No file is written."
         ),
         "info" => println!(
-            "Usage: uppart info FILE [--set NAME=VALUE]... [--json]\n\nShow the resolved dimensions, volume, solid count, parameters and ranges.\n  --json    Emit machine-readable output."
+            "Usage: partup info FILE [--set NAME=VALUE]... [--json]\n\nShow the resolved dimensions, volume, solid count, parameters and ranges.\n  --json    Emit machine-readable output."
         ),
         "build" => println!(
-            "Usage: uppart build FILE [-o OUTPUT.step] [--set NAME=VALUE]... [--ap242] [--no-uuids | --uuid-namespace UUID]\n\n  -o, --output PATH    Write to PATH (default: FILE with .step extension)\n  --ap242              Request AP242 even without manufacturing data\n  --no-uuids           Omit stable AP242 identifiers\n  --uuid-namespace UUID  Use this part namespace and select AP242\n\nExisting files are never replaced. Geometry defaults to AP214. PMI selects AP242.\nAssembly files produce a flat AP214 snapshot of the declared pose."
+            "Usage: partup build FILE [-o OUTPUT.step] [--set NAME=VALUE]... [--ap242] [--no-uuids | --uuid-namespace UUID]\n\n  -o, --output PATH    Write to PATH (default: FILE with .step extension)\n  --ap242              Request AP242 even without manufacturing data\n  --no-uuids           Omit stable AP242 identifiers\n  --uuid-namespace UUID  Use this part namespace and select AP242\n\nExisting files are never replaced. Geometry defaults to AP214. PMI selects AP242.\nAssembly files produce a flat AP214 snapshot of the declared pose."
         ),
         "example" => {
             println!(
-                "Usage: uppart example [NAME]\n\nList examples or write one to stdout.\n  uppart example bearing > plate.part"
+                "Usage: partup example [NAME]\n\nList examples or write one to stdout.\n  partup example bearing > plate.part"
             );
             return Ok(());
         }
@@ -60,7 +60,7 @@ fn help(cmd: &str) -> Result<(), String> {
 struct Options {
     cmd: String,
     ap242: bool,
-    uuids: uppart::UuidPolicy,
+    uuids: partup::UuidPolicy,
     json: bool,
     input: PathBuf,
     output: Option<PathBuf>,
@@ -78,7 +78,7 @@ fn options() -> Result<Option<Options>, String> {
             return Ok(None);
         }
         "-V" | "--version" => {
-            println!("uppart {}", env!("CARGO_PKG_VERSION"));
+            println!("partup {}", env!("CARGO_PKG_VERSION"));
             return Ok(None);
         }
         "help" => {
@@ -107,14 +107,14 @@ fn options() -> Result<Option<Options>, String> {
             }
             "--ap242" if o.cmd == "build" && !o.ap242 => o.ap242 = true,
             "--no-uuids" | "--uuid-namespace" if o.cmd == "build" => {
-                if o.uuids != uppart::UuidPolicy::PartName {
+                if o.uuids != partup::UuidPolicy::PartName {
                     return Err("specify only one UUID option".into());
                 }
                 o.uuids = if flag == "--no-uuids" {
-                    uppart::UuidPolicy::Disabled
+                    partup::UuidPolicy::Disabled
                 } else {
                     let value = args.next().ok_or("expected UUID after --uuid-namespace")?;
-                    uppart::UuidPolicy::Namespace(value.into_string().map_err(|_| "invalid UUID")?)
+                    partup::UuidPolicy::Namespace(value.into_string().map_err(|_| "invalid UUID")?)
                 };
             }
             "--json" if o.cmd == "info" && !o.json => o.json = true,
@@ -152,7 +152,7 @@ fn options() -> Result<Option<Options>, String> {
             let (_, source) = EXAMPLES
                 .iter()
                 .find(|(name, _)| o.input.as_os_str() == *name)
-                .ok_or("unknown example. Run 'uppart example' to list names")?;
+                .ok_or("unknown example. Run 'partup example' to list names")?;
             print!("{source}");
         }
         return Ok(None);
@@ -203,12 +203,12 @@ fn info(
 }
 fn run(o: Options) -> Result<(), Box<dyn std::error::Error>> {
     let source = fs::read_to_string(&o.input).map_err(|e| format!("{}: {e}", o.input.display()))?;
-    let ap242 = o.ap242 || matches!(o.uuids, uppart::UuidPolicy::Namespace(_));
-    if uppart::is_assembly(&source) {
+    let ap242 = o.ap242 || matches!(o.uuids, partup::UuidPolicy::Namespace(_));
+    if partup::is_assembly(&source) {
         if ap242 {
             return Err("assembly export supports the declared pose and AP214 only".into());
         }
-        let a = uppart::compile_assembly_with(&source, &o.input, &o.overrides)?;
+        let a = partup::compile_assembly_with(&source, &o.input, &o.overrides)?;
         if a.uses_facets {
             warn_facets();
         }
@@ -232,8 +232,8 @@ fn run(o: Options) -> Result<(), Box<dyn std::error::Error>> {
         }
         return Ok(());
     }
-    let model = uppart::parse(&source)
-        .and_then(|p| uppart::evaluate_at(&p, &o.overrides, &o.input))
+    let model = partup::parse(&source)
+        .and_then(|p| partup::evaluate_at(&p, &o.overrides, &o.input))
         .map_err(|e| format!("{}:{e}", o.input.display()))?;
     if model.uses_facets() {
         warn_facets();
@@ -257,9 +257,9 @@ fn run(o: Options) -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         let data = if ap242 || !model.pmi.is_empty() {
-            uppart::export_ap242_with_uuids(&model, &o.uuids)?
+            partup::export_ap242_with_uuids(&model, &o.uuids)?
         } else {
-            uppart::export_step(&model)?
+            partup::export_step(&model)?
         };
         write_step(path, &data)?;
     } else {
@@ -274,7 +274,7 @@ fn main() -> ExitCode {
         Ok(Some(o)) => o,
         Ok(None) => return ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("error: {e}\nRun 'uppart --help' for usage.");
+            eprintln!("error: {e}\nRun 'partup --help' for usage.");
             return ExitCode::from(2);
         }
     };

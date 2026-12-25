@@ -9,19 +9,21 @@ import venv
 
 
 def main(directory):
-    wheel, = Path(directory).resolve().glob("uppart-*.whl")
+    wheel, = Path(directory).resolve().glob("partup-*.whl")
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         venv.create(root / "env", with_pip=True)
         bin_dir = root / "env" / ("Scripts" if os.name == "nt" else "bin")
         python = bin_dir / ("python.exe" if os.name == "nt" else "python")
-        cli = bin_dir / ("uppart.exe" if os.name == "nt" else "uppart")
+        cli = bin_dir / ("partup.exe" if os.name == "nt" else "partup")
         subprocess.run([python, "-m", "pip", "install", "--no-index", wheel], cwd=root, check=True)
 
         def run(*args):
             return subprocess.check_output([cli, *args], cwd=root, text=True, encoding="utf-8")
 
-        print(run("--version"))
+        version = run("--version").strip()
+        assert version.startswith("partup "), version
+        print(version)
         assert "build" in run("--help")
         (root / "plate.part").write_text(run("example", "jig"), encoding="utf-8")
         assert "34 x 18 x 6" in run("check", "plate.part")

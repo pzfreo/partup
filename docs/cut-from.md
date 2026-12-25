@@ -27,7 +27,7 @@ One design remains puzzling. The [pack](https://github.com/makesgamessteve-hash/
 
 The original 291-file sample contained 402 cut calls after stripping line comments and counting balanced calls. A further GitHub search for Partdown 2 designs with cut, depth and from produced 67 additional public part files to check. Of these, 23 contained the combination. The [source register](language-sources.tsv) adds only those 23. The table includes every explicit from call found, **77 calls in 37 files**. Variants of one design can repeat the same evidence. The files are a sample, not a census.
 
-We decided the rule from the designs before running UpPart. The final column reports a separate local check of unchanged inputs with available sibling files. Verified means the generated STEP passed the project read-back checks. It cannot establish feature intent or agreement with an external compiler. Input and preamble stops concern other syntax or declarations. The kernel stop concerns a solid spin. No missing input was substituted.
+We decided the rule from the designs before running PartUp. The final column reports a separate local check of unchanged inputs with available sibling files. Verified means the generated STEP passed the project read-back checks. It cannot establish feature intent or agreement with an external compiler. Input and preamble stops concern other syntax or declarations. The kernel stop concerns a solid spin. No missing input was substituted.
 
 | Source | Calls by line | STEP check |
 |---|---|---|

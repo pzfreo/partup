@@ -1,33 +1,33 @@
 # Comparing STEP boundaries
 
-This test takes STEP files from two producers. It runs offline with Quiddity and Haecceity. The verifier crate has no dependency on UpPart. Keep external production and its credentials outside the compiler workspace. Only use exports you have permission to test. Do not commit the public inputs or third-party exports.
+This test takes STEP files from two producers. It runs offline with Quiddity and Haecceity. The verifier crate has no dependency on PartUp. Keep external production and its credentials outside the compiler workspace. Only use exports you have permission to test. Do not commit the public inputs or third-party exports.
 
 ## Session boundary
 
-Follow the [clean-room policy](../CLEAN_ROOM.md). Compiler sessions may run local controls and audit UpPart outputs. For private comparisons, transfer only frozen verifier binaries, the standalone comparison scripts and candidate outputs into a separate validation environment. Keep private reference paths, reports and diagnostics there. Never stage them here. Publicly paired files may be studied directly under the [public evidence policy](../CLEAN_ROOM.md#public-evidence).
+Follow the [clean-room policy](../CLEAN_ROOM.md). Compiler sessions may run local controls and audit PartUp outputs. For private comparisons, transfer only frozen verifier binaries, the standalone comparison scripts and candidate outputs into a separate validation environment. Keep private reference paths, reports and diagnostics there. Never stage them here. Publicly paired files may be studied directly under the [public evidence policy](../CLEAN_ROOM.md#public-evidence).
 
 ## Reproduce a run
 
-From the repository root, build the probe and independent verifier. The controls also need the UpPart CLI with its default features.
+From the repository root, build the probe and independent verifier. The controls also need the PartUp CLI with its default features.
 
 ```sh
 cargo build --release --locked
 cargo build --release --locked --example probe
 cargo build --release --locked --manifest-path verify/Cargo.toml
-python3 tools/conformance.py --controls target/release/uppart
-python3 tools/compatibility.py --keep-steps /tmp/uppart-steps
-python3 tools/conformance.py /tmp/uppart-steps > audit.jsonl
+python3 tools/conformance.py --controls target/release/partup
+python3 tools/compatibility.py --keep-steps /tmp/partup-steps
+python3 tools/conformance.py /tmp/partup-steps > audit.jsonl
 ```
 
 Only in the separate validation workspace with frozen tools and the same relative tool paths, run
 
 ```sh
-python3 tools/conformance.py /tmp/uppart-steps /tmp/reference-steps > comparison.jsonl
+python3 tools/conformance.py /tmp/partup-steps /tmp/reference-steps > comparison.jsonl
 ```
 
 Use a new directory for each production run. Both directories use 0.step through 99.step, in [manifest](../tools/designs.tsv) order. Use the pinned sources and dependencies, default parameters, declared poses, millimetres and the same world coordinates. Record the producer versions and settings alongside the results. The reported SHA-256 identifies the expected design source. The runner cannot authenticate how an external export was produced.
 
-Each JSON line reports one input and its first failing check. Missing files, unreadable geometry and timeouts fail the run. For a single pair, run `verify/target/release/uppart-verify --compare a.step b.step`. Use `--audit a.step` to check one file alone.
+Each JSON line reports one input and its first failing check. Missing files, unreadable geometry and timeouts fail the run. For a single pair, run `verify/target/release/partup-verify --compare a.step b.step`. Use `--audit a.step` to check one file alone.
 
 ## What passes
 
@@ -40,7 +40,7 @@ These are initial engineering thresholds. Finite samples can miss small discrepa
 
 The positive controls compare a drilled plate in AP214 and AP242 and a six-face box against its twelve-triangle equivalent. The negative control reflects the two holes onto the opposite diagonal. Volume, surface area, centroid, outside dimensions and hole diameters stay the same. The boundary check must catch the change.
 
-## Initial UpPart audit
+## Initial PartUp audit
 
 The [M10 compiler](https://github.com/pzfreo/uppart/commit/07e8a6187ec5e691bbd82ce50ffbcb4c675b3d75) produced the following results at default parameters. Each design is counted independently, including solids appearing again in assemblies.
 

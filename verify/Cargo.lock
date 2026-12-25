@@ -270,7 +270,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "uppart-verify"
+name = "partup-verify"
 version = "0.1.0"
 dependencies = [
  "quiddity",

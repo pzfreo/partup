@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       step_timeout:
-        description: Per-call seconds for the custom UpPart readback only
+        description: Per-call seconds for the custom PartUp readback only
         type: choice
         default: '120'
         options: ['120', '600']
@@ -34,18 +34,18 @@ jobs:
           cargo +stable build --release --locked --manifest-path upstream/suite/Cargo.toml -p brep-conformance --bin brep-conformance
           cargo +stable build --release --locked --manifest-path upstream/adapter/Cargo.toml
           python3 upstream/suite/nist/fetch.py
-      - name: Generate and independently verify UpPart STEP
+      - name: Generate and independently verify PartUp STEP
         run: |
           cargo +stable build --release --locked --example probe
           cargo +stable build --release --locked --manifest-path verify/Cargo.toml
           python3 tools/compatibility.py --keep-steps target/exports
-      - name: Check the 100 UpPart exports through the SpringRep adapter
+      - name: Check the 100 PartUp exports through the SpringRep adapter
         env:
           STEP_TIMEOUT: ${{ inputs.step_timeout }}
         run: |
           python3 tools/springrep_conformance.py --suite upstream/suite/target/release/brep-conformance \
             --adapter upstream/adapter/target/release/springrep-adapter \
-            --steps target/exports --step-timeout "$STEP_TIMEOUT" --out uppart-read.json
+            --steps target/exports --step-timeout "$STEP_TIMEOUT" --out partup-read.json
       - name: Score SpringRep on the standard suite
         if: success() || failure()
         run: |
@@ -58,5 +58,5 @@ jobs:
         with:
           name: conformance-reports
           path: |
-            uppart-read.json
+            partup-read.json
             springrep-standard.json

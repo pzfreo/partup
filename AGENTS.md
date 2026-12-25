@@ -1,4 +1,4 @@
-# UpPart development
+# PartUp development
 
 Read [CLEAN_ROOM.md](CLEAN_ROOM.md) and [HANDOVER.md](HANDOVER.md) before technical work. Use PROVENANCE.md, docs/language-audit.md, docs/place.md and the independent conformance evidence notes.
 

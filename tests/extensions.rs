@@ -1,11 +1,11 @@
 #![cfg(feature = "experimental")]
 
-//! UpPart-specific controls. These are not language evidence.
-use uppart::{evaluate, evaluate_at, export_step, parse};
+//! PartUp-specific controls. These are not language evidence.
+use partup::{evaluate, evaluate_at, export_step, parse};
 fn source(body: &str) -> String {
     format!(r#"partdown 2 part "Control" {{ {body} }}"#)
 }
-fn build(body: &str) -> Result<uppart::Model, String> {
+fn build(body: &str) -> Result<partup::Model, String> {
     evaluate(&parse(&source(body))?, &Default::default())
 }
 const BASE: &str = "sketch s on xy { p = rect(6,4) } stock = extrude(s,5)";
@@ -77,7 +77,7 @@ fn curves_and_slab() {
 }
 #[test]
 fn step_dependency() {
-    let dir = std::env::temp_dir().join(format!("uppart-exchange-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("partup-exchange-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let design = dir.join("drawing.part");
     std::fs::write(&design, source("stock = readStep(\"block.step\")")).unwrap();

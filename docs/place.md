@@ -1,6 +1,6 @@
 # Evidence for explicit Partdown placement
 
-The review used the 291 public texts in the original R030/R031 search, checked against the register's SHA-256 values. The evidence concerns intended geometry. No reference answers or UpPart results were used to decide language semantics.
+The review used the 291 public texts in the original R030/R031 search, checked against the register's SHA-256 values. The evidence concerns intended geometry. No reference answers or PartUp results were used to decide language semantics.
 
 ## R030a · OBSERVED · Explicit orthonormal frames
 

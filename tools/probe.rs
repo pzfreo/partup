@@ -1,15 +1,15 @@
 //! One process per untrusted input. Output is a stage name and optional
 //! analytic reference measurements for the independent verifier.
+use partup::{check_preamble, evaluate_at, export_step, parse};
 use std::{env, fs};
-use uppart::{check_preamble, evaluate_at, export_step, parse};
 
 fn main() {
     let mut args = env::args_os().skip(1);
     let path = std::path::PathBuf::from(args.next().unwrap());
     let input = fs::read_to_string(&path).unwrap();
     let output = args.next().unwrap();
-    if uppart::is_assembly(&input) {
-        let a = match uppart::compile_assembly(&input, &path) {
+    if partup::is_assembly(&input) {
+        let a = match partup::compile_assembly(&input, &path) {
             Ok(a) => a,
             Err(e) => {
                 eprintln!("{e}");

@@ -1,5 +1,5 @@
+use partup::{Model, evaluate, parse};
 use std::{collections::BTreeMap, f64::consts::PI, path::Path};
-use uppart::{Model, evaluate, parse};
 
 fn model(body: &str) -> Model {
     let part = parse(&format!("partdown 2 part \"Probe\" {{ {body} }}")).unwrap();
@@ -10,7 +10,7 @@ fn close(a: f64, b: f64) {
 }
 
 fn verify_step(model: &Model, solids: usize, volume: f64) {
-    let step = uppart::export_step(model).unwrap();
+    let step = partup::export_step(model).unwrap();
     let read = springrep::step::read(step.as_bytes(), "probe").unwrap();
     assert!(read.rejected.is_empty());
     assert_eq!(read.brep.solid_ids().count(), solids);
@@ -99,7 +99,7 @@ fn directed_side_chamfer() {
 }
 #[test]
 fn assembly_parameters_propagate() {
-    let a = uppart::compile_assembly_with(
+    let a = partup::compile_assembly_with(
         r#"partdown 2 assembly "Pair" {
         param width: length = 4 in 3..10
         let half = width/2
@@ -142,7 +142,7 @@ fn spun_frames_and_local_joint_offset() {
     assert_eq!(s.len(), 4);
     close(s[1].origin[1], 2.);
     close(s[1].x[1], 1.);
-    let a = uppart::compile_assembly(
+    let a = partup::compile_assembly(
         r#"partdown 2 assembly "Offset" {
         use arm = part("link.part")
         frame mount = place(origin:[5,6,7],z:[0,0,1],x:[0,1,0])
@@ -193,7 +193,7 @@ fn paired_coordinates_and_size_constraints() {
 }
 #[test]
 fn follower_and_disabled_component() {
-    let a = uppart::compile_assembly(
+    let a = partup::compile_assembly(
         r#"partdown 2 assembly "Slider" {
         use a = part("link.part")
         use b = part("link.part")
@@ -254,7 +254,7 @@ fn overridden_import_matches_its_declarations() {
     }"#,
     )
     .unwrap();
-    let m = uppart::evaluate_at(
+    let m = partup::evaluate_at(
         &p,
         &BTreeMap::from([("n".into(), 6.)]),
         Path::new("examples/blank.part"),
@@ -292,7 +292,7 @@ fn invalid_extensions_still_fail_closed() {
 #[test]
 fn nested_sibling_geometry() {
     use std::fs;
-    let dir = std::env::temp_dir().join(format!("uppart-nested-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("partup-nested-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let write = |file: &str, body: &str| {
         let text = format!(r#"partdown 2 part "Sample" {{ {body} }}"#);
@@ -301,7 +301,7 @@ fn nested_sibling_geometry() {
     };
     let load = |file: &str, body: &str| {
         let part = parse(&write(file, body)).unwrap();
-        uppart::evaluate_at(&part, &BTreeMap::new(), &dir.join(file))
+        partup::evaluate_at(&part, &BTreeMap::new(), &dir.join(file))
     };
     write(
         "size.part.txt",
@@ -385,7 +385,7 @@ fn diametral_cut_of_quadratic_revolution() {
 #[test]
 fn imported_cut_pattern_preserves_subtraction() {
     use std::fs;
-    let dir = std::env::temp_dir().join(format!("uppart-spin-tool-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("partup-spin-tool-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let plate = r#"partdown 2 part "Rotor" {
         sketch p on xy { r=rect(10,10) } stock=extrude(p,2)
@@ -409,8 +409,8 @@ fn imported_cut_pattern_preserves_subtraction() {
             ),
         )
         .unwrap();
-        let m = uppart::evaluate_at(&part, &BTreeMap::new(), &path).unwrap();
-        let step = uppart::export_step(&m).unwrap();
+        let m = partup::evaluate_at(&part, &BTreeMap::new(), &path).unwrap();
+        let step = partup::export_step(&m).unwrap();
         let read = springrep::step::read(step.as_bytes(), "rotor").unwrap();
         assert!(read.rejected.is_empty());
         assert_eq!(read.brep.solid_ids().count(), 1);

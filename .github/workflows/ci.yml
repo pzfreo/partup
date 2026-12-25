@@ -12,7 +12,7 @@ jobs:
       - run: rustup update stable --no-self-update
       - run: rustup component add rustfmt clippy --toolchain stable
       - run: cargo +stable fmt --all --check
-      - run: cargo +stable check --locked -p uppart-ir
+      - run: cargo +stable check --locked -p partup-ir
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +stable test --locked
       - run: cargo +stable test --locked --no-default-features
@@ -26,9 +26,9 @@ jobs:
       - name: Check native periodic export and wrapper pass-through
         run: |
           python -m venv --without-pip "$RUNNER_TEMP/step"
-          UPPART="$PWD/target/debug/uppart" "$RUNNER_TEMP/step/bin/python" -B tools/test_uppart_split.py
+          PARTUP="$PWD/target/debug/partup" "$RUNNER_TEMP/step/bin/python" -B tools/test_partup_split.py
       - run: cargo +stable fmt --manifest-path verify/Cargo.toml --check
-      - run: cargo +stable run --locked --manifest-path verify/Cargo.toml -- target/debug/uppart
+      - run: cargo +stable run --locked --manifest-path verify/Cargo.toml -- target/debug/partup
       - name: Build optimized geometry probe and verifier
         run: |
           cargo +stable build --release --locked --example probe
@@ -37,7 +37,7 @@ jobs:
         run: |
           python3 -B tools/test_springrep_conformance.py
           cargo +stable test --release --locked --manifest-path verify/Cargo.toml
-          python3 tools/conformance.py --controls target/debug/uppart
+          python3 tools/conformance.py --controls target/debug/partup
       - name: Check 100 pinned public designs
         timeout-minutes: 20
         run: python3 tools/compatibility.py

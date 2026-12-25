@@ -24,7 +24,7 @@ Combining R030a, R031b, R078, R079a and R074a maps a full local y turn at a onto
 
 The pool corner [318:25–33](https://github.com/Eric-Ness/fingerboard-pool-bowl/blob/a6f334b390e0fb6f7af46fa6918b45239ee2be49/source/hip.part#L25-L33) [318:69–80](https://github.com/Eric-Ness/fingerboard-pool-bowl/blob/a6f334b390e0fb6f7af46fa6918b45239ee2be49/source/hip.part#L69-L80) and wave [319:12–15](https://github.com/Eric-Ness/fingerboard-pool-bowl/blob/a6f334b390e0fb6f7af46fa6918b45239ee2be49/source/wave_curve.part#L12-L15) [319:29–37](https://github.com/Eric-Ness/fingerboard-pool-bowl/blob/a6f334b390e0fb6f7af46fa6918b45239ee2be49/source/wave_curve.part#L29-L37) place a 90° turn over a floor in +X, −Y. On XZ, a right-handed turn from +X about local y (+Z) instead enters +Y. These related designs suggest the opposite sign. They do not settle the convention for other axes or placed partial turns. Keep those cases inferred pending independent review.
 
-After reviewing the designs, we exported an original XZ rectangle of size 2 × 5 centred at (4,2.5), revolved through 90 deg about y. UpPart 22bf393 put the far rim endpoints at world Y = 3 and 5. This confirms the implementation side of the discrepancy only.
+After reviewing the designs, we exported an original XZ rectangle of size 2 × 5 centred at (4,2.5), revolved through 90 deg about y. PartUp 22bf393 put the far rim endpoints at world Y = 3 and 5. This confirms the implementation side of the discrepancy only.
 
 The [later audit](public-audit.md) checks the publisher's outside-corner
 STEP at the same revision. It confirms that the XZ quarter-turn goes into

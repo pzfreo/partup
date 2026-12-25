@@ -1,10 +1,10 @@
-# What public Partdown designs tell us about UpPart
+# What public Partdown designs tell us about PartUp
 
 Public Partdown files and the matching STEP files published with them may inform compiler and conformance work. Record links, commit, access date and licence under the [public evidence policy](../CLEAN_ROOM.md#public-evidence). Private test results and output from any compiler we run ourselves are excluded as language evidence. Historical findings below retain their original evidence basis.
 
-On 23 December 2026 we checked the [UpPart implementation before this audit](https://github.com/pzfreo/uppart/tree/798bbeef5cd384e81a19dcfa2c3d38d961540f5e) and the corrections in this revision. **57 entries are OBSERVED and 80 are INFERRED.** These are grouped rules, not a pass rate. Ordinary single top holes can precede later machining. Reversed linear sweeps now keep start and end distinct from top and bottom. Named frames now support plain through-holes and blind counterbores. A [second review of cut](cut-from.md) resolved the direction of explicit starts in ordinary depth cuts.
+On 23 December 2026 we checked the [PartUp implementation before this audit](https://github.com/pzfreo/uppart/tree/798bbeef5cd384e81a19dcfa2c3d38d961540f5e) and the corrections in this revision. **57 entries are OBSERVED and 80 are INFERRED.** These are grouped rules, not a pass rate. Ordinary single top holes can precede later machining. Reversed linear sweeps now keep start and end distinct from top and bottom. Named frames now support plain through-holes and blind counterbores. A [second review of cut](cut-from.md) resolved the direction of explicit starts in ordinary depth cuts.
 
-**OBSERVED** means a public file demonstrates the exact syntax or a dimension, comment or neighbouring feature distinguishes the stated readings. It only applies to the claim in that row. **INFERRED** means the rule describes UpPart policy, including local limits, or the alternatives are still plausible. A line linked on an inferred row is a lead, never confirmation. An example with another unsupported option can still constrain an independent dimension.
+**OBSERVED** means a public file demonstrates the exact syntax or a dimension, comment or neighbouring feature distinguishes the stated readings. It only applies to the claim in that row. **INFERRED** means the rule describes PartUp policy, including local limits, or the alternatives are still plausible. A line linked on an inferred row is a lead, never confirmation. An example with another unsupported option can still constrain an independent dimension.
 
 ## How to check the evidence
 
@@ -15,7 +15,7 @@ On 23 December 2026 we checked the [UpPart implementation before this audit](htt
 
 ## Documents, values and names
 
-| Rule | Status | UpPart reading | What the designs decide or leave open |
+| Rule | Status | PartUp reading | What the designs decide or leave open |
 |---|---|---|---|
 | R001 **partdown 2** | OBSERVED | Version 2 precedes a quoted part or assembly name and braced body. Both use // line comments. | Literal syntax in both kinds of file rules out a mandatory filename as title or a separate assembly dialect. [1:1-5](https://github.com/TurkisiEngineering/turkisi-cad-hub/blob/72548e63bdf1fef19d58997028090b7b4cbf10eb/yayinlar/2026-12-22-p26-igne-valf/kaynak/stem.part.txt#L1-L5) [0:1-5](https://github.com/TurkisiEngineering/turkisi-cad-hub/blob/72548e63bdf1fef19d58997028090b7b4cbf10eb/yayinlar/2026-12-22-p26-igne-valf/kaynak/main.asm.txt#L1-L5) |
 | R002 **Lexing** | INFERRED | ASCII identifiers start with a letter or underscore, case matters. Decimal literals have digits on both sides of a decimal point if present. Strings are single-line. The [later audit](public-audit.md) adds `\"` and decimal exponents. Whitespace separates tokens. | Ordinary spellings cannot establish rejection of Unicode names, case folding, escapes or exponents. [0:1](https://github.com/TurkisiEngineering/turkisi-cad-hub/blob/72548e63bdf1fef19d58997028090b7b4cbf10eb/yayinlar/2026-12-22-p26-igne-valf/kaynak/main.asm.txt#L1) |
@@ -36,7 +36,7 @@ On 23 December 2026 we checked the [UpPart implementation before this audit](htt
 
 ## Materials and fabrication
 
-| Rule | Status | UpPart reading | What the designs decide or leave open |
+| Rule | Status | PartUp reading | What the designs decide or leave open |
 |---|---|---|---|
 | R017 **Material** | INFERRED | One quoted material, optional positive literal density in g/mm3 and modulus and ultimate in MPa. These describe stock without scaling the shape. | Explicit units give examples but cannot decide optional properties, implicit conversions or rejection of duplicate properties. [58:3-8](https://github.com/Tom0Brien/evin/blob/8fd964c8b57441dff2cb8901bdaf5bdc24f9f936/cad/design/ballast.part.txt#L3-L8) |
 | R018 **Mass** | INFERRED | Positive explicit mass in g or kg, convert kg to 1000 g. Retain separately from geometric volume. | A 170 g designation confirms the stated value but does not choose a priority when density and geometry disagree. [58:2-8](https://github.com/Tom0Brien/evin/blob/8fd964c8b57441dff2cb8901bdaf5bdc24f9f936/cad/design/ballast.part.txt#L2-L8) |
@@ -47,7 +47,7 @@ On 23 December 2026 we checked the [UpPart implementation before this audit](htt
 
 ## Coordinates and frames
 
-| Rule | Status | UpPart reading | What the designs decide or leave open |
+| Rule | Status | PartUp reading | What the designs decide or leave open |
 |---|---|---|---|
 | R023 **XY** | OBSERVED | XY uses world X and Y, positive offset and ordinary extrusion along +Z. An unshifted sketch starts at zero. | Printing face down places the inside seat at thick. A centred or negative sweep would not end there. The post locations separate width and height. [33:7-15](https://github.com/bmelton/chambermaid/blob/0dbf44ab44a18a474e56a8966f8e7e3cc7c6d831fcfb5b8313c6e4199c8592b5/cad/back.part.txt#L7-L15) [33:28-33](https://github.com/bmelton/chambermaid/blob/0dbf44ab44a18a474e56a8966f8e7e3cc7c6d831fcfb5b8313c6e4199c8592b5/cad/back.part.txt#L28-L33) |
 | R024 **XZ** | OBSERVED | XZ maps (u,v,w) to (u,−w,v). Positive offset goes toward −Y. down reverses that sweep. | The stem starts at bottom_y only with the negated offset and reaches top_y only by moving +Y. The front silhouette uses the same heights as the side silhouette, excluding swapped axes. [1:7-15](https://github.com/TurkisiEngineering/turkisi-cad-hub/blob/72548e63bdf1fef19d58997028090b7b4cbf10eb/yayinlar/2026-12-22-p26-igne-valf/kaynak/stem.part.txt#L7-L15) [77:7-12](https://github.com/makesgamessteve-hash/fukuruma/blob/efa033feb4ac78a6abd2fe620bc20836355c043b/tools/models/exosuit/boot.part.txt#L7-L12) |
@@ -66,7 +66,7 @@ On 23 December 2026 we checked the [UpPart implementation before this audit](htt
 
 ## Regions, paths and patterns
 
-| Rule | Status | UpPart reading | What the designs decide or leave open |
+| Rule | Status | PartUp reading | What the designs decide or leave open |
 |---|---|---|---|
 | R034 **Sketch result** | OBSERVED | A final expression can consume earlier named regions without also emitting the operands. | Unioning every intermediate would restore the uncut circular blank and erase all five scallops. Cutting rings and spokes together would sever the guard. [42:20-25](https://github.com/TurkisiEngineering/turkisi-cad-hub/blob/72548e63bdf1fef19d58997028090b7b4cbf10eb/yayinlar/2026-12-22-p26-igne-valf/kaynak/knob.part.txt#L20-L25) [33:17-23](https://github.com/bmelton/chambermaid/blob/0dbf44ab44a18a474e56a8966f8e7e3cc7c6d831fcfb5b8313c6e4199c8592b5/cad/back.part.txt#L17-L23) |
 | R035 **Sketch exceptions** | INFERRED | For line-and-arc sketches, union the independent results. See [the tab and socket evidence](../PROVENANCE.md#independent-sketch-regions--2026-12-25). Reject duplicate or forward region names. Separate islands can produce separate bodies. | A composed outline does not resolve whether several bare rectangles are construction geometry or all output. [8:10](https://github.com/TurkisiEngineering/turkisi-cad-hub/blob/72548e63bdf1fef19d58997028090b7b4cbf10eb/yayinlar/2026-12-22-opus-56-cad/dragonfly-x4/cad/kaynak/pil.part.txt#L10) |
@@ -104,7 +104,7 @@ On 23 December 2026 we checked the [UpPart implementation before this audit](htt
 
 ## Feature history and material removal
 
-| Rule | Status | UpPart reading | What the designs decide or leave open |
+| Rule | Status | PartUp reading | What the designs decide or leave open |
 |---|---|---|---|
 | R066 **Ordered features** | OBSERVED | Successive ordinary extrusions contribute to the same stock. Later cuts can remove earlier material. | The arm starts at 1.5 on a 2.5 hub and ends at 6. The centre clearance is over both. Replacing the hub loses the servo support and keeping independent uncut bodies obstructs the screw. [149:10-22](https://github.com/stephenhouser/poker-chipper/blob/63e3f55bfbfbfb503988ce03d2586286aa069079/chip-dispenser/cad/source/arm.part.txt#L10-L22) |
 | R067 **Linear extent** | OBSERVED | extrude(sketch,h) uses total positive distance. both true centres it on the plane, h/2 on each side. | A 5 mm bearing has shields at +2.5 and −2.1 cutting back 0.4 to −2.5. Five per side buries the shields. Starting at zero misses the rear one. [53:6-14](https://github.com/Tom0Brien/evin/blob/8fd964c8b57441dff2cb8901bdaf5bdc24f9f936/cad/design/roller.part.txt#L6-L14) |
@@ -142,7 +142,7 @@ On 23 December 2026 we checked the [UpPart implementation before this audit](htt
 
 ## Drilling, finishing and semantic annotations
 
-| Rule | Status | UpPart reading | What the designs decide or leave open |
+| Rule | Status | PartUp reading | What the designs decide or leave open |
 |---|---|---|---|
 | R096 **Single top hole** | OBSERVED | An individual hole on top with a single pair and d can precede more holes, sketches and cuts. | The servo needs both the middle clearance and horn screws plus a separate blind dowel seat. A lid has three distinct openings followed by bottom relief. A mandatory terminal feature loses required machining. This changed the parser. [149:10-26](https://github.com/stephenhouser/poker-chipper/blob/63e3f55bfbfbfb503988ce03d2586286aa069079/chip-dispenser/cad/source/arm.part.txt#L10-L26) [158:25-33](https://github.com/mwolf1989/gastrogarden/blob/0b6fcb41eaeca883e39bb74b3f93f7eaafd6bc2c/3d-druck/quelle_gn1_6/partdown/deckel.part.txt#L25-L33) |
 | R097 **Terminal representation** | INFERRED | Retain the dedicated final top-pair through hole for named-wall PMI. With just a plain rectangular extrusion require strict containment. With prior history the final hole uses a through sweep. Earlier single holes follow the ordered drill path. | The crank requires more features but does not decide internal representation, containment on arbitrary stock or which later operations preserve a semantic wall. [149:16-26](https://github.com/stephenhouser/poker-chipper/blob/63e3f55bfbfbfb503988ce03d2586286aa069079/chip-dispenser/cad/source/arm.part.txt#L16-L26) |
@@ -162,14 +162,14 @@ On 23 December 2026 we checked the [UpPart implementation before this audit](htt
 | R109 **Named edges** | INFERRED | edges(feature,circular) selects incident circles. edges(caps, feature.sides) includes inner rims. Caps can be added on one feature. Bare edges(cap) selectors can also be summed using start or end and applied in reverse group order. | A pin has only outside rims. It cannot settle whether inner rims, arcs or edges born in later cuts are included. [22:10-13](https://github.com/TurkisiEngineering/turkisi-cad-hub/blob/72548e63bdf1fef19d58997028090b7b4cbf10eb/yayinlar/2026-12-22-opus-56-cad/dragonfly-x4/cad/kaynak/mentese_pimi.part.txt#L10-L13) |
 | R110 **Finish aliases** | INFERRED | For finishing group front, bottom and start together and top with end, swapping these groups for reversed linear sweeps. A prismatic start bevel may use an inward-offset loft. | The downward floor calls its edge bottom while the hub calls its edge start. Neither identifies the finished rim by an independent post-bevel dimension. This may disagree with cap lookup. [51:12-14](https://github.com/Tom0Brien/evin/blob/8fd964c8b57441dff2cb8901bdaf5bdc24f9f936/cad/design/floor.part.txt#L12-L14) [42:67-69](https://github.com/TurkisiEngineering/turkisi-cad-hub/blob/72548e63bdf1fef19d58997028090b7b4cbf10eb/yayinlar/2026-12-22-p26-igne-valf/kaynak/knob.part.txt#L67-L69) |
 | R111 **Wall selection** | INFERRED | edges(base.bottom, cut.walls) selects the base at the global low Z plane shared with walls of that cut. | Slots opening below support an entry bevel. A horizontal part does not tell us how the selector behaves on tilted stock or stepped floors. [103:30-35](https://github.com/bmelton/chambermaid/blob/0dbf44ab44a18a474e56a8966f8e7e3cc7c6d831fcfb5b8313c6e4199c8592b5/cad/riser_socket.part.txt#L30-L35) |
-| R112 **Point selection** | INFERRED | UpPart extension behind the opt-in `experimental` feature. 1–256 world points, each on one physical trimmed edge within 1e−7 mm. Ignore seams and degeneracies. Deduplicate before editing. | No named selector establishes coordinate tolerance, vertex ties or treatment of repeated picks.  |
+| R112 **Point selection** | INFERRED | PartUp extension behind the opt-in `experimental` feature. 1–256 world points, each on one physical trimmed edge within 1e−7 mm. Ignore seams and degeneracies. Deduplicate before editing. | No named selector establishes coordinate tolerance, vertex ties or treatment of repeated picks.  |
 | R113 **datum** | INFERRED | datum id = face(feature.top or bottom) refers to one surviving planar cap. Require distinct requirement names and datum faces. Geometry precedes PMI. | A frame called datum is not a datum declaration. It cannot settle face uniqueness, ordering or side aliases.  |
 | R114 **size** | INFERRED | tolerance id = size(hole.wall, fit: "H7") labels a diameter on the dedicated bore. Exact H7 string only. No numeric limits inferred. | A nominal hole size alone cannot establish the fit class, spelling, diameter association or tolerance lookup.  |
 | R115 **position** | INFERRED | tolerance id = position(hole.wall, within: value, from: [datum]) uses a positive cylindrical zone diameter in mm and one earlier datum. Single solid for AP242. | Locations alone cannot distinguish zone diameter from radius, datum order or whether further basic dimensions are required.  |
 
 ## Sampled solids
 
-| Rule | Status | UpPart reading | What the designs decide or leave open |
+| Rule | Status | PartUp reading | What the designs decide or leave open |
 |---|---|---|---|
 | R116 **sculpt** | INFERRED | Start stock with a sampled signed field. detail sets positive nominal spacing in mm. Global nonnegative blend supplies the default. Local blend overrides it. Emit a faceted result. | A smooth appearance request cannot choose a field equation, adaptive refinement or exact surface tolerance. [60:14-18](https://github.com/Tom0Brien/evin/blob/8fd964c8b57441dff2cb8901bdaf5bdc24f9f936/cad/design/bill.part.txt#L14-L18) |
 | R117 **group and slab** | INFERRED | The grouped form translates a rounded XY slab by at, centring total thickness there. round ranges from zero to half thickness. Combine with a ball at its own centre. | The bill has a second centre offset by 2. It does not specify a cross section at the slab boundary or a blend law. [60:9-20](https://github.com/Tom0Brien/evin/blob/8fd964c8b57441dff2cb8901bdaf5bdc24f9f936/cad/design/bill.part.txt#L9-L20) |
@@ -178,7 +178,7 @@ On 23 December 2026 we checked the [UpPart implementation before this audit](htt
 
 ## Assemblies
 
-| Rule | Status | UpPart reading | What the designs decide or leave open |
+| Rule | Status | PartUp reading | What the designs decide or leave open |
 |---|---|---|---|
 | R120 **Instance declarations** | INFERRED | use binds a sibling part or nested assembly with optional .txt fallback. Part options take independent signed numeric overrides, copies and mirror. Nested assembly calls take only the file. Reject cycles. | Shared parts do not decide lookup precedence, inherited settings or cycles. Indexed copies in other designs are outside the accepted endpoint syntax. [0:3-10](https://github.com/TurkisiEngineering/turkisi-cad-hub/blob/72548e63bdf1fef19d58997028090b7b4cbf10eb/yayinlar/2026-12-22-p26-igne-valf/kaynak/main.asm.txt#L3-L10) [197:160](https://github.com/simonfelding/workshop/blob/307aacfc5b4ddfeee90d3acfcd154dd81583f9d2/projects/madpakkemaskine/cad/main.asm.txt#L160) |
 | R121 **Anchors** | INFERRED | world is identity. Explicit assembly frames use place. Parent endpoints may be named anchors or instance frames. Attach the child frame to the parent, resolving dependencies from an anchor or one undriven instance. | The valve can sit unchanged with several choices of global anchor. That cannot validate ungrounded components, loops or multiple parents. [0:3-20](https://github.com/TurkisiEngineering/turkisi-cad-hub/blob/72548e63bdf1fef19d58997028090b7b4cbf10eb/yayinlar/2026-12-22-p26-igne-valf/kaynak/main.asm.txt#L3-L20) [91:22-23](https://github.com/makesgamessteve-hash/fukuruma/blob/efa033feb4ac78a6abd2fe620bc20836355c043b/tools/models/harbour/main.asm.txt#L22-L23) |

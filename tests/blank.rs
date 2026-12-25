@@ -1,5 +1,5 @@
+use partup::parse_blank;
 use std::process::Command;
-use uppart::parse_blank;
 const SAMPLE: &str = include_str!("../examples/blank.part");
 
 #[test]
@@ -49,7 +49,7 @@ fn cli() {
         (vec!["check", "Cargo.toml"], 1),
         (vec![], 2),
     ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_uppart"))
+        let out = Command::new(env!("CARGO_BIN_EXE_partup"))
             .args(args)
             .output()
             .unwrap();

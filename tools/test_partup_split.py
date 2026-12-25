@@ -7,10 +7,10 @@ import sys
 import tempfile
 import unittest
 
-from uppart_split import needs_split
+from partup_split import needs_split
 
-EXPORTER = Path(__file__).with_name("uppart_split.py")
-COMPILER = os.environ.get("UPPART", "uppart")
+EXPORTER = Path(__file__).with_name("partup_split.py")
+COMPILER = os.environ.get("PARTUP") or os.environ.get("UPPART", "partup")
 RING = """
 sketch s on xz { p=circle(r:2,center:[5,0]) }
 ring=revolve(s,axis:y)

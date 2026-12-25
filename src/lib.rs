@@ -1,7 +1,7 @@
 //! Independent, deliberately narrow Partdown 2 front end.
 
 pub use ir::{Model, Parameter, Requirements, Section};
-pub use uppart_ir as ir;
+pub use partup_ir as ir;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Blank {
     pub name: String,
@@ -10,7 +10,7 @@ pub struct Blank {
     pub dimensions: [f64; 3],
 }
 
-const EXPERIMENTAL_DISABLED: &str = "UpPart extension requires the Cargo feature `experimental`";
+const EXPERIMENTAL_DISABLED: &str = "PartUp extension requires the Cargo feature `experimental`";
 
 pub mod ast;
 mod eval;

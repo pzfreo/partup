@@ -1,5 +1,5 @@
 //! Exercise the public parser in both feature configurations.
-use uppart::{check_preamble, parse};
+use partup::{check_preamble, parse};
 
 const STOCK: &str = "sketch s on xy { p = rect(6,4) } stock = extrude(s,5)";
 

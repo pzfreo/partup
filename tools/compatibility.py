@@ -1,4 +1,4 @@
-"""Run from the repository root after building probe and uppart-verify."""
+"""Run from the repository root after building probe and partup-verify."""
 import argparse
 import concurrent.futures
 import hashlib
@@ -13,7 +13,7 @@ import urllib.request
 
 STAGES = ["input", "preamble", "parsed", "evaluated", "exported", "verified"]
 PROBE = Path("target/release/examples/probe")
-VERIFY = Path("verify/target/release/uppart-verify")
+VERIFY = Path("verify/target/release/partup-verify")
 MANIFEST = Path(__file__).with_name("designs.tsv")
 PIN = re.compile(
     r"https://github.com/([\w.-]+/[\w.-]+)/blob/([a-f0-9]{40}|[a-f0-9]{64})/([\w./-]+)"

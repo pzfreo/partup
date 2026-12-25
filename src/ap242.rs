@@ -199,7 +199,7 @@ fn label_faces(
     Ok(doc.apply(&edit)?.bytes)
 }
 // Permanent identity root. Changing this would invalidate existing exports.
-const UPPART: Uuid = Uuid::from_u128(0xda315302_bd25_49d2_9bee_22462e111705);
+const PARTUP: Uuid = Uuid::from_u128(0xda315302_bd25_49d2_9bee_22462e111705);
 
 fn add_uuids(
     doc: &Document,
@@ -277,7 +277,7 @@ fn add_uuids(
 
 pub(crate) fn convert(m: &Model, source: String, policy: &UuidPolicy) -> Result<String> {
     let namespace = match policy {
-        UuidPolicy::PartName => Some(Uuid::new_v5(&UPPART, m.name.as_bytes())),
+        UuidPolicy::PartName => Some(Uuid::new_v5(&PARTUP, m.name.as_bytes())),
         UuidPolicy::Namespace(value) => {
             Some(Uuid::parse_str(value).map_err(|_| "invalid UUID namespace")?)
         }

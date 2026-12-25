@@ -1,7 +1,7 @@
 #![cfg(feature = "ap242")]
 use haecceity::p21::{Attribute as A, Document, RawEntity};
+use partup::{UuidPolicy, evaluate, export_ap242_with_uuids, parse};
 use std::{collections::BTreeMap, fs, process::Command};
-use uppart::{UuidPolicy, evaluate, export_ap242_with_uuids, parse};
 
 const SOURCE: &str = include_str!("../examples/bearing.part");
 const NS: &str = "550e8400-e29b-41d4-a716-446655440000";
@@ -101,11 +101,11 @@ fn part_namespace_override() {
 
 #[test]
 fn cli_defaults_and_opt_out() {
-    let dir = std::env::temp_dir().join(format!("uppart-uuid-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("partup-uuid-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let output = dir.join("model.step");
     let build = |file: &str, flags: &[&str]| {
-        let result = Command::new(env!("CARGO_BIN_EXE_uppart"))
+        let result = Command::new(env!("CARGO_BIN_EXE_partup"))
             .args(["build", file, "-o"])
             .arg(&output)
             .args(flags)

@@ -323,3 +323,10 @@ All 143 locked default-feature workspace tests, formatting and Clippy passed.
 ### Release 0.2.2
 
 Patch release of the two verified fixes on main since 0.2.1. Only package versions and release notes change in this commit.
+
+### PartUp
+
+New builds use partup, partup-ir and partup-verify. The STEP wrapper
+uses PARTUP and still accepts UPPART. Keep the existing AP242 namespace
+so previously issued feature identifiers remain stable. Earlier tagged
+builds and frozen wheels retain their historical names.

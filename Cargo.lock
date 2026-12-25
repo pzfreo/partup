@@ -361,19 +361,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
-name = "uppart"
+name = "partup"
 version = "0.2.2"
 dependencies = [
  "base64",
  "haecceity",
  "serde_json",
  "springrep",
- "uppart-ir",
+ "partup-ir",
  "uuid",
 ]
 
 [[package]]
-name = "uppart-ir"
+name = "partup-ir"
 version = "0.2.2"
 
 [[package]]

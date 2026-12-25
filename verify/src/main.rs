@@ -141,8 +141,8 @@ fn main() {
 
     let cli = std::env::args_os()
         .nth(1)
-        .expect("pass path to uppart executable");
-    let dir = std::env::temp_dir().join(format!("uppart-verify-{}", std::process::id()));
+        .expect("pass path to partup executable");
+    let dir = std::env::temp_dir().join(format!("partup-verify-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     for (name, settings, [w, d, h], volume, bore) in [
         ("blank", &[][..], [32., 18.5, 4.], 2368., None),

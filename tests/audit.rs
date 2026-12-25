@@ -1,5 +1,5 @@
+use partup::{Model, evaluate, parse};
 use std::f64::consts::PI;
-use uppart::{Model, evaluate, parse};
 
 fn build(body: &str) -> Result<Model, String> {
     let source = format!("partdown 2 part \"Audit\" {{ {body} }}");
@@ -9,7 +9,7 @@ fn close(a: f64, b: f64) {
     assert!((a - b).abs() < 1e-7, "{a} vs {b}");
 }
 fn verify(m: &Model, solids: usize, volume: f64) {
-    let file = uppart::export_step(m).unwrap();
+    let file = partup::export_step(m).unwrap();
     let step = springrep::step::read(file.as_bytes(), "audit").unwrap();
     assert!(step.rejected.is_empty());
     assert_eq!(step.brep.solid_ids().count(), solids);

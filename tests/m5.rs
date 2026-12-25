@@ -1,5 +1,5 @@
+use partup::{Model, evaluate, export_step, parse};
 use std::f64::consts::PI;
-use uppart::{Model, evaluate, export_step, parse};
 
 fn make(plane: &str, profile: &str, flags: &str) -> Result<Model, String> {
     let source = format!(

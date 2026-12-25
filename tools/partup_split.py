@@ -91,7 +91,7 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "native.step"
-        cmd = [os.environ.get("UPPART", "uppart"), "build", args.source, "-o", path]
+        cmd = [os.environ.get("PARTUP") or os.environ.get("UPPART", "partup"), "build", args.source, "-o", path]
         for assignment in args.set:
             cmd.extend(["--set", assignment])
         status = subprocess.run(cmd, stdout=subprocess.DEVNULL).returncode

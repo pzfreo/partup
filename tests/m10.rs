@@ -1,9 +1,9 @@
-use uppart::{compile_assembly, evaluate, parse};
+use partup::{compile_assembly, evaluate, parse};
 const PAIR: &str = include_str!("../examples/pair.asm");
-fn assembly(s: &str) -> Result<uppart::Assembly, String> {
+fn assembly(s: &str) -> Result<partup::Assembly, String> {
     compile_assembly(s, std::path::Path::new("examples/pair.asm"))
 }
-fn model(src: &str) -> Result<uppart::Model, String> {
+fn model(src: &str) -> Result<partup::Model, String> {
     evaluate(&parse(src)?, &Default::default())
 }
 fn close(a: f64, b: f64) {
