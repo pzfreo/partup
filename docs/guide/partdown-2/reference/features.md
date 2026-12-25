@@ -10,6 +10,7 @@ revolve|cut(sketch, axis: x|y|pair [, at: length] [, angle: angle])
 union|difference|intersection(first, second)
 split(by: plane, half: 0|1) | cut(above: plane) | cut(below: plane)
 repeat(features, count: integer, by: triple)
+repeat(features, at: [triple, ...])
 spin(features, count: integer, about: x|y|z [, step: angle])
 mirror(features, across: xy|xz|yz)
 ```
@@ -274,5 +275,20 @@ part "Centred cut" {
   plate = extrude(p,6)
   sketch q on xy(3) { tool = circle(d:4) }
   port = cut(q,depth:8,both:true)
+}
+```
+
+## Unequal spacing
+
+`repeat(stud,at:[[0,0,0],[8,1,0],[12,4,2]])` keeps the original stud and places two more using world offsets from the original. The zero offset is optional. Copies of cuts subtract material.
+
+**`unequal-spacing.part`**
+
+```text
+partdown 2
+part "Unequal spacing" {
+  sketch plan on xy { pin = circle(r:1) }
+  stud = extrude(plan,4)
+  pins = repeat(stud,at:[[0,0,0],[8,1,0],[12,4,2]])
 }
 ```

@@ -4,7 +4,7 @@ A path starts at a local point. Each segment begins at the last endpoint. PartUp
 
 ```ebnf
 path(start, segment, ...)
-line(end) | spline(points)
+line(end) | spline(points [, smooth: start|end|both])
 arc(end, through: pair)
 arc(end, center: pair | radius: length, way: cw|ccw)
 stroke(points, width: length) | stroke(start, segment, ..., width: length)
@@ -71,6 +71,8 @@ part "Arc by radius and stroke" {
 ## Interpolating splines
 
 `spline(points)` continues from the previous endpoint through the supplied samples. The last sample is the new endpoint. Supply at least two further points. A named list also works.
+
+Use `smooth:end` before a straight run to match its direction. For example, `spline([[2,3],[4,4]],smooth:end),line([8,4])` leaves the spline horizontally. Use `smooth:start` for the preceding line and `smooth:both` for a line at each end. A Boolean clip can use strictly advancing collinear spline stations. Curved spline clipping remains unsupported.
 
 **`curve.part`**
 

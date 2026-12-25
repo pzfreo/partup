@@ -1,5 +1,13 @@
 # PartUp and partdown-conformance handover
 
+## Pilot dimensions and spatial copies
+
+The #44 and #53 changes cover M4 and M5 pilots and explicit translations. Fits and the broader audit stay open. See tests/thread_pilots.rs and tests/solid_offsets.rs.
+
+The leading XY slab in a mixed sculpt reuses the existing slab field and brush sampler. See tests/mixed_sculpt.rs. Group formulas and pairing remain open in #52.
+
+The independent wedge and rolling rim controls in tests/finish_controls.rs and planar gear tests narrow #48, #49 and #51. Reproduction of the compound failures and a dimensioned arcs convention are still needed.
+
 ## Rotary finishes, samples and spline regression
 
 See tests/meridians.rs, tests/plot_brush.rs and the upright chamfer regression in src/step/prism.rs. Nested plot grids and scalar ball sizes address parts of #42 and #52 only.

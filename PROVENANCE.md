@@ -923,3 +923,15 @@ PartUp [22](https://github.com/pzfreo/partup/issues/22) and [27](https://github.
 ### Plot grids and scalar sizes (2026-12-25)
 
 PartUp [42](https://github.com/pzfreo/partup/issues/42) and [52](https://github.com/pzfreo/partup/issues/52) describe nested sampling and scalar diameters. Tests use a 5–12–13 inclined sheet and equivalent scalar and vector brush definitions. No assumption about freeform surface interpolation or paired brush transforms.
+
+### Threaded pilot dimensions and solid offsets (2026-12-25)
+
+The [PartUp 44 follow-up](https://github.com/pzfreo/partup/issues/44) records M4 and M5 pilot observations at revision d5a87fb2e9820a6a2c9b1975ad90bbbb026ec8b2. No external file retrieved. tests/thread_pilots.rs compares each supported diameter to explicit controls and cylindrical volume loss. [PartUp 53](https://github.com/pzfreo/partup/issues/53) identifies explicit spatial lists. World offsets with the seed retained follow the existing solid pattern convention. tests/solid_offsets.rs checks disjoint volume and bounds.
+
+### Wedge, corner and gear controls (2026-12-25)
+
+PartUp issues #48, #49 and #51 motivate independent boundary tests. In tests/finish_controls.rs a 45-degree slope gives two analytic tangent setbacks. A box expanded by a ball gives an exact volume from face slabs, quarter cylinders and octants. A rounded rim supplies circular contact points through a turn. These controls do not reproduce the reported compound parts. The planar gear tests check pitch, phase, tooth count and rejection below the undercut threshold. No dimensioned gear arcs convention was available.
+
+### Leading slab and limb brushes (2026-12-25)
+
+PartUp #52 describes a slab preceding limbs. The slab uses the existing grouped XY slab convention at zero translation. The two-post test integrates the rectangular cross sections through each rounded end and adds the exposed cylinders and hemispheres. It also reverses the order of the two limbs at zero blend. No external model or reference export was used.

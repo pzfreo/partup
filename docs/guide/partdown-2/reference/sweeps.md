@@ -16,6 +16,8 @@ A polyline has 2 to 256 stations. Bend radius applies to polyline corners. Hollo
 
 Write the sections in order. For a predictable result use simple profiles with matching edges and parallel planes. The upper square is narrower than the lower one.
 
+Independent `place(...)` frames can define parallel loft sections. Each section keeps its own origin and local X direction. All normals must agree and the origins must advance monotonically along the normal.
+
 **`loft.part`**
 
 ```text

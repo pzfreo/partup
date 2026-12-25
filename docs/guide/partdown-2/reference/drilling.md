@@ -183,3 +183,19 @@ part "Side detail" {
 The tab adds 4 × 3 × 1 mm. The mask must cross the side layer. Every intersection in that direction participates, including the far side of a continuous revolved face. Use a single path outline and a coordinate plane for the mask. Ambiguous selections and unsupported face offsets fail.
 
 For a plain blind hole on a recessed frame, measure depth inward from the frame. The tool clears material outward to the exterior, including intervening walls across air gaps.
+
+## Thread pilots
+
+Replace `d:3.3` with `thread:"M4"` to record a tapped-hole designation and drill a 3.3 mm pilot. Use `thread:"M5"` for a 4.2 mm pilot. Add `depth:5` for a blind 5 mm bore. The STEP shape contains only the pilot and the designation stays in the evaluated model. Other thread sizes require an explicit pilot diameter instead of shorthand.
+
+**`thread-pilots.part`**
+
+```text
+partdown 2
+part "Pilot pair" {
+  sketch base on xy { outline = rect(30,18) }
+  stock = extrude(base,9)
+  tapped = hole(stock.top,at:[-6,0],thread:"M4",depth:5)
+  through = hole(stock.top,at:[6,0],thread:"M5")
+}
+```

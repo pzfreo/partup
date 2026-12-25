@@ -8,6 +8,18 @@ fn regions(s: &Section) -> Result6<Vec<Region>> {
         .map(|p| Ok(Region::of(p)?))
         .collect()
 }
+// Include the entire supporting circle for arcs so no extremum is lost.
+fn extent_points(shapes: &[Region]) -> impl Iterator<Item = Vec2> + '_ {
+    shapes
+        .iter()
+        .flat_map(|region| region.segs())
+        .flat_map(|seg| match seg.geom {
+            springrep::profile::region::Geom::Line { a, b } => [a, b],
+            springrep::profile::region::Geom::Arc { c, r, .. } => {
+                [c - Vec2::new(r, r), c + Vec2::new(r, r)]
+            }
+        })
+}
 fn distance(shapes: &[Region], p: Vec2) -> f64 {
     shapes
         .iter()
@@ -54,19 +66,9 @@ pub(super) fn build(m: &Model) -> Result6<Brep> {
     }
     let mut bounds =
         |regions: &[Region], plane: crate::ir::Plane, base: f64, height: f64, shift: [f64; 3]| {
-            for r in regions {
-                for s in r.segs() {
-                    let (a, b) = match s.geom {
-                        springrep::profile::region::Geom::Line { a, b } => (a, b),
-                        springrep::profile::region::Geom::Arc { c, r, .. } => {
-                            (c - Vec2::new(r, r), c + Vec2::new(r, r))
-                        }
-                    };
-                    for p in [a, b] {
-                        for w in [base, base + height] {
-                            extend(array(vector(shift) + vector(plane.world([p.x, p.y], w))));
-                        }
-                    }
+            for p in extent_points(regions) {
+                for w in [base, base + height] {
+                    extend(array(vector(shift) + vector(plane.world([p.x, p.y], w))));
                 }
             }
         };
@@ -409,7 +411,7 @@ pub(super) fn sample(m: &Model) -> Result6<Brep> {
         return Err("unsupported sampled hole".into());
     }
     let mut grid = match &m.motion {
-        Motion::Limbs(brushes, h) => {
+        Motion::Limbs(brushes, h, round) => {
             let mut a = [f64::INFINITY; 3];
             let mut c = [f64::NEG_INFINITY; 3];
             for b in brushes {
@@ -419,7 +421,35 @@ pub(super) fn sample(m: &Model) -> Result6<Brep> {
                     c[k] = c[k].max(u[k]);
                 }
             }
+            let slab = if let Some(radius) = round {
+                let shapes = regions(&m.section)?;
+                for p in extent_points(&shapes) {
+                    a[0] = a[0].min(p.x);
+                    a[1] = a[1].min(p.y);
+                    c[0] = c[0].max(p.x);
+                    c[1] = c[1].max(p.y);
+                }
+                a[2] = a[2].min(m.base);
+                c[2] = c[2].max(m.base + m.height);
+                Some((shapes, *radius))
+            } else {
+                None
+            };
             let mut grid = Grid::new(a, c, *h)?;
+            if let Some((shapes, r)) = slab {
+                let [nx, ny, nz] = grid.size;
+                for y in 0..ny {
+                    for x in 0..nx {
+                        let p = Vec2::new(grid.lo[0] + x as f64 * h, grid.lo[1] + y as f64 * h);
+                        let d = distance(&shapes, p) + r;
+                        for z in 0..nz {
+                            let w = grid.lo[2] + z as f64 * h;
+                            grid.v[x + nx * (y + ny * z)] =
+                                box_distance(d, w.abs() - m.height / 2. + r) - r;
+                        }
+                    }
+                }
+            }
             for b in brushes {
                 grid.paint(b)
             }

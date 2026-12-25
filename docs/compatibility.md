@@ -604,3 +604,17 @@ When a witnessed finish on the union of two complete turns fails, PartUp can rot
 ### Nested samples and brush diameters
 
 A nested `plot` may supply the rows of a rectangular `skin` grid. Row and column variables are local to the sample expressions. The same planar grid checks apply as for literals. A ball accepts a scalar diameter, including a named length, or three diameters. Mesh sampling and the existing sculpt approximation warning are unchanged.
+
+### Thread pilots and world offsets
+
+`hole(stock.top,at:[0,0],thread:"M4")` cuts a 3.3 mm pilot and `"M5"` cuts a 4.2 mm pilot. PartUp stores the designation in `model.metadata.threads` under the feature name. STEP contains a plain cylindrical pilot. No helical thread or automatic thread PMI is emitted. Other thread sizes and assembly fit rules remain unresolved.
+
+`repeat(block,at:[[0,0,0],[5,0,2],[0,8,4]])` uses world translation offsets. The seed already exists, so a single zero offset adds no new copy. Duplicate offsets are rejected. As with counted patterns, a group must have one common Boolean operation.
+
+### Finish witnesses and gear limits
+
+A witness must lie on a unique surviving edge. Rounding adjacent edges can shorten the interval that accepts a witness. The wedge and turning rim tests cover simple cases only. Compound blend endpoints remain under investigation (#48 and #49). Gear profiles retain the undercut guard and reject the unsupported `arcs` option explicitly (#51).
+
+### Mixed sculpt brushes
+
+One XY slab may precede limb and ball brushes. Its midplane is at zero and its round radius may be at most half the thickness. PartUp samples the slab and brushes on the same grid. Reduce `detail` to study sampling error. Group-returning formulas and `pair:true` remain unresolved (#52).

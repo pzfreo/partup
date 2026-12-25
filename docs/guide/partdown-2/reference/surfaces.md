@@ -7,7 +7,9 @@ skin(grid, thick: length)
 cut(sew: [[railA,railB], ..., [railN,railA]])
 extrude(sketch, length, wrap: sphere.sides)
 sculpt([brush, ...], blend: length, detail: length)
-ball(centre, d: triple [, blend: length])
+sculpt([slab(region, thickness, on: xy, round: radius), brush, ...],
+       blend: length, detail: length)
+ball(centre, d: length|triple [, blend: length])
 limb(centres, d: diameters [, blend: length])
 raise(brush, by: length [, blend: length])
 group([slab(region, thickness, on: xy, round: radius)], at: triple)
@@ -111,5 +113,37 @@ partdown 2
 part "Variable limb stations" {
   body = sculpt([limb([[0,0,0],[0,0,6]],
     d:[[3,4,3],[5,6,5]])],blend:0,detail:0.5)
+}
+```
+
+## Sample an inclined sheet
+
+A nested plot supplies rows to `skin`. For example, `let rows=plot(v,from:0,to:1,count:3,at:plot(u,from:0,to:1,count:4,at:[12*u,6*v,5*u]))` followed by `sheet=skin(rows,thick:2)` gives a 13 × 6 mm sheet with a 5 mm rise. Each plot variable remains local. The same planar rectangular constraints apply as for literal grids.
+
+**`inclined-sheet.part`**
+
+```text
+partdown 2
+part "Inclined sheet" {
+  let rows = plot(v,from:0,to:1,count:3,
+    at:plot(u,from:0,to:1,count:4,at:[12*u,6*v,5*u]))
+  sheet = skin(rows,thick:2)
+}
+```
+
+## Slab with posts
+
+Start the list with one slab centred on the XY plane. The round radius can range from zero to half the thickness. Subsequent limbs and balls use world coordinates. A zero blend joins the sampled shapes without smoothing the junction.
+
+**`twin-posts.part`**
+
+```text
+partdown 2
+part "Twin posts" {
+  body = sculpt([
+    slab(rect(10,6),2,on:xy,round:0.5),
+    limb([[-2,0,-2],[-2,0,2]],d:[2,2]),
+    limb([[2,0,2],[2,0,-2]],d:[2,2])
+  ],blend:0,detail:0.15)
 }
 ```

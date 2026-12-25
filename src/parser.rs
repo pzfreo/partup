@@ -18,6 +18,27 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    fn slab(&mut self, name: &str) -> Result<Slab, String> {
+        let shape = self.shape(0, 0)?;
+        self.expect(",")?;
+        let thickness = self.expr()?;
+        for k in [",", "on", ":", "xy", ",", "round", ":"] {
+            self.expect(k)?;
+        }
+        let radius = self.expr()?;
+        let outline = Sketch {
+            name: name.to_owned(),
+            profile_name: name.to_owned(),
+            profiles: vec![(name.to_owned(), shape)],
+            support: Support::Plane(crate::ir::Plane::Xy),
+            offset: None,
+        };
+        Ok(Slab {
+            outline,
+            thickness,
+            radius,
+        })
+    }
     fn new(source: &'a str) -> Self {
         Self {
             source,
@@ -966,6 +987,15 @@ pub fn parse(source: &str) -> Result<Part, String> {
                 "sculpt" => {
                     r.expect("[")?;
                     if !r.take("group") {
+                        let seed = if r.take("slab") {
+                            r.expect("(")?;
+                            let slab = r.slab(&name)?;
+                            r.expect(")")?;
+                            r.expect(",")?;
+                            Some(Box::new(slab))
+                        } else {
+                            None
+                        };
                         let mut brushes = vec![];
                         while !r.take("]") {
                             let raised = r.take("raise");
@@ -1060,18 +1090,21 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         }
                         let detail = r.expr()?;
                         r.expect(")")?;
-                        history.push(Statement::Limbs(name, brushes, Box::new([blend, detail])));
+                        history.push(Statement::Limbs(
+                            name,
+                            brushes,
+                            Box::new([blend, detail]),
+                            seed,
+                        ));
                     } else {
                         for k in ["(", "[", "slab", "("] {
                             r.expect(k)?;
                         }
-                        let shape = r.shape(0, 0)?;
-                        r.expect(",")?;
-                        let thickness = r.expr()?;
-                        for k in [",", "on", ":", "xy", ",", "round", ":"] {
-                            r.expect(k)?;
-                        }
-                        let radius = r.expr()?;
+                        let Slab {
+                            outline,
+                            thickness,
+                            radius,
+                        } = r.slab(&name)?;
                         for k in [")", "]", ",", "at", ":"] {
                             r.expect(k)?;
                         }
@@ -1100,13 +1133,6 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         }
                         let detail = r.expr()?;
                         r.expect(")")?;
-                        let outline = Sketch {
-                            name: name.clone(),
-                            profile_name: name.clone(),
-                            profiles: vec![(name.clone(), shape)],
-                            support: Support::Plane(crate::ir::Plane::Xy),
-                            offset: None,
-                        };
                         history.push(Statement::Sculpt(
                             name,
                             Box::new(Sculpt {
@@ -1375,9 +1401,31 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         }
                     }
                     if op != "mirror" {
-                        for t in [",", "count", ":"] {
-                            r.expect(t)?;
+                        r.expect(",")?;
+                        if op == "repeat" && r.take("at") {
+                            r.expect(":")?;
+                            r.expect("[")?;
+                            let mut offsets = vec![];
+                            loop {
+                                if offsets.len() >= 256 {
+                                    return Err(r.error("solid pattern limit"));
+                                }
+                                offsets.push(*r.triple()?);
+                                if !r.take(",") {
+                                    break;
+                                }
+                            }
+                            r.expect("]")?;
+                            r.expect(")")?;
+                            history.push(Statement::Copies {
+                                name,
+                                inputs,
+                                offsets,
+                            });
+                            continue;
                         }
+                        r.expect("count")?;
+                        r.expect(":")?;
                         let count = r.expr()?;
                         if op == "repeat" {
                             for t in [",", "by", ":"] {
@@ -1851,10 +1899,31 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         r.rest = before;
                         r.pattern()?
                     };
-                    for t in [",", "d", ":"] {
-                        r.expect(t)?;
-                    }
-                    let diameter = r.expr()?;
+                    r.expect(",")?;
+                    let diameter = if r.take("thread") {
+                        r.expect(":")?;
+                        let start = r.offset();
+                        let designation = r.string()?.to_string();
+                        // Only these two pilot diameters have direct evidence.
+                        let pilot = match designation.as_str() {
+                            "M4" => 3.3,
+                            "M5" => 4.2,
+                            _ => {
+                                return Err(
+                                    r.error("unknown thread pilot diameter (supported M4 and M5)")
+                                );
+                            }
+                        };
+                        metadata.threads.insert(name.clone(), designation);
+                        Expr {
+                            span: start..r.offset(),
+                            kind: ExprKind::Quantity(pilot, Unit::Mm),
+                        }
+                    } else {
+                        r.expect("d")?;
+                        r.expect(":")?;
+                        r.expr()?
+                    };
                     let (mut depth, mut sink) = (None, None);
                     let (mut cb, mut cb_depth) = (None, None);
                     while r.take(",") {

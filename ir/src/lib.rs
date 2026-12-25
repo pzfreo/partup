@@ -10,6 +10,8 @@ pub enum ParameterType {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Metadata {
+    /// Declared internal thread by feature. The solid contains the pilot only.
+    pub threads: std::collections::BTreeMap<String, String>,
     pub material: Option<Material>,
     pub color: Option<String>,
     pub targeted_colors: Vec<(Vec<String>, String)>,
@@ -148,7 +150,8 @@ pub enum Motion {
     StepStock(std::sync::Arc<[u8]>, Option<Box<Frame>>),
     StepFile(std::sync::Arc<[u8]>, Option<f64>),
     Precision(Box<precise::Precision>),
-    Limbs(Vec<Brush>, f64),
+    /// Brushes, sampling interval and optional rounding of the seed slab.
+    Limbs(Vec<Brush>, f64, Option<f64>),
     Mesh(Vec<[[f64; 3]; 3]>),
     Sculpt {
         origin: [f64; 3],
@@ -236,6 +239,7 @@ pub struct DrillPattern {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum PatternStep {
+    Offsets(Vec<[f64; 3]>),
     Translate([f64; 3]),
     Rotate(usize, f64),
 }

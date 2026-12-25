@@ -369,6 +369,9 @@ impl Reader<'_> {
                                 }
                                 "backlash" if backlash.is_none() => backlash = Some(self.expr()?),
                                 "turn" if turn.is_none() => turn = Some(self.expr()?),
+                                "arcs" => {
+                                    return Err(self.error("unsupported gear arcs convention"));
+                                }
                                 _ => return Err(self.error("invalid gear option")),
                             }
                         }

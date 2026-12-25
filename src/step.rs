@@ -1243,6 +1243,9 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                             dir[*axis] = 1.;
                             Transform::rotation(Vec3::ZERO, vector(dir), *step * i as f64)
                         }
+                        PatternStep::Offsets(points) => Transform::translation(vector(
+                            *points.get(i - 1).ok_or("missing solid offset")?,
+                        )),
                         PatternStep::Translate(by) => {
                             Transform::translation(vector(*by) * i as f64)
                         }

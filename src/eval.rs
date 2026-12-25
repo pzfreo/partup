@@ -515,7 +515,7 @@ fn history<'a>(
                     rails,
                 });
             }
-            Statement::Limbs(name, brushes, settings) => {
+            Statement::Limbs(name, brushes, settings, seed) => {
                 let default = length(&settings[0], env)?;
                 let detail = length(&settings[1], env)?;
                 if first.is_some()
@@ -523,7 +523,7 @@ fn history<'a>(
                     || default < 0.
                     || detail <= 0.
                     || brushes.is_empty()
-                    || brushes[0].by.is_some()
+                    || (seed.is_none() && brushes[0].by.is_some())
                 {
                     return Err("invalid sculpt".into());
                 }
@@ -577,15 +577,29 @@ fn history<'a>(
                         blend,
                     });
                 }
+                let (section, height, round) = if let Some(slab) = seed {
+                    let h = length(&slab.thickness, env)?;
+                    let r = length(&slab.radius, env)?;
+                    if h <= 0. || r < 0. || r > h / 2. {
+                        return Err("invalid slab dimensions".into());
+                    }
+                    (
+                        planar::section(&slab.outline, env, &special.formulas)?,
+                        h,
+                        Some(r),
+                    )
+                } else {
+                    (Section::Contours(vec![]), 0., None)
+                };
                 first = Some(SweepFeature {
                     feature: name.clone(),
                     sketch: String::new(),
                     profile: String::new(),
-                    section: Section::Contours(vec![]),
+                    section,
                     plane: Plane::Xy,
-                    base: 0.,
-                    height: 0.,
-                    motion: Motion::Limbs(out, detail),
+                    base: -height / 2.,
+                    height,
+                    motion: Motion::Limbs(out, detail, round),
                     op: Boolean::Add,
                     support: None,
                 });
@@ -1229,6 +1243,38 @@ fn history<'a>(
                     caps,
                     witnesses,
                     wall,
+                });
+            }
+            Statement::Copies {
+                name,
+                inputs,
+                offsets,
+            } => {
+                if inputs.is_empty()
+                    || inputs.iter().any(|id| !names.contains(id))
+                    || !names.insert(name.clone())
+                {
+                    return Err("invalid solid pattern".into());
+                }
+                // The source is already present in the operation history.
+                // Permit one explicit identity without duplicating the seed.
+                let mut copies = Vec::new();
+                for offset in offsets {
+                    let p = xyz(offset, env)?;
+                    if copies.contains(&p) {
+                        return Err("duplicate solid offset".into());
+                    }
+                    copies.push(p);
+                }
+                copies.retain(|p| *p != [0.; 3]);
+                if copies.is_empty() || copies.len() >= 256 {
+                    return Err("invalid solid pattern size".into());
+                }
+                following.push(Operation::Pattern {
+                    name: name.clone(),
+                    inputs: inputs.clone(),
+                    count: copies.len() + 1,
+                    increment: PatternStep::Offsets(copies),
                 });
             }
             Statement::Spin {

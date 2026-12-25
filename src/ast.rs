@@ -50,6 +50,12 @@ pub struct Brush {
     pub blend: Option<Expr>,
 }
 #[derive(Debug, PartialEq)]
+pub struct Slab {
+    pub outline: Sketch,
+    pub thickness: Expr,
+    pub radius: Expr,
+}
+#[derive(Debug, PartialEq)]
 pub struct Sculpt {
     pub outline: Sketch,
     pub thickness: Expr,
@@ -181,7 +187,7 @@ pub enum Statement {
         radius: Expr,
         fillet: bool,
     },
-    Limbs(String, Vec<Brush>, Box<[Expr; 2]>),
+    Limbs(String, Vec<Brush>, Box<[Expr; 2]>, Option<Box<Slab>>),
     Mesh(String, String),
     StepStock(String, String, Option<StepOrigin>),
     #[cfg(feature = "experimental")]
@@ -214,6 +220,11 @@ pub enum Statement {
         sketch: String,
         points: Vec<[Expr; 3]>,
         bend: Option<Expr>,
+    },
+    Copies {
+        name: String,
+        inputs: Vec<String>,
+        offsets: Vec<[Expr; 3]>,
     },
     Repeat {
         name: String,

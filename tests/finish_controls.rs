@@ -1,0 +1,80 @@
+use partup::{evaluate, export_step, parse};
+use springrep::{check, math::Vec3, measure, step, tol::LINEAR, topo::Brep};
+use std::f64::consts::PI;
+fn body(src: &str) -> Result<Brep, String> {
+    let p = parse(&format!("partdown 2 part \"Trial\" {{ {src} }}"))?;
+    let m = evaluate(&p, &Default::default())?;
+    let b = step::read_part(export_step(&m).unwrap().as_bytes(), "control").unwrap();
+    assert_eq!(b.solid_ids().count(), 1);
+    assert!(check::check(&b).is_empty());
+    Ok(b)
+}
+#[test]
+fn sloped_lip_interval() {
+    let wedge = "sketch a on xy { base=rect(20,14) }
+ sketch b on xy(6) { cap=rect(14,14,center:[3,0]) }
+ stock=loft([a,b])";
+    let roots = format!("{wedge} roots=fillet(edges(near:[-10,0,0])+edges(near:[-4,0,6]),1)");
+    // The two roots have included angles 45 and 135 degrees. Trim
+    // distances on the slope are cot(theta/2), projected onto Z.
+    let dz = 1. / 2_f64.sqrt();
+    for (src, lo, hi) in [(wedge, 0., 6.), (roots.as_str(), 1. + dz, 6. - (1. - dz))] {
+        let b = body(src).unwrap();
+        let (edge, dist) = measure::edge_at(&b, Vec3::new(-7., 7., 3.)).unwrap();
+        assert!(dist < LINEAR);
+        let e = b.edge(edge);
+        let a = b.vertex(e.start).point.z;
+        let c = b.vertex(e.end).point.z;
+        assert!(
+            (a.min(c) - lo).abs() < LINEAR && (a.max(c) - hi).abs() < LINEAR,
+            "{a} {c}"
+        );
+    }
+    let lip = format!("{roots} lip=fillet(edges(near:[-7,7,3]),0.5)");
+    body(&lip).unwrap();
+    for outside in ["-9,7,1", "-7,7.1,3", "10,7,6"] {
+        assert!(body(&lip.replace("-7,7,3", outside)).is_err());
+    }
+}
+#[test]
+fn three_face_corner() {
+    let b = body("sketch s on xy {p=rect(20,14)} stock=extrude(s,6) rim=fillet(edges(stock),1)")
+        .unwrap();
+    // A box enlarged by a unit ball adds face slabs, quarter cylinders
+    // and eight octants. The inner box is 18 by 12 by 4.
+    let volume = 18. * 12. * 4.
+        + 2. * (18. * 12. + 18. * 4. + 12. * 4.)
+        + PI * (18. + 12. + 4.)
+        + 4. * PI / 3.;
+    assert!(
+        (measure::volume(&b) - volume).abs() < 1e-7,
+        "{}",
+        measure::volume(&b)
+    );
+}
+#[test]
+fn turning_rim() {
+    for corner in [0., 2.] {
+        let shape = if corner == 0. {
+            "rect(20,14)"
+        } else {
+            "rect(20,14,corner:2)"
+        };
+        let src = format!(
+            "sketch s on xy {{p={shape}}} stock=extrude(s,6) rim=fillet(edges(stock.top,stock.sides),1)"
+        );
+        let b = body(&src).unwrap();
+        for angle in [0., PI / 4., PI / 2.] {
+            let setback = 1. - angle.cos();
+            let z = 5. + angle.sin();
+            let p = Vec3::new(10. - setback, 0., z);
+            assert!(measure::face_at(&b, p).unwrap().1 < LINEAR);
+            if corner > 0. {
+                let d = (corner - setback) / 2_f64.sqrt();
+                let p = Vec3::new(8. + d, 5. + d, z);
+                assert!(measure::face_at(&b, p).unwrap().1 < LINEAR);
+            }
+        }
+        assert!(body(&src.replace("sides),1", "sides),9")).is_err());
+    }
+}

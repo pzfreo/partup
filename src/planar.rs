@@ -1612,3 +1612,40 @@ pub(super) fn named_side(
     }
     Ok(format!("edge_0_{j}"))
 }
+
+#[cfg(test)]
+mod gear_tests {
+    use super::*;
+
+    #[test]
+    fn pitch_phase_and_undercut_boundary() {
+        let angle = 20_f64.to_radians();
+        let phase = 7_f64.to_radians();
+        for n in [12, 17] {
+            assert!(
+                gear(n, 2., 0., angle, phase)
+                    .unwrap_err()
+                    .contains("undercut")
+            );
+        }
+        for n in [18, 32] {
+            let shape = gear(n, 2., 0., angle, phase).unwrap();
+            // With module 2 the pitch radius equals the tooth count.
+            // Each tip land is one module outside this circle.
+            let mut tips = vec![];
+            for edge in &shape.loops[0].segs {
+                if let Geom::Arc { r, a0, sweep, .. } = edge.geom
+                    && r > n as f64
+                {
+                    assert_eq!(r - 2., n as f64);
+                    tips.push(polar(a0 + sweep / 2.));
+                }
+            }
+            assert_eq!(tips.len(), n);
+            for i in 0..n {
+                let expected = polar(phase + TAU * i as f64 / n as f64);
+                assert!(tips.iter().any(|v| v.dist(expected) < 1e-12));
+            }
+        }
+    }
+}
