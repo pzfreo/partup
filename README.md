@@ -2,7 +2,7 @@
 
 **An independent, clean-room Rust compiler for Partdown 2.** Turn a text description of a mechanical part into a STEP solid on your own machine. No Claude account, ShapeKit installation or cloud service is required.
 
-[![Rust CI](https://github.com/pzfreo/uppart/actions/workflows/ci.yml/badge.svg)](https://github.com/pzfreo/uppart/actions/workflows/ci.yml)
+[![Rust CI](https://github.com/pzfreo/partup/actions/workflows/ci.yml/badge.svg)](https://github.com/pzfreo/partup/actions/workflows/ci.yml)
 [![Licence](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
 
 **100 of 100 public designs** compile unchanged and pass independent STEP readback. The [test corpus](#the-100-design-corpus) includes 93 parts and seven assemblies. Assemblies export as static sets of solids. Some surfaces are approximate. This measures STEP transfer, not agreement with another compiler.
@@ -52,7 +52,7 @@ The GitHub repository currently uses its original name. The commands below insta
 Install the CLI with Python 3.9+, Git and stable Rust. This builds the native executable from source. PartUp is not published to PyPI.
 
 ```sh
-python -m pip install "git+https://github.com/pzfreo/uppart.git"
+python -m pip install "git+https://github.com/pzfreo/partup.git"
 partup --help
 partup example jig > jig.part
 partup check jig.part
@@ -61,14 +61,14 @@ partup build jig.part
 partup build jig.part --set pitch=26 -o wide-jig.step
 ```
 
-For an install without Rust, download a matching artifact from [CLI wheels](https://github.com/pzfreo/uppart/actions/workflows/wheels.yml), unzip it and run `python -m pip install` with the path to the wheel. Pushes build Linux wheels. Manual and version-tag builds also target macOS and Windows.
+For an install without Rust, download a matching artifact from [CLI wheels](https://github.com/pzfreo/partup/actions/workflows/wheels.yml), unzip it and run `python -m pip install` with the path to the wheel. Pushes build Linux wheels. Manual and version-tag builds also target macOS and Windows.
 
 Use `partup example` to list bundled designs and `partup help build` for export options. Run `partup info jig.part` for parameter bounds, dimensions, volume and centroid. By default, `build` writes a new STEP file beside the input and refuses to overwrite existing files.
 
 ### Run directly with Cargo
 
 ```sh
-git clone https://github.com/pzfreo/uppart.git partup
+git clone https://github.com/pzfreo/partup.git partup
 cd partup
 cargo run --locked -- check examples/jig.part
 cargo run --locked -- build examples/jig.part -o jig.step
@@ -100,6 +100,8 @@ The [public design extensions](docs/compatibility.md#public-design-extensions) i
 Default builds reject four locally designed forms. To try the [experimental proposals](docs/compatibility.md#experimental-modelling-commands), build with `cargo build --release --locked --features experimental`. This enables `precisionSweep`, `directEdit`, `readStep` and `edges(at:…)`.
 
 Select [edges](docs/compatibility.md#edge-sets-on-the-current-solid) by feature, shared faces, pocket floor or a unique point such as `edges(near:[0,-10,6])`. Reserve the list form such as `rim = chamfer(edges(at:[[0,2,8]]),1)` for experiments.
+
+Use `stock = import("core.part")` to start from a sibling part and `opening = cut(import: "numerals.part")` to subtract one. A quoted file uses its parameter defaults. Use a named `use` declaration for overrides.
 
 Try a [two-link assembly](examples/pair.asm) with a cylindrical joint using `partup build examples/pair.asm -o pair.step`. PartUp resolves sibling parts, applies component parameters and places each solid at its declared joint position.
 
@@ -194,7 +196,7 @@ cargo build --release --locked --manifest-path verify/Cargo.toml
 python3 tools/compatibility.py
 ```
 
-Use `python3 tools/compatibility.py --offline DIR` with files numbered 0 through 99 for designs and 100 through 129 for dependencies, each in manifest order, plus 130 for the encoded STL to reuse a local copy. [CI](https://github.com/pzfreo/uppart/actions/workflows/ci.yml) tracks each file separately, so a newly supported part cannot hide a regression in another. Changed inputs, unavailable sources, crashes and failed readbacks also fail the run.
+Use `python3 tools/compatibility.py --offline DIR` with files numbered 0 through 99 for designs and 100 through 129 for dependencies, each in manifest order, plus 130 for the encoded STL to reuse a local copy. [CI](https://github.com/pzfreo/partup/actions/workflows/ci.yml) tracks each file separately, so a newly supported part cannot hide a regression in another. Changed inputs, unavailable sources, crashes and failed readbacks also fail the run.
 
 CI checks the Rust library on `wasm32-unknown-unknown` with and without AP242. A browser API is not packaged yet.
 

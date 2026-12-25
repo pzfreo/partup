@@ -425,6 +425,14 @@ impl<'a> Reader<'a> {
         self.rest = tail;
         Ok(word)
     }
+    fn part_ref(&mut self) -> Result<PartRef, String> {
+        self.skip();
+        if self.rest.starts_with('"') {
+            self.string().map(PartRef::File)
+        } else {
+            Ok(PartRef::Alias(self.ident()?.to_owned()))
+        }
+    }
     fn string(&mut self) -> Result<String, String> {
         self.expect("\"")?;
         let mut text = String::new();
@@ -1035,20 +1043,15 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         ));
                     }
                 }
-                "import"
-                    if {
-                        r.skip();
-                        r.rest.starts_with('"')
-                    } =>
-                {
-                    let path = r.string()?;
-                    r.expect(")")?;
-                    history.push(Statement::Mesh(name, path));
-                }
                 "import" => {
-                    let id = r.ident()?.to_string();
+                    let source = r.part_ref()?;
                     r.expect(")")?;
-                    history.push(Statement::Import(name, id));
+                    history.push(match source {
+                        PartRef::File(path) if path.ends_with(".stl") => {
+                            Statement::Mesh(name, path)
+                        }
+                        source => Statement::Import(name, source),
+                    });
                 }
                 "split" | "cut"
                     if op == "split" || {
@@ -1111,7 +1114,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
                 }
                 "cut" if r.take("import") => {
                     r.expect(":")?;
-                    let id = r.ident()?.to_string();
+                    let source = r.part_ref()?;
                     let pose = if r.take(",") {
                         for token in ["origin", ":", "place", "(", "origin"] {
                             r.expect(token)?
@@ -1123,7 +1126,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         None
                     };
                     r.expect(")")?;
-                    history.push(Statement::CutTool(name, id, pose));
+                    history.push(Statement::CutTool(name, source, pose));
                 }
                 "loft" | "cut"
                     if op == "loft" || {

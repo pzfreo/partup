@@ -305,6 +305,7 @@ fn history<'a>(
 ) -> Result<(SweepFeature, Vec<Operation>), String> {
     let mut loader = loader;
     let root = loader.as_ref().map(|l| l.root);
+    let defaults = BTreeMap::new();
     let mut tools = BTreeMap::new();
     for import in &part.imports {
         tools.insert(
@@ -566,16 +567,21 @@ fn history<'a>(
                 if first.is_some() || !names.insert(name.clone()) {
                     return Err("import requires empty stock".into());
                 }
-                let file = &part
-                    .imports
-                    .iter()
-                    .find(|i| &i.alias == id)
-                    .ok_or("unknown part")?
-                    .file;
+                let (file, args) = match id {
+                    PartRef::File(file) => (file, &defaults),
+                    PartRef::Alias(alias) => {
+                        let import = part
+                            .imports
+                            .iter()
+                            .find(|i| &i.alias == alias)
+                            .ok_or("unknown part")?;
+                        (&import.file, &tools.get(alias).ok_or("unknown part")?.1)
+                    }
+                };
                 let model = loader
                     .as_deref_mut()
                     .ok_or("import requires a path")?
-                    .geometry(file, &tools.get(id).ok_or("unknown part")?.1)?;
+                    .geometry(file, args)?;
                 if !model.pmi.is_empty() {
                     return Err("cannot flatten imported PMI".into());
                 }
@@ -628,7 +634,13 @@ fn history<'a>(
                 if first.is_none() || !names.insert(name.clone()) {
                     return Err("invalid imported cut".into());
                 }
-                let (file, overrides) = tools.get(id).ok_or("unknown tool")?;
+                let (file, overrides) = match id {
+                    PartRef::File(file) => (file, &defaults),
+                    PartRef::Alias(alias) => {
+                        let (file, args) = tools.get(alias).ok_or("unknown tool")?;
+                        (*file, args)
+                    }
+                };
                 let tool = loader
                     .as_deref_mut()
                     .ok_or("tool requires source path")?

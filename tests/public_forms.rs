@@ -319,6 +319,38 @@ fn nested_sibling_geometry() {
     .unwrap();
     verify_step(&pad, 1, 7. * 6. * 2.);
 
+    // A literal uses the file defaults even when an alias overrides them.
+    let direct = load(
+        "unit.part",
+        r#"use other=part("pad.part",width:7)
+        stock=import("pad.part") opening=cut(import: "size.part")"#,
+    )
+    .unwrap();
+    verify_step(&direct, 1, (4. * 6. - 1.) * 2.);
+    let shifted = load(
+        "unit.part",
+        r#"stock=import("pad.part")
+        opening=cut(import:"size.part",origin:place(origin:[2,0,0],z:[0,0,1],x:[1,0,0]))"#,
+    )
+    .unwrap();
+    // The tool centre lies on the right edge, so only half intersects.
+    verify_step(&shifted, 1, (4. * 6. - 0.5) * 2.);
+    for (body, diagnostic) in [
+        (r#"stock=import("../pad.part")"#, "expected sibling"),
+        (r#"stock=import("unit.part")"#, "cyclic dependency"),
+        (
+            r#"stock=import("pad.part") opening=cut(import:"../size.part")"#,
+            "expected sibling",
+        ),
+        (
+            r#"stock=import("pad.part") opening=cut(import:"unit.part")"#,
+            "cyclic dependency",
+        ),
+        (r#"stock=import("../scan.stl")"#, "expected sibling STL"),
+    ] {
+        assert!(load("unit.part", body).unwrap_err().contains(diagnostic));
+    }
+
     let plate = |side: u32, tool: &str| {
         format!(
             r#"sketch p on xy {{ r=rect({side},{side}) }} stock=extrude(p,2)

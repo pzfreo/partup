@@ -10,7 +10,10 @@ pub fn evaluate_at(
 ) -> Result<Model, String> {
     if part.imports.is_empty()
         && !part.history.iter().any(|s| match s {
-            Statement::Tool(..) | Statement::Mesh(..) => true,
+            Statement::Tool(..)
+            | Statement::Mesh(..)
+            | Statement::Import(_, PartRef::File(_))
+            | Statement::CutTool(_, PartRef::File(_), _) => true,
             #[cfg(feature = "experimental")]
             Statement::StepFile(..) => true,
             _ => false,

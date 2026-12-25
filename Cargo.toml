@@ -3,7 +3,7 @@ name = "partup"
 version = "0.2.2"
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/pzfreo/uppart"
+repository = "https://github.com/pzfreo/partup"
 description = "Experimental independent STEP compiler for a subset of Partdown 2"
 publish = false
 

@@ -472,6 +472,10 @@ Mixed or filtered selections do not use this fallback.
 
 ### File dependencies and resource limits
 
+- Both `stock = import("core.part")` and `opening = cut(import: "numerals.part")`
+  accept a quoted sibling in place of a `use` alias. These read the child's
+  defaults independently of overrides on aliases of the same file. A cut
+  still accepts `origin: place(...)`. Quoted `.stl` stock uses the mesh loader.
 - Nested solid imports and imported cutting tools resolve beside the original
   file. Each child receives its own argument overrides and declarations.
   The loader checks canonical paths, rejects cycles and permits 16 dependency

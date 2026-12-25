@@ -341,3 +341,10 @@ both ends of a draft. The loft cut retry changes only the angular seam.
 All 150 locked default-feature workspace tests passed, including seven
 new regressions. Formatting and workspace Clippy with warnings denied
 also passed. Recheck with cargo test --locked --test parallels.
+
+### Quoted sibling parts
+
+The GitHub repository is now pzfreo/partup. Stock and cutting tools
+accept sibling filenames directly. PartRef distinguishes literals from
+aliases. Use tests/public_forms.rs nested_sibling_geometry to check
+defaults, placement, path confinement, cycles and STL dispatch.

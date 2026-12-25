@@ -819,3 +819,15 @@ The following geometric assumptions are checked by new designs in
 - #70 integrates ellipse speed independently by midpoint quadrature.
   For regular inward distance t the area is A − tL + πt² by total curvature.
   Integrate that area over the pull to test the draft.
+
+### Quoted sibling geometry
+
+The reported stock syntax appears at line 6 of
+[body.part.txt](https://github.com/BadBagel47/fyriskaos/blob/b23d91dd8f547b05f35fd2cfd39bd23782bf7258/assets/cad/estate/body.part.txt#L6)
+(public audit 503, commit b23d91dd8f547b05f35fd2cfd39bd23782bf7258,
+2026-12-25, licence unidentified) and D200 line 6. D259 line 14
+shows a quoted part in a subtractive import. These references use the
+existing public source inventory and the syntax supplied on 2026-12-25.
+No paired STEP was used. Treating a literal as an unparameterised
+reference and retaining the usual tool placement are implementation
+assumptions. The original nested sibling tests check both.

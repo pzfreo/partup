@@ -12,7 +12,7 @@ license = "Apache-2.0"
 keywords = ["cad", "step", "partdown", "ap242"]
 
 [project.urls]
-Repository = "https://github.com/pzfreo/uppart"
+Repository = "https://github.com/pzfreo/partup"
 
 [tool.maturin]
 bindings = "bin"

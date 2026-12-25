@@ -155,6 +155,11 @@ pub struct Coil {
     pub axis: Option<Placement>,
 }
 #[derive(Debug, PartialEq)]
+pub enum PartRef {
+    Alias(String),
+    File(String),
+}
+#[derive(Debug, PartialEq)]
 pub enum Statement {
     Skin(String, String, Expr),
     EdgeFinish {
@@ -171,7 +176,7 @@ pub enum Statement {
     Precision(String, Box<crate::ir::precise::Precision>),
     Sculpt(String, Box<Sculpt>),
     Sew(String, Vec<[Expr; 2]>),
-    Import(String, String),
+    Import(String, PartRef),
     Split(String, crate::ir::Plane, Option<Expr>, Expr),
     #[cfg(feature = "experimental")]
     DirectEdit {
@@ -189,7 +194,7 @@ pub enum Statement {
     },
     WallFinish(String, String, String, Expr, bool),
     Tool(String, String, Vec<(String, Expr)>),
-    CutTool(String, String, Option<Placement>),
+    CutTool(String, PartRef, Option<Placement>),
     PathSweep {
         name: String,
         sketch: String,
