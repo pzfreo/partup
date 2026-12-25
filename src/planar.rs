@@ -13,7 +13,7 @@ use springrep::{
     },
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     f64::consts::{PI, TAU},
 };
 type R<T> = Result<T, String>;
@@ -974,24 +974,33 @@ pub(super) fn section(sketch: &Sketch, env: &Env, formulas: &super::Formulas) ->
     if sketch.profiles.iter().any(|(_, p)| has_ellipse(p)) {
         return elliptic_section(sketch, &ctx);
     }
+    // References are construction inputs. Keep them available to later
+    // expressions, but only union the independent results (audit #58).
+    fn inputs<'a>(p: &'a Profile, used: &mut BTreeSet<&'a str>) {
+        match p {
+            Profile::Reference(name) => {
+                used.insert(name);
+            }
+            Profile::Combine(a, _, b) => {
+                inputs(a, used);
+                inputs(b, used);
+            }
+            Profile::Transform(p, _) | Profile::Offset(p, _) | Profile::Round(p, _) => {
+                inputs(p, used)
+            }
+            _ => {}
+        }
+    }
+    let mut used = BTreeSet::new();
     for (name, p) in &sketch.profiles {
         let r = ctx.region(p, 0)?;
         if ctx.names.insert(name.clone(), r).is_some() {
             return Err(format!("duplicate region {name}"));
         }
+        inputs(p, &mut used);
     }
-    let region = if sketch
-        .profiles
-        .iter()
-        .all(|(_, p)| matches!(p, Profile::Rect(..)))
-    {
-        union(ctx.names.into_values().collect())?
-    } else {
-        ctx.names
-            .remove(&sketch.profile_name)
-            .ok_or("missing result region")?
-    }
-    .merged();
+    ctx.names.retain(|name, _| !used.contains(name.as_str()));
+    let region = union(ctx.names.into_values().collect())?.merged();
     if let Err(err) = region.check_simple() {
         return tangent_bore(&region).ok_or_else(|| error(err));
     }

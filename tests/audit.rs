@@ -151,3 +151,32 @@ fn rounded_stock_drill_checks_the_actual_boundary() {
         assert!(plate(x, y).is_err());
     }
 }
+
+#[test]
+fn independent_patterns_are_unioned_without_their_inputs() {
+    let ends = "ends=repeat(rect(4,4),at:[[-15,0],[15,0]])";
+    let front = "front=move(rect(6,4),by:[0,-10])";
+    for (first, second) in [(ends, front), (front, ends)] {
+        let m = build(&format!(
+            "sketch plan on xy {{ outline=rect(30,20) }}
+             base=extrude(plan,4)
+             sketch tabs on xy {{ {first} {second} }}
+             add_tabs=extrude(tabs,4)"
+        ))
+        .unwrap();
+        assert_eq!(m.measurements().dimensions, [34., 22., 4.]);
+        verify(&m, 1, 2512.);
+    }
+    // The two copies cut annuli. Neither the source ring nor its tools
+    // belong in the result, even when the ring is referenced twice.
+    let m = build(
+        "sketch plan on xy { a=rect(40,20) } stock=extrude(plan,6)
+         sketch tools on stock.top {
+            outer=circle(r:4) inner=circle(r:2) ring=outer-inner
+            left=move(ring,by:[-10,0]) right=move(ring,by:[10,0])
+         }
+         recess=cut(tools,depth:2)",
+    )
+    .unwrap();
+    verify(&m, 1, 4800. - 48. * PI);
+}

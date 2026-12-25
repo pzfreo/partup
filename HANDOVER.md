@@ -276,3 +276,16 @@ The nut flats now agree with the published pocket. The separate small
 ear rounding residual remains unexplained. The quarter-turn occupies
 the intended quadrant but the complete corner still lacks two groups
 of tabs. Track this independent sketch issue under #58.
+
+## December 25 · Independent sketch results
+
+For #58, line-and-arc sketches combine independent results while keeping
+referenced regions as inputs. Reversing the two tab groups leaves the
+original test at 34 × 22 × 4 mm and 2512 mm³. A separate annular tool
+test covers subtraction and repeated use. The outside corner now exports
+one valid solid spanning −7..207 in X and −207..0 in Y. The volume read
+by Open Cascade was 478953.941854 mm³, within 0.000026 mm³ of the published
+measurement. Debug and release exports of that part were byte-identical.
+
+Formatting, locked workspace Clippy and all 136 default-feature tests
+passed. The separate conic and spline evaluators remain outside #58.

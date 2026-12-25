@@ -742,3 +742,19 @@ The [audit](docs/public-audit.md) predates these changes.
 
 Only original analytic cases are in tests/audit.rs. Local runs check the
 implementation and do not establish language rules.
+
+## Independent sketch regions · 2026-12-25
+
+See [source ID 318](docs/public-audit.tsv) and its [STEP entry](docs/public-step-audit.tsv).
+The [outside corner lines 40–55](https://github.com/Eric-Ness/fingerboard-pool-bowl/blob/a6f334b390e0fb6f7af46fa6918b45239ee2be49/source/hip.part#L40-L55)
+name south, east and west tab groups separately. Two groups extend 7 mm
+past the 200 mm floor. The publisher’s [outside corner](https://github.com/Eric-Ness/fingerboard-pool-bowl/blob/a6f334b390e0fb6f7af46fa6918b45239ee2be49/step/outside-corner.step)
+reaches X = 207 and Y = −207. The last group alone only extends west.
+Confidence is high that all three independent groups contribute here.
+The socket groups repeat this construction for subtraction.
+
+R035 generalises this to the union of unconsumed line-and-arc regions.
+A named operand of a subtraction must not be added back after the
+difference. Reuse and nested transforms are covered by separate original
+tests. This is an inference for other compositions. Elliptical and spline
+outlines use separate evaluators and are outside this change.
