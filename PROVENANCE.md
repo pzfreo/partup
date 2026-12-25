@@ -248,3 +248,36 @@ conventions. No external design files or STEP exports were accessed.
   Collinear equally spaced points give a straight side under either cubic
   interpolation or cubic Bézier evaluation, so this control cannot identify
   a general basis. A curved example checks equivalence to the named form.
+
+## Edge sets and meridian cuts
+
+Reviewed the independent reports in UpPart issues #8–13 on 2026-12-25.
+The syntax evidence below comes from those reports. No linked external
+designs or STEP exports were opened. The [regressions](tests/edge_sets.rs)
+use elementary solids and analytic volumes.
+
+- [#8](https://github.com/pzfreo/uppart/issues/8) and
+  [#12](https://github.com/pzfreo/uppart/issues/12) support feature pairs,
+  named lateral faces and curvature filters. Select adjacent faces in
+  either order. A round post on a plate has one reentrant root. A slot
+  through a plate side has two convex lips. Rounding each lip removes
+  the extrusion length times the area of a unit square less a quarter disk.
+- [#9](https://github.com/pzfreo/uppart/issues/9) distinguishes a blind
+  cut's terminal cap from its mouth. At a unit fillet, integrate the
+  missing corner height 1 − √(1 − u²) over 0 ≤ u ≤ 1, weighted by
+  2π(4 + u) for the pocket and 2π(5 − u) for the post. Both add material.
+- [#10](https://github.com/pzfreo/uppart/issues/10) supports a single
+  feature name. UpPart interprets it as edges whose two faces both
+  belong to that feature. For an isolated box all twelve qualify.
+  The volume follows by dilating the inset core with a ball. This
+  interpretation for later shared boundaries remains a local choice.
+- [#11](https://github.com/pzfreo/uppart/issues/11) supports a unique
+  point on a trimmed edge. The examples do not establish off-edge
+  snapping or tie breaking. A midpoint on the upper front edge removes
+  one corner strip and shifts the centroid back and down.
+- [#13](https://github.com/pzfreo/uppart/issues/13) combines the existing
+  full-turn and finite-cut rules. A horn of minor and major radius R has
+  meridian disk area πR² and centroid radius R. Integrating over π radians
+  gives π²R³. The radial second moment divided by the first is 5R/4,
+  giving a centroid distance 5R/(2π) from the split plane. The axis contact
+  has zero volume and must be retained.

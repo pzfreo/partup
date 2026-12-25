@@ -15,6 +15,52 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    // Leave cap and circular selectors for the existing finish grammar.
+    fn edge_set(
+        &mut self,
+        feature: &str,
+    ) -> Result<Option<crate::ir::EdgeSet<Box<[Expr; 3]>>>, String> {
+        use crate::ir::EdgeSet;
+        self.skip();
+        if self.rest.starts_with(')') {
+            return Ok(Some(EdgeSet::All(feature.into())));
+        }
+        if feature == "near" && self.take(":") {
+            return Ok(Some(EdgeSet::Near(self.triple()?)));
+        }
+        let mark = self.rest;
+        let lateral = self.take(".");
+        if lateral && !self.take("sides") {
+            self.rest = mark;
+            return Ok(None);
+        }
+        self.expect(",")?;
+        let second = self.ident()?;
+        if !lateral && second == "circular" {
+            self.rest = mark;
+            return Ok(None);
+        }
+        if lateral {
+            self.expect(".")?;
+            self.expect("walls")?;
+        }
+        Ok(Some(EdgeSet::Shared {
+            first: feature.into(),
+            second: second.into(),
+            lateral,
+            convex: self.edge_filter()?,
+        }))
+    }
+    fn edge_filter(&mut self) -> Result<Option<bool>, String> {
+        if !self.take(",") {
+            return Ok(None);
+        }
+        match self.ident()? {
+            "convex" => Ok(Some(true)),
+            "concave" => Ok(Some(false)),
+            _ => Err(self.error("expected convex or concave")),
+        }
+    }
     fn binding_value(&mut self, name: &str) -> Result<Expr, String> {
         let start = self.offset();
         let mark = self.rest;
@@ -1048,6 +1094,22 @@ pub fn parse(source: &str) -> Result<Part, String> {
                             continue;
                         }
                     }
+                    if let Some(edges) = r.edge_set(&feature)? {
+                        r.expect(")")?;
+                        r.expect(",")?;
+                        let radius = r.expr()?;
+                        r.expect(")")?;
+                        if history.len() >= 1024 {
+                            return Err(r.error("feature history limit"));
+                        }
+                        history.push(Statement::EdgeFinish {
+                            name,
+                            edges,
+                            radius,
+                            fillet: op == "fillet",
+                        });
+                        continue;
+                    }
                     let mut caps = vec![];
                     if r.take(".") {
                         loop {
@@ -1055,6 +1117,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
                                 match r.ident()? {
                                     "start" | "bottom" | "front" => "start",
                                     "end" | "top" => "end",
+                                    "floor" if caps.is_empty() => "floor",
                                     _ => return Err(r.error("expected cap")),
                                 }
                                 .to_string(),
@@ -1065,7 +1128,10 @@ pub fn parse(source: &str) -> Result<Part, String> {
                             r.expect(&feature)?;
                             r.expect(".")?;
                         }
-                        if r.take(")") {
+                        if caps.iter().any(|c| c == "floor") && caps != ["floor"] {
+                            return Err(r.error("floor requires walls"));
+                        }
+                        if caps != ["floor"] && r.take(")") {
                             let mut ends = vec![(feature, caps)];
                             while r.take("+") {
                                 r.expect("edges")?;
@@ -1129,7 +1195,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
                             ));
                             continue;
                         }
-                        r.expect("sides")?;
+                        r.expect(if caps == ["floor"] { "walls" } else { "sides" })?;
                     } else {
                         r.expect(",")?;
                         r.expect("circular")?;

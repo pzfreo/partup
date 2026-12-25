@@ -1,0 +1,127 @@
+use std::f64::consts::PI;
+use uppart::{Model, evaluate, export_step, parse};
+
+fn model(body: &str) -> Result<Model, String> {
+    evaluate(
+        &parse(&format!(r#"partdown 2 part "Edges" {{ {body} }}"#))?,
+        &Default::default(),
+    )
+}
+
+fn verify(body: &str, volume: f64) -> Model {
+    let m = model(body).unwrap();
+    assert_eq!(m.measurements().solids, 1);
+    let near = |v: f64| assert!((v - volume).abs() < 1e-6, "{v} vs {volume}");
+    near(m.measurements().volume);
+    let step = export_step(&m).unwrap();
+    assert_eq!(step.matches("CLOSED_SHELL(").count(), 1);
+    let read = springrep::step::read(step.as_bytes(), "test").unwrap();
+    assert!(read.rejected.is_empty());
+    assert_eq!(read.brep.solid_ids().count(), 1);
+    assert!(springrep::check::check(&read.brep).is_empty());
+    near(springrep::measure::volume(&read.brep));
+    m
+}
+
+const BLOCK: &str = "sketch p on xy {r=rect(24,20)} slab=extrude(p,6)";
+fn finish(base: &str, selection: &str) -> String {
+    format!("{base} round=fillet(edges({selection}),1)")
+}
+
+#[test]
+fn boss_root() {
+    let post = "sketch p on xy {r=rect(24,20)} slab=extrude(p,4)
+        sketch q on xy(4) {c=circle(d:8)} boss=extrude(q,8)";
+    let v = 1920. + 128. * PI + 2. * PI * (29. / 6. - 5. * PI / 4.);
+    for s in ["slab,boss,concave", "boss,slab"] {
+        verify(&finish(post, s), v);
+    }
+    assert!(model(&finish(post, "slab,boss,convex")).is_err());
+}
+
+#[test]
+fn blind_floor() {
+    let dish = format!("{BLOCK} sketch bore on xy(6) {{c=circle(d:10)}} dish=cut(bore,depth:4)");
+    let v = 2880. - 100. * PI + 2. * PI * (25. / 6. - PI);
+    verify(&finish(&dish, "dish.floor,dish.walls"), v);
+    assert!(model(&finish(BLOCK, "slab.floor,slab.walls")).is_err());
+    assert!(model(&finish(&dish, "dish.floor,slab.walls")).is_err());
+}
+
+#[test]
+fn full_box() {
+    // Dilate the inset box by a unit ball, including eight spherical octants.
+    let v = 22. * 18. * 4.
+        + 2. * (22. * 18. + 22. * 4. + 18. * 4.)
+        + PI * (22. + 18. + 4.)
+        + 4. * PI / 3.;
+    verify(&finish(BLOCK, "slab"), v);
+    verify(
+        &finish(
+            &BLOCK.replace("on xy", "on place(origin:[3,5,7],z:[0,1,0],x:[1,0,0])"),
+            "slab",
+        ),
+        v,
+    );
+}
+
+#[test]
+fn unique_witness() {
+    let m = verify(
+        &finish(BLOCK, "near:[0,-10,6]"),
+        2880. - 24. * (1. - PI / 4.),
+    );
+    assert!(m.measurements().centroid[1] > 0. && m.measurements().centroid[2] < 3.);
+    for s in ["near:[12,-10,6]", "near:[40,-10,6]"] {
+        assert!(model(&finish(BLOCK, s)).is_err());
+    }
+    let cylinder = "sketch disk on xy {c=circle(d:10)} post=extrude(disk,6)";
+    let witness = model(&finish(cylinder, "near:[0,5,6]")).unwrap();
+    let cap = model(&finish(cylinder, "post.top,post.sides")).unwrap();
+    assert!((witness.measurements().volume - cap.measurements().volume).abs() < 1e-8);
+}
+
+#[test]
+fn slot_lips() {
+    let slot = format!(
+        "{BLOCK} sketch notch on xy(6) {{o=rect(8,10,center:[0,9])}} trim=cut(notch,depth:6)"
+    );
+    verify(
+        &finish(&slot, "slab.sides,trim.walls,convex"),
+        6. * (480. - 48. - 2. * (1. - PI / 4.)),
+    );
+    assert!(model(&finish(&slot, "slab.sides,trim.walls,concave")).is_err());
+}
+
+#[test]
+fn horn_meridian() {
+    let ring = "sketch disk on xz {p=path([0,0],arc([8,0],through:[4,-4]),arc([0,0],through:[4,4]))} ring=revolve(disk,axis:y,at:0)";
+    let cut = "sketch trim on xy {t=rect(20,10,center:[0,-5])} half=cut(trim,from:-6,depth:12)";
+    let v = 64. * PI * PI;
+    let body = format!("{ring} {cut}");
+    for (s, sign) in [(body.clone(), 1.), (body.replace("-5]", "5]"), -1.)] {
+        let m = verify(&s, v);
+        assert!((m.measurements().centroid[1] - sign * 10. / PI).abs() < 1e-7);
+        let data = export_step(&m).unwrap();
+        assert!(data.contains("TOROIDAL_SURFACE"));
+        let read = springrep::step::read(data.as_bytes(), "horn").unwrap();
+        assert!(
+            read.brep
+                .vertex_ids()
+                .any(|id| read.brep.vertex(id).point.norm() < 1e-10)
+        );
+    }
+    // A short tool leaves material on both sides of the meridian.
+    let short = body.replace("20,10", "20,2").replace("0,-5", "0,-1");
+    if let Ok(part) = model(&short) {
+        assert!(part.measurements().volume > v);
+    }
+    assert!((model(ring).unwrap().measurements().volume - 2. * v).abs() < 1e-6);
+    verify(
+        &body
+            .replace("[0,0]", "[1,0]")
+            .replace("[8,0]", "[9,0]")
+            .replace("[4,", "[5,"),
+        80. * PI * PI,
+    );
+}

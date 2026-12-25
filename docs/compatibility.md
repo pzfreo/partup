@@ -14,7 +14,8 @@ solid  = id "=" ( "extrude" "(" id "," expr options ")" | ("revolve" | "cut") "(
 drill = "hole" "(" (cap | id) "," "at" ":" pattern "," "d" ":" expr { "," ("depth" | "countersink_d" | "counterbore_d" | "counterbore_depth") ":" expr } ")" ;
 spin = "spin" "(" id { "+" id } "," "count" ":" expr "," "about" ":" ("x" | "y" | "z") ")" ;
 placement = "place" "(" "origin" ":" triple "," "z" ":" triple [ "," "x" ":" triple ] ")" ;
-finish = ("fillet" | "chamfer") "(" "edges" "(" (id "," "circular" | cap { "+" cap } "," id "." "sides") ")" "," expr ")" ;
+finish = ("fillet" | "chamfer") "(" "edges" "(" selector ")" "," expr ")" ;
+selector = cap | id "," "circular" | cap { "+" cap } "," id "." "sides" | id | "near" ":" triple | id "." "floor" "," id "." "walls" | (id "," id | id "." "sides" "," id "." "walls") [ "," ("convex" | "concave") ] ;
 cap = id "." ("top" | "bottom" | "start" | "end") ;
 tube = "tube" pathargs ;
 pathcut = "cut" pathargs ;
@@ -290,3 +291,28 @@ combining solids. This preserves the local axis, angle and offset without
 using differences of translated world coordinates to classify the segment.
 A full turn is invariant under changing the meridian about its axis. This
 invariance does not apply to a partial turn.
+
+### Edge sets on the current solid
+
+- `edges(partName)` selects nondegenerate edges between distinct faces
+  both carrying the feature name. Periodic seams are excluded.
+- `edges(a,b)` selects shared edges. `edges(a.sides,b.walls)` restricts
+  both sides to lateral faces. An optional final `convex` or `concave`
+  filters by the solid's dihedral sense and excludes tangent junctions.
+- `edges(cutName.floor,cutName.walls)` selects the perimeter of the
+  terminal cap of a finite linear cut, accounting for sweep direction.
+- `edges(near:[x,y,z])` requires one trimmed edge within the linear
+  tolerance of the world-space point. Ambiguous and missing points fail.
+  The experimental list form `edges(at:...)` still requires opt-in.
+
+### Horn torus cut in the meridian plane
+
+If the first cut of a single full horn torus fails, a convex six-face
+tool can be retried as a half-turn of the original profile. One tool plane
+must coincide with the generating sketch plane through the axis. For each
+other plane, the torus support measured from its centre along outward unit
+normal n is major radius times |n × axis| plus minor radius. Each half-space
+must contain the whole torus. The retained half must lie on the correct
+side, pass topology checks and match the analytic half-volume. Otherwise
+the original failure propagates. The fallback is limited to coordinate
+plane revolutions and does not perturb the throat.

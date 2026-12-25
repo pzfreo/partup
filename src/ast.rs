@@ -135,6 +135,12 @@ pub enum Support {
 }
 #[derive(Debug, PartialEq)]
 pub enum Statement {
+    EdgeFinish {
+        name: String,
+        edges: crate::ir::EdgeSet<Box<[Expr; 3]>>,
+        radius: Expr,
+        fillet: bool,
+    },
     Limbs(String, Vec<Brush>, Box<[Expr; 2]>),
     Mesh(String, String),
     #[cfg(feature = "experimental")]

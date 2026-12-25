@@ -192,7 +192,25 @@ pub struct DrillPattern {
     pub counterbore: Option<[f64; 2]>,
 }
 #[derive(Debug, Clone, PartialEq)]
+pub enum EdgeSet<P> {
+    Near(P),
+    All(String),
+    Shared {
+        first: String,
+        second: String,
+        lateral: bool,
+        convex: Option<bool>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Operation {
+    EdgeFinish {
+        name: String,
+        edges: EdgeSet<[f64; 3]>,
+        radius: f64,
+        fillet: bool,
+    },
     SewCut {
         name: String,
         rails: Vec<Vec<[f64; 3]>>,

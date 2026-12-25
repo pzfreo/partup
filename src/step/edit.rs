@@ -1,38 +1,8 @@
 //! Experimental direct modelling. Coordinates are world-space millimetres.
+use super::select::edge;
 use super::*;
-use springrep::{
-    blend, edit,
-    math::Transform,
-    tol,
-    topo::{EdgeId, FaceId},
-};
+use springrep::{blend, edit, math::Transform, tol, topo::FaceId};
 
-pub(super) fn edge(b: &Brep, name: &str, point: [f64; 3]) -> Result6<EdgeId> {
-    let p = vector(point);
-    let mut matches = b.edge_ids().filter(|&id| {
-        let edge = b.edge(id);
-        let Some(curve) = &edge.curve else {
-            return false;
-        };
-        let uses = b.edge_uses(id);
-        if edge.is_degenerate()
-            || uses.len() != 2
-            || b.coedge_face(uses[0]) == b.coedge_face(uses[1])
-        {
-            return false;
-        }
-        let (a, b) = edge.range;
-        let t = curve.project(p, a.min(b), a.max(b));
-        curve.eval(t).dist(p) <= springrep::tol::LINEAR
-    });
-    let id = matches
-        .next()
-        .ok_or_else(|| format!("{name}: no edge at {point:?}"))?;
-    if matches.next().is_some() {
-        return Err(format!("{name}: ambiguous edge at {point:?}").into());
-    }
-    Ok(id)
-}
 fn face(b: &Brep, p: [f64; 3]) -> Result6<FaceId> {
     measure::face_at(b, vector(p))
         .filter(|(_, distance)| *distance <= tol::LINEAR)

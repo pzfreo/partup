@@ -1,9 +1,11 @@
 mod cavity;
 #[cfg(feature = "experimental")]
 mod edit;
+mod horn;
 mod partition;
 #[cfg(feature = "experimental")]
 mod precision;
+mod select;
 use crate::{Model, Section};
 use springrep::{
     boolean::difference,
@@ -739,13 +741,30 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 // Resolve against the current trimmed topology, before changing any edges.
                 let mut selected = Vec::new();
                 for point in points {
-                    let id = edit::edge(&solid, name, *point)?;
+                    let id = select::edge(&solid, name, *point)?;
                     // An edge set may have several witnesses on the same curve.
                     // Resolve every point and preserve first occurrence order.
                     if !selected.contains(&id) {
                         selected.push(id);
                     }
                 }
+                let out = if *fillet {
+                    springrep::blend::fillet_edges(&solid, &selected, *radius, name)
+                } else {
+                    springrep::blend::chamfer_edges(&solid, &selected, *radius, name)
+                }?;
+                if needed.contains(name) {
+                    named.insert(name, out.clone());
+                }
+                out
+            }
+            Operation::EdgeFinish {
+                name,
+                edges,
+                radius,
+                fillet,
+            } => {
+                let selected = select::resolve(&solid, name, edges)?;
                 let out = if *fillet {
                     springrep::blend::fillet_edges(&solid, &selected, *radius, name)
                 } else {
@@ -1102,6 +1121,13 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                     Some(Operation::Sweep(next)) if next.support.is_none()
                         && !matches!(next.motion, Motion::Through | Motion::Wrap(_)));
                 let result = boolean_result(&solid, &tool, f.op)
+                    .or_else(|err| {
+                        if op_index == 0 {
+                            horn::half(m, &solid, &tool, f).ok_or(err)
+                        } else {
+                            Err(err)
+                        }
+                    })
                     .map_err(|e| format!("{}: {e}", f.feature))?;
                 if result.solid_ids().next().is_none()
                     && (!can_continue_empty || f.op == Boolean::Add)

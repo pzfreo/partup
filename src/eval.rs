@@ -861,6 +861,41 @@ fn history<'a>(
                     fillet: *fillet,
                 });
             }
+            Statement::EdgeFinish {
+                name,
+                edges,
+                radius,
+                fillet,
+            } => {
+                let radius = length(radius, env)?;
+                let edges = match edges {
+                    EdgeSet::Near(p) if first.is_some() => EdgeSet::Near(xyz(p, env)?),
+                    EdgeSet::All(id) if names.contains(id) => EdgeSet::All(id.clone()),
+                    EdgeSet::Shared {
+                        first,
+                        second,
+                        lateral,
+                        convex,
+                    } if first != second && names.contains(first) && names.contains(second) => {
+                        EdgeSet::Shared {
+                            first: first.clone(),
+                            second: second.clone(),
+                            lateral: *lateral,
+                            convex: *convex,
+                        }
+                    }
+                    _ => return Err(format!("invalid edge selection for {name}")),
+                };
+                if radius <= 0. || !names.insert(name.clone()) {
+                    return Err(format!("invalid edge finish {name}"));
+                }
+                following.push(Operation::EdgeFinish {
+                    name: name.clone(),
+                    edges,
+                    radius,
+                    fillet: *fillet,
+                });
+            }
             Statement::Finish {
                 name,
                 feature,
@@ -872,12 +907,22 @@ fn history<'a>(
                 if radius <= 0. || !names.contains(feature) || !names.insert(name.clone()) {
                     return Err(format!("invalid edge finish {name} on {feature}"));
                 }
+                if caps == &["floor"]
+                    && !following.iter().any(|op| {
+                        matches!(op, Operation::Sweep(s) if s.feature == *feature
+                        && s.op == Boolean::Cut && s.height > 0.
+                        && matches!(s.motion, Motion::Linear | Motion::Placed(_)))
+                    })
+                {
+                    return Err("floor requires a finite cut".into());
+                }
                 following.push(Operation::Finish {
                     name: name.clone(),
                     feature: feature.clone(),
                     caps: caps
                         .iter()
                         .map(|c| {
+                            let c = if c == "floor" { "end" } else { c.as_str() };
                             if reversed.contains(feature) {
                                 if c == "start" {
                                     "end".into()
@@ -885,7 +930,7 @@ fn history<'a>(
                                     "start".into()
                                 }
                             } else {
-                                c.clone()
+                                c.to_owned()
                             }
                         })
                         .collect(),
@@ -1124,6 +1169,7 @@ fn resolve(
                 Operation::Spin { name, .. }
                 | Operation::Mirror { name, .. }
                 | Operation::Shell { name, .. }
+                | Operation::EdgeFinish { name, .. }
                 | Operation::Finish { name, .. }
                 | Operation::DirectEdit { name, .. }
                 | Operation::PointFinish { name, .. }

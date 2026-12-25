@@ -1,5 +1,12 @@
 # UpPart and partdown-conformance handover
 
+## Edge selection and horn cuts (issues #8–13)
+
+Run `cargo test --locked --test edge_sets` for five selector families and
+a meridian split at exact axis contact. The default `near:` selector accepts
+a single unambiguous point. The experimental list spelling remains gated.
+For the limits of the half-turn fallback see docs/compatibility.md.
+
 ## Helical sweeps, ellipses and inline splines (issues #5–7)
 
 Run `cargo test --locked --test profile_forms` for the three default-feature

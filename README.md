@@ -88,7 +88,7 @@ UpPart also supports typed parameters, units, arithmetic and trigonometry, reusa
 
 Default builds reject four locally designed forms. To try the [experimental proposals](docs/compatibility.md#experimental-modelling-commands), build with `cargo build --release --locked --features experimental`. This enables `precisionSweep`, `directEdit`, `readStep` and `edges(at:…)`.
 
-Use named edge selectors for ordinary Partdown designs. Reserve coordinate picks such as `rim = chamfer(edges(at:[[0,2,8]]),1)` for experiments.
+Select [edges](docs/compatibility.md#edge-sets-on-the-current-solid) by feature, shared faces, pocket floor or a unique point such as `edges(near:[0,-10,6])`. Reserve the list form such as `rim = chamfer(edges(at:[[0,2,8]]),1)` for experiments.
 
 Try a [two-link assembly](examples/pair.asm) with a cylindrical joint using `uppart build examples/pair.asm -o pair.step`. UpPart resolves sibling parts, applies component parameters and places each solid at its declared joint position.
 
