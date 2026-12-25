@@ -895,3 +895,7 @@ The following are self-contained reports in PartUp. Reproduced on 73206f63f7440b
 - [#76](https://github.com/pzfreo/partup/issues/76) gives a rotated ellipse and an independent area derivation. Check volume after STEP readback with the singular values of the relative linear map. The implementation uses polar bisectors instead.
 - [#77](https://github.com/pzfreo/partup/issues/77) and [#78](https://github.com/pzfreo/partup/issues/78) supply adjacent cubic sections of tilted loft cutters. Independent tests construct a split parabola and solve the fillet centre condition in the horizontal plane. The chamfer contacts are the normal offset on the cap and the vertical offset on the wall.
 - [#79](https://github.com/pzfreo/partup/issues/79) describes the exterior parallel contours of a convex spline pocket. Check both ends of a different lens at several heights using a quarter circle, and compare normals along each shared tip arc.
+
+## Imported cut ownership, 2026-12-25
+
+[PartUp #81](https://github.com/pzfreo/partup/issues/81) supplies an original pair of rectangular cutters and point and sketch controls. Reproduced both selector orders on 431870ec7c53bdb185aa0f978917d67d99bab05f. An independent rectangular prism test varies the stock dimensions, chamfer distance, cutter placement and sibling naming, checking STEP volume and area.

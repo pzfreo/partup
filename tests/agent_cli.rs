@@ -270,3 +270,49 @@ fn offset_band_on_revolved_sleeve() {
         (9. * (25. - 9.) - 2. * (25. - 16.)) * std::f64::consts::PI,
     );
 }
+
+#[test]
+fn imported_cut_owns_the_shared_edge() {
+    let d = Dir::new("cut-owner");
+    // The cutter's internal name deliberately collides with the main blank.
+    d.write(
+        "cap.part",
+        r#"partdown 2 part "Plane cutter" {
+        sketch s on xy(5) { patch=rect(20,20) }
+        blank=extrude(s,6)
+    }"#,
+    );
+    for (source, selector) in [
+        (r#""cap.part""#, "lid,side"),
+        ("tool", "side,lid"),
+        (
+            "tool,origin:place(origin:[0,0,0],z:[0,0,1],x:[0,1,0])",
+            "lid,side",
+        ),
+        (r#""cap.part""#, "near:[0,3,5]"),
+    ] {
+        d.write(
+            "cut.part",
+            &format!(
+                r#"partdown 2 part "Bevel" {{
+            use tool=part("cap.part")
+            sketch s on xy {{ stock=rect(10,8) }}
+            blank=extrude(s,9)
+            lid=cut(import:{source})
+            sketch strip on xy(10) {{ strip1=rect(16,4,center:[0,5]) }}
+            side=cut(strip,depth:12)
+            bevel=chamfer(edges({selector}),0.5)
+        }}"#
+            ),
+        );
+        d.run(&["build", "cut.part", "--force"], 0);
+        let bytes = fs::read(d.0.join("cut.step")).unwrap();
+        let b = springrep::step::read_part(&bytes, "check").unwrap();
+        assert!(springrep::check::check(&b).is_empty());
+        assert_eq!(b.solid_ids().count(), 1);
+        let volume = 10. * (7. * 5. - 0.5 * 0.5 / 2.);
+        let area = 2. * (70. + 50. + 35.) - 2. * 10. * 0.5 - 0.5 * 0.5 + 10. * 0.5 * 2f64.sqrt();
+        assert!((springrep::measure::volume(&b) - volume).abs() < 1e-7);
+        assert!((springrep::measure::area(&b) - area).abs() < 1e-7);
+    }
+}

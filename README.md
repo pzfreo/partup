@@ -156,6 +156,7 @@ AP242 includes stable identifiers by default. Use `--no-uuids` to omit them. Sup
 
 - Assemblies export a flat AP214 snapshot. Joint motion and hierarchy are omitted. Component volumes include overlaps.
 - Materials, colours, manufacturing routes and frames remain in the intermediate representation. Check export warnings. Inspect critical fits separately, especially for sculpted surfaces, reconstructed meshes and approximated ellipse offsets.
+- Imported cuts expose their local feature name to [shared-edge selectors](docs/compatibility.md#imported-cutters-and-selectors).
 - Use `edges(near:[x,y,z])` for a unique point on an edge. The list form `edges(at:…)`, `precisionSweep`, `directEdit` and `readStep` are [experimental](docs/compatibility.md#experimental-modelling-commands) and disabled by default.
 - See the [compatibility notes](docs/compatibility.md) for [file limits](docs/compatibility.md#file-dependencies-and-resource-limits), [placed drafts and patterned cutters](docs/compatibility.md#patterned-cutters-and-placed-drafts), and [shell and offset geometry](docs/compatibility.md#shell-witnesses-and-parallel-geometry). The [language audit](docs/language-audit.md) distinguishes observed syntax from inferred behaviour.
 

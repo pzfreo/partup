@@ -304,6 +304,17 @@ fn profiles_for(section: &Section) -> Result6<Vec<Profile>> {
     }
     Ok(profiles)
 }
+// Keep the face roles, but scope them to the importing feature. Internal
+// names of the sibling can collide with unrelated features in this part.
+fn imported(model: &Model, feature: &str) -> Result6<Brep> {
+    let mut solid = build(model)?;
+    solid.rename_faces(|n| {
+        let mut face = n.clone();
+        face.feature = feature.to_owned();
+        [face]
+    });
+    Ok(solid)
+}
 fn attach(solid: &mut Brep, f: &crate::ir::Frame) -> Result6<()> {
     // Express imported geometry relative to its source attachment frame.
     let x = vector(f.x);
@@ -359,13 +370,7 @@ fn sweep(
         return Ok(springrep::mesh::solid(&points, &triangles)?);
     }
     if let Motion::Imported(m) = &model.motion {
-        let mut b = build(m)?;
-        b.rename_faces(|n| {
-            let mut n = n.clone();
-            n.feature = model.feature.clone();
-            [n]
-        });
-        return Ok(b);
+        return imported(m, &model.feature);
     }
     let frame = |w: f64| {
         if let Some(f) = match &model.motion {
@@ -1070,7 +1075,7 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 out
             }
             Operation::CutTool { name, tool, pose } => {
-                let mut tool = build(tool)?;
+                let mut tool = imported(tool, name)?;
                 if let Some(f) = pose {
                     attach(&mut tool, f)?;
                 }

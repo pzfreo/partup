@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Imported cut ownership
+
+For #81 the stock import and cut import paths share a face naming helper. See imported_cut_owns_the_shared_edge in tests/agent_cli.rs.
+
 ## Native rim fixes after 73206f6
 
 Issues #76–79 use analytic ellipse intersections, spline knot removal and convex pocket corner patches. See docs/compatibility.md for the geometric limits. Run the smooth_rims integration tests and step::prism unit tests with locked defaults. The implementation stays native-only.
