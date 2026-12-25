@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Endpoint constraints
+
+Run tests/path_stops.rs for #21, #54 and #55. Curved clipping and stopping inside tangent chains remain explicit limits.
+
 ## Placed sections, clipping and indexing
 
 See tests/frame_planes.rs and tests/ellipse_band.rs for #20, #34, #26, #30 and #37. Preserve per-section bases and the distinction between placement planes and face identities.

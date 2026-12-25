@@ -169,8 +169,20 @@ impl Reader<'_> {
                 } else {
                     Transform::Named(self.ident()?.to_owned())
                 };
+                let (start, end) = if self.take(",") {
+                    self.expect("smooth")?;
+                    self.expect(":")?;
+                    match self.ident()? {
+                        "start" => (true, false),
+                        "end" => (false, true),
+                        "both" => (true, true),
+                        _ => return Err(self.error("expected start, end or both")),
+                    }
+                } else {
+                    (false, false)
+                };
                 self.expect(")")?;
-                steps.push(Step::Spline(Box::new(points)));
+                steps.push(Step::Spline(Box::new(points), start, end));
                 continue;
             }
             let end = self.coord()?;

@@ -77,6 +77,12 @@ pub struct Oval {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct PathRun {
+    pub points: Vec<Point>,
+    pub smooth_start: bool,
+    pub smooth_end: bool,
+}
+#[derive(Debug, Clone, PartialEq)]
 pub enum Section {
     InsetEllipse(Oval, f64),
     OrientedEllipses(Vec<(Oval, f64)>),
@@ -88,7 +94,7 @@ pub enum Section {
         clip: Option<[Point; 2]>,
     },
     /// A closed boundary. Two points denote a line, longer runs interpolate a cubic.
-    SplinePath(Vec<Vec<Point>>),
+    SplinePath(Vec<PathRun>),
     Ellipse {
         center: Point,
         radii: Point,
@@ -257,6 +263,7 @@ pub enum EdgeSet<P> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Operation {
     EdgeFinish {
+        stop_at_ends: bool,
         name: String,
         edges: Vec<EdgeSet<[f64; 3]>>,
         radius: f64,

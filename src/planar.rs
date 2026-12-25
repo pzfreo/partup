@@ -610,7 +610,28 @@ impl SketchEval<'_> {
         }
         for step in steps {
             let edge = match step {
-                Step::Spline(_) => return Err("spline paths need a standalone outline".into()),
+                Step::Spline(list, false, false) => {
+                    // With chord parametrization, collinear samples advancing
+                    // strictly along the chord interpolate the exact line.
+                    let pts = self.positions(list)?;
+                    let end = *pts.last().ok_or("empty spline")?;
+                    let chord = end - p;
+                    let mut last = p;
+                    if pts.len() < 2 {
+                        return Err("spline requires two further points".into());
+                    }
+                    for q in pts {
+                        if (q - p).cross(chord) != 0.
+                            || (q - last).dot(chord) <= 0.
+                            || q.dist(last) < 1e-9
+                        {
+                            return Err("nonlinear spline paths need a standalone outline".into());
+                        }
+                        last = q;
+                    }
+                    Geom::Line { a: p, b: end }
+                }
+                Step::Spline(..) => return Err("smooth splines need a standalone outline".into()),
                 Step::Line(to) => Geom::Line {
                     a: p,
                     b: self.p(to)?,
@@ -1181,7 +1202,7 @@ pub(super) fn section(sketch: &Sketch, env: &Env, formulas: &super::Formulas) ->
                 }
             }
             Profile::Path(start, steps, None)
-                if steps.iter().any(|s| matches!(s, Step::Spline(_))) =>
+                if steps.iter().any(|s| matches!(s, Step::Spline(..))) =>
             {
                 let first = ctx.p(start)?;
                 let mut p = first;
@@ -1190,7 +1211,7 @@ pub(super) fn section(sketch: &Sketch, env: &Env, formulas: &super::Formulas) ->
                     let mut pts = vec![p];
                     match step {
                         Step::Line(end) => pts.push(ctx.p(end)?),
-                        Step::Spline(list) => {
+                        Step::Spline(list, ..) => {
                             let points = ctx.positions(list)?;
                             if points.len() < 2 {
                                 return Err("spline requires two further points".into());
@@ -1203,10 +1224,18 @@ pub(super) fn section(sketch: &Sketch, env: &Env, formulas: &super::Formulas) ->
                         return Err("repeated spline point".into());
                     }
                     p = *pts.last().unwrap();
-                    runs.push(pts.into_iter().map(array).collect());
+                    runs.push(crate::ir::PathRun {
+                        points: pts.into_iter().map(array).collect(),
+                        smooth_start: matches!(step, Step::Spline(_, true, _)),
+                        smooth_end: matches!(step, Step::Spline(_, _, true)),
+                    });
                 }
                 if p.dist(first) > 1e-9 {
-                    runs.push(vec![array(p), array(first)]);
+                    runs.push(crate::ir::PathRun {
+                        points: vec![array(p), array(first)],
+                        smooth_start: false,
+                        smooth_end: false,
+                    });
                 } else if runs.len() == 1 {
                     return Err("single-spline loop requires a periodic curve, but spline(samples) uses open interpolation even when its endpoints coincide. Use separate segments to specify the intended outline".into());
                 }

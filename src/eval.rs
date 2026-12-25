@@ -1366,6 +1366,7 @@ fn history<'a>(
                 });
             }
             Statement::EdgeFinish {
+                stop_at_ends,
                 name,
                 edges,
                 radius,
@@ -1426,6 +1427,7 @@ fn history<'a>(
                     return Err(format!("invalid edge finish {name}"));
                 }
                 following.push(Operation::EdgeFinish {
+                    stop_at_ends: *stop_at_ends,
                     name: name.clone(),
                     edges: selected,
                     radius,

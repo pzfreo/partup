@@ -907,3 +907,7 @@ PartUp issues [73](https://github.com/pzfreo/partup/issues/73), [74](https://git
 ### Parallel sections, ellipse windows and point choices (2026-12-25)
 
 Original reproductions from PartUp [20](https://github.com/pzfreo/partup/issues/20), [34](https://github.com/pzfreo/partup/issues/34), [26](https://github.com/pzfreo/partup/issues/26), [30](https://github.com/pzfreo/partup/issues/30) and [37](https://github.com/pzfreo/partup/issues/37). No external files retrieved. Tests use rigid motion of a conical frustum, equal cap heights, complementary half ellipses, cylinder bounds and scoped numeric lookup.
+
+### Mixed path and finish conditions (2026-12-25)
+
+PartUp [21](https://github.com/pzfreo/partup/issues/21), [54](https://github.com/pzfreo/partup/issues/54) and [55](https://github.com/pzfreo/partup/issues/55) provide standalone cases. No external files retrieved. Tests in tests/path_stops.rs use endpoint tangent vectors, path reversal, chord-length reproduction of a line and analytic corner sections. Tangent alignment is a geometric interpretation. Preserving Bessel speeds is a local interpolation choice.

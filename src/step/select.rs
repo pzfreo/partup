@@ -175,3 +175,47 @@ pub(super) fn shell_face(b: &Brep, feature: &str, p: Vec3) -> Result6<springrep:
     }
     selected.ok_or_else(|| "missing planar shell opening at witness".into())
 }
+
+// The native finish can extend along a tangent or shallow turn. Only pass
+// run_on:false to it when no unselected edge can continue the selected set.
+pub(super) fn require_stops(b: &Brep, selected: &BTreeSet<EdgeId>, fillet: bool) -> Result6<()> {
+    let limit = if fillet {
+        springrep::blend::FilletOptions::default().chain_angle
+    } else {
+        springrep::blend::ChamferOptions::default().chain_angle
+    };
+    let mut directions = BTreeMap::new();
+    for id in b.edge_ids() {
+        let edge = b.edge(id);
+        if edge.start == edge.end || edge.is_degenerate() {
+            continue;
+        }
+        let &[a, c] = b.edge_uses(id) else { continue };
+        if b.coedge_face(a) == b.coedge_face(c) {
+            continue;
+        }
+        let curve = edge.curve.as_ref().ok_or("missing edge geometry")?;
+        for (vertex, v) in [
+            (edge.start, curve.d1(edge.range.0).1),
+            (edge.end, -curve.d1(edge.range.1).1),
+        ] {
+            let d = v.unit().ok_or("indeterminate edge tangent")?;
+            directions
+                .entry(vertex)
+                .or_insert_with(Vec::new)
+                .push((selected.contains(&id), d));
+        }
+    }
+    for group in directions.values() {
+        for &(picked, d) in group {
+            if picked
+                && group
+                    .iter()
+                    .any(|&(other, v)| !other && -v.dot(d) >= limit.cos())
+            {
+                return Err("run_on:false cannot stop within a tangent or shallow chain".into());
+            }
+        }
+    }
+    Ok(())
+}

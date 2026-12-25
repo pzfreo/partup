@@ -1632,8 +1632,15 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         }
                         r.expect(",")?;
                         let radius = r.expr()?;
+                        let stop_at_ends = r.take(",");
+                        if stop_at_ends {
+                            r.expect("run_on")?;
+                            r.expect(":")?;
+                            r.expect("false")?;
+                        }
                         r.expect(")")?;
                         history.push(Statement::EdgeFinish {
+                            stop_at_ends,
                             name,
                             edges,
                             radius,

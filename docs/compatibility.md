@@ -584,3 +584,9 @@ A plain blind hole on a frame clears material outward to the exterior across any
 Independent loft sketches may use parallel explicit frames with matching normals. Section order follows the signed projection of each origin onto the common axis. Face-supported sections and tilted normals remain unsupported. A placement can use a cap split into coplanar fragments with matching normals, including a point in a gap. Operations requiring one face still require a unique match.
 
 An axis-aligned four-corner polygon can clip an ellipse in either winding. Rectangle subtraction retains the reversed ellipse arcs inside the rectangle and the straight intervals outside the opening. Indexed point literals use the same checked index for both coordinates. Sibling pairs expose components 0 and 1 through the existing scoped import evaluator.
+
+### Spline constraints and stopped edge finishes
+
+In mixed paths, `smooth:start`, `smooth:end` and `smooth:both` align the requested spline derivatives with adjoining straight runs, including a closing line. The interpolation keeps chord parameters and the endpoint speeds of the ordinary cubic. A requested spline-to-spline transition reports an error. Region operations can use a spline that advances strictly along one straight chord. General curved spline clipping remains unsupported.
+
+For explicit edge sets such as `edges(near:[9,7,3])`, fillet and chamfer accept `run_on:false` at sharp stops. An unselected tangent or shallow continuation produces a diagnostic because the native finish could otherwise propagate.

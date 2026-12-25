@@ -10,6 +10,7 @@ mod precision;
 mod prism;
 mod rolling;
 mod select;
+mod smooth;
 mod transition;
 use crate::{Model, Section};
 use springrep::{
@@ -252,18 +253,14 @@ fn profiles_for(section: &Section) -> Result6<Vec<Profile>> {
             let mut edges = vec![];
             for (i, run) in runs.iter().enumerate() {
                 let label = format!("curve_{i}");
-                if let [a, b] = run.as_slice() {
+                if let [a, b] = run.points.as_slice() {
                     edges.push(NamedSegment::line(
                         Vec2::new(a[0], a[1]),
                         Vec2::new(b[0], b[1]),
                         &label,
                     ));
                 } else {
-                    let pts = run
-                        .iter()
-                        .map(|p| Vec3::new(p[0], p[1], 0.))
-                        .collect::<Vec<_>>();
-                    let curve = springrep::geom::BSpline::interpolate_bessel(&pts)?;
+                    let curve = smooth::interpolate(runs, i)?;
                     edges.push(NamedSegment::new(
                         springrep::profile::Segment::Spline {
                             curve,
@@ -1014,6 +1011,7 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 out
             }
             Operation::EdgeFinish {
+                stop_at_ends,
                 name,
                 edges,
                 radius,
@@ -1028,6 +1026,9 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                             .into_iter()
                             .filter(|id| seen.insert(*id)),
                     );
+                }
+                if *stop_at_ends {
+                    select::require_stops(&solid, &seen, *fillet)?;
                 }
                 let out = if *fillet {
                     springrep::blend::fillet_edges(&solid, &selected, *radius, name).or_else(

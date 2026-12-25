@@ -114,7 +114,7 @@ pub enum Vertex {
 pub type Coord = Box<[Expr; 2]>;
 #[derive(Debug, PartialEq)]
 pub enum Step {
-    Spline(Box<Transform>),
+    Spline(Box<Transform>, bool, bool),
     Line(Coord),
     Arc(Coord, ArcSpec),
 }
@@ -175,6 +175,7 @@ pub enum PartRef {
 pub enum Statement {
     Skin(String, String, Expr),
     EdgeFinish {
+        stop_at_ends: bool,
         name: String,
         edges: Vec<crate::ir::EdgeSet<Box<[Expr; 3]>>>,
         radius: Expr,
