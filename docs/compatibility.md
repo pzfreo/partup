@@ -193,7 +193,7 @@ The [pair](../examples/pair.asm) uses two instances of the [link](../examples/li
 
 ### Empty sweep results and sketch contacts
 
-- A finite sweep cut or intersection can leave no stock. Later independent sweep tools are still evaluated. Further cuts and intersections leave the set empty and a subsequent addition can restore material. An empty final result, through cut on empty stock, wrap or request for a supporting face still fails.
+- A finite sweep cut or intersection can leave no stock. Named Boolean expressions preserve empty operands for subsequent expressions. Subtracting an empty tool leaves the stock unchanged. Later independent sweep tools are still evaluated. Further cuts and intersections leave the set empty and a subsequent addition can restore material. An empty final result, through cut on empty stock, wrap or request for a supporting face still fails.
 - For a convex polygon with exactly two adjacent equal positive corner radii, the fillets may consume the edge between them. PartUp rounds the intersection of the two flanking lines only if the tangent disk lies inside all original half-planes. Unequal radii and nonconvex profiles use the usual individual corner operations.
 - A single untransformed polygon written with direct coordinates can contain two strictly convex loops with the same winding and one repeated vertex. PartUp requires the contact to be unrounded and the loops to lie on opposite sides of a separating line through that vertex. They become separate profile islands. The extruded solids can touch along an edge. General crossings and overlapping loops remain unsupported.
 
@@ -529,7 +529,7 @@ with magnitude at least 90° remain unsupported.
 ### Shell witnesses and parallel geometry
 
 - `shell(open:base.near([-3,0,2]),wall:1)` selects a unique planar
-  polygon on the named feature using a world-space point. The point must
+  face bounded by lines and circular arcs on the named feature using a world-space point. The point must
   lie in its trimmed interior. Boundary points, duplicate openings and
   points in holes fail. Witnesses may be combined with named openings.
 - For two concentric circular loft sections of radii a and b separated
@@ -619,7 +619,9 @@ A witness must lie on a unique surviving edge. Rounding adjacent edges can short
 
 ### Mixed sculpt brushes
 
-One XY, XZ or YZ slab may precede limb and ball brushes. Its midplane is at zero and its round radius may be at most half the thickness. PartUp samples the slab and brushes on the same grid. Reduce `detail` to study sampling error. A zero-argument formula may return nested groups of balls and limbs. Each group folds the smooth union in source order with its blend as the child default. Explicit child blends override it. The group joins its parent with its own blend. PartUp interprets `pair:true` as the union of the entire brush or group and its reflection through YZ before blending into the parent. These are inferred conventions. Only zero blend guarantees order independence. Nested pairing, grouped raises, rotated cutting slabs, and interleaved slabs remain unsupported (#52).
+XY, XZ and YZ slabs can interleave with limb and ball brushes in the outer list. Each slab’s midplane is at zero and its round radius may be at most half the thickness. PartUp samples the slab and brushes on the same grid. Reduce `detail` to study sampling error. A zero-argument formula may return nested groups of balls and limbs. Each group folds the smooth union in source order with its blend as the child default. Explicit child blends override it. The group joins its parent with its own blend. PartUp interprets `pair:true` as the union of the entire brush or group and its reflection through YZ before blending into the parent. These are inferred conventions. Only zero blend guarantees order independence. Nested pairing and grouped raises remain unsupported.
+
+An outer sculpt cut subtracts rectangular slabs in list order. PartUp interprets each XY box as centred at the local origin, rotated about fixed X, Y and Z in that order, then translated to `at`. Pairing reflects the placed tool across YZ. The cut blend smooths the difference against the running field. These transform and smoothing rules are inferred. They do not establish how a slab could be rounded beyond half its thickness. The torso example in #52 requests 3 mm on a 5 mm slab and still fails that check. The numerical grid limit remains in effect. The arms design in #52 builds. The jaw’s paired sculpt works in isolation, but the subsequent additive extrusion is unsupported. The complete torso also encounters a separate indexed point-list syntax limit at line 36.
 
 Colour declarations accept a feature's `near([x,y,z])` target (#53). The IR stores the evaluated world point in millimetres by targeted declaration and target index. PartUp checks feature names and coordinates. It makes no face selection for colour and emits no STEP face styling.
 

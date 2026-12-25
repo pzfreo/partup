@@ -347,6 +347,21 @@ fn support_position(
     Err("expected a principal support plane".into())
 }
 
+fn slab_geometry(
+    slab: &Slab,
+    env: &Env,
+    formulas: &Formulas,
+) -> Result<(Section, f64, f64, Plane), String> {
+    let h = length(&slab.thickness, env)?;
+    let r = length(&slab.radius, env)?;
+    if h <= 0. || r < 0. || r > h / 2. {
+        return Err("invalid slab dimensions".into());
+    }
+    let Support::Plane(plane) = slab.outline.support else {
+        return Err("invalid slab support".into());
+    };
+    Ok((planar::section(&slab.outline, env, formulas)?, h, r, plane))
+}
 fn resolve_brush(
     item: &SculptItem,
     env: &Env,
@@ -360,6 +375,9 @@ fn resolve_brush(
     }
     *budget -= 1;
     let b = match item {
+        SculptItem::Slab(..) | SculptItem::Cut(..) => {
+            return Err("slabs and cuts require the outer sculpt list".into());
+        }
         SculptItem::Call(id) => {
             let Some(([], Profile::SculptGroup(group), captured)) = formulas.get(id) else {
                 return Err(format!("expected sculpt group formula {id}"));
@@ -664,30 +682,65 @@ fn history<'a>(
                     return Err("invalid sculpt".into());
                 }
                 let mut budget = 4096;
-                let out = brushes
-                    .iter()
-                    .map(|item| {
-                        resolve_brush(item, env, &special.formulas, default, 0, &mut budget)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                if seed.is_none() && out[0].by.is_some() {
-                    return Err("invalid sculpt".into());
+                let mut out = Vec::new();
+                for item in brushes {
+                    let empty = seed.is_none() && out.is_empty();
+                    let op = match item {
+                        SculptItem::Slab(slab) => {
+                            let (section, height, radius, plane) =
+                                slab_geometry(slab, env, &special.formulas)?;
+                            SculptOp::Slab {
+                                section: Box::new(section),
+                                height,
+                                radius,
+                                plane,
+                                blend: default,
+                            }
+                        }
+                        SculptItem::Cut(tools, blend) => {
+                            let blend = length(blend, env)?;
+                            if empty || blend < 0. {
+                                return Err("invalid sculpt cut".into());
+                            }
+                            let mut boxes = vec![];
+                            for t in tools {
+                                let half = xyz(&t.size, env)?.map(|d| d / 2.);
+                                if half.iter().any(|&d| d <= 0.) {
+                                    return Err("invalid slab tool size".into());
+                                }
+                                let mut turn = [0.; 3];
+                                for (angle, e) in turn.iter_mut().zip(t.turn.iter()) {
+                                    *angle = typed(e, env, ParameterType::Angle)?.to_radians();
+                                }
+                                boxes.push(BoxTool {
+                                    half,
+                                    turn,
+                                    at: xyz(&t.at, env)?,
+                                    pair: t.pair,
+                                });
+                            }
+                            SculptOp::Cut(boxes, blend)
+                        }
+                        _ => {
+                            let b = resolve_brush(
+                                item,
+                                env,
+                                &special.formulas,
+                                default,
+                                0,
+                                &mut budget,
+                            )?;
+                            if empty && b.by.is_some() {
+                                return Err("invalid sculpt".into());
+                            }
+                            SculptOp::Paint(b)
+                        }
+                    };
+                    out.push(op);
                 }
                 let (section, height, round, plane) = if let Some(slab) = seed {
-                    let h = length(&slab.thickness, env)?;
-                    let r = length(&slab.radius, env)?;
-                    if h <= 0. || r < 0. || r > h / 2. {
-                        return Err("invalid slab dimensions".into());
-                    }
-                    (
-                        planar::section(&slab.outline, env, &special.formulas)?,
-                        h,
-                        Some(r),
-                        match slab.outline.support {
-                            Support::Plane(p) => p,
-                            _ => return Err("invalid slab support".into()),
-                        },
-                    )
+                    let (section, h, r, p) = slab_geometry(slab, env, &special.formulas)?;
+                    (section, h, Some(r), p)
                 } else {
                     (Section::Contours(vec![]), 0., None, Plane::Xy)
                 };

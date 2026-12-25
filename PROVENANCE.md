@@ -993,3 +993,9 @@ The [tee nut](https://github.com/matthewyongenwang-coder/fence-without-barriers/
 ### Signed partial revolutions (2026-12-25)
 
 [PartUp #95](https://github.com/pzfreo/partup/issues/95) supplies two original rectangles related by a rigid rotation. The XZ sign comes from [the previous rotary audit](docs/rotary.md). A sector of radius R and height H through 90 degrees has volume πR²H/4 and both transverse centroid magnitudes 4R/(3π). Applying the sketch basis and translation to this local centroid gives a separate check of angle direction. The offset cut control uses the complementary first moment. No external design or STEP was opened for this fix.
+
+### Empty operands, trimmed shells and mixed slabs (2026-12-25)
+
+[PartUp #96](https://github.com/pzfreo/partup/issues/96) and [#97](https://github.com/pzfreo/partup/issues/97) provide original reproductions. No external files were needed. The new tests use separated blocks and a displaced cylinder, quarter-circle segments outside their chords, a circular cap and an annular exclusion. A rounded rectangle loses (4 − π)r² from the enclosing rectangle.
+
+For [#52](https://github.com/pzfreo/partup/issues/52) the pinned MIT arms and torso in “Sculpt groups and colour points” supply the rectangular cut and mixed-slab syntax. Tests use independent box overlaps, capsule volume and through slots. Rotation order, mirroring and blend composition remain inferred. No example establishes clipping a radius larger than half a slab’s thickness.

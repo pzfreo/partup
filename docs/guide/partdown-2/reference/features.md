@@ -181,7 +181,7 @@ part "Difference of named solids" {
 
 ## Intersection of named solids
 
-Keep their common volume. Explicit Boolean calls take two feature names and replace the running body. The two blocks overlap by 2 × 4 × 2 mm.
+Keep their common volume. An empty result can feed another named Boolean or an independent sweep. Union with an empty operand retains the other operand. A final empty solid or a request for a face on empty stock is an error. Explicit Boolean calls take two feature names and replace the running body. The two blocks overlap by 2 × 4 × 2 mm.
 
 **`intersection.part`**
 

@@ -112,3 +112,46 @@ fn standing_slabs() {
         assert!(actual.centroid.iter().all(|x| x.abs() < 0.01));
     }
 }
+
+#[test]
+fn crossed_slabs_and_limb() {
+    // Orthogonal 8 by 4 by 2 slabs share a 2 by 4 by 2 box. A radius
+    // 0.5 capsule centred on y contributes two 1 mm ends and a sphere.
+    let a = "slab(rect(8,4),2,on:xy,round:0)";
+    let b = "slab(rect(4,8),2,on:yz,round:0)";
+    let c = "limb([[0,-3,0],[0,3,0]],d:[1,1])";
+    let expected = 112. + PI * (0.5 + 1. / 6.);
+    for items in [format!("{a},{c},{b}"), format!("{c},{b},{a}")] {
+        let m = sculpt("", &items, 0.11).unwrap().measurements();
+        assert_eq!(m.solids, 1);
+        assert!((m.volume / expected - 1.).abs() < 0.01, "{}", m.volume);
+        assert!(m.centroid.iter().all(|x| x.abs() < 0.01));
+        for (actual, expected) in m.dimensions.into_iter().zip([8., 7., 8.]) {
+            assert!((actual - expected).abs() < 0.05, "{actual} vs {expected}");
+        }
+    }
+    assert!(sculpt("", &format!("{c},slab(rect(8,4),2,on:xy,round:1.1)"), 0.2).is_err());
+}
+
+#[test]
+fn turned_slab_tools() {
+    // Turn the long side of a 4 by 2 tool into the vertical direction,
+    // then cut a 1 by 2 through slot at each of x = +/- 2.
+    let stock = "slab(rect(8,6),2,on:xy,round:0)";
+    let tool = "slab(rect(4,2),1,on:xy,turn:[0,90 deg,0],at:[2,0,0],pair:true)";
+    let src = format!("{stock},cut([{tool}],blend:0)");
+    for s in [src.clone(),src.replace(tool,"slab(rect(1,2),4,on:xy,turn:[0,0,0],at:[2,0,0]),slab(rect(1,2),4,on:xy,turn:[0,0,0],at:[-2,0,0])")]{
+        let m=sculpt("",&s,0.125).unwrap().measurements();
+        assert_eq!(m.solids,1);
+        assert!((m.volume/88.-1.).abs()<0.01,"{}",m.volume);
+        assert!(m.centroid.iter().all(|x|x.abs()<0.01));
+    }
+    for bad in [
+        format!("cut([{tool}],blend:0)"),
+        src.replace("blend:0", "blend:-1"),
+        src.replace("90 deg", "90 mm"),
+        src.replace("rect(4,2)", "rect(0,2)"),
+    ] {
+        assert!(spheres("", &bad).is_err());
+    }
+}

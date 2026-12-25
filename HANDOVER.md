@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## After 0.2.5
+
+See tests/m6.rs for empty named solids (#96), tests/parallels.rs for circular shell trims (#97) and tests/mixed_sculpt.rs for interleaved slabs and placed rectangular cuts (#52). Keep the final-empty, boundary and slab radius checks. The release tag predates this batch.
+
 ## PartUp 0.2.5
 
 This release includes native sibling STEP imports and the signed partial-turn fix through #95. See CHANGELOG.md for CLI overwrite changes and docs/tray-reader.md for the remaining tray limitation. The release uses the locked default features.

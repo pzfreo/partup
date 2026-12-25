@@ -43,7 +43,16 @@ pub enum BindingKind {
     },
 }
 #[derive(Debug, PartialEq)]
+pub struct SlabTool {
+    pub size: [Expr; 3],
+    pub turn: Box<[Expr; 3]>,
+    pub at: Box<[Expr; 3]>,
+    pub pair: bool,
+}
+#[derive(Debug, PartialEq)]
 pub enum SculptItem {
+    Slab(Box<Slab>),
+    Cut(Vec<SlabTool>, Expr),
     Shape(Box<Brush>),
     Group(Vec<SculptItem>, bool, Option<Expr>),
     Call(String),

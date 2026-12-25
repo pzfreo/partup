@@ -83,7 +83,7 @@ part "Plane-supported drilling" {
 
 ## Open shells
 
-`shell(open:faces,wall:thickness)` removes openings and leaves an inward wall. Combine named openings and world-space points with `+`. A point must identify one trimmed planar polygon interior. Boundaries, holes and duplicates fail.
+`shell(open:faces,wall:thickness)` removes openings and leaves an inward wall. Combine named openings and world-space points with `+`. A point must lie inside one planar face bounded by lines, circular arcs or circles. Boundaries, holes and duplicates fail.
 
 **`cup.part`**
 

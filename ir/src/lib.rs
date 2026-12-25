@@ -145,6 +145,25 @@ pub enum Boolean {
     Intersect,
 }
 #[derive(Debug, Clone, PartialEq)]
+pub struct BoxTool {
+    pub half: [f64; 3],
+    pub turn: [f64; 3],
+    pub at: [f64; 3],
+    pub pair: bool,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub enum SculptOp {
+    Paint(Brush),
+    Slab {
+        section: Box<Section>,
+        plane: Plane,
+        height: f64,
+        radius: f64,
+        blend: f64,
+    },
+    Cut(Vec<BoxTool>, f64),
+}
+#[derive(Debug, Clone, PartialEq)]
 pub struct Brush {
     pub pair: bool,
     pub children: Vec<Brush>,
@@ -159,7 +178,7 @@ pub enum Motion {
     StepFile(std::sync::Arc<[u8]>, Option<f64>),
     Precision(Box<precise::Precision>),
     /// Brushes, sampling interval and optional rounding of the seed slab.
-    Limbs(Vec<Brush>, f64, Option<f64>),
+    Limbs(Vec<SculptOp>, f64, Option<f64>),
     Mesh(Vec<[[f64; 3]; 3]>),
     Sculpt {
         origin: [f64; 3],

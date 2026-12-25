@@ -1,7 +1,7 @@
 //! Sample the complete sculpt and its subsequent prismatic features as
 //! one implicit solid. Surface nets use one dual vertex per crossing cell.
 use super::*;
-use crate::ir::Plane;
+use crate::ir::{BoxTool, Plane, SculptOp};
 use springrep::profile::region::Region;
 fn regions(s: &Section) -> Result6<Vec<Region>> {
     profiles_for(s)?
@@ -239,6 +239,16 @@ fn brush(b: &crate::ir::Brush, p: P) -> f64 {
         d
     }
 }
+// Invert the X, then Y, then Z rotations about the tool centre.
+fn local_point(mut p: P, turn: P) -> P {
+    for k in (0..3).rev() {
+        let (s, t) = turn[k].sin_cos();
+        let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+        (p[i], p[j]) = (p[i] * t + p[j] * s, p[j] * t - p[i] * s);
+    }
+
+    p
+}
 fn single(b: &crate::ir::Brush, mut p: P) -> f64 {
     if !b.children.is_empty() {
         return b.children.iter().fold(f64::INFINITY, |d, c| {
@@ -251,12 +261,7 @@ fn single(b: &crate::ir::Brush, mut p: P) -> f64 {
         for k in 0..3 {
             p[k] -= c[k];
         }
-        for k in (0..3).rev() {
-            let (s, t) = b.turn[k].sin_cos();
-            let (i, j) = ((k + 1) % 3, (k + 2) % 3);
-            (p[i], p[j]) = (p[i] * t + p[j] * s, p[j] * t - p[i] * s);
-        }
-        return ellipsoid(p, r);
+        return ellipsoid(local_point(p, b.turn), r);
     }
     for pair in b.stations.windows(2) {
         let [(a, r), (c, u)] = [pair[0], pair[1]];
@@ -312,6 +317,62 @@ fn bounds(b: &crate::ir::Brush) -> (P, P) {
     }
     (low, high)
 }
+struct SlabField {
+    shapes: Vec<Region>,
+    axes: [usize; 3],
+    half: f64,
+    radius: f64,
+    blend: f64,
+}
+impl SlabField {
+    fn new(section: &Section, plane: Plane, height: f64, radius: f64, blend: f64) -> Result6<Self> {
+        // Centred slabs are invariant under reversal of their plane normal.
+        let axes = match plane {
+            Plane::Xy => [0, 1, 2],
+            Plane::Yz => [1, 2, 0],
+            Plane::Xz => [0, 2, 1],
+        };
+        Ok(Self {
+            shapes: regions(section)?,
+            axes,
+            half: height / 2.,
+            radius,
+            blend,
+        })
+    }
+    fn extend(&self, a: &mut P, c: &mut P) {
+        let [u, v, w] = self.axes;
+        for p in extent_points(&self.shapes) {
+            a[u] = a[u].min(p.x - self.blend);
+            a[v] = a[v].min(p.y - self.blend);
+            c[u] = c[u].max(p.x + self.blend);
+            c[v] = c[v].max(p.y + self.blend);
+        }
+        a[w] = a[w].min(-self.half - self.blend);
+        c[w] = c[w].max(self.half + self.blend);
+    }
+    fn paint(&self, grid: &mut Grid) {
+        let [u, v, w] = self.axes;
+        let [nx, ny, _] = grid.size;
+        let stride = [1, nx, nx * ny];
+        let r = self.radius;
+        for y in 0..grid.size[v] {
+            for x in 0..grid.size[u] {
+                let p = Vec2::new(
+                    grid.lo[u] + x as f64 * grid.h,
+                    grid.lo[v] + y as f64 * grid.h,
+                );
+                let d = distance(&self.shapes, p) + r;
+                for z in 0..grid.size[w] {
+                    let normal = grid.lo[w] + z as f64 * grid.h;
+                    let field = box_distance(d, normal.abs() - self.half + r) - r;
+                    let cell = &mut grid.v[x * stride[u] + y * stride[v] + z * stride[w]];
+                    *cell = union_distance(*cell, field, self.blend);
+                }
+            }
+        }
+    }
+}
 struct Grid {
     lo: P,
     h: f64,
@@ -351,6 +412,37 @@ impl Grid {
                         *d -= by * t * t * (3. - 2. * t);
                     } else {
                         *d = union_distance(*d, shape, b.blend);
+                    }
+                }
+            }
+        }
+    }
+    fn subtract_boxes(&mut self, tools: &[BoxTool], blend: f64) {
+        let [nx, ny, _] = self.size;
+        for tool in tools {
+            let radius = vector(tool.half).norm() + blend + 2. * self.h;
+            let distance = |p: P| {
+                let q = local_point(std::array::from_fn(|i| p[i] - tool.at[i]), tool.turn);
+                let [x, y, z]: P = std::array::from_fn(|i| q[i].abs() - tool.half[i]);
+                box_distance(box_distance(x, y), z)
+            };
+            let [cx, cy, cz] = tool.at;
+            let lo = if tool.pair { -cx.abs() } else { cx };
+            let hi = if tool.pair { cx.abs() } else { cx };
+            for z in self.range(2, cz - radius, cz + radius) {
+                for y in self.range(1, cy - radius, cy + radius) {
+                    for x in self.range(0, lo - radius, hi + radius) {
+                        let cell = &mut self.v[x + nx * (y + ny * z)];
+                        if *cell > blend + 2. * self.h {
+                            continue;
+                        }
+                        let p: P =
+                            std::array::from_fn(|i| self.lo[i] + [x, y, z][i] as f64 * self.h);
+                        let mut d = distance(p);
+                        if tool.pair {
+                            d = d.min(distance([-p[0], p[1], p[2]]));
+                        }
+                        *cell = -union_distance(-*cell, d, blend);
                     }
                 }
             }
@@ -437,54 +529,52 @@ pub(super) fn sample(m: &Model) -> Result6<Brep> {
         return Err("unsupported sampled hole".into());
     }
     let mut grid = match &m.motion {
-        Motion::Limbs(brushes, h, round) => {
+        Motion::Limbs(ops, h, round) => {
             let mut a = [f64::INFINITY; 3];
             let mut c = [f64::NEG_INFINITY; 3];
-            for b in brushes {
-                let (l, u) = bounds(b);
-                for k in 0..3 {
-                    a[k] = a[k].min(l[k]);
-                    c[k] = c[k].max(u[k]);
-                }
+            let seed = round
+                .map(|r| SlabField::new(&m.section, m.plane, m.height, r, 0.))
+                .transpose()?;
+            if let Some(s) = &seed {
+                s.extend(&mut a, &mut c);
             }
-            // The slab is centred on its plane, so reversing the normal leaves its distance unchanged.
-            let [u, v, w] = match m.plane {
-                Plane::Xy => [0, 1, 2],
-                Plane::Yz => [1, 2, 0],
-                Plane::Xz => [0, 2, 1],
-            };
-            let slab = if let Some(radius) = round {
-                let shapes = regions(&m.section)?;
-                for p in extent_points(&shapes) {
-                    a[u] = a[u].min(p.x);
-                    a[v] = a[v].min(p.y);
-                    c[u] = c[u].max(p.x);
-                    c[v] = c[v].max(p.y);
-                }
-                a[w] = a[w].min(m.base);
-                c[w] = c[w].max(m.base + m.height);
-                Some((shapes, *radius))
-            } else {
-                None
-            };
-            let mut grid = Grid::new(a, c, *h)?;
-            if let Some((shapes, r)) = slab {
-                let [nx, ny, _] = grid.size;
-                let stride = [1, nx, nx * ny];
-                for y in 0..grid.size[v] {
-                    for x in 0..grid.size[u] {
-                        let p = Vec2::new(grid.lo[u] + x as f64 * h, grid.lo[v] + y as f64 * h);
-                        let d = distance(&shapes, p) + r;
-                        for z in 0..grid.size[w] {
-                            let normal = grid.lo[w] + z as f64 * h;
-                            grid.v[x * stride[u] + y * stride[v] + z * stride[w]] =
-                                box_distance(d, normal.abs() - m.height / 2. + r) - r;
+            let mut slabs = Vec::new();
+            for op in ops {
+                match op {
+                    SculptOp::Paint(b) => {
+                        let (l, u) = bounds(b);
+                        for k in 0..3 {
+                            a[k] = a[k].min(l[k]);
+                            c[k] = c[k].max(u[k]);
                         }
                     }
+                    SculptOp::Slab {
+                        section,
+                        plane,
+                        height,
+                        radius,
+                        blend,
+                    } => {
+                        let slab = SlabField::new(section, *plane, *height, *radius, *blend)?;
+                        slab.extend(&mut a, &mut c);
+                        slabs.push(slab);
+                    }
+                    SculptOp::Cut(..) => {}
                 }
             }
-            for b in brushes {
-                grid.paint(b)
+            let mut grid = Grid::new(a, c, *h)?;
+            if let Some(s) = seed {
+                s.paint(&mut grid);
+            }
+            let mut fields = slabs.into_iter();
+            for op in ops {
+                match op {
+                    SculptOp::Paint(b) => grid.paint(b),
+                    SculptOp::Slab { .. } => {
+                        fields.next().ok_or("missing slab field")?.paint(&mut grid)
+                    }
+                    SculptOp::Cut(tools, blend) => grid.subtract_boxes(tools, *blend),
+                }
             }
             grid
         }

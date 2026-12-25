@@ -13,6 +13,8 @@ sculpt([slab(region, thickness, on: xy|xz|yz, round: radius), brush, ...],
 ball(centre, d: length|triple [, pair: bool] [, blend: length])
 limb(centres, d: diameters [, pair: bool] [, blend: length])
 group([brush, ...] [, pair: bool] [, blend: length])
+cut([slab(rect(w,d), h, on: xy, turn: triple, at: triple [, pair: bool]), ...],
+    blend: length)
 raise(brush, by: length [, blend: length])
 group([slab(region, thickness, on: xy, round: radius)], at: triple)
 ```
@@ -135,7 +137,7 @@ part "Inclined sheet" {
 
 ## Slab with posts
 
-Start the list with one slab centred on the XY, XZ or YZ plane. The round radius can range from zero to half the thickness. Subsequent limbs and balls use world coordinates. A zero blend joins the sampled shapes without smoothing the junction.
+Place slabs on XY, XZ or YZ anywhere in the outer list of balls and limbs. Each slab is centred on its plane. The round radius can range from zero to half the thickness. Subsequent limbs and balls use world coordinates. A zero blend joins the sampled shapes without smoothing the junction.
 
 **`twin-posts.part`**
 
@@ -183,5 +185,22 @@ part "Mirrored brush group" {
     ball([1,0,0],d:sizeD)
   ],pair:true))
   body = sculpt([lobes()],blend:0,detail:0.2)
+}
+```
+
+## Cut a pair of slots
+
+This form requires a build after PartUp 0.2.5. The first slab spans Z from −1 to 1. Turning a 4 mm tool through 90 degrees about Y makes it pass through the plate. PartUp applies turns about X, Y and Z in order before translation. Pairing reflects the placed tool across YZ. With no smoothing, the target volume is 96 − 2 × 4 = 88 mm³ before sampling.
+
+**`paired-slots.part`**
+
+```text
+partdown 2
+part "Cut a pair of slots" {
+  plate = sculpt([
+    slab(rect(8,6),2,on:xy,round:0),
+    cut([slab(rect(4,2),1,on:xy,turn:[0,90 deg,0],
+              at:[2,0,0],pair:true)],blend:0)
+  ],blend:0,detail:0.125)
 }
 ```

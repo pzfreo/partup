@@ -157,7 +157,8 @@ AP242 includes stable identifiers by default. Use `--no-uuids` to omit them. Sup
 - Assemblies export a flat AP214 snapshot. Joint motion and hierarchy are omitted. Component volumes include overlaps.
 - For a positive quarter-turn about local Y, a positive X radius turns toward the sketch normal. Recheck partial turns and cuts that compensated for the old sign outside XZ.
 - Round the complete wall rim or both rims of a single end chamfer on a convex extrusion with tangent straight and circular sides. The two rounds need room for a flat bevel between them.
-- Sculpt a leading XY, XZ or YZ slab with balls and limbs. A zero-argument formula can return a brush group. PartUp interprets `pair:true` as reflection across YZ.
+- On main after 0.2.5, named Boolean chains may pass through an empty set. Shell openings accept interior points on planar faces with circular trims.
+- Sculpt with XY, XZ or YZ slabs, balls and limbs. Interleaving slabs and using rotated rectangular cutting tools require main after 0.2.5. A zero-argument formula can return a brush group. PartUp interprets `pair:true` as reflection across YZ.
 - Colour targets such as `color hub.near([4,0,h]) "#408080"` retain evaluated world coordinates in metadata.
 - Materials, colours, manufacturing routes and frames remain in the intermediate representation. Check export warnings. Inspect critical fits separately, especially for sculpted surfaces, reconstructed meshes and approximated ellipse offsets.
 - Imported cuts expose their local feature name to [shared-edge selectors](docs/compatibility.md#imported-cutters-and-selectors).
@@ -238,7 +239,7 @@ python3 -B tools/test_downloads.py
 python3 tools/check_reference.py target/debug/partup
 ```
 
-The reference checker builds the 103 parts and 10 assemblies from the published Markdown, checks for solid STEP output and verifies the ZIP contents. [Documentation maintenance](HANDOVER.md#partdown-2-reference) covers regenerating the example archive and PDF. To preview the versioned site, install the [MkDocs requirements](docs/requirements.txt) in a virtual environment and run `mkdocs serve`.
+The reference checker builds the 104 parts and 10 assemblies from the published Markdown, checks for solid STEP output and verifies the ZIP contents. [Documentation maintenance](HANDOVER.md#partdown-2-reference) covers regenerating the example archive and PDF. To preview the versioned site, install the [MkDocs requirements](docs/requirements.txt) in a virtual environment and run `mkdocs serve`.
 
 <details>
 <summary>Run the separate public design corpus and STEP verifier</summary>

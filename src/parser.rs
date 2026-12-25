@@ -460,7 +460,59 @@ impl<'a> Reader<'a> {
         self.expect(")")?;
         Ok((pair.unwrap_or(false), blend))
     }
+    fn sculpt_cut(&mut self) -> Result<SculptItem, String> {
+        self.expect("(")?;
+        self.expect("[")?;
+        let mut tools = vec![];
+        loop {
+            for k in ["slab", "(", "rect", "("] {
+                self.expect(k)?;
+            }
+            let width = self.expr()?;
+            self.expect(",")?;
+            let depth = self.expr()?;
+            self.expect(")")?;
+            self.expect(",")?;
+            let height = self.expr()?;
+            for k in [",", "on", ":", "xy", ",", "turn", ":"] {
+                self.expect(k)?;
+            }
+            let turn = self.triple()?;
+            for k in [",", "at", ":"] {
+                self.expect(k)?;
+            }
+            let at = self.triple()?;
+            let (pair, blend) = self.sculpt_options()?;
+            if blend.is_some() {
+                return Err(self.error("set blend on the sculpt cut"));
+            }
+            tools.push(SlabTool {
+                size: [width, depth, height],
+                turn,
+                at,
+                pair,
+            });
+            if !self.take(",") {
+                break;
+            }
+        }
+        for k in ["]", ",", "blend", ":"] {
+            self.expect(k)?;
+        }
+        let blend = self.expr()?;
+        self.expect(")")?;
+        Ok(SculptItem::Cut(tools, blend))
+    }
     fn sculpt_item(&mut self, depth: usize) -> Result<SculptItem, String> {
+        if depth == 0 && self.take("slab") {
+            self.expect("(")?;
+            let slab = self.slab("slab", false)?;
+            self.expect(")")?;
+            return Ok(SculptItem::Slab(Box::new(slab)));
+        }
+        if depth == 0 && self.take("cut") {
+            return self.sculpt_cut();
+        }
         if self.take("group") {
             self.expect("(")?;
             self.expect("[")?;
