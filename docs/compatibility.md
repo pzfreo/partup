@@ -590,3 +590,9 @@ An axis-aligned four-corner polygon can clip an ellipse in either winding. Recta
 In mixed paths, `smooth:start`, `smooth:end` and `smooth:both` align the requested spline derivatives with adjoining straight runs, including a closing line. The interpolation keeps chord parameters and the endpoint speeds of the ordinary cubic. A requested spline-to-spline transition reports an error. Region operations can use a spline that advances strictly along one straight chord. General curved spline clipping remains unsupported.
 
 For explicit edge sets such as `edges(near:[9,7,3])`, fillet and chamfer accept `run_on:false` at sharp stops. An unselected tangent or shallow continuation produces a diagnostic because the native finish could otherwise propagate.
+
+### Named sides and scalloped bevels
+
+For a single original extruded profile, use `edges(base.end, base.side(outline.left))` or an indexed polygon member such as `base.side(outline.edge[0])`. Each member must survive as a unique face. The parser retains `hole(stock.side(edge[6]),...)` but evaluation diagnoses the unresolved drilling frame. No top-facing default is assumed.
+
+A top bevel on a circular plate with disjoint scallops can be constructed from opposed cones when the ordinary edge construction fails. The radius of the parent disk decreases by the axial setback while each notch radius increases by the same amount. Overlapping expanded cutters and setbacks reaching the base are excluded from this construction.

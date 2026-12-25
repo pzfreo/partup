@@ -911,3 +911,7 @@ Original reproductions from PartUp [20](https://github.com/pzfreo/partup/issues/
 ### Mixed path and finish conditions (2026-12-25)
 
 PartUp [21](https://github.com/pzfreo/partup/issues/21), [54](https://github.com/pzfreo/partup/issues/54) and [55](https://github.com/pzfreo/partup/issues/55) provide standalone cases. No external files retrieved. Tests in tests/path_stops.rs use endpoint tangent vectors, path reversal, chord-length reproduction of a line and analytic corner sections. Tangent alignment is a geometric interpretation. Preserving Bessel speeds is a local interpolation choice.
+
+### Named flanks and circular notches (2026-12-25)
+
+Standalone inputs from PartUp [32](https://github.com/pzfreo/partup/issues/32) and [41](https://github.com/pzfreo/partup/issues/41). No external files fetched. tests/named_sides.rs checks swept triangular losses, winding reversal and the setback at 16 equally spaced grooves and 16 intervening spans. Original zero-based polygon numbering follows the local path convention. The indexed hole comment explicitly leaves frame orientation unsettled.

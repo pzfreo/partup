@@ -32,22 +32,42 @@ impl<'a> Reader<'a> {
         let mut group = vec![];
         loop {
             let role = if self.take(".") { self.ident()? } else { "" };
-            if !matches!(
-                role,
-                "" | "top"
-                    | "bottom"
-                    | "start"
-                    | "end"
-                    | "left"
-                    | "right"
-                    | "front"
-                    | "back"
-                    | "walls"
-                    | "sides"
-            ) {
-                return Err(self.error("expected face group"));
+            if role == "side" {
+                self.expect("(")?;
+                let profile = self.ident()?;
+                self.expect(".")?;
+                let member = self.ident()?;
+                let key = if matches!(member, "edge" | "seg") {
+                    self.expect("[")?;
+                    let n = self.number()?;
+                    if n.fract() != 0. || n > 1023. {
+                        return Err(self.error("invalid side index"));
+                    }
+                    self.expect("]")?;
+                    format!("{member}.{n}")
+                } else {
+                    member.to_owned()
+                };
+                self.expect(")")?;
+                group.push((id, format!("side.{profile}.{key}")));
+            } else {
+                if !matches!(
+                    role,
+                    "" | "top"
+                        | "bottom"
+                        | "start"
+                        | "end"
+                        | "left"
+                        | "right"
+                        | "front"
+                        | "back"
+                        | "walls"
+                        | "sides"
+                ) {
+                    return Err(self.error("expected face group"));
+                }
+                group.push((id, role.to_owned()));
             }
-            group.push((id, role.to_owned()));
             if !self.take("+") {
                 break;
             }
@@ -1765,7 +1785,20 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         None
                     };
                     let role = if station.is_none() && r.take(".") {
-                        r.ident()?.to_string()
+                        let role = r.ident()?;
+                        if role == "side" && r.take("(") {
+                            r.expect("edge")?;
+                            r.expect("[")?;
+                            let n = r.number()?;
+                            if n.fract() != 0. || n > 1023. {
+                                return Err(r.error("invalid side index"));
+                            }
+                            r.expect("]")?;
+                            r.expect(")")?;
+                            format!("side.edge.{n}")
+                        } else {
+                            role.to_string()
+                        }
                     } else {
                         String::new()
                     };

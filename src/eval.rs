@@ -718,6 +718,9 @@ fn history<'a>(
                 sink,
                 bore,
             } => {
+                if support.role.starts_with("side.edge.") {
+                    return Err("indexed side hole needs a verified drilling frame".into());
+                }
                 let diameter = length(diameter, env)?;
                 let depth = depth.as_ref().map(|e| length(e, env)).transpose()?;
                 let counterbore = if let Some(pair) = bore {
@@ -1379,6 +1382,36 @@ fn history<'a>(
                     for (id, role) in &mut out.0 {
                         if !names.contains(id) {
                             return Err(format!("unknown feature {id}"));
+                        }
+                        if let Some(query) = role.strip_prefix("side.") {
+                            let (profile, member) =
+                                query.split_once('.').ok_or("missing profile member")?;
+                            let f = first
+                                .iter()
+                                .chain(following.iter().filter_map(|op| {
+                                    if let Operation::Sweep(f) = op {
+                                        Some(f.as_ref())
+                                    } else {
+                                        None
+                                    }
+                                }))
+                                .find(|s| s.feature == *id)
+                                .ok_or("expected extrusion")?;
+                            if f.profile != profile
+                                || !matches!(f.motion, Motion::Linear | Motion::Placed(_))
+                            {
+                                return Err("expected original extruded profile".into());
+                            }
+                            let (sketch, ..) = sketches.get(&f.sketch).ok_or("missing sketch")?;
+                            let key = planar::named_side(
+                                sketch,
+                                env,
+                                &special.formulas,
+                                &f.section,
+                                member,
+                            )?;
+                            *role = format!("label.{key}");
+                            continue;
                         }
                         match role.as_str() {
                             "top" => *role = "end".into(),

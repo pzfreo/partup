@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Side identity and bevels
+
+See tests/named_sides.rs for #32 and #41. Hole placement on indexed sides remains unresolved.
+
 ## Endpoint constraints
 
 Run tests/path_stops.rs for #21, #54 and #55. Curved clipping and stopping inside tangent chains remain explicit limits.

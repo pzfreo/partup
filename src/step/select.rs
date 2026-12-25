@@ -43,6 +43,23 @@ pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> Result6<
         )),
         _ => None,
     };
+    if let EdgeSet::Faces { first, second, .. } = set {
+        for (feature, role) in first.0.iter().chain(&second.0) {
+            if let Some(key) = role.strip_prefix("label.")
+                && b.face_ids()
+                    .filter(|&id| {
+                        b.face(id)
+                            .names
+                            .iter()
+                            .any(|n| n.feature == *feature && n.face == key)
+                    })
+                    .count()
+                    != 1
+            {
+                return Err(format!("missing or ambiguous side of {feature}").into());
+            }
+        }
+    }
     let mut selected = vec![];
     for id in b.edge_ids() {
         let &[a, c] = b.edge_uses(id) else { continue };
@@ -74,6 +91,7 @@ pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> Result6<
                         "" => true,
                         "sides" | "walls" => !matches!(n.face.as_str(), "start" | "end"),
                         "start" | "end" => n.face == *role,
+                        r if r.starts_with("label.") => n.face == r[6..],
                         r => orientation == Some(r),
                     }
                 })

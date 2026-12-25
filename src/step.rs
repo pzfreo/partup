@@ -9,6 +9,7 @@ mod partition;
 mod precision;
 mod prism;
 mod rolling;
+mod scallop;
 mod select;
 mod smooth;
 mod transition;
@@ -1467,6 +1468,9 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                     springrep::blend::fillet_edges(&solid, &selected, *radius, name)
                 } else {
                     match springrep::blend::chamfer_edges(&solid, &selected, *radius, name) {
+                        Err(e) if feature == &m.feature && caps == &["end"] => {
+                            return scallop::bevel(m, *radius, name).map_err(|_| e.into());
+                        }
                         Err(_) if feature == &m.feature && caps == &["start"] => {
                             return bevel_base(m, op_index, *radius);
                         }

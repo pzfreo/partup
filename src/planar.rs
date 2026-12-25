@@ -1545,3 +1545,70 @@ pub(super) fn side_index(
         .position(|s| s.names.contains(&label))
         .ok_or_else(|| "invalid path segment index".into())
 }
+
+// Translate a source edge label to the normalized sweep boundary. In
+// particular a clockwise polygon need not retain its input edge order.
+pub(super) fn named_side(
+    sketch: &Sketch,
+    env: &Env,
+    formulas: &super::Formulas,
+    section: &Section,
+    member: &str,
+) -> R<String> {
+    let [(_, profile)] = sketch.profiles.as_slice() else {
+        return Err("side needs an unambiguous original profile".into());
+    };
+    let index = |s: &str| {
+        s.parse::<usize>()
+            .map_err(|_| "invalid side index".to_owned())
+    };
+    let label = match profile {
+        Profile::Rect(..) => {
+            let (i, face) = match member {
+                "left" => (3, "u_min"),
+                "right" => (1, "u_max"),
+                "top" => (2, "v_max"),
+                "bottom" => (0, "v_min"),
+                _ => return Err("unknown rectangle side".into()),
+            };
+            if matches!(section, Section::Rectangle { .. }) {
+                return Ok(face.into());
+            }
+            i
+        }
+        Profile::Polygon(..) => index(
+            member
+                .strip_prefix("edge.")
+                .ok_or("expected polygon edge")?,
+        )?,
+        Profile::Path(..) => index(member.strip_prefix("seg.").ok_or("expected path segment")?)?,
+        Profile::Slot(..) => match member {
+            "start" => 3,
+            "end" => 1,
+            _ => return Err("expected slot end".into()),
+        },
+        _ => return Err("unsupported side identity".into()),
+    };
+    let ctx = SketchEval {
+        profiles: &sketch.profiles,
+        formulas,
+        budget: &std::cell::Cell::new(1024),
+        env,
+        names: BTreeMap::new(),
+    };
+    let region = ctx.region(profile, 0)?;
+    if contours(region.clone())? != *section {
+        return Err("lost profile identity".into());
+    }
+    let key = label.to_string();
+    let mut hits = region.loops[0]
+        .segs
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.names.contains(&key));
+    let (j, _) = hits.next().ok_or("missing profile side")?;
+    if hits.next().is_some() {
+        return Err("ambiguous profile side".into());
+    }
+    Ok(format!("edge_0_{j}"))
+}
