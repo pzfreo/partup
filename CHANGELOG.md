@@ -1,5 +1,15 @@
 # UpPart releases
 
+## 0.2.2
+
+- Fixed imported cutters in patterns and mirrors (#62). Earlier versions could silently leave holes missing or add material. Rebuild affected designs and check the resulting solids.
+- Preserved the sketch frame for single-direction drafted extrusions, including reversed pulls (#63).
+- Kept sibling file resolution and parameter overrides through nested solid imports and cutters (#46, #61).
+- Fixed a seam-dependent first cut on a full revolution with a parabolic profile (#56).
+- Clarified diagnostics for the existing limits of 100 helix turns and 1,024 history entries (#57, #60). Added regression coverage for spinning a named loft cut (#59).
+
+The default build includes AP242 and keeps experimental syntax disabled.
+
 ## 0.2.1
 
 - Fixed combined start and end chamfers on stepped parts and equal-setback chamfers across slope reversals.

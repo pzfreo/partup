@@ -319,3 +319,7 @@ tests/public_forms.rs for STEP volume, area, topology and centroid
 checks on independently dimensioned examples.
 
 All 143 locked default-feature workspace tests, formatting and Clippy passed.
+
+### Release 0.2.2
+
+Patch release of the two verified fixes on main since 0.2.1. Only package versions and release notes change in this commit.
