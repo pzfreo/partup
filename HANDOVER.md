@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Helical sweeps and spline closure, December 25
+
+The #72 sketch helix budget counts all boundary segments before sweeping. Retain the separate wire coil limit. The #71 diagnostic explains why an open interpolant cannot serve as a single periodic loop. See `tests/profile_forms.rs` for independent analytic controls. No periodic spline convention was inferred.
+
 ## Public geometry supplement, December 25
 
 See [four pinned pairs](PROVENANCE.md#additional-public-pairs) and `tests/spread.rs`. The cover and both Eclipse designs export with default features. The hub uses unsupported `check min_wall` and its rounded outline also needs investigation. Preserve both diagnostics. The reference now includes spread and repeated seats (92 parts, 10 assemblies). Keep the separate 100-design manifest unchanged.

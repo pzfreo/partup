@@ -1120,6 +1120,8 @@ pub(super) fn section(sketch: &Sketch, env: &Env, formulas: &super::Formulas) ->
                 }
                 if p.dist(first) > 1e-9 {
                     runs.push(vec![array(p), array(first)]);
+                } else if runs.len() == 1 {
+                    return Err("single-spline loop requires a periodic curve, but spline(samples) uses open interpolation even when its endpoints coincide. Use separate segments to specify the intended outline".into());
                 }
                 return Ok(Section::SplinePath(runs));
             }

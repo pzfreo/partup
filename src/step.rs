@@ -406,6 +406,25 @@ fn sweep(
         return Ok(springrep::loft::loft(&sections, true, &model.feature)?);
     }
     let profiles = profiles_for(&model.section)?;
+    if let Motion::Helix { turns, pitch, .. } = model.motion {
+        // Each boundary segment sweeps a surface whose control net grows
+        // with angular travel. Keep all previously accepted short sweeps,
+        // including complex sections, and budget longer ones by total work.
+        let segments = profiles
+            .iter()
+            .flat_map(|p| &p.loops)
+            .try_fold(0usize, |n, lp| n.checked_add(lp.segments.len()))
+            .ok_or("helix section size overflow")?;
+        if segments == 0 || (turns > 100. && turns > 1024. / segments as f64) {
+            return Err(format!(
+                "helix sweep exceeds resource budget ({turns} turns, {segments} boundary segments)"
+            )
+            .into());
+        }
+        if !(pitch * turns).is_finite() {
+            return Err("helix travel overflow".into());
+        }
+    }
     if let Motion::Tube {
         points,
         bend,

@@ -139,18 +139,70 @@ fn rigid_helical_cut() {
 }
 
 #[test]
-fn transverse_helix_limit() {
+fn long_helix_section_conserves_volume() {
+    // Translation in Z is monotone. Every horizontal slice has radius 0.2,
+    // and the transverse first moments cancel over each complete turn.
+    let m = model(
+        "frame axis=place(origin:[0,0,0],z:[0,0,1])
+        sketch disk on xy(3) { p=circle(d:0.4,center:[2,0]) }
+        wire=sweep(disk,along:helix(pitch:2,turns:101,about:axis))",
+    )
+    .unwrap();
+    let mass = m.measurements();
+    assert_eq!(mass.solids, 1);
+    near(mass.volume, 202. * PI * 0.2_f64.powi(2));
+    near(mass.dimensions[2], 202.);
+    for (a, b) in mass.centroid.into_iter().zip([0., 0., 104.]) {
+        near(a, b);
+    }
+    let step = export_step(&m).unwrap();
+    assert_eq!(step.matches("CLOSED_SHELL(").count(), 1);
+}
+
+#[test]
+fn helix_input_and_work_limits() {
     let coil = "frame axis=place(origin:[0,0,0],z:[0,0,1])
         sketch disk on xy { p=circle(d:1,center:[2,0]) }
         wire=sweep(disk,along:helix(pitch:2,turns:101,about:axis))";
-    assert!(
-        model(coil)
-            .unwrap_err()
-            .contains("turn count 101 must be positive and at most 100")
-    );
+    for bad in ["0", "-1"] {
+        assert!(
+            model(&coil.replace("turns:101", &format!("turns:{bad}")))
+                .unwrap_err()
+                .contains("finite and positive")
+        );
+    }
     assert!(
         model(&coil.replace("pitch:2", "pitch:0"))
             .unwrap_err()
             .contains("pitch must be positive")
     );
+    for over in [
+        coil.replace("turns:101", "turns:1e100"),
+        coil.replace("circle(d:1", "rect(1,1")
+            .replace("turns:101", "turns:257"),
+    ] {
+        assert!(model(&over).unwrap_err().contains("resource budget"));
+    }
+    assert!(
+        model(&coil.replace("pitch:2", "pitch:1e307"))
+            .unwrap_err()
+            .contains("travel overflow")
+    );
+}
+
+#[test]
+fn coincident_spline_endpoints_do_not_request_periodic_interpolation() {
+    let panel = |steps: &str| {
+        model(&format!(
+            "sketch s on xy {{ panel=path([3,0],{steps}) }} plate=extrude(s,3)"
+        ))
+    };
+    let err = panel("spline([[0,2],[-3,0],[0,-2],[3,0]])").unwrap_err();
+    assert!(
+        err.contains("periodic curve") && err.contains("open interpolation"),
+        "{err}"
+    );
+    // Equal chords give y = ±2(1 - x²/9) over [-3,3], enclosing area 16.
+    let m = panel("spline([[0,2],[-3,0]]),spline([[0,-2],[3,0]])").unwrap();
+    check(&m, 48., [0., 0., 1.5]);
 }

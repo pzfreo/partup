@@ -489,8 +489,17 @@ Mixed or filtered selections do not use this fallback.
   not consume entries. Profile elements inside a sketch are separate from
   the history count.
 - For a sketch swept or cut along a helix, pitch must be positive and turns
-  must be greater than zero and at most 100. Fractional turns are allowed.
-  These bounds are PartUp resource limits, not claims about Partdown syntax.
+  must be positive and finite. Fractional turns are allowed. Above 100
+  turns the turn count times the total number of boundary segments across
+  all regions and holes must fit within 1,024. A one-segment circle can
+  therefore sweep 128 turns. A four-line rectangle can sweep 256. PartUp
+  rejects excess work and nonfinite travel before building the sweep.
+  The separate diameter-based wire coil still allows up to 100 turns.
+  These budgets are PartUp implementation choices.
+- A single interpolating spline that returns to its first sample does not
+  specify periodic interpolation. PartUp requires a periodic curve for a
+  one-segment loop and reports this limitation. Multiple spline segments
+  interpolate independently and may have different curvature at joins.
 
 A failed first cut on a full revolution with a revolution surface and no
 secondary hole can retry with the stock seam rotated by 90 degrees.

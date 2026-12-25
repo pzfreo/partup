@@ -1413,9 +1413,9 @@ fn history<'a>(
                     if pitch <= 0. {
                         return Err("helix pitch must be positive".into());
                     }
-                    if !(turns > 0. && turns <= 100.) {
+                    if !turns.is_finite() || turns <= 0. {
                         return Err(format!(
-                            "helix turn count {turns} must be positive and at most 100"
+                            "helix turn count {turns} must be finite and positive"
                         ));
                     }
                     (

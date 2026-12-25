@@ -134,6 +134,8 @@ AP242 includes stable identifiers by default. Use `--no-uuids` to omit them. Sup
 
 ## Limits
 
+- Sketch helices can exceed 100 turns subject to a [geometry budget](docs/compatibility.md#file-dependencies-and-resource-limits). A single spline cannot form a periodic loop by repeating the first point.
+
 - Assemblies export a flat AP214 snapshot. Joint motion and hierarchy are omitted. Component volumes include overlaps.
 - Materials, colours, manufacturing routes and frames remain in the intermediate representation. Check export warnings. Inspect critical fits separately, especially for sculpted surfaces, reconstructed meshes and approximated ellipse offsets.
 - Use `edges(near:[x,y,z])` for a unique point on an edge. The list form `edges(at:…)`, `precisionSweep`, `directEdit` and `readStep` are [experimental](docs/compatibility.md#experimental-modelling-commands) and disabled by default.
