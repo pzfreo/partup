@@ -1,6 +1,6 @@
 # Partdown 3 preview
 
-PartUp reads the language version from each file. This preview is available in development builds after 0.2.3. Use it to try designs and check the resulting geometry before relying on it.
+PartUp reads the language version from each file. This preview is available starting with PartUp 0.2.4. Use it to try designs and check the resulting geometry before relying on it.
 
 ## Try a part
 

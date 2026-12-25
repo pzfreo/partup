@@ -1,5 +1,14 @@
 # PartUp releases
 
+## 0.2.4
+
+- Added a [Partdown 3 preview](https://pzfreo.github.io/partup/partdown-3/). Each part and assembly reads its own version header. A literal millimetre default can supply a parameter’s type in version 3. Partdown 2 still requires explicit types. Use `partup info --json` to see the root file’s `partdown_version`.
+- Fixed parameter overrides across imports and assemblies. PartUp rejects incompatible units, supports parameters declared after sketches and points inference errors at the offending default. Recheck designs that previously passed angles as lengths.
+- Extended sketch helix sweeps beyond 100 turns within a geometry budget ([#72](https://github.com/pzfreo/partup/issues/72)). The separate wire coil limit remains 100 turns.
+- Clarified why repeating the first sample cannot make a single open spline periodic ([#71](https://github.com/pzfreo/partup/issues/71)).
+
+Partdown 3 support is partial. The default build includes AP242 and keeps experimental syntax disabled. Rust callers constructing `ast::Part` literals must supply the new `version` field.
+
 ## 0.2.3
 
 - UpPart is now **PartUp**. Use the `partup` command, Python distribution and Rust crate. Update scripts that call `uppart`. The repository is now [pzfreo/partup](https://github.com/pzfreo/partup).

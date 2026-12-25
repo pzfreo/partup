@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.4
+
+The release includes the Partdown 3 preview, cross-file parameter checks and the sketch helix and spline changes. Keep Partdown 2 as the established target. The two Cargo packages share the release version.
+
 ## Version review fixes
 
 The parser retains each language version on the part or assembly plan. Source overrides must stay dimensioned until bound. Only public numeric overrides use contextual values at entry. Sibling declarations include late parameters and preceding lets for parsed parts. Exercise `tests/versions.rs` for typed and inferred declarations, nested assemblies, range checks and source locations.

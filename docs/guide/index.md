@@ -17,7 +17,7 @@ If your file starts with `partdown 2`, [build your first part](partdown-2/index.
 
 ## Partdown 3 preview
 
-[Try a Partdown 3 part and a mixed-version project](partdown-3/index.md). Development builds after 0.2.3 read each file's header independently. Keep existing Partdown 2 files on version 2.
+[Try a Partdown 3 part and a mixed-version project](partdown-3/index.md). PartUp 0.2.4 and later read each file's header independently. Keep existing Partdown 2 files on version 2.
 
 ## Try PartUp
 
