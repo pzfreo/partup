@@ -354,8 +354,14 @@ fn slab_geometry(
 ) -> Result<(Section, f64, f64, Plane), String> {
     let h = length(&slab.thickness, env)?;
     let r = length(&slab.radius, env)?;
-    if h <= 0. || r < 0. || r > h / 2. {
+    if h <= 0. || r < 0. {
         return Err("invalid slab dimensions".into());
+    }
+    if r > h / 2. {
+        return Err(format!(
+            "slab round {r} mm exceeds half the {h} mm thickness (maximum {} mm)",
+            h / 2.
+        ));
     }
     let Support::Plane(plane) = slab.outline.support else {
         return Err("invalid slab support".into());

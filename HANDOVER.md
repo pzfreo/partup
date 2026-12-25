@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Follow-on sculpt operations
+
+The full jaw in #52 adds a hub after sculpting and cuts its fork. It now builds on the shared sampled grid. Indexed subsets of named points also parse in repeat lists. The torso still requests a 3 mm round on a 5 mm slab. No evidence establishes a valid interpretation beyond the half-thickness bound.
+
 ## After 0.2.5
 
 See tests/m6.rs for empty named solids (#96), tests/parallels.rs for circular shell trims (#97) and tests/mixed_sculpt.rs for interleaved slabs and placed rectangular cuts (#52). Keep the final-empty, boundary and slab radius checks. The release tag predates this batch.

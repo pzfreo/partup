@@ -31,3 +31,15 @@ fn brush_size() {
     assert!(compile(&src.replace("length", "angle")).is_err());
     assert!(compile(&src.replace("=6", "=0")).is_err());
 }
+
+#[test]
+fn select_points_by_index() {
+    let body = "let p=[[-6,0],[0,7],[4,2]] sketch s on xy { disks=repeat(circle(r:1),at:[p[2],p[0]]) } stock=extrude(s,2)";
+    let m = compile(body).unwrap().measurements();
+    assert_eq!(m.solids, 2);
+    assert!((m.volume - 4. * std::f64::consts::PI).abs() < 1e-7);
+    for (a, b) in m.centroid.into_iter().zip([-1., 1., 1.]) {
+        assert!((a - b).abs() < 1e-7);
+    }
+    assert!(compile(&body.replace("p[2]", "p[3]")).is_err());
+}

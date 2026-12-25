@@ -320,6 +320,7 @@ fn bounds(b: &crate::ir::Brush) -> (P, P) {
 struct SlabField {
     shapes: Vec<Region>,
     axes: [usize; 3],
+    middle: f64,
     half: f64,
     radius: f64,
     blend: f64,
@@ -335,6 +336,7 @@ impl SlabField {
         Ok(Self {
             shapes: regions(section)?,
             axes,
+            middle: 0.,
             half: height / 2.,
             radius,
             blend,
@@ -348,10 +350,11 @@ impl SlabField {
             c[u] = c[u].max(p.x + self.blend);
             c[v] = c[v].max(p.y + self.blend);
         }
-        a[w] = a[w].min(-self.half - self.blend);
-        c[w] = c[w].max(self.half + self.blend);
+        a[w] = a[w].min(self.middle - self.half - self.blend);
+        c[w] = c[w].max(self.middle + self.half + self.blend);
     }
-    fn paint(&self, grid: &mut Grid) {
+    fn paint(&self, grid: &mut Grid) -> Result6<()> {
+        let mut sampled = false;
         let [u, v, w] = self.axes;
         let [nx, ny, _] = grid.size;
         let stride = [1, nx, nx * ny];
@@ -364,13 +367,18 @@ impl SlabField {
                 );
                 let d = distance(&self.shapes, p) + r;
                 for z in 0..grid.size[w] {
-                    let normal = grid.lo[w] + z as f64 * grid.h;
+                    let normal = grid.lo[w] + z as f64 * grid.h - self.middle;
                     let field = box_distance(d, normal.abs() - self.half + r) - r;
                     let cell = &mut grid.v[x * stride[u] + y * stride[v] + z * stride[w]];
+                    sampled |= field < 0.;
                     *cell = union_distance(*cell, field, self.blend);
                 }
             }
         }
+        if !sampled {
+            return Err("no slab interior at this sampling detail".into());
+        }
+        Ok(())
     }
 }
 struct Grid {
@@ -528,6 +536,7 @@ pub(super) fn sample(m: &Model) -> Result6<Brep> {
     if m.hole.is_some() {
         return Err("unsupported sampled hole".into());
     }
+    let mut additions = BTreeMap::new();
     let mut grid = match &m.motion {
         Motion::Limbs(ops, h, round) => {
             let mut a = [f64::INFINITY; 3];
@@ -562,17 +571,32 @@ pub(super) fn sample(m: &Model) -> Result6<Brep> {
                     SculptOp::Cut(..) => {}
                 }
             }
+            // An independent extrusion can extend past the brush bounds.
+            // Size the shared grid first, then apply each tool in history order.
+            for (i, op) in m.following.iter().enumerate() {
+                if let Operation::Sweep(f) = op
+                    && f.op == Boolean::Add
+                    && f.motion == Motion::Linear
+                    && f.support.is_none()
+                {
+                    let mut field = SlabField::new(&f.section, f.plane, f.height.abs(), 0., 0.)?;
+                    field.middle = f.plane.world([0., 0.], f.base + f.height / 2.)[field.axes[2]];
+                    field.extend(&mut a, &mut c);
+                    additions.insert(i, field);
+                }
+            }
             let mut grid = Grid::new(a, c, *h)?;
             if let Some(s) = seed {
-                s.paint(&mut grid);
+                s.paint(&mut grid)?;
             }
             let mut fields = slabs.into_iter();
             for op in ops {
                 match op {
                     SculptOp::Paint(b) => grid.paint(b),
-                    SculptOp::Slab { .. } => {
-                        fields.next().ok_or("missing slab field")?.paint(&mut grid)
-                    }
+                    SculptOp::Slab { .. } => fields
+                        .next()
+                        .ok_or("missing slab field")?
+                        .paint(&mut grid)?,
                     SculptOp::Cut(tools, blend) => grid.subtract_boxes(tools, *blend),
                 }
             }
@@ -581,8 +605,12 @@ pub(super) fn sample(m: &Model) -> Result6<Brep> {
         Motion::Mesh(facets) => raster(facets)?,
         _ => unreachable!(),
     };
-    for op in &m.following {
-        grid.cut(op)?;
+    for (i, op) in m.following.iter().enumerate() {
+        if let Some(field) = additions.get(&i) {
+            field.paint(&mut grid)?;
+        } else {
+            grid.cut(op)?;
+        }
     }
     for v in &mut grid.v {
         *v = v.clamp(-grid.h * 2., grid.h * 2.);

@@ -999,3 +999,7 @@ The [tee nut](https://github.com/matthewyongenwang-coder/fence-without-barriers/
 [PartUp #96](https://github.com/pzfreo/partup/issues/96) and [#97](https://github.com/pzfreo/partup/issues/97) provide original reproductions. No external files were needed. The new tests use separated blocks and a displaced cylinder, quarter-circle segments outside their chords, a circular cap and an annular exclusion. A rounded rectangle loses (4 − π)r² from the enclosing rectangle.
 
 For [#52](https://github.com/pzfreo/partup/issues/52) the pinned MIT arms and torso in “Sculpt groups and colour points” supply the rectangular cut and mixed-slab syntax. Tests use independent box overlaps, capsule volume and through slots. Rotation order, mirroring and blend composition remain inferred. No example establishes clipping a radius larger than half a slab’s thickness.
+
+### Sculpt stock and named point subsets (2026-12-25)
+
+Reused the MIT jaw and torso sources in “Sculpt groups and colour points” for #52. The jaw places a later extrusion on YZ. The torso includes an explicit list of two indexed points. An independent XZ plate under a hemisphere checks sampling extent, orientation, volume and first moment. Two displaced disks check the indexed subset. The upper slab radius limit remains unchanged.

@@ -223,10 +223,13 @@ impl Reader<'_> {
             self.skip();
             if !self.rest.starts_with('[') {
                 let ahead = self.rest;
-                let is_formula =
-                    self.ident().is_ok_and(|id| self.formulas.contains_key(id)) && self.take("(");
+                // An indexed point such as spots[1] starts a coordinate
+                // list. Bare array names may instead form a choice of lists.
+                let point = self.ident().is_ok_and(|id| {
+                    self.take("[") || (self.formulas.contains_key(id) && self.take("("))
+                });
                 self.rest = ahead;
-                if is_formula {
+                if point {
                     self.rest = mark;
                     return self.positions_item();
                 }

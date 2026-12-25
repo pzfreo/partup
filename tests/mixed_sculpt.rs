@@ -155,3 +155,30 @@ fn turned_slab_tools() {
         assert!(spheres("", &bad).is_err());
     }
 }
+
+#[test]
+fn added_extrusion_expands_the_sculpt_grid() {
+    // The XZ slab covers the negative-Y hemisphere. Its exposed complement
+    // is a hemisphere centred 3R/8 above the equatorial plane.
+    let src = r#"partdown 2 part "Mount" {
+        dome=sculpt([ball([0,0,0],d:4)],blend:0,detail:0.15)
+        sketch foot on xz {plate=rect(6,6)}
+        base=extrude(foot,4)
+    }"#;
+    let m = evaluate(&parse(src).unwrap(), &Default::default())
+        .unwrap()
+        .measurements();
+    let cap = 16. * PI / 3.;
+    let expected = 144. + cap;
+    assert_eq!(m.solids, 1);
+    assert!((m.volume / expected - 1.).abs() < 0.01, "{}", m.volume);
+    assert!((m.centroid[1] - (-288. + cap * 0.75) / expected).abs() < 0.02);
+    assert!((m.dimensions[1] - 6.).abs() < 0.03);
+    let error = sculpt(
+        "",
+        "slab(rect(12,12),5,on:yz,round:3),ball([0,0,0],d:4)",
+        0.25,
+    )
+    .unwrap_err();
+    assert!(error.contains("maximum 2.5 mm"));
+}
