@@ -899,3 +899,7 @@ The following are self-contained reports in PartUp. Reproduced on 73206f63f7440b
 ## Imported cut ownership, 2026-12-25
 
 [PartUp #81](https://github.com/pzfreo/partup/issues/81) supplies an original pair of rectangular cutters and point and sketch controls. Reproduced both selector orders on 431870ec7c53bdb185aa0f978917d67d99bab05f. An independent rectangular prism test varies the stock dimensions, chamfer distance, cutter placement and sibling naming, checking STEP volume and area.
+
+### Recessed bores and expression contexts (2026-12-25)
+
+PartUp issues [73](https://github.com/pzfreo/partup/issues/73), [74](https://github.com/pzfreo/partup/issues/74), [75](https://github.com/pzfreo/partup/issues/75), [35](https://github.com/pzfreo/partup/issues/35) and [39](https://github.com/pzfreo/partup/issues/39) supply standalone inputs and observations. No external files fetched. Independent checks in tests/datum_ratios.rs use occupied axial lengths, triangular sections swept about the tube axis, cylinder volumes and similar triangles. Midpoint rounding remains unspecified.

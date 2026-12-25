@@ -800,7 +800,7 @@ fn history<'a>(
                                 plane: Plane::Xy,
                                 base: -h,
                                 height: h,
-                                motion: Motion::Placed(f),
+                                motion: Motion::PlacedBore(f),
                                 op: Boolean::Cut,
                                 support: None,
                             })));
@@ -1340,35 +1340,34 @@ fn history<'a>(
             } => {
                 let radius = length(radius, env)?;
                 let mut selected = Vec::new();
+                let resolve = |g: &FaceGroup| -> Result<FaceGroup, String> {
+                    let mut out = g.clone();
+                    for (id, role) in &mut out.0 {
+                        if !names.contains(id) {
+                            return Err(format!("unknown feature {id}"));
+                        }
+                        match role.as_str() {
+                            "top" => *role = "end".into(),
+                            "bottom" => *role = "start".into(),
+                            "start" if reversed.contains(id) => *role = "end".into(),
+                            "end" if reversed.contains(id) => *role = "start".into(),
+                            _ => {}
+                        }
+                    }
+                    Ok(out)
+                };
                 for set in edges {
                     selected.push(match set {
+                        EdgeSet::Circular(g) => EdgeSet::Circular(resolve(g)?),
                         EdgeSet::Faces {
                             first,
                             second,
                             convex,
-                        } => {
-                            let resolve = |g: &FaceGroup| -> Result<FaceGroup, String> {
-                                let mut out = g.clone();
-                                for (id, role) in &mut out.0 {
-                                    if !names.contains(id) {
-                                        return Err(format!("unknown feature {id}"));
-                                    }
-                                    match role.as_str() {
-                                        "top" => *role = "end".into(),
-                                        "bottom" => *role = "start".into(),
-                                        "start" if reversed.contains(id) => *role = "end".into(),
-                                        "end" if reversed.contains(id) => *role = "start".into(),
-                                        _ => {}
-                                    }
-                                }
-                                Ok(out)
-                            };
-                            EdgeSet::Faces {
-                                first: resolve(first)?,
-                                second: resolve(second)?,
-                                convex: *convex,
-                            }
-                        }
+                        } => EdgeSet::Faces {
+                            first: resolve(first)?,
+                            second: resolve(second)?,
+                            convex: *convex,
+                        },
                         EdgeSet::Near(p) if first.is_some() => EdgeSet::Near(xyz(p, env)?),
                         EdgeSet::Vertical(id) if names.contains(id) => {
                             EdgeSet::Vertical(id.clone())

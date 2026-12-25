@@ -199,3 +199,5 @@ part "Groups of faces" {
   finish = fillet(edges(plate.top,plate.front + plate.back),1)
 }
 ```
+
+Use `edges(tube.top + tube.bottom, circular)` to select the inner and outer circular rims of both caps of an extruded tube.

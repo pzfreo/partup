@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Datum and arithmetic regressions
+
+Run cargo test --locked --test datum_ratios for #73–75, #35 and #39. PlacedBore extends only the outer entry. Keep count validation strict and midpoint rounding explicit.
+
 ## Imported cut ownership
 
 For #81 the stock import and cut import paths share a face naming helper. See imported_cut_owns_the_shared_edge in tests/agent_cli.rs.

@@ -10,6 +10,10 @@ const SCALAR: Dimension = [0, 0];
 pub(crate) struct Value {
     n: f64,
     dim: Option<Dimension>,
+    // A bare operand in a length quotient can also denote millimetres.
+    // Keep the ordinary scaling interpretation until a use requires the other.
+    alternate: Option<Dimension>,
+    pitch: bool,
 }
 pub(crate) type Overrides = BTreeMap<String, Value>;
 
@@ -17,14 +21,27 @@ pub(crate) type Overrides = BTreeMap<String, Value>;
 // declaration. Source expressions keep their dimensions until binding.
 pub(crate) fn numeric_overrides(raw: &BTreeMap<String, f64>) -> Overrides {
     raw.iter()
-        .map(|(key, &n)| (key.clone(), Value { n, dim: None }))
+        .map(|(key, &n)| {
+            (
+                key.clone(),
+                Value {
+                    n,
+                    pitch: false,
+                    alternate: None,
+                    dim: None,
+                },
+            )
+        })
         .collect()
 }
 
 impl Value {
     pub(super) fn for_kind(self, kind: ParameterType) -> Result<f64, String> {
         let expected = parameter(self.n, kind)?;
-        if self.dim.is_some() && self.dim != expected.dim {
+        if kind == ParameterType::Count && self.pitch {
+            return Ok(self.n);
+        }
+        if self.dim.is_some() && self.dim != expected.dim && self.alternate != expected.dim {
             return Err(format!("expected {kind:?}"));
         }
         Ok(self.n)
@@ -82,9 +99,27 @@ impl std::ops::DerefMut for Env {
 }
 fn compatible(x: Value, y: Value) -> Result<Option<Dimension>, String> {
     if matches!((x.dim,y.dim),(Some(a),Some(b)) if a!=b) {
+        if x.alternate == y.dim {
+            return Ok(y.dim);
+        }
+        if y.alternate == x.dim {
+            return Ok(x.dim);
+        }
         return Err("incompatible dimensions".into());
     }
     Ok(x.dim.or(y.dim))
+}
+fn combine(a: Dimension, b: Dimension, divide: bool) -> Result<Dimension, String> {
+    let mut d = SCALAR;
+    for i in 0..2 {
+        d[i] = if divide {
+            a[i].checked_sub(b[i])
+        } else {
+            a[i].checked_add(b[i])
+        }
+        .ok_or("dimension overflow")?;
+    }
+    Ok(d)
 }
 fn product(x: Value, y: Value, divide: bool) -> Result<Value, String> {
     if divide && y.n == 0. {
@@ -94,22 +129,27 @@ fn product(x: Value, y: Value, divide: bool) -> Result<Value, String> {
     if x.dim.is_some() || y.dim.is_some() {
         let a = x.dim.unwrap_or(SCALAR);
         let b = y.dim.unwrap_or(SCALAR);
-        let mut d = SCALAR;
-        for i in 0..2 {
-            d[i] = if divide {
-                a[i].checked_sub(b[i])
-            } else {
-                a[i].checked_add(b[i])
-            }
-            .ok_or("dimension overflow")?;
-        }
+        let d = combine(a, b, divide)?;
         // Scaling an untyped literal by a dimensionless factor leaves it
         // contextual. A ratio of two typed lengths is still a strict scalar.
         if d != SCALAR || (x.dim.is_some() && (divide || y.dim.is_some())) {
             dim = Some(d);
         }
     }
+    let alternate = match (x.dim, y.dim) {
+        (None, Some(LENGTH)) if divide => Some(SCALAR),
+        _ if x.alternate.is_some() || y.alternate.is_some() => Some(combine(
+            x.alternate.or(x.dim).unwrap_or(SCALAR),
+            y.alternate.or(y.dim).unwrap_or(SCALAR),
+            divide,
+        )?),
+        _ => None,
+    };
     Ok(Value {
+        // A pitch is contextual only at a count binding. Propagating this
+        // alternative into products would turn width*(width/2) into a length.
+        pitch: divide && x.dim == Some(LENGTH) && y.dim.is_none(),
+        alternate,
         n: if divide { x.n / y.n } else { x.n * y.n },
         dim,
     })
@@ -139,6 +179,8 @@ fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value, String> {
             };
             Ok(Value {
                 n,
+                pitch: false,
+                alternate: None,
                 dim: Some(SCALAR),
             })
         }
@@ -150,6 +192,8 @@ fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value, String> {
             }
             Ok(Value {
                 n: y.n.atan2(x.n).to_degrees(),
+                pitch: false,
+                alternate: None,
                 dim: Some(ANGLE),
             })
         }
@@ -162,6 +206,8 @@ fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value, String> {
             };
             Ok(Value {
                 n: r.to_degrees(),
+                pitch: false,
+                alternate: None,
                 dim: Some(ANGLE),
             })
         }
@@ -172,17 +218,36 @@ fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value, String> {
             }
             Ok(Value {
                 n: v.n.sqrt(),
+                pitch: false,
+                alternate: None,
                 dim: v.dim.map(|d| d.map(|p| p / 2)),
+            })
+        }
+        ("round", [a]) => {
+            let v = eval(a, env)?;
+            if v.dim.is_some_and(|d| d != SCALAR) && v.alternate != Some(SCALAR) {
+                return Err("round requires a scalar".into());
+            }
+            if v.n.fract().abs() == 0.5 {
+                return Err("round midpoint rule is unspecified".into());
+            }
+            Ok(Value {
+                n: v.n.round(),
+                dim: v.dim.map(|_| SCALAR),
+                pitch: false,
+                alternate: None,
             })
         }
         ("floor", [a]) => {
             let v = eval(a, env)?;
-            if v.dim.is_some_and(|d| d != SCALAR) {
+            if v.dim.is_some_and(|d| d != SCALAR) && v.alternate != Some(SCALAR) {
                 return Err("floor requires a scalar".into());
             }
             Ok(Value {
                 n: v.n.floor(),
-                ..v
+                dim: v.dim.map(|_| SCALAR),
+                pitch: false,
+                alternate: None,
             })
         }
         ("abs", [a]) => {
@@ -197,6 +262,8 @@ fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value, String> {
                 } else {
                     x.n.max(y.n)
                 },
+                pitch: false,
+                alternate: None,
                 dim: compatible(x, y)?,
             })
         }
@@ -206,7 +273,12 @@ fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value, String> {
 pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value, String> {
     let err = |msg: &str| format!("byte {}: {msg}", e.span.start);
     let v = match &e.kind {
-        ExprKind::Number(n) => Value { n: *n, dim: None },
+        ExprKind::Number(n) => Value {
+            n: *n,
+            pitch: false,
+            alternate: None,
+            dim: None,
+        },
         ExprKind::Quantity(n, u) => {
             let (n, d) = match u {
                 Unit::Mm => (*n, LENGTH),
@@ -215,7 +287,12 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value, String> {
                 Unit::Degree => (*n, ANGLE),
                 Unit::Radian => (n.to_degrees(), ANGLE),
             };
-            Value { n, dim: Some(d) }
+            Value {
+                n,
+                pitch: false,
+                alternate: None,
+                dim: Some(d),
+            }
         }
         ExprKind::Call(name, args) => call(name, args, env).map_err(|s| err(&s))?,
         ExprKind::PointComponent(id, args) => call(id, args, env)?,
@@ -242,11 +319,15 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value, String> {
                 }
                 let value = eval(item, env)?;
                 selected.dim = compatible(selected, value).map_err(|msg| err(&msg))?;
+                selected.alternate = None;
+                selected.pitch = false;
             }
             selected
         }
         ExprKind::Reference(id) if id == "pi" && !env.contains_key(id) => Value {
             n: std::f64::consts::PI,
+            pitch: false,
+            alternate: None,
             dim: None,
         },
         ExprKind::Reference(id) => *env
@@ -261,6 +342,8 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value, String> {
             match op {
                 Op::Add | Op::Subtract => Value {
                     n: if *op == Op::Add { x.n + y.n } else { x.n - y.n },
+                    pitch: false,
+                    alternate: None,
                     dim: compatible(x, y).map_err(|s| err(&s))?,
                 },
                 Op::Multiply | Op::Divide => {
@@ -285,7 +368,12 @@ pub(super) fn parameter(n: f64, kind: ParameterType) -> Result<Value, String> {
         ParameterType::Angle => ANGLE,
         _ => SCALAR,
     };
-    Ok(Value { n, dim: Some(d) })
+    Ok(Value {
+        n,
+        pitch: false,
+        alternate: None,
+        dim: Some(d),
+    })
 }
 pub(super) fn typed(e: &Expr, env: &Env, kind: ParameterType) -> Result<f64, String> {
     eval(e, env)?

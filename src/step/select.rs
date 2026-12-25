@@ -80,6 +80,10 @@ pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> Result6<
             })
         };
         let matches = match set {
+            EdgeSet::Circular(g) => {
+                matches!(b.edge(id).curve, Some(springrep::geom::Curve::Circle(_)))
+                    && (belongs(a, g) || belongs(c, g))
+            }
             EdgeSet::Faces { first, second, .. } => {
                 (belongs(a, first) && belongs(c, second))
                     || (belongs(c, first) && belongs(a, second))

@@ -112,6 +112,7 @@ part "Late bindings and units" {
 | `abs(x)` | Magnitude | Preserves dimension |
 | `min(a,b)`, `max(a,b)` | Smaller or larger value | Compatible dimensions |
 | `floor(x)` | Integer at or below x | Scalar only |
+| `round(x)` | Nearest integer | Scalar only. Exact half-integers are unsupported |
 | `sqrt(x)` | Positive root or zero | Nonnegative, even dimension powers |
 | `sin(a)`, `cos(a)`, `tan(a)` | Scalar | Tangent excludes odd multiples of 90° |
 | `asin(x)`, `acos(x)` | Angle | Scalar between −1 and 1 inclusive |
@@ -119,3 +120,5 @@ part "Late bindings and units" {
 | `atan2(y,x)` | Directed angle | Compatible values, not both zero |
 
 Keep scalar formula expansion within 24 levels and 65,536 calls per numeric environment. Use a computed length where a feature expects a distance. For example, multiplying a trigonometric result by a length retains the length dimension.
+
+A bare pitch in `span/20` can supply millimetres when the result is a count. Fractional counts still fail. In a length context `span/2` remains half the span. A bare rise divided by a length can also express a dimensionless slope.

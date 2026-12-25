@@ -374,7 +374,7 @@ fn sweep(
     }
     let frame = |w: f64| {
         if let Some(f) = match &model.motion {
-            Motion::Placed(f) | Motion::PlacedThrough(f) => Some(f),
+            Motion::Placed(f) | Motion::PlacedBore(f) | Motion::PlacedThrough(f) => Some(f),
             Motion::Revolve { placement, .. }
             | Motion::Draft { placement, .. }
             | Motion::Helix { placement, .. } => placement.as_deref(),
@@ -388,14 +388,19 @@ fn sweep(
             vector(model.plane.world([1., 0.], 0.)),
         )
     };
-    let (start, height) = if let Motion::PlacedThrough(p) = &model.motion {
+    let (start, height) = if let Motion::PlacedBore(p) | Motion::PlacedThrough(p) = &model.motion {
         // Project the whole bounding box. Opposite min/max corners alone
         // fail for axes with mixed signs.
-        let bb = measure::bbox(target.ok_or("through cut requires a target")?);
+        let bb = measure::bbox(target.ok_or("placed cut requires a target")?);
         let z = vector(p.z);
         let mid = ((bb.min + bb.max) * 0.5 - vector(p.origin)).dot(z);
         let half = (bb.max - bb.min).dot(Vec3::new(z.x.abs(), z.y.abs(), z.z.abs())) * 0.5;
-        (mid - half - 1., 2. * half + 2.)
+        if matches!(model.motion, Motion::PlacedBore(_)) {
+            // Move only the entry past the stock. Depth fixes the blind floor relative to the datum.
+            (model.base, model.height + (mid + half).max(0.) + 1.)
+        } else {
+            (mid - half - 1., 2. * half + 2.)
+        }
     } else if model.motion == Motion::Through {
         let bb = measure::bbox(target.ok_or("through cut requires a target")?);
         let a = model.plane.local(array(bb.min))[2];
@@ -1498,7 +1503,7 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 // pass an empty body into a stock-dependent operation or export.
                 let can_continue_empty = matches!(m.following.get(op_index + 1),
                     Some(Operation::Sweep(next)) if next.support.is_none()
-                        && !matches!(next.motion, Motion::Through | Motion::PlacedThrough(_) | Motion::Wrap(_)));
+                        && !matches!(next.motion, Motion::Through | Motion::PlacedThrough(_) | Motion::PlacedBore(_) | Motion::Wrap(_)));
                 let result = boolean_result(&solid, &tool, f.op)
                     .or_else(|err| {
                         if op_index == 0 {

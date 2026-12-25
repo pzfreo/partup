@@ -574,3 +574,7 @@ These native constructions apply when the general boolean or finishing operation
 ### Imported cutters and selectors
 
 A sibling tool used by `lid = cut(import:"cap.part")` contributes faces under the local name `lid`. A later chamfer can select a shared edge using `edges(lid,side)` or `edges(side,lid)`. Internal sibling feature names stay local to the sibling even if they match the caller’s names.
+
+### Recessed bores, cap filters and dimensional expressions
+
+A plain blind hole on a frame clears material outward to the exterior across any gaps. Its floor is one depth inward from the datum. This rule does not change stepped seats or ordinary cuts. The circular filter on a sum of extrusion caps selects incident circles, including inner rims. A bare length quotient such as `span/20` can denote a count when integral, while `span/2` can still denote a length. A bare rise divided by a length can form a slope. Unary `round` accepts scalar non-ties. Exact half-integers report an error pending evidence.

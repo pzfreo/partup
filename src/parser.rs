@@ -69,6 +69,13 @@ impl<'a> Reader<'a> {
         if self.take(",") {
             let other = self.ident()?;
             match other {
+                "circular"
+                    if a.0.iter().all(|(_, role)| {
+                        matches!(role.as_str(), "start" | "end" | "top" | "bottom")
+                    }) =>
+                {
+                    return Ok(Some(crate::ir::EdgeSet::Circular(a)));
+                }
                 "circular" => return Ok(None),
                 "convex" | "concave" => convex = Some(other == "convex"),
                 _ => {

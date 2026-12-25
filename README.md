@@ -127,7 +127,7 @@ The [reference index](https://pzfreo.github.io/partup/partdown-2/reference/) cov
 
 | Design task | Reference | Start from |
 | --- | --- | --- |
-| Drive dimensions with parameters, units and formulas | [Expressions](https://pzfreo.github.io/partup/partdown-2/reference/expressions/) | [Coupon](examples/coupon.part) |
+| Drive dimensions with parameters, units, pitch ratios and rounding | [Expressions](https://pzfreo.github.io/partup/partdown-2/reference/expressions/) | [Coupon](examples/coupon.part) |
 | Draw profiles, offsets, slots and repeated holes | [Profiles](https://pzfreo.github.io/partup/partdown-2/reference/profiles/) · [Paths and patterns](https://pzfreo.github.io/partup/partdown-2/reference/paths/) | [Flange](examples/flange.part) |
 | Extrude, revolve, cut and combine solids | [Solid operations](https://pzfreo.github.io/partup/partdown-2/reference/features/) | [Hub](examples/hub.part) · [Roller](examples/roller.part) |
 | Drill, shell, fillet and chamfer | [Holes and shells](https://pzfreo.github.io/partup/partdown-2/reference/drilling/) · [Edge selection](https://pzfreo.github.io/partup/partdown-2/reference/finishes/) | [Bushing](examples/bushing.part) |

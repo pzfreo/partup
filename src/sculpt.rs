@@ -333,6 +333,7 @@ impl Grid {
         let mut changed = false;
         let tool = match op {
             Operation::Sweep(f) if f.op == Boolean::Cut => Some(match &f.motion {
+                Motion::PlacedBore(_) => (f.base, f64::INFINITY, regions(&f.section)?, None),
                 Motion::Linear | Motion::Placed(_) => {
                     (f.base, f.base + f.height, regions(&f.section)?, None)
                 }
@@ -365,14 +366,15 @@ impl Grid {
                     _,
                 ) => (plane.local(p)[2] - at) * if *positive { 1. } else { -1. },
                 (Operation::Sweep(f), Some((a, b, r, s))) => {
-                    let [x, y, w] = if let Motion::Placed(frame) = &f.motion {
-                        let q = vector(p) - vector(frame.origin);
-                        let z = vector(frame.z);
-                        let u = vector(frame.x);
-                        [q.dot(u), q.dot(z.cross(u)), q.dot(z)]
-                    } else {
-                        f.plane.local(p)
-                    };
+                    let [x, y, w] =
+                        if let Motion::Placed(frame) | Motion::PlacedBore(frame) = &f.motion {
+                            let q = vector(p) - vector(frame.origin);
+                            let z = vector(frame.z);
+                            let u = vector(frame.x);
+                            [q.dot(u), q.dot(z.cross(u)), q.dot(z)]
+                        } else {
+                            f.plane.local(p)
+                        };
                     let end = (a.min(*b) - w).max(w - a.max(*b));
                     if end > self.h * 2. {
                         continue;

@@ -159,6 +159,8 @@ pub enum Motion {
         bend: Option<f64>,
     },
     Placed(Frame),
+    /// Drill floor at base, extended outwards to clear the whole stock.
+    PlacedBore(Frame),
     Loft {
         sections: Vec<(f64, Section)>,
     },
@@ -231,6 +233,7 @@ pub enum PatternStep {
 pub struct FaceGroup(pub Vec<(String, String)>);
 #[derive(Debug, Clone, PartialEq)]
 pub enum EdgeSet<P> {
+    Circular(FaceGroup),
     Faces {
         first: FaceGroup,
         second: FaceGroup,

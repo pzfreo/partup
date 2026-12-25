@@ -181,3 +181,5 @@ part "Side detail" {
 ```
 
 The tab adds 4 × 3 × 1 mm. The mask must cross the side layer. Every intersection in that direction participates, including the far side of a continuous revolved face. Use a single path outline and a coordinate plane for the mask. Ambiguous selections and unsupported face offsets fail.
+
+For a plain blind hole on a recessed frame, measure depth inward from the frame. The tool clears material outward to the exterior, including intervening walls across air gaps.
