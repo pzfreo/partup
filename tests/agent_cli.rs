@@ -1,0 +1,272 @@
+use serde_json::Value;
+use std::{fs, path::PathBuf, process::Command};
+struct Dir(PathBuf);
+impl Dir {
+    fn new(label: &str) -> Self {
+        let p = std::env::temp_dir().join(format!("partup-agent-{}-{label}", std::process::id()));
+        fs::create_dir(&p).unwrap();
+        Self(p)
+    }
+    fn write(&self, path: &str, s: &str) {
+        fs::write(self.0.join(path), s).unwrap()
+    }
+    fn run(&self, args: &[&str], status: i32) -> Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_partup"))
+            .current_dir(&self.0)
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(status), "{out:?}");
+        assert!(out.stderr.is_empty(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+}
+impl Drop for Dir {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap()
+    }
+}
+const STOCK: &str = r#"partdown 2 part "Block" {
+ sketch s on xy { a=rect(10,8) }
+ b=extrude(s,6)
+}"#;
+#[test]
+fn diagnostics_and_atomic_output() {
+    let d = Dir::new("errors");
+    d.write(
+        "a.part",
+        "partdown 2\npart \"Broken\" {\n  first = wobble(1)\n  second = wobble(2)\n}",
+    );
+    d.write("a.step", "keep");
+    for cmd in ["check", "build"] {
+        let r = d.run(
+            &[cmd, "a.part", "--force"]
+                .into_iter()
+                .take(if cmd == "check" { 2 } else { 3 })
+                .collect::<Vec<_>>(),
+            1,
+        );
+        let errors = r["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 2);
+        assert_eq!(errors[0]["code"], "E_SYNTAX");
+        assert_eq!(errors[0]["file"], "a.part");
+        assert_eq!(errors[0]["line"], 3);
+        assert_eq!(errors[0]["column"], 11);
+        assert_eq!(errors[1]["line"], 4);
+    }
+    assert_eq!(
+        d.run(&["build", "a.part"], 1)["errors"][0]["code"],
+        "E_EXISTS"
+    );
+    assert_eq!(fs::read_to_string(d.0.join("a.step")).unwrap(), "keep");
+    assert_eq!(fs::read_dir(&d.0).unwrap().count(), 2);
+    assert_eq!(
+        d.run(&["build", "a.part", "-o", "no/out.step"], 1)["errors"][0]["code"],
+        "E_OUTPUT"
+    );
+    d.write("a.part", STOCK);
+    assert_eq!(
+        d.run(&["build", "a.part", "--force"], 0)["output"],
+        "a.step"
+    );
+    assert!(
+        fs::read_to_string(d.0.join("a.step"))
+            .unwrap()
+            .starts_with("ISO-10303-21")
+    );
+    d.run(&["build", "a.part", "--force", "-o", "a.part"], 1);
+    assert_eq!(
+        d.run(&["check", "a.part", "--force"], 2)["errors"][0]["code"],
+        "E_USAGE"
+    );
+}
+#[test]
+fn png_preview() {
+    use std::io::Read;
+    let d = Dir::new("render");
+    d.write("block.part", STOCK);
+    assert_eq!(d.run(&["render", "block.part"], 0)["ok"], true);
+    let png = fs::read(d.0.join("block.png")).unwrap();
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(&png[37..41], b"IDAT");
+    let mut raw = vec![];
+    flate2::read::ZlibDecoder::new(&png[41..])
+        .read_to_end(&mut raw)
+        .unwrap();
+    assert_eq!(raw.len(), 768 * (768 * 3 + 1));
+    assert_ne!(raw[1], raw[384 * (768 * 3 + 1) + 384 * 3 + 1]);
+    d.run(&["render", "block.part"], 1);
+}
+#[test]
+fn quoted_parts_and_step_attachment() {
+    let d = Dir::new("imports");
+    d.write("base.part", STOCK);
+    d.write("die.part", &STOCK.replace("10,8", "2,4"));
+    d.write(
+        "edit.part",
+        r#"partdown 2 part "Frame" { x=import("base.part") y=cut(import:"die.part") }"#,
+    );
+    let edit = d.run(&["build", "edit.part"], 0);
+    assert!((edit["volume_mm3"].as_f64().unwrap() - 432.).abs() < 1e-7);
+    for (origin, z) in [
+        ("", 3.),
+        (",origin:[0,0,2]", 1.),
+        (",origin:place(origin:[0,0,2],z:[0,0,1],x:[0,1,0])", 1.),
+    ] {
+        d.write(
+            "stock.part",
+            &format!(r#"partdown 2 part "Stock" {{ a=import("edit.step"{origin}) }}"#),
+        );
+        let info = d.run(&["info", "stock.part"], 0);
+        assert!((info["centroid_mm"][2].as_f64().unwrap() - z).abs() < 1e-7);
+        assert!((info["volume_mm3"].as_f64().unwrap() - 432.).abs() < 1e-7);
+        if origin.contains("place") {
+            assert!((info["dimensions_mm"][0].as_f64().unwrap() - 8.).abs() < 1e-7)
+        }
+    }
+    d.write(
+        "bad.part",
+        r#"partdown 2 part "Bad" { a=import("../edit.step") }"#,
+    );
+    d.run(&["check", "bad.part"], 1);
+}
+fn assert_volume(source: &str, expected: f64) {
+    let part = partup::parse(source).unwrap();
+    let model = partup::evaluate(&part, &Default::default()).unwrap();
+    let data = partup::export_step(&model).unwrap();
+    let b = springrep::step::read_part(data.as_bytes(), "verify").unwrap();
+    assert!(springrep::check::check(&b).is_empty());
+    assert_eq!(b.solid_ids().count(), 1);
+    assert!((springrep::measure::volume(&b) - expected).abs() < 1e-7);
+}
+#[test]
+fn wall_override() {
+    let src = STOCK.replace(
+        "\n}",
+        "\ncase1=shell(open:b.end,wall:1,except:[[b.start,2]])\n}",
+    );
+    assert_volume(&src, 480. - 8. * 6. * 4.);
+    assert_volume(&src.replace("wall:1", "wall:1.5"), 480. - 7. * 5. * 4.);
+    assert_volume(&src.replace("start,2", "start,3"), 480. - 8. * 6. * 3.);
+    for bad in ["b.end,2", "b.start,0", "b.start,2],[b.start,3", "b.start,7"] {
+        let p = partup::parse(&src.replace("b.start,2", bad)).unwrap();
+        assert!(partup::evaluate(&p, &Default::default()).is_err(), "{bad}");
+    }
+}
+#[test]
+fn partial_face_offsets() {
+    let src = r#"partdown 2 part "Detail" {
+ sketch s on xy { skin = path([0,0],line([10,0]),line([10,8]),line([0,8])) }
+ barrel = extrude(s,6)
+ sketch mask on xy { a = rect(4,4,center:[10,4]) }
+ relief = offset(barrel.side(skin.seg[1]), by:1, within:mask, down:false)
+}"#;
+    assert_volume(src, 480. + 4. * 6.);
+    assert_volume(
+        &src.replace("mask on xy", "mask on xy(3)")
+            .replace("down:false", "down:true"),
+        492.,
+    );
+    assert_volume(
+        &src.replace(
+            "[10,0]),line([10,8]),line([0,8]",
+            "[0,8]),line([10,8]),line([10,0]",
+        )
+        .replace("seg[1]", "seg[2]"),
+        504.,
+    );
+    assert_volume(
+        &src.replace("), by:1", ").near([10,4,3]), by:-1"),
+        480. - 4. * 6.,
+    );
+    assert_volume(&src.replace("by:1", "by:0"), 480.);
+}
+
+#[test]
+fn radial_step_has_opposed_tangent_rounds() {
+    let p=partup::parse(r#"partdown 2
+part "Radial" {
+ sketch s on xy {
+  edge = path([0,-10],arc([10,0],center:[0,0],way:ccw),line([11,0]),arc([0,11],center:[0,0],way:ccw),line([0,5]),arc([0,-5],center:[0,0],way:cw))
+  ring = round(edge,0.65)
+ }
+ body = extrude(s,2)
+}"#).unwrap();
+    let m = partup::evaluate(&p, &Default::default()).unwrap();
+    let partup::Section::Contours(islands) = &m.section else {
+        panic!()
+    };
+    let mut signs = vec![];
+    for edge in &islands[0][0] {
+        if let partup::ir::Edge::Arc {
+            center: [x, y],
+            radius,
+            sweep,
+            ..
+        } = edge
+            && (radius - 0.5).abs() < 1e-9
+        {
+            assert!((x.hypot(*y) - 10.5).abs() < 1e-9 && (y.abs() - 0.5).abs() < 1e-9);
+            signs.push(sweep.signum());
+        }
+    }
+    assert_eq!(signs.len(), 2);
+    assert_eq!(signs[0], -signs[1]);
+}
+
+#[test]
+fn parameter_diagnostics() {
+    let d = Dir::new("params");
+    d.write("j.part", include_str!("../examples/jig.part"));
+    let r = d.run(
+        &[
+            "check", "j.part", "--set", "left=1", "--set", "right=4", "--set", "pitch=24",
+        ],
+        1,
+    );
+    assert_eq!(r["errors"].as_array().unwrap().len(), 2);
+    let r = d.run(&["check", "j.part", "--set", "pitch=40"], 1);
+    assert_eq!(r["errors"][0]["code"], "E_MODEL");
+    assert!(r["errors"][0]["line"].as_u64().is_some());
+}
+
+#[test]
+fn plain_step_stock_preserves_area_and_volume() {
+    let d = Dir::new("plain");
+    d.write(
+        "blank.part",
+        &STOCK.replace("10,8", "8,6").replace("s,6", "s,4"),
+    );
+    d.run(&["build", "blank.part"], 0);
+    d.write(
+        "loaded.part",
+        r#"partdown 2 part "Loaded" { stock=import("blank.step") }"#,
+    );
+    d.run(&["build", "loaded.part"], 0);
+    let data = fs::read(d.0.join("loaded.step")).unwrap();
+    let b = springrep::step::read_part(&data, "check").unwrap();
+    assert_eq!(b.solid_ids().count(), 1);
+    assert!(springrep::check::check(&b).is_empty());
+    assert!((springrep::measure::volume(&b) - 192.).abs() < 1e-7);
+    assert!((springrep::measure::area(&b) - 208.).abs() < 1e-7);
+}
+
+#[test]
+fn offset_band_on_revolved_sleeve() {
+    // A mask wider than the entire sleeve makes a complete two-mm band.
+    let s = r#"partdown 2 part "Band" {
+        sketch plan on xz { rim=path([3,0],line([5,0]),line([5,9]),line([3,9])) }
+        shell1=revolve(plan,axis:y)
+        sketch band on xz(12) { patch=rect(20,2,center:[0,4]) }
+        detail=offset(shell1.side(rim.seg[1]),by:1,within:band,down:true)
+    }"#;
+    assert_volume(
+        s,
+        (9. * (25. - 9.) + 2. * (36. - 25.)) * std::f64::consts::PI,
+    );
+    assert_volume(
+        &s.replace("by:1", "by:-1"),
+        (9. * (25. - 9.) - 2. * (25. - 16.)) * std::f64::consts::PI,
+    );
+}

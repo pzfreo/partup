@@ -137,7 +137,10 @@ fn bindings<'a>(
                 let value = parameter(n, *kind)?;
                 for v in [default, n] {
                     if !(range[0]..=range[1]).contains(&v) {
-                        return Err(format!("{}: {v} outside range {range:?}", b.name));
+                        return Err(format!(
+                            "byte {}: {}: {v} outside range {range:?}",
+                            b.value.span.start, b.name
+                        ));
                     }
                 }
                 parameters.push(Parameter {
@@ -557,6 +560,33 @@ fn history<'a>(
                     base: 0.,
                     height: 0.,
                     motion: Motion::StepFile(data, *sew),
+                    op: Boolean::Add,
+                    support: None,
+                });
+            }
+            Statement::StepStock(name, path, origin) => {
+                if first.is_some() || !names.insert(name.clone()) {
+                    return Err("STEP import requires empty stock".into());
+                }
+                let pose = match origin {
+                    None => None,
+                    Some(StepOrigin::Point(p)) => Some(Frame {
+                        origin: xyz(p, env)?,
+                        x: [1., 0., 0.],
+                        z: [0., 0., 1.],
+                    }),
+                    Some(StepOrigin::Frame(p)) => Some(explicit_frame(p, env)?),
+                };
+                let data = imports::step_file(root.ok_or("STEP requires path")?, path)?;
+                first = Some(SweepFeature {
+                    feature: name.clone(),
+                    sketch: String::new(),
+                    profile: String::new(),
+                    section: Section::Contours(vec![]),
+                    plane: Plane::Xy,
+                    base: 0.,
+                    height: 0.,
+                    motion: Motion::StepStock(data, pose.map(Box::new)),
                     op: Boolean::Add,
                     support: None,
                 });
@@ -1004,7 +1034,70 @@ fn history<'a>(
                     following.push(Operation::Sweep(Box::new(f)));
                 }
             }
-            Statement::Shell { name, open, wall } => {
+            Statement::FaceOffset {
+                name,
+                feature,
+                profile,
+                index,
+                near,
+                by,
+                within,
+                down,
+            } => {
+                let target = first
+                    .iter()
+                    .chain(following.iter().filter_map(|op| {
+                        if let Operation::Sweep(f) = op {
+                            Some(f.as_ref())
+                        } else {
+                            None
+                        }
+                    }))
+                    .find(|f| f.feature == *feature && f.profile == *profile)
+                    .ok_or("unknown offset feature or profile")?;
+                if !matches!(&target.section,Section::Contours(items) if items.len()==1)
+                    || !names.insert(name.clone())
+                {
+                    return Err("expected a single offset profile and unique feature name".into());
+                }
+                let source = sketches
+                    .get(&target.sketch)
+                    .ok_or("unknown offset sketch")?
+                    .0;
+                let side = planar::side_index(source, env, &special.formulas, *index)?;
+                let (s, plane, base, sign, support, section) =
+                    sketches.get(within).ok_or("unknown offset mask")?;
+                if support.is_some() || placed.contains_key(within) {
+                    return Err("offset needs an independent coordinate plane".into());
+                }
+                let mask = SweepFeature {
+                    feature: name.clone(),
+                    sketch: within.clone(),
+                    profile: s.profile_name.clone(),
+                    section: section.clone(),
+                    plane: *plane,
+                    base: *base,
+                    height: 1.,
+                    motion: Motion::Linear,
+                    op: Boolean::Intersect,
+                    support: None,
+                };
+                following.push(Operation::FaceOffset {
+                    name: name.clone(),
+                    feature: feature.clone(),
+                    index: side,
+                    near: near.as_ref().map(|p| xyz(p, env)).transpose()?,
+                    by: length(by, env)?,
+                    mask: Box::new(mask),
+                    down: *down != (*sign < 0.),
+                });
+            }
+            Statement::Shell {
+                name,
+                open,
+                wall,
+                except,
+            } => {
                 let feature = open
                     .first()
                     .ok_or("missing shell opening")?
@@ -1013,6 +1106,16 @@ fn history<'a>(
                     .clone();
                 let mut caps = vec![];
                 let mut witnesses = vec![];
+                let role = |open: &FaceRef| -> Result<String, String> {
+                    let cap = if transverse(open) && open.role != "floor" {
+                        open.role.clone()
+                    } else if cap_key(open, reversed)?.1 {
+                        "end".into()
+                    } else {
+                        "start".into()
+                    };
+                    Ok(cap)
+                };
                 for (open, point) in open {
                     if open.feature != feature {
                         return Err("shell openings must share a feature".into());
@@ -1021,20 +1124,22 @@ fn history<'a>(
                         witnesses.push(xyz(p, env)?);
                         continue;
                     }
-                    let cap = if transverse(open) && open.role != "floor" {
-                        open.role.clone()
-                    } else if cap_key(open, reversed)?.1 {
-                        "end".into()
-                    } else {
-                        "start".into()
-                    };
-                    caps.push(cap);
+                    caps.push(role(open)?);
+                }
+                let mut overrides = vec![];
+                for (face, value) in except {
+                    let value = length(value, env)?;
+                    if face.feature != feature || value <= 0. {
+                        return Err("invalid shell exception".into());
+                    }
+                    overrides.push((role(face)?, value));
                 }
                 let wall = length(wall, env)?;
                 if wall <= 0. || !names.contains(&feature) || !names.insert(name.clone()) {
                     return Err("invalid shell".into());
                 }
                 following.push(Operation::Shell {
+                    except: overrides,
                     name: name.clone(),
                     feature,
                     caps,
@@ -1483,7 +1588,10 @@ fn history<'a>(
                 } else if let Some(height) = &decl.height {
                     let h = length(height, env)?;
                     if h <= 0. {
-                        return Err("expected positive sweep depth".into());
+                        return Err(format!(
+                            "byte {}: expected positive sweep depth",
+                            height.span.start
+                        ));
                     }
                     // R070: ordinary cuts measure both from and depth inward.
                     // Keep existing offset conventions for centred, reversed
@@ -1636,6 +1744,7 @@ fn resolve(
                 Operation::Sweep(f) => f.feature == hole.name,
                 Operation::Pattern { name, .. }
                 | Operation::Mirror { name, .. }
+                | Operation::FaceOffset { name, .. }
                 | Operation::Shell { name, .. }
                 | Operation::EdgeFinish { name, .. }
                 | Operation::Finish { name, .. }

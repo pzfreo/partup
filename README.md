@@ -2,7 +2,7 @@
 
 **Compile Partdown text into STEP solids on your own machine.** PartUp is an independent Rust compiler for parametric parts and static assemblies. Change a dimension in a text file or on the command line, inspect the resulting geometry, and export a CAD model. Compilation runs locally without a cloud service.
 
-[**Documentation**](https://pzfreo.github.io/partup/) · [Partdown 2 reference](https://pzfreo.github.io/partup/partdown-2/reference/) · [Partdown 3 preview](docs/guide/partdown-3/index.md) · [52-page PDF](https://pzfreo.github.io/partup/partdown-2/partdown-2.pdf) · [102 runnable examples (ZIP)](https://pzfreo.github.io/partup/partdown-2/reference/examples.zip)
+[**Documentation**](https://pzfreo.github.io/partup/) · [Partdown 2 reference](https://pzfreo.github.io/partup/partdown-2/reference/) · [Partdown 3 preview](docs/guide/partdown-3/index.md) · [52-page PDF](https://pzfreo.github.io/partup/partdown-2/partdown-2.pdf) · [104 runnable examples (ZIP)](https://pzfreo.github.io/partup/partdown-2/reference/examples.zip)
 
 [![Rust CI](https://github.com/pzfreo/partup/actions/workflows/ci.yml/badge.svg)](https://github.com/pzfreo/partup/actions/workflows/ci.yml)
 [![Licence](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
@@ -55,10 +55,26 @@ Use the [versioned language reference](https://pzfreo.github.io/partup/partdown-
 | Identify the executable | `partup --version` | Package version. Record the Git revision or wheel hash separately. |
 | Validate a model | `partup check jig.part` | Resolves names and builds geometry in memory without writing STEP. |
 | Inspect a variant | `partup info jig.part --set pitch=26 --json` | JSON on standard output, including the root file’s `partdown_version`, parameters and measurements. |
-| Export that variant | `partup build jig.part --set pitch=26 -o variant.step` | A new STEP file. An existing output path is an error. |
+| Export that variant | `partup build jig.part --set pitch=26 -o variant.step` | A new STEP file. Pass `--force` to replace an existing output. |
 | Discover flags | `partup build --help` | Supported export options for the installed binary. |
 
 Repeat `--set NAME=VALUE` for multiple parameters. Use millimetres for lengths and degrees for angles. Overrides apply to one invocation. Keep stderr separate from JSON and surface warnings about omitted data. Exit codes are **0** for success, **1** for input, modelling or I/O errors, and **2** for incorrect CLI usage.
+
+### Agent commands on main
+
+These additions postdate 0.2.4. Use a build from main and check `partup build --help` for `--force`.
+
+```sh
+partup check jig.part --json
+partup build jig.part --json -o jig.step
+partup render jig.part --json -o jig.png --force
+```
+
+Read one JSON object from stdout. On success, `ok` is true, `errors` is empty and the result includes dimensions, volume, solid count, output path and warnings. On failure, read every entry in `errors`. Each has `file`, one-based `line` and `column`, `code` and `message`. Missing locations are null. Codes are `E_USAGE`, `E_INPUT`, `E_SYNTAX`, `E_MODEL`, `E_EXISTS`, `E_OUTPUT`, `E_EXPORT` and `E_RENDER`. Independent one-line syntax errors or unknown parameter names can yield up to 16 diagnostics. Evaluation stops at the first modelling failure. `info --json` retains its existing schema.
+
+Build and render check the destination before compiling. They stage output in the destination directory. New files require hard-link support. With `--force`, a successful write replaces a regular file by rename. Source files and symbolic links are protected. Rendering uses a headless 768 × 768 orthographic camera and defaults to the input basename with a `.png` suffix.
+
+See [STEP stock and quoted siblings](docs/guide/partdown-2/reference/imports.md) and [variable shell walls and local offsets](docs/guide/partdown-2/reference/drilling.md) for the new editing examples.
 
 ### Verify before export
 
@@ -143,7 +159,7 @@ AP242 includes stable identifiers by default. Use `--no-uuids` to omit them. Sup
 
 ## Verification
 
-The 102 original teaching examples are separate from the [100 pinned public designs](tools/designs.tsv). The latter include 93 parts and seven assemblies that passed independent STEP readback. This measures transfer on a fixed sample. A successful round trip alone cannot prove the intended shape.
+The 104 original teaching examples are separate from the [100 pinned public designs](tools/designs.tsv). The latter include 93 parts and seven assemblies that passed independent STEP readback. This measures transfer on a fixed sample. A successful round trip alone cannot prove the intended shape.
 
 <details>
 <summary>Development method, source breakdown and historical results</summary>

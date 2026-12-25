@@ -1070,13 +1070,34 @@ pub fn parse(source: &str) -> Result<Part, String> {
                 }
                 "import" => {
                     let source = r.part_ref()?;
-                    r.expect(")")?;
-                    history.push(match source {
+                    let statement = match source {
+                        PartRef::File(path)
+                            if path.ends_with(".step") || path.ends_with(".stp") =>
+                        {
+                            let origin = if r.take(",") {
+                                r.expect("origin")?;
+                                r.expect(":")?;
+                                Some(if r.take("place") {
+                                    r.expect("(")?;
+                                    r.expect("origin")?;
+                                    let place = r.explicit_place()?;
+                                    r.expect(")")?;
+                                    StepOrigin::Frame(Box::new(place))
+                                } else {
+                                    StepOrigin::Point(r.triple()?)
+                                })
+                            } else {
+                                None
+                            };
+                            Statement::StepStock(name, path, origin)
+                        }
                         PartRef::File(path) if path.ends_with(".stl") => {
                             Statement::Mesh(name, path)
                         }
                         source => Statement::Import(name, source),
-                    });
+                    };
+                    r.expect(")")?;
+                    history.push(statement);
                 }
                 "split" | "cut"
                     if op == "split" || {
@@ -1181,6 +1202,61 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         cut: op == "cut",
                     });
                 }
+                "offset" => {
+                    let feature = r.ident()?.to_owned();
+                    for t in [".", "side", "("] {
+                        r.expect(t)?;
+                    }
+                    let profile = r.ident()?.to_owned();
+                    for t in [".", "seg", "["] {
+                        r.expect(t)?;
+                    }
+                    let index = r.number()?;
+                    if index.fract() != 0. || index > usize::MAX as f64 {
+                        return Err(r.error("expected segment index"));
+                    }
+                    r.expect("]")?;
+                    r.expect(")")?;
+                    let near = if r.take(".") {
+                        r.expect("near")?;
+                        r.expect("(")?;
+                        let p = r.triple()?;
+                        r.expect(")")?;
+                        Some(p)
+                    } else {
+                        None
+                    };
+                    for t in [",", "by", ":"] {
+                        r.expect(t)?;
+                    }
+                    let by = r.expr()?;
+                    for t in [",", "within", ":"] {
+                        r.expect(t)?;
+                    }
+                    let within = r.ident()?.to_owned();
+                    let down = if r.take(",") {
+                        r.expect("down")?;
+                        r.expect(":")?;
+                        match r.ident()? {
+                            "true" => true,
+                            "false" => false,
+                            _ => return Err(r.error("expected boolean")),
+                        }
+                    } else {
+                        false
+                    };
+                    r.expect(")")?;
+                    history.push(Statement::FaceOffset {
+                        name,
+                        feature,
+                        profile,
+                        index: index as usize,
+                        near,
+                        by,
+                        within,
+                        down,
+                    });
+                }
                 "shell" => {
                     r.expect("open")?;
                     r.expect(":")?;
@@ -1207,8 +1283,33 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         r.expect(t)?;
                     }
                     let wall = r.expr()?;
+                    let mut except = vec![];
+                    if r.take(",") {
+                        for t in ["except", ":", "["] {
+                            r.expect(t)?;
+                        }
+                        loop {
+                            if except.len() >= 64 {
+                                return Err(r.error("shell exception limit"));
+                            }
+                            r.expect("[")?;
+                            let face = r.face_ref()?;
+                            r.expect(",")?;
+                            except.push((face, r.expr()?));
+                            r.expect("]")?;
+                            if !r.take(",") {
+                                break;
+                            }
+                        }
+                        r.expect("]")?;
+                    }
                     r.expect(")")?;
-                    history.push(Statement::Shell { name, open, wall });
+                    history.push(Statement::Shell {
+                        name,
+                        open,
+                        wall,
+                        except,
+                    });
                 }
                 "spin" | "repeat" | "mirror" => {
                     let mut inputs = vec![];

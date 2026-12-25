@@ -20,6 +20,7 @@ pub(crate) fn evaluate_component(
         && !part.history.iter().any(|s| match s {
             Statement::Tool(..)
             | Statement::Mesh(..)
+            | Statement::StepStock(..)
             | Statement::Import(_, PartRef::File(_))
             | Statement::CutTool(_, PartRef::File(_), _) => true,
             #[cfg(feature = "experimental")]
@@ -181,7 +182,6 @@ pub(super) fn stl(root: &Path, file: &str) -> Result<Vec<[[f64; 3]; 3]>, String>
     Ok(facets)
 }
 
-#[cfg(feature = "experimental")]
 pub(super) fn step_file(root: &Path, file: &str) -> Result<std::sync::Arc<[u8]>, String> {
     if file.contains(['/', ':', '\\']) || !(file.ends_with(".step") || file.ends_with(".stp")) {
         return Err("expected sibling STEP file".into());

@@ -302,6 +302,18 @@ fn profiles_for(section: &Section) -> Result6<Vec<Profile>> {
     }
     Ok(profiles)
 }
+fn attach(solid: &mut Brep, f: &crate::ir::Frame) -> Result6<()> {
+    // Express imported geometry relative to its source attachment frame.
+    let x = vector(f.x);
+    let z = vector(f.z);
+    let y = z.cross(x);
+    let p = vector(f.origin);
+    solid.transform_similar(
+        [f.x, array(y), f.z],
+        -Vec3::new(p.dot(x), p.dot(y), p.dot(z)),
+    )?;
+    Ok(())
+}
 fn sweep(
     model: &SweepFeature,
     hole: Option<&crate::ir::ThroughHole>,
@@ -321,6 +333,13 @@ fn sweep(
     #[cfg(feature = "experimental")]
     if let Motion::Precision(data) = &model.motion {
         return precision::make(data, &model.feature);
+    }
+    if let Motion::StepStock(data, pose) = &model.motion {
+        let mut stock = step::read_part(data, &model.feature)?;
+        if let Some(f) = pose {
+            attach(&mut stock, f)?;
+        }
+        return Ok(stock);
     }
     if let Motion::Wrap(key) = &model.motion {
         return wrapped(model, target.ok_or("missing spherical stock")?, key);
@@ -1048,15 +1067,7 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
             Operation::CutTool { name, tool, pose } => {
                 let mut tool = build(tool)?;
                 if let Some(f) = pose {
-                    // A tool origin specifies the attachment frame in tool coordinates.
-                    let x = vector(f.x);
-                    let z = vector(f.z);
-                    let y = z.cross(x);
-                    let p = vector(f.origin);
-                    tool.transform_similar(
-                        [f.x, array(y), f.z],
-                        -Vec3::new(p.dot(x), p.dot(y), p.dot(z)),
-                    )?;
+                    attach(&mut tool, f)?;
                 }
                 let out = combine(&solid, &tool, Boolean::Cut)?;
                 if measure::volume(&out) >= measure::volume(&solid) {
@@ -1190,14 +1201,68 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 }
                 result
             }
+            Operation::FaceOffset {
+                name,
+                feature,
+                index,
+                near,
+                by,
+                mask,
+                down,
+            } => {
+                let side = format!("edge_0_{index}");
+                let witness = near
+                    .map(|p| measure::face_at(&solid, vector(p)).ok_or("missing offset witness"))
+                    .transpose()?;
+                let mut ids = solid.face_ids().filter(|&id| {
+                    witness.is_none_or(|(i, _)| i == id)
+                        && solid
+                            .face(id)
+                            .names
+                            .iter()
+                            .any(|n| n.feature == *feature && n.face == side)
+                });
+                let id = ids.next().ok_or("missing offset side")?;
+                if ids.next().is_some() {
+                    return Err("ambiguous offset side".into());
+                }
+                let result = if *by == 0. {
+                    solid.clone()
+                } else {
+                    let layer = springrep::edit::thicken(&solid, &[id], *by)?;
+                    let bb = measure::bbox(&layer);
+                    let mut tool = mask.as_ref().clone();
+                    let axis = vector(tool.plane.world([0., 0.], 1.));
+                    tool.height = ((bb.min - tool.base * axis)
+                        .norm()
+                        .max((bb.max - tool.base * axis).norm()))
+                        + 1.;
+                    if *down {
+                        tool.base -= tool.height
+                    }
+                    let prism = sweep(&tool, None, None)?;
+                    let patch = combine(&layer, &prism, Boolean::Intersect)?;
+                    combine(
+                        &solid,
+                        &patch,
+                        if *by > 0. { Boolean::Add } else { Boolean::Cut },
+                    )?
+                };
+                if needed.contains(name) {
+                    named.insert(name, result.clone());
+                }
+                result
+            }
             Operation::Shell {
+                except,
                 name,
                 feature,
                 caps,
                 witnesses,
                 wall,
             } => {
-                if witnesses.is_empty()
+                if except.is_empty()
+                    && witnesses.is_empty()
                     && let [cap] = caps.as_slice()
                     && matches!(cap.as_str(), "start" | "end")
                     && op_index == 0
@@ -1211,7 +1276,7 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                     continue;
                 }
                 let mut faces = vec![];
-                for cap in caps {
+                for cap in caps.iter().chain(except.iter().map(|x| &x.0)) {
                     let mut matches = solid.face_ids().filter(|&id| {
                         let face = solid.face(id);
                         let role = if let Surface::Plane(p) = &face.surface {
@@ -1229,6 +1294,7 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                     }
                     faces.push(id);
                 }
+                let walls = faces.split_off(caps.len());
                 for point in witnesses {
                     let id = select::shell_face(&solid, feature, vector(*point))?;
                     if faces.contains(&id) {
@@ -1236,13 +1302,55 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                     }
                     faces.push(id);
                 }
-                let result = springrep::edit::shell(
+                let mut result = springrep::edit::shell(
                     &solid,
                     &faces,
                     *wall,
                     springrep::edit::Wall::Inward,
                     name,
                 )?;
+                let mut changes = std::collections::HashMap::new();
+                for (id, (_, target)) in walls.into_iter().zip(except) {
+                    if faces.contains(&id) {
+                        return Err("shell exception selects opening".into());
+                    }
+                    let outer = solid.face(id);
+                    let Surface::Plane(p) = &outer.surface else {
+                        return Err("shell exception requires planar wall".into());
+                    };
+                    let n = if outer.reversed {
+                        -p.frame.z
+                    } else {
+                        p.frame.z
+                    };
+                    let mut ids = result.face_ids().filter(|&i| {
+                        let inner = result.face(i);
+                        let Surface::Plane(q) = &inner.surface else {
+                            return false;
+                        };
+                        let normal = if inner.reversed {
+                            -q.frame.z
+                        } else {
+                            q.frame.z
+                        };
+                        inner
+                            .names
+                            .iter()
+                            .any(|f| f.feature == *name && f.face == "inner")
+                            && normal.dot(n) < -1. + 1e-9
+                            && ((q.frame.origin - p.frame.origin).dot(n) + wall).abs() < 1e-7
+                    });
+                    let i = ids.next().ok_or("missing shell inner wall")?;
+                    if ids.next().is_some() {
+                        return Err("ambiguous shell inner wall".into());
+                    }
+                    if target != wall {
+                        changes.insert(i, target - wall);
+                    }
+                }
+                if !changes.is_empty() {
+                    result = springrep::edit::offset_faces(&result, &changes)?;
+                }
                 if needed.contains(name) {
                     named.insert(name, result.clone());
                 }

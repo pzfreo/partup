@@ -9,6 +9,11 @@ pub struct Import {
     pub preceding: usize,
 }
 #[derive(Debug, PartialEq)]
+pub enum StepOrigin {
+    Point(Box<[Expr; 3]>),
+    Frame(Box<Placement>),
+}
+#[derive(Debug, PartialEq)]
 pub struct Part {
     pub version: crate::LanguageVersion,
     pub imports: Vec<Import>,
@@ -177,6 +182,7 @@ pub enum Statement {
     },
     Limbs(String, Vec<Brush>, Box<[Expr; 2]>),
     Mesh(String, String),
+    StepStock(String, String, Option<StepOrigin>),
     #[cfg(feature = "experimental")]
     StepFile(String, String, Option<f64>),
     #[cfg(feature = "experimental")]
@@ -236,9 +242,20 @@ pub enum Statement {
         inputs: Vec<String>,
         plane: crate::ir::Plane,
     },
+    FaceOffset {
+        name: String,
+        feature: String,
+        profile: String,
+        index: usize,
+        near: Option<Box<[Expr; 3]>>,
+        by: Expr,
+        within: String,
+        down: bool,
+    },
     Shell {
         name: String,
         open: Vec<(FaceRef, Option<Box<[Expr; 3]>>)>,
+        except: Vec<(FaceRef, Expr)>,
         wall: Expr,
     },
     Loft {

@@ -28,6 +28,9 @@ pub struct Assembly {
     solid: Brep,
 }
 impl Assembly {
+    pub fn render_png(&self) -> Result<Vec<u8>> {
+        crate::render::render(&self.solid)
+    }
     pub fn export_step(&self) -> Result<String> {
         springrep::step::write_with(
             &self.solid,

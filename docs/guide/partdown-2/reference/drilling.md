@@ -146,3 +146,38 @@ part "Recessed fasteners" {
   frame axes = axis(holes,at:pockets.floor)
 }
 ```
+
+## Vary the wall thickness
+
+Each `except` entry pairs a retained planar face with its total inward thickness in mm. Use distinct faces of the same feature. An opening cannot also be a wall. Here the bottom is 2 mm thick and the four sides are 1 mm thick. The cavity measures 8 × 6 × 4 mm.
+
+**`uneven-shell.part`**
+
+```text
+partdown 2
+part "Small bin" {
+  sketch base on xy { outline = rect(10,8) }
+  stock = extrude(base,6)
+  bin = shell(open:stock.end,wall:1,except:[[stock.start,2]])
+}
+```
+
+## Raise or recess part of a side
+
+Use a zero-based path segment number. An optional `.near([x,y,z])` after `side(...)` identifies a current face by a world point. Choose a point inside the target face. The projection starts at the independent mask plane and follows its positive normal unless `down:true` reverses it. Positive `by` adds material and negative values remove it. Zero leaves the solid unchanged.
+
+**`side-detail.part`**
+
+```text
+partdown 2
+part "Side detail" {
+  sketch s on xy {
+    skin = path([0,0],line([10,0]),line([10,8]),line([0,8]))
+  }
+  body = extrude(s,6)
+  sketch zone on xy(3) { patch = rect(4,4,center:[10,4]) }
+  tab = offset(body.side(skin.seg[1]).near([10,4,2]),by:1,within:zone,down:true)
+}
+```
+
+The tab adds 4 × 3 × 1 mm. The mask must cross the side layer. Every intersection in that direction participates, including the far side of a continuous revolved face. Use a single path outline and a coordinate plane for the mask. Ambiguous selections and unsupported face offsets fail.

@@ -215,6 +215,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "partup"
+version = "0.2.4"
+dependencies = [
+ "base64",
+ "crc32fast",
+ "flate2",
+ "haecceity",
+ "partup-ir",
+ "serde_json",
+ "springrep",
+ "uuid",
+]
+
+[[package]]
+name = "partup-ir"
+version = "0.2.4"
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -359,22 +377,6 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
-
-[[package]]
-name = "partup"
-version = "0.2.4"
-dependencies = [
- "base64",
- "haecceity",
- "serde_json",
- "springrep",
- "partup-ir",
- "uuid",
-]
-
-[[package]]
-name = "partup-ir"
-version = "0.2.4"
 
 [[package]]
 name = "uuid"

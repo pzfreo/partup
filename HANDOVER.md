@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Main after 0.2.4
+
+See tests/agent_cli.rs for the JSON, preflight, preview, attachment and edit contracts. STEP import is native-only. See [the isolated stock failure](docs/tray-reader.md) for the original tray. Keep the tray outside the repository. See PROVENANCE.md for permitted evidence and docs/compatibility.md for measurement limits. No incremental cache or MCP server yet.
+
 ## PartUp 0.2.4
 
 The release includes the Partdown 3 preview, cross-file parameter checks and the sketch helix and spline changes. Keep Partdown 2 as the established target. The two Cargo packages share the release version.

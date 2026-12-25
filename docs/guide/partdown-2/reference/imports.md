@@ -99,3 +99,20 @@ AAAAAAAAAAAAAAAAAAAAAMBAAAAAAAAAAAAAAAAAAAAAAAAAwEAAAAAAAAAAAAAA
 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAQAAAAAAAAMBAAAAAAAAAAAAAAAAA
 AAAAAAAAAADAQAAAAAAAAAAAAAAAAAAAwEAAAAAAAAAAAAAAAAAAAMBAAAA=
 ```
+
+## STEP stock
+
+Build `block.part` from this page with `partup build block.part`. Save the following design in the same folder as `block.step`. The centre of the imported block becomes the local origin.
+
+```partdown
+partdown 2
+part "Centred block" {
+  stock = import("block.step",origin:[0,0,2])
+  sketch pilot on xy { bore = circle(r:2) }
+  hole1 = cut(pilot)
+}
+```
+
+Omit `origin` to keep file coordinates. Use `origin:place(origin:[0,0,2],z:[0,0,1],x:[0,1,0])` to express the stock in a rotated source frame. A sibling `.step` or `.stp` file must be at most 16 MiB. The import supplies the first solid and carries no parameter history.
+
+The native STEP reader rejects stock that cannot be validated within its healing limits. The published AirTag tray currently reaches this limit before its first cut.

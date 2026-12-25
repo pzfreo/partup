@@ -1,6 +1,6 @@
 use partup::ir::{Measurements, Parameter};
 use serde_json::json;
-use std::{collections::BTreeMap, env, fs, io::Write, path::PathBuf, process::ExitCode};
+use std::{collections::BTreeMap, env, fs, path::PathBuf, process::ExitCode};
 
 const USAGE: &str = "PartUp  |  Partdown 2 and Partdown 3 preview to STEP
 
@@ -9,7 +9,8 @@ Usage: partup <command> [options]
   example  List bundled designs or print their source
   check    Validate a design and show dimensions
   info     Inspect parameters, ranges and geometry
-  build    Write a new STEP file
+  build    Write a STEP file
+  render   Write a PNG preview
 
 Quick start
   partup example jig > jig.part
@@ -35,13 +36,16 @@ const EXAMPLES: &[(&str, &str)] = &[
 fn help(cmd: &str) -> Result<(), String> {
     match cmd {
         "check" => println!(
-            "Usage: partup check FILE [--set NAME=VALUE]...\n\nBuild the model in memory and print dimensions in mm. No file is written."
+            "Usage: partup check FILE [--json] [--set NAME=VALUE]...\n\nBuild the model in memory and print dimensions in mm. No file is written."
+        ),
+        "render" => println!(
+            "Usage: partup render FILE [-o OUTPUT.png] [--json] [--force] [--set NAME=VALUE]...\n\nWrite a 768 × 768 orthographic preview. Use --force to replace an existing output."
         ),
         "info" => println!(
             "Usage: partup info FILE [--set NAME=VALUE]... [--json]\n\nShow the resolved dimensions, volume, solid count, parameters and ranges.\n  --json    Emit machine-readable output."
         ),
         "build" => println!(
-            "Usage: partup build FILE [-o OUTPUT.step] [--set NAME=VALUE]... [--ap242] [--no-uuids | --uuid-namespace UUID]\n\n  -o, --output PATH    Write to PATH (default: FILE with .step extension)\n  --ap242              Request AP242 even without manufacturing data\n  --no-uuids           Omit stable AP242 identifiers\n  --uuid-namespace UUID  Use this part namespace and select AP242\n\nExisting files are never replaced. Geometry defaults to AP214. PMI selects AP242.\nAssembly files produce a flat AP214 snapshot of the declared pose."
+            "Usage: partup build FILE [--json] [--force] [-o OUTPUT.step] [--set NAME=VALUE]... [--ap242] [--no-uuids | --uuid-namespace UUID]\n\n  -o, --output PATH    Write to PATH (default: FILE with .step extension)\n  --ap242              Request AP242 even without manufacturing data\n  --no-uuids           Omit stable AP242 identifiers\n  --uuid-namespace UUID  Use this part namespace and select AP242\n\nUse --force to replace an existing output after success. Geometry defaults to AP214. PMI selects AP242.\nAssembly files produce a flat AP214 snapshot of the declared pose."
         ),
         "example" => {
             println!(
@@ -50,6 +54,9 @@ fn help(cmd: &str) -> Result<(), String> {
             return Ok(());
         }
         _ => return Err(format!("unknown command '{cmd}'")),
+    }
+    if cmd != "info" {
+        println!("  --json               Write one JSON result with warnings and located errors");
     }
     println!(
         "  --set NAME=VALUE     Override a parameter. Repeat for multiple values.\n                       Lengths use mm and angles use degrees."
@@ -62,6 +69,7 @@ struct Options {
     ap242: bool,
     uuids: partup::UuidPolicy,
     json: bool,
+    force: bool,
     input: PathBuf,
     output: Option<PathBuf>,
     overrides: BTreeMap<String, f64>,
@@ -89,7 +97,7 @@ fn options() -> Result<Option<Options>, String> {
             }
             return Ok(None);
         }
-        "example" | "build" | "check" | "info" => {}
+        "example" | "render" | "build" | "check" | "info" => {}
         _ => return Err(format!("unknown command '{cmd}'")),
     }
     let mut o = Options {
@@ -117,8 +125,11 @@ fn options() -> Result<Option<Options>, String> {
                     partup::UuidPolicy::Namespace(value.into_string().map_err(|_| "invalid UUID")?)
                 };
             }
-            "--json" if o.cmd == "info" && !o.json => o.json = true,
-            "-o" | "--output" if o.cmd == "build" && o.output.is_none() => {
+            "--force" if matches!(o.cmd.as_str(), "build" | "render") && !o.force => o.force = true,
+            "--json" if o.cmd != "example" && !o.json => o.json = true,
+            "-o" | "--output"
+                if matches!(o.cmd.as_str(), "build" | "render") && o.output.is_none() =>
+            {
                 o.output = Some(args.next().ok_or("expected an output path")?.into())
             }
             "--set" if o.cmd != "example" => {
@@ -160,8 +171,11 @@ fn options() -> Result<Option<Options>, String> {
     if o.input.as_os_str().is_empty() {
         return Err(format!("missing input file for {}", o.cmd));
     }
-    if o.cmd == "build" && o.output.is_none() {
-        o.output = Some(o.input.with_extension("step"));
+    if matches!(o.cmd.as_str(), "build" | "render") && o.output.is_none() {
+        o.output = Some(
+            o.input
+                .with_extension(if o.cmd == "build" { "step" } else { "png" }),
+        );
     }
     Ok(Some(o))
 }
@@ -202,17 +216,40 @@ fn info(
         );
     }
 }
-fn run(o: Options) -> Result<(), Box<dyn std::error::Error>> {
-    let source = fs::read_to_string(&o.input).map_err(|e| format!("{}: {e}", o.input.display()))?;
+mod diagnostics;
+mod output;
+use diagnostics::{Failure, diagnostic};
+
+fn run(o: &Options) -> Result<(), Failure> {
+    let output = o
+        .output
+        .as_ref()
+        .map(|p| output::Pending::new(p, &o.input, o.force))
+        .transpose()?;
+    let source = fs::read_to_string(&o.input).map_err(|e| diagnostic(&o.input, "E_INPUT", e))?;
     let ap242 = o.ap242 || matches!(o.uuids, partup::UuidPolicy::Namespace(_));
-    let doc = partup::document_header(&source).map_err(|e| format!("{}:{e}", o.input.display()))?;
-    if doc.kind == partup::DocumentKind::Assembly {
-        if ap242 {
-            return Err("assembly export supports the declared pose and AP214 only".into());
+    let doc = partup::document_header(&source)
+        .map_err(|e| diagnostics::syntax(&o.input, &source, e, false))?;
+    let mut warnings = vec![];
+    let mut warn = |s: &str| {
+        if !o.json || o.cmd == "info" {
+            eprintln!("warning: {s}")
         }
-        let a = partup::compile_assembly_with(&source, &o.input, &o.overrides)?;
+        warnings.push(s.to_owned());
+    };
+    let facets = "faceted geometry. Sculpts and reconstructed STL surfaces are approximate. Check fits and small features before manufacture.";
+    let geometry = |e: String| diagnostics::model(&o.input, &source, e);
+    let export = |e: String| diagnostic(&o.input, "E_EXPORT", e);
+    let render = |e: String| diagnostic(&o.input, "E_RENDER", e);
+    let (name, g, version) = if doc.kind == partup::DocumentKind::Assembly {
+        if ap242 {
+            return Err(export(
+                "assembly export supports the declared pose and AP214 only".into(),
+            ));
+        }
+        let a = partup::compile_assembly_with(&source, &o.input, &o.overrides).map_err(geometry)?;
         if a.uses_facets {
-            warn_facets();
+            warn(facets)
         }
         if o.cmd == "info" {
             info(
@@ -223,52 +260,76 @@ fn run(o: Options) -> Result<(), Box<dyn std::error::Error>> {
                 &a.parameters,
                 false,
                 o.json,
-            )
-        } else if let Some(path) = o.output {
-            eprintln!(
-                "warning: exporting all solids in the declared pose without assembly hierarchy, joints or metadata"
             );
-            write_step(path, &a.export_step()?)?;
-        } else {
-            let [w, d, h] = a.measurements.dimensions;
-            println!("{}: {w} x {d} x {h} mm", a.name);
+            return Ok(());
         }
-        return Ok(());
-    }
-    let part = partup::parse(&source).map_err(|e| format!("{}:{e}", o.input.display()))?;
-    let model = partup::evaluate_at(&part, &o.overrides, &o.input)
-        .map_err(|e| format!("{}:{e}", o.input.display()))?;
-    if model.uses_facets() {
-        warn_facets();
-    }
-    if o.cmd == "info" {
-        info(
-            part.version,
-            &model.name,
-            &model.measurements(),
-            model.topology.face_count,
-            &model.parameters,
-            !model.pmi.is_empty(),
-            o.json,
-        );
-    } else if let Some(path) = o.output {
-        if model.metadata != Default::default()
-            || !model.frames.is_empty()
-            || !model.frame_sets.is_empty()
-        {
-            eprintln!(
-                "warning: manufacturing metadata, colour and named frames are retained in the IR only and omitted from STEP"
-            );
+        if let Some(out) = output {
+            if o.cmd == "render" {
+                out.publish(&a.render_png().map_err(render)?)?
+            } else {
+                warn(
+                    "exporting all solids in the declared pose without assembly hierarchy, joints or metadata",
+                );
+                out.publish(a.export_step().map_err(export)?.as_bytes())?
+            }
         }
-        let data = if ap242 || !model.pmi.is_empty() {
-            partup::export_ap242_with_uuids(&model, &o.uuids)?
-        } else {
-            partup::export_step(&model)?
-        };
-        write_step(path, &data)?;
+        (a.name, a.measurements, a.version)
     } else {
-        let [w, d, h] = model.dimensions();
-        println!("{}: {w} x {d} x {h} mm", model.name);
+        let part =
+            partup::parse(&source).map_err(|e| diagnostics::syntax(&o.input, &source, e, true))?;
+        if o.cmd != "info" && !o.overrides.is_empty() {
+            diagnostics::check_names(&part, o)?;
+        }
+        let model = partup::evaluate_at(&part, &o.overrides, &o.input).map_err(geometry)?;
+        if model.uses_facets() {
+            warn(facets)
+        }
+        if o.cmd == "info" {
+            info(
+                part.version,
+                &model.name,
+                &model.measurements(),
+                model.topology.face_count,
+                &model.parameters,
+                !model.pmi.is_empty(),
+                o.json,
+            );
+            return Ok(());
+        }
+        if let Some(out) = output {
+            if o.cmd == "render" {
+                out.publish(&partup::render_png(&model).map_err(render)?)?
+            } else {
+                if model.metadata != Default::default()
+                    || !model.frames.is_empty()
+                    || !model.frame_sets.is_empty()
+                {
+                    warn(
+                        "manufacturing metadata, colour and named frames are retained in the IR only and omitted from STEP",
+                    );
+                }
+                let data = if ap242 || !model.pmi.is_empty() {
+                    partup::export_ap242_with_uuids(&model, &o.uuids)
+                } else {
+                    partup::export_step(&model)
+                }
+                .map_err(|e| export(e.to_string()))?;
+                out.publish(data.as_bytes())?
+            }
+        }
+        let g = model.measurements();
+        (model.name, g, part.version)
+    };
+    if o.json {
+        println!(
+            "{}",
+            json!({"ok":true,"command":o.cmd,"file":o.input.to_string_lossy(),"partdown_version":version as u8,"name":name,"dimensions_mm":g.dimensions,"volume_mm3":g.volume,"solids":g.solids,"output":o.output.as_ref().map(|p|p.to_string_lossy()),"warnings":warnings,"errors":[]})
+        );
+    } else if let Some(path) = &o.output {
+        println!("Wrote {}", path.display())
+    } else {
+        let [w, d, h] = g.dimensions;
+        println!("{name}: {w} x {d} x {h} mm");
     }
     Ok(())
 }
@@ -278,32 +339,43 @@ fn main() -> ExitCode {
         Ok(Some(o)) => o,
         Ok(None) => return ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("error: {e}\nRun 'partup --help' for usage.");
+            let cmd = env::args_os().nth(1).unwrap_or_default();
+            if matches!(cmd.to_str(), Some("check" | "build" | "render"))
+                && env::args_os()
+                    .skip(2)
+                    .take_while(|x| x != "--")
+                    .any(|x| x == "--json")
+            {
+                println!(
+                    "{}",
+                    json!({"ok":false,"command":cmd.to_string_lossy(),"errors":[{"file":null,"line":null,"column":null,"message":e,"code":"E_USAGE"}],"warnings":[]})
+                );
+            } else {
+                eprintln!("error: {e}\nRun 'partup --help' for usage.")
+            }
             return ExitCode::from(2);
         }
     };
-    match run(o) {
+    match run(&o) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("error: {e}");
+        Err(errors) => {
+            if o.json && o.cmd != "info" {
+                println!(
+                    "{}",
+                    json!({"ok":false,"command":o.cmd,"file":o.input.to_string_lossy(),"errors":errors,"warnings":[]})
+                );
+            } else {
+                for d in errors {
+                    let file = d["file"].as_str().unwrap_or_default();
+                    let message = d["message"].as_str().unwrap_or_default();
+                    if d["line"].is_null() {
+                        eprintln!("error: {file}: {message}")
+                    } else {
+                        eprintln!("error: {file}:{}:{}: {message}", d["line"], d["column"])
+                    }
+                }
+            }
             ExitCode::FAILURE
         }
     }
-}
-
-fn write_step(path: std::path::PathBuf, data: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let mut file = fs::File::create_new(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if let Err(e) = file.write_all(data.as_bytes()) {
-        drop(file);
-        let _ = fs::remove_file(&path);
-        return Err(e.into());
-    }
-    println!("Wrote {}", path.display());
-    Ok(())
-}
-
-fn warn_facets() {
-    eprintln!(
-        "warning: faceted geometry. Sculpts and reconstructed STL surfaces are approximate. Check fits and small features before manufacture."
-    );
 }

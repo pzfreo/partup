@@ -871,3 +871,19 @@ The [Partdown 3 observations](#partdown-3-source-observations) above establish d
 ### Cross-file parameter validation
 
 The same dimensional checks used for a local parameter apply at an import or assembly boundary. This is a consistency choice for both language versions. The original regression in `tests/versions.rs` uses a 4 × 5 mm section and a 1 cm depth, giving 200 mm³. An angle cannot specify that length. Parameter order follows the child's declarations, including after a sketch. No external geometry or compiler output supplied these expectations.
+
+## Imported tray and face edits, 2026-12-25
+
+The supplied edit examples identified [avramce's tray sources](https://github.com/avramce/switch-case-airtag-tray/tree/296ec1342782168dcbd7c2d1cb5787c9e107ad17/source). [Licence](https://github.com/avramce/switch-case-airtag-tray/blob/296ec1342782168dcbd7c2d1cb5787c9e107ad17/LICENSE.md) CC BY-NC-SA 4.0, based on [ChunkAhoy](https://www.thingiverse.com/thing:2347648) (CC BY) and [ckw8217](https://www.thingiverse.com/thing:2266700) (CC BY-NC-SA). Local noncommercial inspection only. No external design or export is distributed here. SHA-256 values follow.
+
+| File | SHA-256 |
+| --- | --- |
+| tray.part | `7b3307b696759093e7878f0b77c9059e094afa1deb7c5ee76150ae4148c7c362` |
+| original_tray.step | `043ca228be19d9552c59ff6b3bc30aee3206648953d6e11779f499364500f6cb` |
+| switch_tray_airtag.step | `7288592ec5aa854530187cee8b49d0f81da2a52b86500a225257215218fb278a` |
+
+The authored source edits unplaced STEP stock with independent sweep tools. The published result has opposed 0.3 mm tangent arcs at 0.6 mm radial transitions under a 0.35 mm sketch round. For concentric radii R and r the opposed centres lie on radius (R+r)/2 at angular offsets ±asin((R-r)/(R+r)). The original regression uses 11 and 10 mm.
+
+The supplied notes quote [point](https://github.com/ostapyrih/Arclet-Hardware/blob/6dbb575d8764189f21dd10626367af93492a816a/consoles/h1/s3/case/source/stick.part#L8) and [frame](https://github.com/ostapyrih/Arclet-Hardware/blob/6dbb575d8764189f21dd10626367af93492a816a/consoles/h1/s3/case/source/display.part#L9) origins, [shell exceptions](https://github.com/MoSattler/nightstand/blob/8421ba8815c729bfd8df6a7fc68968b170dfb566/hardware/source/case.part.txt#L51) and [masked offsets](https://github.com/starbucks005-alt/etl-lab/blob/0dfba3935868e6745859b5e3118919f703664e51/al-panel/3D_printer_files/scripts/copper_v1/face_plate.part.txt#L37-L46). Syntax evidence from the notes only. No claim of verified behaviour for those designs. See compatibility notes for assumptions.
+
+[PartUp #80](https://github.com/pzfreo/partup/issues/80) supplies a plain sibling STEP control. [#50](https://github.com/pzfreo/partup/issues/50) specifies independent wall and front thickness variations. The reduced sleeve in [#53](https://github.com/pzfreo/partup/issues/53) establishes a parser case only. The projection through both sides of a continuous cylinder is an assumption, tested separately with the difference of two concentric disk areas times the band height.

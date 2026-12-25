@@ -253,6 +253,92 @@ fn unround(lp: &Loop, distance: f64) -> Option<Region> {
         .ok()
 }
 
+// A short radial step between concentric arcs can consume both corners.
+// Fit two opposed tangent arcs at half the step height. Their centres lie
+// on the mean circle, one radius to either side of the radial line.
+fn round_radial_steps(lp: &mut Loop, requested: f64) -> R<()> {
+    let n = lp.segs.len();
+    if n < 3 {
+        return Ok(());
+    }
+    for i in (0..n).rev() {
+        let len = lp.segs.len();
+        let (a, b) = ((i + len - 1) % len, (i + 1) % len);
+        let (
+            Geom::Arc {
+                c,
+                r: r1,
+                a0: start,
+                sweep: s1,
+            },
+            Geom::Line { a: p, b: q },
+            Geom::Arc {
+                c: d,
+                r: r2,
+                a0: end,
+                sweep: s2,
+            },
+        ) = (
+            lp.segs[a].geom.clone(),
+            lp.segs[i].geom.clone(),
+            lp.segs[b].geom.clone(),
+        )
+        else {
+            continue;
+        };
+        let r = (r1 - r2).abs() / 2.;
+        if r <= 0.
+            || r > requested
+            || c.dist(d) > 1e-10
+            || s1 * s2 <= 0.
+            || ((p - c) / r1 - (q - d) / r2).norm() > 1e-10
+        {
+            continue;
+        }
+        let mean = (r1 + r2) / 2.;
+        let delta = (r / mean).asin().copysign(s1);
+        if s1.abs() <= delta.abs() || s2.abs() <= delta.abs() {
+            return Err("round consumes adjacent arc".into());
+        }
+        lp.segs[a].geom = Geom::Arc {
+            c,
+            r: r1,
+            a0: start,
+            sweep: s1 - delta,
+        };
+        lp.segs[b].geom = Geom::Arc {
+            c: d,
+            r: r2,
+            a0: end + delta,
+            sweep: s2 - delta,
+        };
+        let theta = angle(p - c);
+        let u = polar(theta - delta);
+        let v = polar(theta + delta);
+        let (first, last) = (c + u * mean, c + v * mean);
+        let middle = (first + last) * 0.5;
+        let arc = |center: V, from: V, to: V| {
+            let (x, y) = (from - center, to - center);
+            Seg {
+                geom: Geom::Arc {
+                    c: center,
+                    r,
+                    a0: angle(x),
+                    sweep: x.cross(y).atan2(x.dot(y)),
+                },
+                names: Default::default(),
+            }
+        };
+        lp.segs.splice(
+            i..=i,
+            [
+                arc(first, c + u * r1, middle),
+                arc(last, middle, c + v * r2),
+            ],
+        );
+    }
+    Ok(())
+}
 fn offset(region: Region, d: f64) -> R<Region> {
     region.offset(d).map_err(error).or_else(|err| {
         let [lp] = region.loops.as_slice() else {
@@ -863,6 +949,7 @@ impl SketchEval<'_> {
                             pairs.push((id, format!("edge{i}_{}", (k + 1) % n)));
                         }
                     }
+                    round_radial_steps(lp, radius)?;
                 }
                 for (a, b) in pairs {
                     shape.fillet(&a, &b, radius).map_err(error)?;
@@ -1362,4 +1449,35 @@ fn elliptic_section(sketch: &Sketch, ctx: &SketchEval) -> R<Section> {
         return Err("expected an elliptical result".into());
     };
     Ok(Section::EllipticRegion { outer, inner, clip })
+}
+
+// outline_ccw can reverse an entire path. Resolve the original segment label
+// before converting the region to the normalized, positional IR.
+pub(super) fn side_index(
+    sketch: &Sketch,
+    env: &Env,
+    formulas: &super::Formulas,
+    index: usize,
+) -> R<usize> {
+    let Some((_, Profile::Path(start, steps, None))) = sketch
+        .profiles
+        .iter()
+        .find(|(n, _)| n == &sketch.profile_name)
+    else {
+        return Err("side selector requires a path outline".into());
+    };
+    let ctx = SketchEval {
+        profiles: &sketch.profiles,
+        formulas,
+        budget: &std::cell::Cell::new(1024),
+        env,
+        names: BTreeMap::new(),
+    };
+    let region = ctx.path(start, steps, None)?;
+    let label = index.to_string();
+    region.loops[0]
+        .segs
+        .iter()
+        .position(|s| s.names.contains(&label))
+        .ok_or_else(|| "invalid path segment index".into())
 }

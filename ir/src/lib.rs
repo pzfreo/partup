@@ -138,6 +138,7 @@ pub struct Brush {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum Motion {
+    StepStock(std::sync::Arc<[u8]>, Option<Box<Frame>>),
     StepFile(std::sync::Arc<[u8]>, Option<f64>),
     Precision(Box<precise::Precision>),
     Limbs(Vec<Brush>, f64),
@@ -301,11 +302,21 @@ pub enum Operation {
         inputs: Vec<String>,
         plane: Plane,
     },
+    FaceOffset {
+        name: String,
+        feature: String,
+        index: usize,
+        near: Option<[f64; 3]>,
+        by: f64,
+        mask: Box<SweepFeature>,
+        down: bool,
+    },
     Shell {
         name: String,
         feature: String,
         caps: Vec<String>,
         witnesses: Vec<[f64; 3]>,
+        except: Vec<(String, f64)>,
         wall: f64,
     },
     Finish {

@@ -41,3 +41,5 @@ pub fn parse_blank(source: &str) -> Result<Blank, String> {
     })
 }
 pub use parser::assembly::{Assembly, compile_assembly, compile_assembly_with, is_assembly};
+mod render;
+pub use render::render_png;

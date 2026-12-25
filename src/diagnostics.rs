@@ -1,0 +1,112 @@
+use serde_json::{Value, json};
+use std::path::Path;
+pub type Failure = Vec<Value>;
+pub fn diagnostic(file: &Path, code: &str, message: impl ToString) -> Failure {
+    vec![
+        json!({"file":file.to_string_lossy(),"code":code,"message":message.to_string(),"line":null,"column":null}),
+    ]
+}
+fn located(file: &Path, source: &str, code: &str, error: &str) -> Value {
+    let mut path = file.to_owned();
+    let mut rest = error;
+    while let Some((name, next)) = rest.split_once(": ")
+        && name.ends_with(".part")
+        && Path::new(name).components().count() == 1
+    {
+        path.set_file_name(name);
+        rest = next;
+    }
+    let position = || {
+        if let Some((prefix, message)) = rest.split_once(": ") {
+            if let Some((l, c)) = prefix.split_once(':') {
+                return Some((l.parse::<usize>().ok()?, c.parse::<usize>().ok()?, message));
+            }
+            if path == file
+                && let Some(byte) = prefix.strip_prefix("byte ")
+            {
+                let before = source.get(..byte.parse::<usize>().ok()?)?;
+                return Some((
+                    before.matches('\n').count() + 1,
+                    before.rsplit('\n').next()?.chars().count() + 1,
+                    message,
+                ));
+            }
+        }
+        None
+    };
+    if let Some((line, column, message)) = position() {
+        json!({"file":path.to_string_lossy(),"code":code,"line":line,"column":column,"message":message})
+    } else {
+        diagnostic(&path, code, rest).remove(0)
+    }
+}
+pub fn model(file: &Path, source: &str, error: String) -> Failure {
+    vec![located(file, source, "E_MODEL", &error)]
+}
+/// Recover only across independent single-line declarations. Never evaluate or
+/// export a repaired design. Keep byte offsets stable and bound reparsing cost.
+pub fn syntax(file: &Path, source: &str, error: String, recover: bool) -> Failure {
+    let mut errors = vec![located(file, source, "E_SYNTAX", &error)];
+    if !recover || source.len() > 1_000_000 {
+        return errors;
+    }
+    let mut copy = source.to_owned();
+    while errors.len() < 16 {
+        let Some(line) = errors.last().unwrap()["line"].as_u64() else {
+            break;
+        };
+        let Some(text) = copy.split('\n').nth((line as usize).saturating_sub(1)) else {
+            break;
+        };
+        if !text.contains('=') || text.contains(['{', '}']) {
+            break;
+        }
+        let start = text.as_ptr() as usize - copy.as_ptr() as usize;
+        let len = text.len();
+        copy.replace_range(start..start + len, &" ".repeat(len));
+        let Err(next) = partup::parse(&copy) else {
+            break;
+        };
+        let d = located(file, source, "E_SYNTAX", &next);
+        if d["line"].as_u64().is_none_or(|l| {
+            l <= line
+                || !copy
+                    .lines()
+                    .nth(l.saturating_sub(1) as usize)
+                    .is_some_and(|s| s.contains('='))
+        }) || d["message"]
+            .as_str()
+            .is_some_and(|s| s.contains("unknown sketch"))
+        {
+            break;
+        }
+        errors.push(d);
+    }
+    errors
+}
+
+pub(super) fn check_names(part: &partup::ast::Part, o: &crate::Options) -> Result<(), Failure> {
+    use partup::ast::{BindingKind, Statement};
+    let names = part
+        .bindings
+        .iter()
+        .chain(part.history.iter().filter_map(|s| match s {
+            Statement::Parameter(b) => Some(b.as_ref()),
+            _ => None,
+        }))
+        .filter(|b| matches!(b.kind, BindingKind::Parameter { .. }))
+        .map(|b| &b.name)
+        .collect::<std::collections::BTreeSet<_>>();
+    let errors: Failure = o
+        .overrides
+        .keys()
+        .filter(|name| !names.contains(name))
+        .take(16)
+        .flat_map(|name| diagnostic(&o.input, "E_MODEL", format!("unknown parameter {name}")))
+        .collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
