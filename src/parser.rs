@@ -92,6 +92,7 @@ impl<'a> Reader<'a> {
                         | "front"
                         | "back"
                         | "walls"
+                        | "floor"
                         | "sides"
                 ) {
                     return Err(self.error("expected face group"));
@@ -136,6 +137,15 @@ impl<'a> Reader<'a> {
         }
         self.skip();
         if !self.rest.starts_with(')') {
+            return Ok(None);
+        }
+        // Keep the dedicated pocket-floor construction for its own walls.
+        if !combined
+            && convex.is_none()
+            && !self.rest[1..].trim_start().starts_with('+')
+            && matches!(a.0.as_slice(), [(_,role)] if role=="floor")
+            && matches!(b.0.as_slice(), [(owner,role)] if owner==id && role=="walls")
+        {
             return Ok(None);
         }
         // Preserve the existing cap-specific bevel and pocket construction.
@@ -2259,7 +2269,7 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl, String> 
         }
         r.expect(":")?;
         match key {
-            "draft" if kind == "extrude" => result.draft = Some(r.expr()?),
+            "draft" if matches!(kind, "extrude" | "cut") => result.draft = Some(r.expr()?),
             "wrap" if kind == "extrude" => {
                 result.wrap = Some(r.ident()?.to_string());
                 r.expect(".")?;
@@ -2331,6 +2341,14 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl, String> 
         }
     }
     r.expect(")")?;
+    if kind == "cut"
+        && result.draft.is_some()
+        && (result.height.is_none()
+            || result.op != crate::ir::Boolean::Cut
+            || matches!(result.sweep, Sweep::Both))
+    {
+        return Err(r.error("draft requires a one-sided finite cut"));
+    }
     if result.helix.is_some() && seen.len() != 1 {
         return Err(r.error("conflicting helix options"));
     }

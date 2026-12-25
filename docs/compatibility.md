@@ -519,6 +519,8 @@ Partial turns and already edited stock are excluded.
 
 ### Patterned cutters and placed drafts
 
+A one-sided finite cut accepts a draft angle strictly between −90° and 90°. The entry profile includes the start offset. A circular section of entry radius r has radius r − h tan(angle) at depth h. Through cuts, two-sided cuts and intersections reject draft. A finite cut’s floor can select the intersection with a different feature’s sides. The selector still requires surviving edges.
+
 A named imported cut retains its subtractive action when patterned or
 mirrored. Each copy uses the positioned tool, including any part outside
 the original stock. A single linear extrusion on a placed sketch can
@@ -670,3 +672,7 @@ The [#49](https://github.com/pzfreo/partup/issues/49) feature bisections found t
 | Rear mount | Bed bevel (23) | Round on bevel edges (24) | Tangentially meeting supports |
 
 Simple turning rims and trihedral corners have independent tests in tests/finish_controls.rs. They do not cover these compound cases.
+
+### Polygon spread (#53)
+
+The `center` form fixes the phase of a square lattice over a single polygon. Curved edges and holes are unsupported in this form. PartUp limits each axis to 1,024 candidate positions, the product of candidate count and edge count to 1,048,576 and the final pattern to 1,024 positions. The separate `stagger` form retains its centred rectangular layout.

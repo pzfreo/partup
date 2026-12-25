@@ -139,3 +139,34 @@ fn row_endpoints_ring_phase_and_start_face_sink() {
         );
     }
 }
+
+#[test]
+fn anchored_spread_clips_by_perpendicular_distance() {
+    // Centres -7,-3,1,5 on each axis. Against x+y=0 the row at
+    // x+y=-2 has clearance sqrt(2), leaving rows of 3, 2 and 1.
+    let body = format!(
+        "{PANEL}
+        let triangle=formula(is:polygon([[-9,-9],[9,-9],[-9,9]]))
+        sketch grid on xy(6) {{
+            field=triangle()
+            holes=repeat(circle(r:1),at:spread(field,step:4,margin:1.5,center:[1,1]))
+        }}
+        wells=cut(grid,depth:2)"
+    );
+    let removed = 6. * 2. * PI;
+    for anchor in ["[1,1]", "[13,-11]"] {
+        let m = model(&body.replace("[1,1]", anchor)).unwrap();
+        verify(&m, 7200. - removed);
+        for c in &m.measurements().centroid[..2] {
+            assert!((*c - (13. / 3.) * removed / (7200. - removed)).abs() < 1e-8);
+        }
+    }
+    for bad in [
+        body.replace("step:4", "step:0.0001"),
+        body.replace("margin:1.5", "margin:-1"),
+        body.replace("margin:1.5", "margin:20"),
+        body.replace("field=triangle()", "field=circle(r:8)"),
+    ] {
+        assert!(model(&bad).is_err());
+    }
+}

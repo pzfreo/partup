@@ -478,3 +478,72 @@ fn placed_draft_follows_sketch_normal() {
         }
     }
 }
+
+#[test]
+fn blind_cut_draft_uses_the_entry_plane_and_pull_direction() {
+    for (angle, tip) in [(45, 3.), (-45, 7.)] {
+        let expected = 24. * 20. * 8. - 2. * PI * (25. + 5. * tip + tip * tip) / 3.;
+        let mut heights = vec![];
+        for (plane, options) in [(6, "from:-2"), (0, "down:true")] {
+            let m = model(&format!(
+                "sketch s on xy {{ blank=rect(24,20) }} stock=extrude(s,8)
+                 sketch p on xy({plane}) {{ region=circle(r:5) }}
+                 dish=cut(p,depth:2,{options},draft:{angle}deg)"
+            ));
+            verify_step(&m, 1, expected);
+            heights.push(m.measurements().centroid[2]);
+        }
+        close(heights[0] + heights[1], 8.);
+        assert!(heights[0] < 4.);
+    }
+}
+
+#[test]
+fn blind_cut_floor_meets_stock_sides_at_both_open_ends() {
+    for (plane, options, pair) in [
+        (8, "", "groove.floor,stock.sides"),
+        (0, ",down:true", "stock.sides,groove.floor"),
+    ] {
+        let m = model(&format!(
+            "sketch s on xy {{ blank=rect(20,14) }} stock=extrude(s,8)
+             sketch p on xy({plane}) {{ region=rect(8,18) }}
+             groove=cut(p,depth:3{options})
+             finish=chamfer(edges({pair}),1)"
+        ));
+        // Each chamfer removes an 8 mm triangular prism.
+        verify_step(&m, 1, 20. * 14. * 8. - 8. * 14. * 3. - 2. * 8. * 0.5);
+    }
+}
+
+#[test]
+fn blind_cut_options_require_a_finite_linear_tool() {
+    for args in [
+        "draft:5deg",
+        "depth:2,both:true,draft:5deg",
+        "depth:2,outside:true,draft:5deg",
+        "axis:y,draft:5deg",
+    ] {
+        assert!(
+            parse(&format!(
+                "partdown 2 part \"Probe\" {{ tool=cut(p,{args}) }}"
+            ))
+            .is_err(),
+            "{args}"
+        );
+    }
+    for owner in ["stock", "slot"] {
+        let part = parse(&format!(
+            "partdown 2 part \"Probe\" {{
+            sketch s on xy {{ blank=rect(20,14) }} stock=extrude(s,8)
+            sketch p on xy {{ region=rect(8,18) }} slot=cut(p)
+            finish=chamfer(edges({owner}.floor,stock.sides),1)
+        }}"
+        ))
+        .unwrap();
+        assert!(
+            evaluate(&part, &Default::default())
+                .unwrap_err()
+                .contains("finite cut")
+        );
+    }
+}

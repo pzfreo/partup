@@ -2,7 +2,7 @@
 
 **Compile Partdown text into STEP solids on your own machine.** PartUp is an independent Rust compiler for parametric parts and static assemblies. Change a dimension in a text file or on the command line, inspect the resulting geometry, and export a CAD model. Compilation runs locally without a cloud service.
 
-[**Documentation**](https://pzfreo.github.io/partup/) · [Partdown 2 reference](https://pzfreo.github.io/partup/partdown-2/reference/) · [Partdown 3 preview](docs/guide/partdown-3/index.md) · [52-page PDF](https://pzfreo.github.io/partup/partdown-2/partdown-2.pdf) · [104 runnable examples (ZIP)](https://pzfreo.github.io/partup/partdown-2/reference/examples.zip)
+[**Documentation**](https://pzfreo.github.io/partup/) · [Partdown 2 reference](https://pzfreo.github.io/partup/partdown-2/reference/) · [Partdown 3 preview](docs/guide/partdown-3/index.md) · [Printable PDF](https://pzfreo.github.io/partup/partdown-2/partdown-2.pdf) · [115 runnable examples (ZIP)](https://pzfreo.github.io/partup/partdown-2/reference/examples.zip)
 
 [![Rust CI](https://github.com/pzfreo/partup/actions/workflows/ci.yml/badge.svg)](https://github.com/pzfreo/partup/actions/workflows/ci.yml)
 [![Licence](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
@@ -163,11 +163,11 @@ AP242 includes stable identifiers by default. Use `--no-uuids` to omit them. Sup
 - Materials, colours, manufacturing routes and frames remain in the intermediate representation. Check export warnings. Inspect critical fits separately, especially for sculpted surfaces, reconstructed meshes and approximated ellipse offsets.
 - Imported cuts expose their local feature name to [shared-edge selectors](docs/compatibility.md#imported-cutters-and-selectors).
 - Use `edges(near:[x,y,z])` for a unique point on an edge. The list form `edges(at:…)`, `precisionSweep`, `directEdit` and `readStep` are [experimental](docs/compatibility.md#experimental-modelling-commands) and disabled by default.
-- See the [compatibility notes](docs/compatibility.md) for [file limits](docs/compatibility.md#file-dependencies-and-resource-limits), [placed drafts and patterned cutters](docs/compatibility.md#patterned-cutters-and-placed-drafts), and [shell and offset geometry](docs/compatibility.md#shell-witnesses-and-parallel-geometry). The [language audit](docs/language-audit.md) distinguishes observed syntax from inferred behaviour.
+- See the [compatibility notes](docs/compatibility.md) for [file limits](docs/compatibility.md#file-dependencies-and-resource-limits), [drafted blind cuts, floor selectors and patterned cutters](docs/compatibility.md#patterned-cutters-and-placed-drafts), and [shell and offset geometry](docs/compatibility.md#shell-witnesses-and-parallel-geometry). The [language audit](docs/language-audit.md) distinguishes observed syntax from inferred behaviour.
 
 ## Verification
 
-The 104 original teaching examples are separate from the [100 pinned public designs](tools/designs.tsv). The latter include 93 parts and seven assemblies that passed independent STEP readback. This measures transfer on a fixed sample. A successful round trip alone cannot prove the intended shape.
+The 115 original teaching examples are separate from the [100 pinned public designs](tools/designs.tsv). The latter include 93 parts and seven assemblies that passed independent STEP readback. This measures transfer on a fixed sample. A successful round trip alone cannot prove the intended shape.
 
 <details>
 <summary>Development method, source breakdown and historical results</summary>
@@ -183,7 +183,7 @@ Our clean-room approach used **public design files as language evidence**. Some 
 3. **Implement the general rule in Rust.** Parse into a typed syntax tree, check dimensions and lower the design into a kernel-independent model. SpringRep builds the solid. Haecceity handles semantic AP242 data.
 4. **Run the unchanged designs again.** Identify each file’s first failure, add support for the next common feature and raise the per-file minimum in CI once the result is verified.
 
-PartUp uses a 90° included angle for countersinks. The [public hub geometry](PROVENANCE.md#additional-public-pairs) supports this reading for through holes. [Analytic tests](tests/spread.rs) check the volume removed, ring and row placement, drilling repeated circular seats and staggered `spread` fields.
+PartUp uses a 90° included angle for countersinks. The [public hub geometry](PROVENANCE.md#additional-public-pairs) supports this reading for through holes. [Analytic tests](tests/spread.rs) check the volume removed, ring and row placement, drilling repeated circular seats and both staggered and polygonal `spread` fields.
 
 ## The 100-design corpus
 
@@ -239,7 +239,7 @@ python3 -B tools/test_downloads.py
 python3 tools/check_reference.py target/debug/partup
 ```
 
-The reference checker builds the 104 parts and 10 assemblies from the published Markdown, checks for solid STEP output and verifies the ZIP contents. [Documentation maintenance](HANDOVER.md#partdown-2-reference) covers regenerating the example archive and PDF. To preview the versioned site, install the [MkDocs requirements](docs/requirements.txt) in a virtual environment and run `mkdocs serve`.
+The reference checker builds the 105 parts and 10 assemblies from the published Markdown, checks for solid STEP output and verifies the ZIP contents. [Documentation maintenance](HANDOVER.md#partdown-2-reference) covers regenerating the example archive and PDF. To preview the versioned site, install the [MkDocs requirements](docs/requirements.txt) in a virtual environment and run `mkdocs serve`.
 
 <details>
 <summary>Run the separate public design corpus and STEP verifier</summary>

@@ -305,6 +305,13 @@ fn transverse(face: &FaceRef) -> bool {
         "left" | "right" | "front" | "back" | "floor"
     )
 }
+fn finite_floor(ops: &[Operation], feature: &str) -> bool {
+    ops.iter().any(|op| {
+        matches!(op, Operation::Sweep(s) if s.feature == feature
+            && s.op == Boolean::Cut && s.height > 0.
+            && matches!(s.motion, Motion::Linear | Motion::Placed(_) | Motion::Draft { .. }))
+    })
+}
 fn floor_key(
     face: &FaceRef,
     following: &[Operation],
@@ -1666,6 +1673,12 @@ fn history<'a>(
                             *role = format!("label.{key}");
                             continue;
                         }
+                        if role == "floor" {
+                            if !finite_floor(&following, id) {
+                                return Err(format!("{id}.floor requires a finite cut"));
+                            }
+                            *role = "end".into();
+                        }
                         match role.as_str() {
                             "top" => *role = "end".into(),
                             "bottom" => *role = "start".into(),
@@ -1731,13 +1744,7 @@ fn history<'a>(
                 if radius <= 0. || !names.contains(feature) || !names.insert(name.clone()) {
                     return Err(format!("invalid edge finish {name} on {feature}"));
                 }
-                if caps == &["floor"]
-                    && !following.iter().any(|op| {
-                        matches!(op, Operation::Sweep(s) if s.feature == *feature
-                        && s.op == Boolean::Cut && s.height > 0.
-                        && matches!(s.motion, Motion::Linear | Motion::Placed(_)))
-                    })
-                {
+                if caps == &["floor"] && !finite_floor(&following, feature) {
                     return Err("floor requires a finite cut".into());
                 }
                 following.push(Operation::Finish {

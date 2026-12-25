@@ -1003,3 +1003,14 @@ For [#52](https://github.com/pzfreo/partup/issues/52) the pinned MIT arms and to
 ### Sculpt stock and named point subsets (2026-12-25)
 
 Reused the MIT jaw and torso sources in “Sculpt groups and colour points” for #52. The jaw places a later extrusion on YZ. The torso includes an explicit list of two indexed points. An independent XZ plate under a hemisphere checks sampling extent, orientation, volume and first moment. Two displaced disks check the indexed subset. The upper slab radius limit remains unchanged.
+
+### Drafted cuts and floor groups (2026-12-25)
+
+For [#53](https://github.com/pzfreo/partup/issues/53), inspected these pinned designs under the licenses at their repository roots.
+
+- Arclet Hardware (CC-BY-SA-4.0), [stick ring](https://github.com/ostapyrih/Arclet-Hardware/blob/6dbb575d8764189f21dd10626367af93492a816a/consoles/h1/s3/case/source/stick_ring.part#L14) and [bottom shell](https://github.com/ostapyrih/Arclet-Hardware/blob/6dbb575d8764189f21dd10626367af93492a816a/consoles/h1/s3/case/source/bottom_shell.part#L60). The ring uses draft on a finite cut with a negative start offset. The shell pairs a step floor with another feature’s sides.
+- Fukuruma (MIT), [bow](https://github.com/makesgamessteve-hash/fukuruma/blob/efa033feb4ac78a6abd2fe620bc20836355c043b/tools/models/jump_ship/bow.part.txt#L33). The bounded offset names an indexed polygon edge on a loft. This does not establish a general construction for that offset.
+
+These are syntax observations only. Tests use original frustum and triangular prism calculations. Draft direction follows PartUp’s existing pull convention. No external geometry is redistributed.
+
+The MIT solar cells source listed above under “Sculpt groups and colour points” uses a polygon formula with a spread centre. PartUp interprets the centre as a lattice anchor and the margin as Euclidean distance to the field boundary. The original triangular control checks clearance, periodicity, volume and both planar moments. No paired geometry established this interpretation.

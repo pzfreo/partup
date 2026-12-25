@@ -6,6 +6,7 @@ A solid feature names an operation in an ordered history. Start with material. L
 xy|xz|yz [(offset)] | face | frameName | place(origin: triple, z: triple [, x: triple])
 extrude(sketch, [height:] length [, from: length] [, down: bool | both: bool] [, draft: angle])
 cut(sketch [, depth: length] [, from: length] [, outside: bool] [, down: bool | both: bool])
+cut(sketch, depth: length [, from: length] [, down: bool], draft: angle)
 revolve|cut(sketch, axis: x|y|pair [, at: length] [, angle: angle])
 union|difference|intersection(first, second)
 split(by: plane, half: 0|1) | cut(above: plane) | cut(below: plane)
@@ -35,7 +36,7 @@ part "Linear extrusion" {
 
 ## Draft and ellipse parallels
 
-Positive draft shrinks the section away from the sketch. The normal displacement at distance h is h times the tangent of the angle. A downward pull reverses travel. Use a named ellipse before applying an inset. Both operations require a regular parallel.
+For a one-sided blind cut such as `cut(p,depth:2,draft:10deg)`, the entry profile is at the start after applying any `from` offset. Positive draft shrinks the section away from the entry plane. The normal displacement at distance h is h times the tangent of the angle. A downward pull reverses travel. Use a named ellipse before applying an inset. Both operations require a regular parallel.
 
 **`draft.part`**
 

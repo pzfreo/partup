@@ -12,6 +12,7 @@ move(region, by: pair) | mirror(region, across: x|y)
 turn(region, angle) | rotate(region, angle)
 spin(region, count: integer [, step: angle]) | repeat(region, at: pattern)
 spread(field, step: length, margin: length, stagger: true|false)
+spread(field, step: length, margin: length, center: pair)
 row(from: pair, to: pair, count: integer)
 grid(center: pair, count: pair, step: pair)
 ring(center: pair, d: length, count: integer [, start: angle] [, step: angle])
@@ -257,5 +258,25 @@ part "Vent panel" {
       spread(field,step:4,margin:1,stagger:true))
   }
   openings = cut(mesh,depth:6)
+}
+```
+
+## Anchoring a grid in a polygon
+
+Use `center` to fix one point of a square grid. PartUp keeps grid points inside a single straight-edged outline at least `margin` from every boundary segment. Moving the anchor by whole steps leaves the pattern unchanged. In this example the diagonal excludes points on the line x + y = −2 because their clearance is only √2 mm. Six wells remain.
+
+**`anchored.part`**
+
+```text
+partdown 2
+part "Six wells" {
+  sketch base on xy { outline = rect(24,24) }
+  plate = extrude(base,6)
+  sketch wells on plate.top {
+    field = polygon([[-9,-9],[9,-9],[-9,9]])
+    dots = repeat(circle(r:1),at:
+      spread(field,step:4,margin:1.5,center:[1,1]))
+  }
+  pockets = cut(wells,depth:2)
 }
 ```

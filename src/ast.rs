@@ -166,6 +166,12 @@ pub enum Transform {
     Mirrored(Box<Transform>, String),
     Plot(String, Box<[Expr; 3]>, Coord),
     Repeat(Vec<Coord>),
+    AnchoredSpread {
+        field: String,
+        step: Expr,
+        margin: Expr,
+        center: Coord,
+    },
     Spread {
         field: String,
         step: Expr,

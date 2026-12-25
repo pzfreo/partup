@@ -1,5 +1,11 @@
 # PartUp and partdown-conformance handover
 
+## Finite cuts and polygon spread (#53)
+
+The ring builds with a drafted cut. The bottom shell parses through its step selector but still stops at the cavity chamfer. The bow requires a bounded offset on a loft side. See tests/public_forms.rs for independent pull and floor controls.
+
+The polygon spread control is in tests/spread.rs. The anchor sets the phase independently of field bounds.
+
 ## Follow-on sculpt operations
 
 The full jaw in #52 adds a hub after sculpting and cuts its fork. It now builds on the shared sampled grid. Indexed subsets of named points also parse in repeat lists. The torso still requests a 3 mm round on a 5 mm slab. No evidence establishes a valid interpretation beyond the half-thickness bound.

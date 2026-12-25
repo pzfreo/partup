@@ -484,6 +484,63 @@ fn capsule(a: V, b: V, r: f64, s: f64) -> R<Region> {
         },
     ])
 }
+// The anchor fixes the phase of a square lattice, even outside the field.
+// Clip by distance to finite segments so concave vertices work too.
+fn anchored_spread(
+    field: &Region,
+    anchor: V,
+    step: f64,
+    margin: f64,
+    mut add: impl FnMut(V) -> R<()>,
+) -> R<()> {
+    let [boundary] = field.loops.as_slice() else {
+        return Err("center spread requires one polygon".into());
+    };
+    if margin < 0. {
+        return Err("invalid spread margin".into());
+    }
+    let mut lo = V::new(f64::INFINITY, f64::INFINITY);
+    let mut hi = -lo;
+    for seg in &boundary.segs {
+        let Geom::Line { a, .. } = seg.geom else {
+            return Err("center spread requires straight edges".into());
+        };
+        lo.x = lo.x.min(a.x);
+        lo.y = lo.y.min(a.y);
+        hi.x = hi.x.max(a.x);
+        hi.y = hi.y.max(a.y);
+    }
+    let range = |min: f64, max: f64, origin: f64| -> R<_> {
+        let start = ((min + margin - origin) / step).ceil();
+        let end = ((max - margin - origin) / step).floor();
+        if start > end {
+            return Err("empty spread".into());
+        }
+        if start.abs().max(end.abs()) >= (1u64 << 52) as f64 || end - start >= 1024. {
+            return Err("pattern expansion limit".into());
+        }
+        Ok(start as i64..=end as i64)
+    };
+    let xs = range(lo.x, hi.x, anchor.x)?;
+    let ys = range(lo.y, hi.y, anchor.y)?;
+    if xs.clone().count() * ys.clone().count() * boundary.segs.len() > 1024 * 1024 {
+        return Err("pattern expansion limit".into());
+    }
+    for y in ys {
+        for x in xs.clone() {
+            let p = anchor + V::new(x as f64, y as f64) * step;
+            let distance = field
+                .segs()
+                .map(|s| s.geom.closest(p).0)
+                .fold(f64::INFINITY, f64::min);
+            if distance >= margin && (distance == 0. || field.contains(p)) {
+                add(p)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn stroke(edge: Geom, w: f64) -> R<Region> {
     let h = w / 2.;
     match edge {
@@ -787,6 +844,24 @@ impl SketchEval<'_> {
                 for pt in pts {
                     add(self.p(pt)?)?;
                 }
+            }
+            AnchoredSpread {
+                field,
+                step,
+                margin,
+                center,
+            } => {
+                let region = self
+                    .names
+                    .get(field)
+                    .ok_or_else(|| format!("unknown spread field {field}"))?;
+                anchored_spread(
+                    region,
+                    self.p(center)?,
+                    self.positive(step)?,
+                    length(margin, self.env)?,
+                    add,
+                )?;
             }
             Spread {
                 field,
@@ -1346,7 +1421,9 @@ pub(super) fn section(sketch: &Sketch, env: &Env, formulas: &super::Formulas) ->
                 inputs(b, used);
             }
             Profile::Transform(p, t) => {
-                if let Transform::Spread { field, .. } = t.as_ref() {
+                if let Transform::Spread { field, .. } | Transform::AnchoredSpread { field, .. } =
+                    t.as_ref()
+                {
                     used.insert(field);
                 }
                 inputs(p, used);

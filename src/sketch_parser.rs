@@ -530,18 +530,31 @@ impl Reader<'_> {
                                     let step = self.expr()?;
                                     self.arg("margin")?;
                                     let margin = self.expr()?;
-                                    self.arg("stagger")?;
-                                    let stagger = self.take("true");
-                                    if !stagger {
-                                        self.expect("false")?;
-                                    }
+                                    self.expect(",")?;
+                                    let pattern = if self.take("center") {
+                                        self.expect(":")?;
+                                        Transform::AnchoredSpread {
+                                            field,
+                                            step,
+                                            margin,
+                                            center: self.coord()?,
+                                        }
+                                    } else {
+                                        self.expect("stagger")?;
+                                        self.expect(":")?;
+                                        let stagger = self.take("true");
+                                        if !stagger {
+                                            self.expect("false")?;
+                                        }
+                                        Transform::Spread {
+                                            field,
+                                            step,
+                                            margin,
+                                            stagger,
+                                        }
+                                    };
                                     self.expect(")")?;
-                                    Transform::Spread {
-                                        field,
-                                        step,
-                                        margin,
-                                        stagger,
-                                    }
+                                    pattern
                                 } else {
                                     self.rest = mark;
                                     self.placements()?
