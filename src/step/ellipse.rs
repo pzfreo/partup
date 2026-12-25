@@ -222,3 +222,121 @@ pub(super) fn parallel(e: &Oval, d: f64) -> Result6<Profile> {
     }
     Ok(Profile::outline(edges).normalized()?)
 }
+
+// Equal concentric ellipses intersect along the bisectors of their axes.
+// Split both at these rays instead of classifying nearly coincident faces.
+pub(super) fn recess(m: &Model, f: &SweepFeature) -> Result6<Brep> {
+    use springrep::{
+        geom::{Curve, NurbsCurve, NurbsSurface},
+        sew::{Piece, Span, sew},
+    };
+    let (
+        Section::Ellipse { center, radii },
+        Section::Ellipse {
+            center: c,
+            radii: b,
+        },
+        Motion::Placed(frame),
+    ) = (&m.section, &f.section, &f.motion)
+    else {
+        return Err("ellipse stock and placed tool required".into());
+    };
+    let [a, b0] = *radii;
+    let top = m.base + m.height;
+    let z = frame.origin[2] + f.base;
+    if m.motion != Motion::Linear
+        || m.plane != crate::ir::Plane::Xy
+        || m.hole.is_some()
+        || f.op != Boolean::Cut
+        || frame.z != [0., 0., 1.]
+        || radii != b
+        || a == b0
+        || z <= m.base
+        || z >= top
+        || z + f.height < top
+        || *c != [0., 0.]
+        || frame.origin[..2] != center[..]
+    {
+        return Err("not a concentric recess".into());
+    }
+    let angle = frame.x[1].atan2(frame.x[0]);
+    let [x, y] = *center;
+    let mut pieces = vec![];
+    let mut bottom = vec![];
+    let mut floor = vec![];
+    for i in 0..4 {
+        let theta = angle / 2. + i as f64 * FRAC_PI_2;
+        let arc = |rot: f64, h: f64| -> Result6<NurbsCurve> {
+            let param = |v: f64| (a * (v - rot).sin()).atan2(b0 * (v - rot).cos());
+            let t = param(theta);
+            let end = t + (param(theta + FRAC_PI_2) - t).rem_euclid(TAU);
+            let mid = (t + end) * 0.5;
+            let w = ((end - t) * 0.5).cos();
+            let p = |u: f64, k: f64| {
+                let (s, c) = rot.sin_cos();
+                let (i, j) = (a * u.cos() / k, b0 * u.sin() / k);
+                Vec3::new(x + i * c - j * s, y + i * s + j * c, h)
+            };
+            Ok(NurbsCurve::new(
+                2,
+                vec![0., 0., 0., 1., 1., 1.],
+                vec![p(t, 1.), p(mid, w), p(end, 1.)],
+                Some(vec![1., w, 1.]),
+            )?)
+        };
+        let wall = |rot, h, k, role: &str| -> Result6<Piece> {
+            let curve = arc(rot, h)?;
+            let net = curve
+                .control_points()
+                .iter()
+                .flat_map(|&p| [p, Vec3::new(p.x, p.y, k)])
+                .collect();
+            let weights = curve
+                .weights()
+                .unwrap()
+                .iter()
+                .flat_map(|&w| [w, w])
+                .collect();
+            Ok(Piece::whole(
+                NurbsSurface::new(
+                    (2, 1),
+                    (curve.knots().to_vec(), vec![0., 0., 1., 1.]),
+                    (3, 2),
+                    net,
+                    Some(weights),
+                )?,
+                role,
+            )?)
+        };
+        let span = |rot, h| -> Result6<Span> {
+            Ok(Span::new(Curve::Nurbs(Box::new(arc(rot, h)?)), 0., 1.))
+        };
+        bottom.push(span(0., m.base)?);
+        let mid = arc(0., z)?.eval(0.5) - Vec3::new(x, y, z);
+        let (s, c) = angle.sin_cos();
+        let outside = ((mid.x * c + mid.y * s) / a).hypot((mid.y * c - mid.x * s) / b0) > 1.;
+        pieces.push(wall(0., m.base, z, "outer")?);
+        if outside {
+            pieces.push(wall(0., z, top, "outer")?);
+            pieces.push(wall(angle, z, top, "side")?);
+            let mut inner = span(angle, top)?;
+            std::mem::swap(&mut inner.t0, &mut inner.t1);
+            pieces.push(Piece::planar(vec![vec![span(0., top)?, inner]], "end")?);
+        }
+        floor.push(span(if outside { angle } else { 0. }, z)?);
+    }
+    pieces.push(Piece::planar(vec![bottom], "start")?);
+    pieces.push(Piece::planar(vec![floor], "floor")?);
+    let mut out = sew(&pieces, springrep::tol::LINEAR, &f.feature)?;
+    out.rename_faces(|n| {
+        let mut k = n.clone();
+        if matches!(k.face.as_str(), "outer" | "start" | "end") {
+            k.feature = m.feature.clone()
+        }
+        [k]
+    });
+    if out.solid_ids().count() != 1 || !springrep::check::check(&out).is_empty() {
+        return Err("invalid recess".into());
+    }
+    Ok(out)
+}

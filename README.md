@@ -150,6 +150,8 @@ AP242 includes stable identifiers by default. Use `--no-uuids` to omit them. Sup
 
 ## Limits
 
+- Native [smooth rim transitions](docs/compatibility.md#small-rotations-and-smooth-rim-transitions) cover near-aligned elliptical recesses, joined cubic walls and two-arc convex spline pockets.
+
 - Sketch helices can exceed 100 turns subject to a [geometry budget](docs/compatibility.md#file-dependencies-and-resource-limits). A single spline cannot form a periodic loop by repeating the first point.
 
 - Assemblies export a flat AP214 snapshot. Joint motion and hierarchy are omitted. Component volumes include overlaps.

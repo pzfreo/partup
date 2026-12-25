@@ -3,9 +3,11 @@ mod cavity;
 mod edit;
 mod ellipse;
 mod horn;
+mod lens;
 mod partition;
 #[cfg(feature = "experimental")]
 mod precision;
+mod prism;
 mod rolling;
 mod select;
 mod transition;
@@ -1008,6 +1010,8 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                     springrep::blend::fillet_edges(&solid, &selected, *radius, name).or_else(
                         |err| {
                             rolling::finish(&solid, &selected, *radius, name)
+                                .or_else(|_| lens::finish(m, &solid, &selected, *radius, name))
+                                .or_else(|_| prism::finish(&solid, edges, *radius, name, true))
                                 .or_else(|_| reseamed_fillet(m, edges, *radius, name))
                                 .map_err(|_| err)
                         },
@@ -1016,6 +1020,7 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                     springrep::blend::chamfer_edges(&solid, &selected, *radius, name).or_else(
                         |err| {
                             transition::chamfer(&solid, &selected, *radius, name)
+                                .or_else(|_| prism::finish(&solid, edges, *radius, name, false))
                                 .or_else(|_| bevel_base(m, op_index, *radius))
                                 .map_err(|_| err)
                         },
@@ -1492,7 +1497,9 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 let result = boolean_result(&solid, &tool, f.op)
                     .or_else(|err| {
                         if op_index == 0 {
-                            horn::sector(m, &solid, &tool, f)
+                            ellipse::recess(m, f)
+                                .ok()
+                                .or_else(|| horn::sector(m, &solid, &tool, f))
                                 .or_else(|| retry_revolution_cut(m, &solid, &tool, f.op))
                                 .ok_or(err)
                         } else {

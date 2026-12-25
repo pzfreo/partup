@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Native rim fixes after 73206f6
+
+Issues #76–79 use analytic ellipse intersections, spline knot removal and convex pocket corner patches. See docs/compatibility.md for the geometric limits. Run the smooth_rims integration tests and step::prism unit tests with locked defaults. The implementation stays native-only.
+
 ## Main after 0.2.4
 
 See tests/agent_cli.rs for the JSON, preflight, preview, attachment and edit contracts. STEP import is native-only. See [the isolated stock failure](docs/tray-reader.md) for the original tray. Keep the tray outside the repository. See PROVENANCE.md for permitted evidence and docs/compatibility.md for measurement limits. No incremental cache or MCP server yet.
