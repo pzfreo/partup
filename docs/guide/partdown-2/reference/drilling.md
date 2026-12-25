@@ -164,7 +164,7 @@ part "Small bin" {
 
 ## Raise or recess part of a side
 
-Use a zero-based path segment number. An optional `.near([x,y,z])` after `side(...)` identifies a current face by a world point. Choose a point inside the target face. The projection starts at the independent mask plane and follows its positive normal unless `down:true` reverses it. Positive `by` adds material and negative values remove it. Zero leaves the solid unchanged.
+Use `seg[i]` for a path and `edge[i]` for a polygon. Indices start at zero in source order. A loft uses the first section’s outline. An optional `.near([x,y,z])` after `side(...)` identifies a current face by a world point. Choose a point inside the target face. The projection starts at the independent mask plane and follows its positive normal unless `down:true` reverses it. Positive `by` adds material and negative values remove it. Zero leaves the solid unchanged.
 
 **`side-detail.part`**
 
@@ -180,9 +180,28 @@ part "Side detail" {
 }
 ```
 
-The tab adds 4 × 3 × 1 mm. The mask must cross the side layer. Every intersection in that direction participates, including the far side of a continuous revolved face. Use a single path outline and a coordinate plane for the mask. Ambiguous selections and unsupported face offsets fail.
+The tab adds 4 × 3 × 1 mm. The mask must cross the side layer. Every intersection in that direction participates, including the far side of a continuous revolved face. Use a single path or polygon outline and a coordinate plane for the mask. Ambiguous selections and unsupported face offsets fail.
 
 For a plain blind hole on a recessed frame, measure depth inward from the frame. The tool clears material outward to the exterior, including intervening walls across air gaps.
+
+## Offset a sloping polygon side
+
+Edge 1 joins the second vertex to the third. The wall follows x = 10 − 3z/4. A normal offset of 1 mm moves its intersection with a horizontal line by 1.25 mm. The 4 × 2 mm window therefore adds 10 mm³. Use `by:-1` to recess the same area.
+
+**`wedge-pad.part`**
+
+```text
+partdown 2
+part "Sloping pad" {
+  let lower = [[-10,-6],[10,-6],[10,6],[-10,6]]
+  let upper = [[-10,-6],[4,-6],[4,6],[-10,6]]
+  sketch a on xy { outline = polygon(lower) }
+  sketch b on xy(8) { outline = polygon(upper) }
+  wedge = loft([a,b])
+  sketch window on yz { patch = rect(4,2,center:[0,4]) }
+  pad = offset(wedge.side(outline.edge[1]),by:1,within:window)
+}
+```
 
 ## Thread pilots
 

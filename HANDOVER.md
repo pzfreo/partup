@@ -1,8 +1,12 @@
 # PartUp and partdown-conformance handover
 
+## Masked polygon offsets (#53)
+
+The bow prefix through line 33 exports with both armour plates. See tests/named_sides.rs for signed offsets on a sloping loft and a positive pad next to a short step. The local construction needs a unique planar side, outward mask projection, one support per mask island and a fully buried base. Keep the kernel’s invalid-result and numerical errors.
+
 ## Finite cuts and polygon spread (#53)
 
-The ring builds with a drafted cut. The bottom shell parses through its step selector but still stops at the cavity chamfer. The bow requires a bounded offset on a loft side. See tests/public_forms.rs for independent pull and floor controls.
+The ring builds with a drafted cut. The bottom shell parses through its step selector but still stops at the cavity chamfer. See tests/public_forms.rs for independent pull and floor controls.
 
 The polygon spread control is in tests/spread.rs. The anchor sets the phase independently of field bounds.
 

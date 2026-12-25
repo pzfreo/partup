@@ -76,3 +76,68 @@ fn scalloped_chamfer() {
         .is_err()
     );
 }
+
+#[test]
+fn masked_polygon_offset_follows_first_loft_section() {
+    let src = r#"partdown 2 part "Sloping wall" {
+        let base = [[-10,-6],[10,-6],[10,6],[-10,6]]
+        sketch start on xy { outline=polygon(base) }
+        sketch stop on xy(8) { outline=polygon([[-10,-6],[4,-6],[4,6],[-10,6]]) }
+        wedge=loft([start,stop])
+        sketch window on yz { patch=rect(4,2,center:[0,4]) }
+        pad=offset(wedge.side(outline.edge[1]),by:1,within:window)
+    }"#;
+    // x = 10 - 3z/4. A unit normal offset changes x at fixed z by 5/4.
+    let run = |s: &str| evaluate(&parse(s)?, &Default::default());
+    for by in [1., -1.] {
+        let m = run(&src.replace("by:1", &format!("by:{by}"))).unwrap();
+        let b = step::read_part(export_step(&m).unwrap().as_bytes(), "wedge").unwrap();
+        assert_eq!(b.solid_ids().count(), 1);
+        assert!(check::check(&b).is_empty());
+        let v = 12. * 8. * (20. + 14.) / 2. + by * 4. * 2. * 1.25;
+        assert!((measure::volume(&b) - v).abs() < 1e-7);
+        assert!(
+            measure::face_at(&b, Vec3::new(7. + by * 1.25, 0., 4.))
+                .unwrap()
+                .1
+                < LINEAR
+        );
+    }
+    for bad in ["seg[1]", "edge[4]"] {
+        assert!(run(&src.replace("edge[1]", bad)).is_err());
+    }
+}
+
+#[test]
+fn planar_pad_clears_or_meets_an_existing_foot() {
+    // Moving the whole +X wall by 2 would pass the 1 mm step.
+    let src = r#"partdown 2 part "Tab" {
+        sketch s on xy { outline=polygon([[-6,-5],[6,-5],[6,5],[-6,5]]) }
+        block=extrude(s,8)
+        sketch lower on xy { foot=rect(2,10,center:[6,0]) }
+        base=extrude(lower,2)
+        sketch window on yz { patch=rect(4,2,center:[0,5]) }
+        pad=offset(block.side(outline.edge[1]),by:2,within:window)
+    }"#;
+    let run = |center: &str| {
+        let p = parse(&src.replace("[0,5]", center))?;
+        evaluate(&p, &Default::default())
+    };
+    for (center, overlap) in [("[0,5]", 0.), ("[0,2]", 4.)] {
+        let m = run(center).unwrap();
+        let b = step::read_part(export_step(&m).unwrap().as_bytes(), "tab").unwrap();
+        assert_eq!(b.solid_ids().count(), 1);
+        assert!(check::check(&b).is_empty());
+        let v = 12. * 10. * 8. + 1. * 10. * 2. + 4. * 2. * 2. - overlap;
+        assert!((measure::volume(&b) - v).abs() < 1e-7);
+    }
+    let two = src.replace(
+        "rect(4,2,center:[0,5])",
+        "rect(2,2,center:[-3,5])+rect(2,2,center:[3,5])",
+    );
+    let paired = evaluate(&parse(&two).unwrap(), &Default::default()).unwrap();
+    assert!((paired.measurements().volume - 996.).abs() < 1e-7);
+    let missed = two.replace("center:[3,5]", "center:[8,5]");
+    assert!(evaluate(&parse(&missed).unwrap(), &Default::default()).is_err());
+    assert!(run("[4,5]").unwrap_err().contains("overhanging"));
+}

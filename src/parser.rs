@@ -1446,9 +1446,13 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         r.expect(t)?;
                     }
                     let profile = r.ident()?.to_owned();
-                    for t in [".", "seg", "["] {
-                        r.expect(t)?;
-                    }
+                    r.expect(".")?;
+                    let polygon = match r.ident()? {
+                        "edge" => true,
+                        "seg" => false,
+                        _ => return Err(r.error("expected polygon edge or path segment")),
+                    };
+                    r.expect("[")?;
                     let index = r.number()?;
                     if index.fract() != 0. || index > usize::MAX as f64 {
                         return Err(r.error("expected segment index"));
@@ -1488,6 +1492,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         name,
                         feature,
                         profile,
+                        polygon,
                         index: index as usize,
                         near,
                         by,

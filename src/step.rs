@@ -1004,6 +1004,102 @@ fn loft_shell(stock: &Brep, f: &SweepFeature, cap: &str, wall: f64, name: &str) 
     Ok(out)
 }
 
+// A bounded pad can fit even when moving the entire plane would collapse
+// a distant corner. The slab starts on the selected plane. Adjacent stock
+// may cover part of its footprint, but the union must bury the whole base.
+fn bounded_pad(
+    solid: &Brep,
+    id: springrep::topo::FaceId,
+    mask: &SweepFeature,
+    down: bool,
+    by: f64,
+    feature: &str,
+    side: &str,
+) -> Result6<Brep> {
+    let face = solid.face(id);
+    let Surface::Plane(p) = &face.surface else {
+        return Err("expected a planar pad".into());
+    };
+    let normal = if face.reversed { -p.frame.z } else { p.frame.z };
+    let axis = vector(mask.plane.world([0., 0.], 1.));
+    let cosine = normal.dot(if down { -axis } else { axis });
+    if cosine <= springrep::tol::ANGULAR {
+        return Err("mask must project out through the selected side".into());
+    }
+    // A witness can disambiguate ordinary offsets. After clipping, only
+    // the originating edge label survives, so it must be unique here.
+    let selected = |b: &Brep| {
+        b.face_ids()
+            .filter(|&i| {
+                b.face(i)
+                    .names
+                    .iter()
+                    .any(|n| n.feature == feature && n.face == side)
+            })
+            .count()
+    };
+    if selected(solid) != 1 {
+        return Err("ambiguous planar pad support".into());
+    }
+    let prism = offset_prism(solid, mask, down, by / cosine)?;
+    let check = |tool: &Brep| -> Result6<()> {
+        let trimmed = combine(solid, tool, Boolean::Intersect)?;
+        if selected(&trimmed) != 1 {
+            return Err("expected one selected face per pad".into());
+        }
+        Ok(())
+    };
+    if prism.solid_ids().count() == 1 {
+        check(&prism)?;
+    } else if let Section::Contours(islands) = &mask.section {
+        let mut tool = mask.clone();
+        for island in islands {
+            tool.section = Section::Contours(vec![island.clone()]);
+            check(&offset_prism(solid, &tool, down, by / cosine)?)?;
+        }
+    } else {
+        return Err("expected separate polygon pad masks".into());
+    }
+    let bb = measure::bbox(&prism);
+    let center = (bb.min + bb.max) * 0.5;
+    let origin = center + normal * (p.frame.origin - center).dot(normal);
+    let frame = Frame::new(origin, normal, p.frame.x)?;
+    let size = (bb.max - bb.min).norm() + 1.;
+    let slab = extrude(
+        &Profile::rect(Vec2::ZERO, size, size),
+        &frame,
+        by,
+        &mask.feature,
+    )?;
+    let patch = combine(&slab, &prism, Boolean::Intersect)?;
+    let result = combine(solid, &patch, Boolean::Add)?;
+    if result.face_ids().any(|f| {
+        result
+            .face(f)
+            .names
+            .iter()
+            .any(|n| n.feature == mask.feature && n.face == "start")
+    }) {
+        return Err("unsupported overhanging pad".into());
+    }
+    Ok(result)
+}
+
+fn offset_prism(body: &Brep, mask: &SweepFeature, down: bool, extra: f64) -> Result6<Brep> {
+    let bb = measure::bbox(body);
+    let mut tool = mask.clone();
+    let axis = vector(tool.plane.world([0., 0.], 1.));
+    tool.height = (bb.min - tool.base * axis)
+        .norm()
+        .max((bb.max - tool.base * axis).norm())
+        + 1.
+        + extra;
+    if down {
+        tool.base -= tool.height
+    }
+    sweep(&tool, None, None)
+}
+
 pub(crate) fn build(m: &Model) -> Result6<Brep> {
     if matches!(m.motion, Motion::Limbs(..))
         || (matches!(m.motion, Motion::Mesh(_)) && sweep(&m.first, None, None).is_err())
@@ -1391,24 +1487,23 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 let result = if *by == 0. {
                     solid.clone()
                 } else {
-                    let layer = springrep::edit::thicken(&solid, &[id], *by)?;
-                    let bb = measure::bbox(&layer);
-                    let mut tool = mask.as_ref().clone();
-                    let axis = vector(tool.plane.world([0., 0.], 1.));
-                    tool.height = ((bb.min - tool.base * axis)
-                        .norm()
-                        .max((bb.max - tool.base * axis).norm()))
-                        + 1.;
-                    if *down {
-                        tool.base -= tool.height
+                    match springrep::edit::thicken(&solid, &[id], *by) {
+                        Ok(layer) => {
+                            let prism = offset_prism(&layer, mask, *down, 0.)?;
+                            let patch = combine(&layer, &prism, Boolean::Intersect)?;
+                            combine(
+                                &solid,
+                                &patch,
+                                if *by > 0. { Boolean::Add } else { Boolean::Cut },
+                            )?
+                        }
+                        Err(
+                            springrep::Error::Unsupported(_) | springrep::Error::InvalidInput(_),
+                        ) if *by > 0. && matches!(solid.face(id).surface, Surface::Plane(_)) => {
+                            bounded_pad(&solid, id, mask, *down, *by, feature, &side)?
+                        }
+                        Err(err) => return Err(err.into()),
                     }
-                    let prism = sweep(&tool, None, None)?;
-                    let patch = combine(&layer, &prism, Boolean::Intersect)?;
-                    combine(
-                        &solid,
-                        &patch,
-                        if *by > 0. { Boolean::Add } else { Boolean::Cut },
-                    )?
                 };
                 if needed.contains(name) {
                     named.insert(name, result.clone());

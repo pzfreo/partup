@@ -289,6 +289,7 @@ pub enum Statement {
         name: String,
         feature: String,
         profile: String,
+        polygon: bool,
         index: usize,
         near: Option<Box<[Expr; 3]>>,
         by: Expr,

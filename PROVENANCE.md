@@ -1018,3 +1018,9 @@ The MIT solar cells source listed above under “Sculpt groups and colour points
 ### Principal plane clips (2026-12-25)
 
 [PartUp #98](https://github.com/pzfreo/partup/issues/98) reports an ambiguous signature. Reproduced the placed plane rejection and XY control. The reference documents the existing parser and signed normal convention in R082. A separate rectangular block test checks volumes and first moments for all three axes, both halves and both cut spellings. No external inputs were needed.
+
+### Polygon offsets (2026-12-25)
+
+The MIT [bow source](https://github.com/makesgamessteve-hash/fukuruma/blob/efa033feb4ac78a6abd2fe620bc20836355c043b/tools/models/jump_ship/bow.part.txt#L33) listed under “Drafted cuts and floor groups” supplies the polygon side syntax on a loft and two mask islands. Only the prefix through line 33 was tested. The first section supplies the side label. Normal displacement, mask direction and the treatment of neighbouring material are PartUp interpretations. No external target volume or STEP was used.
+
+The original wedge in tests/named_sides.rs has side plane 4x + 3z = 40. A normal displacement of ±1 changes the plane constant by ±5 and the thickness at fixed z by ±5/4. A projected area of 8 therefore changes the volume by ±10. A separate stepped block tests overlap with an existing foot and rejection of an exposed pad base.

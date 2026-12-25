@@ -1302,6 +1302,7 @@ fn history<'a>(
                 name,
                 feature,
                 profile,
+                polygon,
                 index,
                 near,
                 by,
@@ -1328,7 +1329,14 @@ fn history<'a>(
                     .get(&target.sketch)
                     .ok_or("unknown offset sketch")?
                     .0;
-                let side = planar::side_index(source, env, &special.formulas, *index)?;
+                let side = planar::side_index(
+                    source,
+                    env,
+                    &special.formulas,
+                    &target.section,
+                    *polygon,
+                    *index,
+                )?;
                 let (s, plane, base, sign, support, section) =
                     sketches.get(within).ok_or("unknown offset mask")?;
                 if support.is_some() || placed.contains_key(within) {

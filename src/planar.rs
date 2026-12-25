@@ -1656,29 +1656,22 @@ pub(super) fn side_index(
     sketch: &Sketch,
     env: &Env,
     formulas: &super::Formulas,
+    section: &Section,
+    polygon: bool,
     index: usize,
 ) -> R<usize> {
-    let Some((_, Profile::Path(start, steps, None))) = sketch
+    let profile = &sketch
         .profiles
         .iter()
         .find(|(n, _)| n == &sketch.profile_name)
-    else {
-        return Err("side selector requires a path outline".into());
-    };
-    let ctx = SketchEval {
-        profiles: &sketch.profiles,
-        formulas,
-        budget: &std::cell::Cell::new(1024),
-        env,
-        names: BTreeMap::new(),
-    };
-    let region = ctx.path(start, steps, None)?;
-    let label = index.to_string();
-    region.loops[0]
-        .segs
-        .iter()
-        .position(|s| s.names.contains(&label))
-        .ok_or_else(|| "invalid path segment index".into())
+        .ok_or("unknown offset profile")?
+        .1;
+    match (polygon, profile) {
+        (true, Profile::Polygon(..) | Profile::BoundPolygon(..))
+        | (false, Profile::Path(_, _, None)) => (),
+        _ => return Err("offset needs edge on a polygon or seg on a path".into()),
+    }
+    boundary_index(sketch, env, formulas, section, profile, index)
 }
 
 // Translate a source edge label to the normalized sweep boundary. In
@@ -1724,6 +1717,18 @@ pub(super) fn named_side(
         },
         _ => return Err("unsupported side identity".into()),
     };
+    let j = boundary_index(sketch, env, formulas, section, profile, label)?;
+    Ok(format!("edge_0_{j}"))
+}
+
+fn boundary_index(
+    sketch: &Sketch,
+    env: &Env,
+    formulas: &super::Formulas,
+    section: &Section,
+    profile: &Profile,
+    label: usize,
+) -> R<usize> {
     let ctx = SketchEval {
         profiles: &sketch.profiles,
         formulas,
@@ -1745,7 +1750,7 @@ pub(super) fn named_side(
     if hits.next().is_some() {
         return Err("ambiguous profile side".into());
     }
-    Ok(format!("edge_0_{j}"))
+    Ok(j)
 }
 
 #[cfg(test)]
