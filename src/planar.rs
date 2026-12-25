@@ -1449,6 +1449,7 @@ fn elliptic_section(sketch: &Sketch, ctx: &SketchEval) -> R<Section> {
         Band(Oval, Option<Oval>, Option<[Point; 2]>),
         Rect([Point; 2]),
         Notch([Point; 2], Oval),
+        Joined([Point; 2], Oval),
     }
     use Shape::*;
     fn resolve(p: &Profile, ctx: &SketchEval, names: &BTreeMap<String, Shape>) -> R<Shape> {
@@ -1514,6 +1515,8 @@ fn elliptic_section(sketch: &Sketch, ctx: &SketchEval) -> R<Section> {
             }
             Profile::Combine(a, op, b) => {
                 match (resolve(a, ctx, names)?, op, resolve(b, ctx, names)?) {
+                    (Rect(r), Op::Add, Band(e, None, None))
+                    | (Band(e, None, None), Op::Add, Rect(r)) => Ok(Joined(r, e)),
                     (Rect(r), Op::Subtract, Band(e, None, None)) => Ok(Notch(r, e)),
                     (Band(a, None, None), Op::Subtract, Band(b, None, None)) => {
                         // Bound the inner disk in outer unit-circle coordinates
@@ -1546,6 +1549,9 @@ fn elliptic_section(sketch: &Sketch, ctx: &SketchEval) -> R<Section> {
         }
     }
     let shape = names.remove(&sketch.profile_name);
+    if let Some(Joined(r, e)) = shape {
+        return Ok(Section::RectUnion(r, e));
+    }
     if let Some(Notch(r, e)) = shape {
         return Ok(Section::NotchedRect(r, e));
     }
@@ -1659,6 +1665,29 @@ pub(super) fn named_side(
 #[cfg(test)]
 mod gear_tests {
     use super::*;
+
+    #[test]
+    fn backlash_narrows_the_tip_without_changing_phase() {
+        // A tooth loses the backlash distance at the pitch circle.
+        // The same angular reduction applies at the outside circle.
+        let tips = |gap| {
+            let shape = gear(24, 1.5, gap, 20_f64.to_radians(), 0.1).unwrap();
+            shape.loops[0]
+                .segs
+                .iter()
+                .filter_map(|edge| match edge.geom {
+                    Geom::Arc { r, a0, sweep, .. } if r > 18. => Some((a0 + sweep / 2., sweep)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let (full, narrow) = (tips(0.), tips(0.06));
+        assert_eq!((full.len(), narrow.len()), (24, 24));
+        for ((a, w), (b, t)) in full.into_iter().zip(narrow) {
+            assert!((a - b).abs() < 1e-12);
+            assert!(((w - t) * 18. - 0.06).abs() < 1e-12);
+        }
+    }
 
     #[test]
     fn pitch_phase_and_undercut_boundary() {

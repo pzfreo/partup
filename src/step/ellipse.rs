@@ -9,7 +9,12 @@ fn inside(e: &Oval, p: Vec2) -> bool {
     ((p.x - e.center[0]) / e.radii[0]).hypot((p.y - e.center[1]) / e.radii[1]) < 1.
 }
 
-fn rim(e: &Oval, hole: bool, clip: Option<[Point; 2]>, pieces: &mut Vec<Piece>) -> Result6<()> {
+enum Rim {
+    Outside,
+    Inside,
+    Hole,
+}
+fn rim(e: &Oval, mode: Rim, clip: Option<[Point; 2]>, pieces: &mut Vec<Piece>) -> Result6<()> {
     let [x, y] = e.center;
     let [a, b] = e.radii;
     let point = |t: f64| Vec2::new(x + a * t.cos(), y + b * t.sin());
@@ -30,13 +35,14 @@ fn rim(e: &Oval, hole: bool, clip: Option<[Point; 2]>, pieces: &mut Vec<Piece>) 
         let mid = (pair[0] + pair[1]) / 2.;
         let m = point(mid);
         if let Some([[l, d], [r, u]]) = clip
-            && (m.x < l || m.x > r || m.y < d || m.y > u)
+            && (m.x < l || m.x > r || m.y < d || m.y > u) != matches!(mode, Rim::Outside)
         {
             continue;
         }
         let w = ((pair[1] - pair[0]) / 2.).cos();
         let pole = Vec2::new(x + a * mid.cos() / w, y + b * mid.sin() / w);
         let (mut p, mut q) = (point(pair[0]), point(pair[1]));
+        let hole = matches!(mode, Rim::Hole);
         if hole {
             std::mem::swap(&mut p, &mut q);
         }
@@ -110,7 +116,7 @@ pub(super) fn profiles(
     let mut pieces = vec![];
     let mut holes = vec![];
     if let Some(e) = outer {
-        rim(e, false, clip, &mut pieces)?;
+        rim(e, Rim::Inside, clip, &mut pieces)?;
     }
     if let Some(e) = inner {
         if clip.is_none_or(|bounds| {
@@ -119,17 +125,30 @@ pub(super) fn profiles(
             })
         }) {
             let mut ring = vec![];
-            rim(e, true, None, &mut ring)?;
+            rim(e, Rim::Hole, None, &mut ring)?;
             holes.push(ProfileLoop {
                 segments: ring.into_iter().rev().map(|(_, _, s)| s).collect(),
             });
         } else {
-            rim(e, true, clip, &mut pieces)?;
+            rim(e, Rim::Hole, clip, &mut pieces)?;
         }
     }
     if let Some(bounds) = clip {
         sides(outer, inner, bounds, &mut pieces);
     }
+    assemble(pieces, holes)
+}
+
+// A union keeps the outside spans of each operand, both oriented CCW.
+// Reuse the subtraction side test, but never reverse the elliptical rim.
+pub(super) fn union(e: &Oval, bounds: [Point; 2]) -> Result6<Vec<Profile>> {
+    let mut pieces = vec![];
+    rim(e, Rim::Outside, Some(bounds), &mut pieces)?;
+    sides(None, Some(e), bounds, &mut pieces);
+    assemble(pieces, vec![])
+}
+
+fn assemble(mut pieces: Vec<Piece>, mut holes: Vec<ProfileLoop>) -> Result6<Vec<Profile>> {
     let mut profiles = vec![];
     while let Some((start, mut end, first)) = pieces.pop() {
         let mut segments = vec![first];

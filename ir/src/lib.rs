@@ -89,6 +89,7 @@ pub enum Section {
     InsetEllipse(Oval, f64),
     OrientedEllipses(Vec<(Oval, f64)>),
     NotchedRect([Point; 2], Oval),
+    RectUnion([Point; 2], Oval),
     EllipticRegion {
         outer: Oval,
         inner: Option<Oval>,
@@ -525,6 +526,7 @@ impl Model {
             | Section::OrientedEllipses(_)
             | Section::SplinePath(_)
             | Section::NotchedRect(..)
+            | Section::RectUnion(..)
             | Section::EllipticRegion { .. } => {
                 unreachable!("measurements require a built model")
             }

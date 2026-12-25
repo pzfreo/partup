@@ -97,3 +97,36 @@ fn rectangular_polygons() {
     }
     assert!(model("ellipse(12,8) & polygon([[0,-6],[9,-6],[9,6],[1,6]])").is_err());
 }
+
+#[test]
+fn half_oval_union() {
+    // Left half adds area πab/2 and first moment -2a²b/3.
+    for (a, b) in [(3., 3.), (3., 4.), (2., 3.5)] {
+        let rect = "rect(7,8,center:[3.5,0])";
+        let oval = format!("ellipse({},{})", 2. * a, 2. * b);
+        let area = 56. + PI * a * b / 2.;
+        let moment = 196. - 2. * a * a * b / 3.;
+        for expr in [format!("{rect}+{oval}"), format!("{oval}+{rect}")] {
+            let m = verify(&expr, 2. * area, 1);
+            assert!((m.measurements().centroid[0] - moment / area).abs() < 1e-8);
+        }
+    }
+}
+#[test]
+fn union_boundaries() {
+    verify("rect(4,2)+ellipse(12,10)", 60. * PI, 1);
+    // A fully enclosed ellipse contributes no edges to the rectangle.
+    let rectangle = model("ellipse(4,2)+rect(8,6)").unwrap();
+    let data = export_step(&rectangle).unwrap();
+    assert!(!data.contains("RATIONAL_B_SPLINE_CURVE"));
+    let b = springrep::step::read_part(data.as_bytes(), "rectangle").unwrap();
+    assert!(springrep::check::check(&b).is_empty());
+    assert_eq!(b.solid_ids().count(), 1);
+    assert_eq!(b.face_ids().count(), 6);
+    assert!((springrep::measure::volume(&b) - 96.).abs() < 1e-7);
+    verify("ellipse(4,2)+rect(8,6,center:[10,0])", 96. + 4. * PI, 2);
+    // Rectangular strip spans the ellipse and leaves both caps exposed.
+    let h = 1.;
+    let band = 2. * 5. * 3. * ((h / 3f64).asin() + h / 3. * (1. - h * h / 9.).sqrt());
+    verify("rect(14,2)+ellipse(10,6)", 2. * (28. + 15. * PI - band), 1);
+}

@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Elliptical tabs and gear evidence
+
+See tests/ellipse_band.rs for #94. The Partdown 3 observations in #93 constrain tooth vertices only. The guard and the unresolved arcs convention in #51 are unchanged.
+
 ## Planar grid cuts and spatial tubes
 
 See tests/grid_tubes.rs for #42 and #90–#92. Curved tensor patches and uneven sample parameterization are outside the planar reduction.

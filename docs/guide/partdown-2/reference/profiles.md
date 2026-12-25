@@ -210,3 +210,21 @@ part "Repeated ellipses" {
   body = extrude(plan, 2)
 }
 ```
+
+## Join an ellipse to a rectangle
+
+Use `+` in either order with an axis-aligned ellipse and an axis-aligned rectangle. PartUp keeps the exposed rim and removes the chord inside the union. This example adds a left half ellipse of area 6π mm² to a 56 mm² rectangle.
+
+**`elliptical-tab.part`**
+
+```text
+partdown 2
+part "Elliptical tab" {
+  sketch plan on xy {
+    pad = rect(7,8,center:[3.5,0])
+    nose = ellipse(6,8)
+    outline = pad + nose
+  }
+  tab = extrude(plan,2)
+}
+```

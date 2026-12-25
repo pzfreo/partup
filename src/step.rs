@@ -247,6 +247,7 @@ fn profiles_for(section: &Section) -> Result6<Vec<Profile>> {
             .iter()
             .map(|(o, a)| ellipse_profile(o.center, o.radii, *a))
             .collect::<Result6<Vec<_>>>()?,
+        Section::RectUnion(r, e) => ellipse::union(e, *r)?,
         Section::NotchedRect(r, e) => ellipse::profiles(None, Some(e), Some(*r))?,
         Section::EllipticRegion { outer, inner, clip } => {
             ellipse::profiles(Some(outer), inner.as_ref(), *clip)?
@@ -1925,6 +1926,7 @@ pub(crate) fn inspect(m: &mut Model) -> Result<(), String> {
                 | Section::OrientedEllipses(_)
                 | Section::SplinePath(_)
                 | Section::NotchedRect(..)
+                | Section::RectUnion(..)
                 | Section::EllipticRegion { .. }
         )
     {

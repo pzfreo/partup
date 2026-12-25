@@ -634,3 +634,7 @@ PartUp can finish a witnessed cap rim split across two parabolic loft faces on a
 `cut(surface: net, toward: [0,0,1])` takes a named literal or nested plot grid with the same planar restrictions as `skin`. PartUp removes the side indicated by the sign of the dot product with the plane normal. Zero and tangent directions fail. Nonplanar bicubic surfaces remain unsupported.
 
 Partdown 3 supports both positional and named spatial spline paths for `tube`. Partdown 2 still requires `along:`. The existing chord-based interpolant and inward wall calculation are unchanged.
+
+### Ellipse unions
+
+Sketch addition joins an axis-aligned ellipse to an axis-aligned rectangle in either order. Intersections split both boundaries. Only the parts outside the other operand survive. Equally sized axes work as well. The operation does not extend to arbitrary pairs of ellipses.

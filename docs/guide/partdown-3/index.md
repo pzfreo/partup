@@ -85,3 +85,19 @@ For a placed helix, `d` inside `helix` denotes the centreline diameter. The encl
 [Issue #91](https://github.com/pzfreo/partup/issues/91) reports a [compensator](https://github.com/sergiudanstan/pneumatic-02-destacking/blob/f3f9104603b46b094f876801b814159f68cc3f69/model/compensator.part.txt#L16) and [export](https://github.com/sergiudanstan/pneumatic-02-destacking/blob/f3f9104603b46b094f876801b814159f68cc3f69/destacking.step) with diameter 14, wire diameter 2.2 and pitch 5.5 mm. A 4.2-turn path therefore starts 7 mm from the axis and rises 23.1 mm. Its endpoint is 72 degrees past the start direction.
 
 These observations were reported on 25 December 2026 for the pinned revisions of pneumatic-02-destacking and pneumatic-38-glueing. No root licences were identified in the reports. PartUp used the issue descriptions only. [Original tests](https://github.com/pzfreo/partup/blob/main/tests/grid_tubes.rs) check spline stations, an annular bore and a 1.25-turn wire.
+
+## Involute sampling and backlash
+
+[Issue #93](https://github.com/pzfreo/partup/issues/93) reports measurements from the [sun](https://github.com/sergiudanstan/robotic-gripper/blob/9b884be1c850bbd46358aa21b575eabab88762df/model/sun.part.txt#L9), [planet](https://github.com/sergiudanstan/robotic-gripper/blob/9b884be1c850bbd46358aa21b575eabab88762df/model/planet.part.txt#L9), [internal ring](https://github.com/sergiudanstan/robotic-gripper/blob/9b884be1c850bbd46358aa21b575eabab88762df/model/ring_gear.part.txt#L9) and [assembly](https://github.com/sergiudanstan/robotic-gripper/blob/9b884be1c850bbd46358aa21b575eabab88762df/robotic-gripper.step) at revision `9b884be1c850bbd46358aa21b575eabab88762df` on 25 December 2026. No root licence was reported. Only the issue description was used here.
+
+| Gear | Teeth | Reported radial limits (mm) | Vertices per tooth |
+| --- | ---: | ---: | ---: |
+| Sun | 12 | 4.75 to 7 | 12 |
+| Planet | 18 | 7.75 to 10 | 12 |
+| Internal ring | 48 | 23 to 25.25 | 10 |
+
+For the two external gears the reported stations fit a 20° involute. With pitch radius R, base radius B = R cos α and roll parameter t, the radius is B√(1 + t²). The angle from a tooth centre in radians is π/(2n) + tan α − α − (t − atan t) − backlash/(2R). The example uses a 1 mm module and 0.08 mm backlash. Five evenly spaced roll parameters per flank extend from zero to the tip. A further station lies at the root on each side.
+
+These measurements constrain vertices only. They do not establish the connecting curves, the meaning of `arcs`, or a safe low-tooth construction. PartUp retains its existing undercut check and flank subdivision. A 12-tooth gear at 20° still fails that check.
+
+The ring's 3.75° turn is half a tooth pitch. Reversing the involute term alone with the same backlash deduction leaves a reported 0.02073704375° discrepancy. PartUp does not apply an empirical correction or infer a general internal gear convention from this one observation.

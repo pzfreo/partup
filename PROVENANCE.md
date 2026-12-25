@@ -951,3 +951,9 @@ The test in src/step/parabola.rs cuts a prism with two independently constructed
 ### Grid cuts and spatial tube paths (2026-12-25)
 
 PartUp [#92](https://github.com/pzfreo/partup/issues/92) supplies an original planar cut and literal grid. The [Partdown 2 register](docs/language-audit.md#surface-grid-parameterization) records the separate bicubic hypothesis. For #42, tests/grid_tubes.rs integrates height and its first moment on an inclined 3 × 4 plot in both directions. The [Partdown 3 tube notes](docs/guide/partdown-3/index.md#tubes-in-partdown-3) record #90 and #91. Tests use an annulus, normal offsets at interior spline stations and a quarter turn past one full turn. Only PartUp issue descriptions were consulted.
+
+### Gear observations and ellipse unions (2026-12-25)
+
+[PartUp #93](https://github.com/pzfreo/partup/issues/93) supplies the reported [Partdown 3 gear observations](docs/guide/partdown-3/index.md#involute-sampling-and-backlash). Only the issue description was consulted. An original 24-tooth control checks angular narrowing by the backlash divided by the pitch radius. The internal gear phase convention remains open.
+
+The original [#94](https://github.com/pzfreo/partup/issues/94) fixture exposed a missing sketch sum. Tests in tests/ellipse_band.rs derive half-ellipse areas and first moments, verify both operand orders and check containment, separated regions and the exact area outside a transverse strip.
