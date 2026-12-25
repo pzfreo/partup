@@ -155,7 +155,11 @@ impl Reader<'_> {
         }
         Ok(route)
     }
-    pub(super) fn metadata(&mut self, m: &mut Metadata) -> Result<bool, String> {
+    pub(super) fn metadata(
+        &mut self,
+        m: &mut Metadata,
+        points: &mut std::collections::BTreeMap<(usize, usize), [Expr; 3]>,
+    ) -> Result<bool, String> {
         if self.take("material") {
             {
                 let value = self.material()?;
@@ -188,7 +192,13 @@ impl Reader<'_> {
                     let mut key = self.ident()?.to_owned();
                     if self.take(".") {
                         key.push('.');
-                        key.push_str(self.ident()?);
+                        let role = self.ident()?;
+                        key.push_str(role);
+                        if role == "near" && self.take("(") {
+                            let point = self.triple()?;
+                            self.expect(")")?;
+                            points.insert((m.targeted_colors.len(), targets.len()), *point);
+                        }
                     }
                     targets.push(key);
                     if !self.take("+") {

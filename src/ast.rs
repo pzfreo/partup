@@ -19,6 +19,7 @@ pub struct Part {
     pub imports: Vec<Import>,
     pub name: String,
     pub metadata: crate::ir::Metadata,
+    pub color_points: std::collections::BTreeMap<(usize, usize), [Expr; 3]>,
     pub frames: Vec<FrameDecl>,
     pub bindings: Vec<Binding>,
     pub history: Vec<Statement>,
@@ -42,7 +43,14 @@ pub enum BindingKind {
     },
 }
 #[derive(Debug, PartialEq)]
+pub enum SculptItem {
+    Shape(Box<Brush>),
+    Group(Vec<SculptItem>, bool, Option<Expr>),
+    Call(String),
+}
+#[derive(Debug, PartialEq)]
 pub struct Brush {
+    pub pair: bool,
     pub centers: Vec<[Expr; 3]>,
     pub sizes: Vec<Vec<Expr>>,
     pub turn: Option<Box<[Expr; 3]>>,
@@ -77,6 +85,7 @@ pub struct Sketch {
 }
 #[derive(Debug, PartialEq)]
 pub enum Profile {
+    SculptGroup(Box<SculptItem>),
     Text {
         value: String,
         height: Expr,
@@ -194,7 +203,7 @@ pub enum Statement {
         radius: Expr,
         fillet: bool,
     },
-    Limbs(String, Vec<Brush>, Box<[Expr; 2]>, Option<Box<Slab>>),
+    Limbs(String, Vec<SculptItem>, Box<[Expr; 2]>, Option<Box<Slab>>),
     Mesh(String, String),
     StepStock(String, String, Option<StepOrigin>),
     #[cfg(feature = "experimental")]

@@ -967,3 +967,17 @@ Reviewed these public Partdown designs directly on 25 December 2026. The links p
 - [Shell](https://github.com/YiannisBourkelis/autoptis/blob/e80df6249f36489d956e4a683973fff606d60412/hardware/case/source/pod_shell.part.txt#L23-L40), [head dimensions](https://github.com/YiannisBourkelis/autoptis/blob/e80df6249f36489d956e4a683973fff606d60412/hardware/case/source/camera_head.part.txt), [cord anchor](https://github.com/YiannisBourkelis/autoptis/blob/4d02ad98e0f0fb1afeb032112c97254fdfded792/hardware/case/source/cord_anchor.part.txt#L19-L34) and [rear mount](https://github.com/YiannisBourkelis/autoptis/blob/4d02ad98e0f0fb1afeb032112c97254fdfded792/hardware/case/source/rear_mount.part.txt#L23-L41), MIT. For #49 the shell fails where a round abuts a previous bevel. The anchor encounters a turning blend and the rear mount selects tangential contacts on the chamfer. No nearest-edge fallback or kernel relaxation was made.
 
 The embedded PartUp Bold and PartUp Serif subsets derive from locally installed DejaVu 2.37. [Licence](fonts/LICENSE.txt). Regenerate with `python3 tools/font_outlines.py /usr/share/fonts/truetype/dejavu` using fontTools. Source SHA-256 values are `a4c5bc453ca281d90ea079e596da7ae0dfeb5777497c29ec254e76d97ff6f890` (DejaVuSans-Bold.ttf) and `8cb29f7db250ebb2551a6ce2c1e0bfd5a0eb520e9e233370db0493e82e1f36f7` (DejaVuSerif.ttf). The independent letter A area test subtracts the lower opening and triangular counter from the outer trapezoid.
+
+### Sculpt groups and colour points (#52 and #53)
+
+Public Partdown 2 syntax inspected 2026-12-25. Both repositories carried MIT licences at the revisions linked below. The arms show nested groups and a zero-argument formula, the jaw pairs limbs away from a central ridge and the torso starts with a YZ slab. The wheel uses a parameter in a colour witness. Ribs, cam and solar cells provided syntax leads only. No external geometry was used as a test oracle.
+
+- [Arms](https://github.com/mikebarkmin/rheinwatt/blob/c71073db13b3ebd64c376def0cedc6234d378af6/art/riders/arms.part.txt#L7-L12)
+- [Jaw](https://github.com/letazancode/claude-3d-builds/blob/fa2d53449a3dfe7c8356695c60f2af1f716740a7/builds/city-stomping-dragon/source/jaw.part.txt#L8-L12)
+- [Torso](https://github.com/letazancode/claude-3d-builds/blob/fa2d53449a3dfe7c8356695c60f2af1f716740a7/builds/city-stomping-dragon/source/torso.part.txt#L13-L16)
+- [Ribs](https://github.com/letazancode/claude-3d-builds/blob/fa2d53449a3dfe7c8356695c60f2af1f716740a7/builds/city-stomping-dragon/source/ribs.part.txt#L13)
+- [Cam](https://github.com/letazancode/claude-3d-builds/blob/fa2d53449a3dfe7c8356695c60f2af1f716740a7/builds/kinetic-wave-sculpture/source/cam.part.txt#L30)
+- [Solar cells](https://github.com/letazancode/claude-3d-builds/blob/fa2d53449a3dfe7c8356695c60f2af1f716740a7/builds/boulder-climbing-rover/source/solar_cells.part.txt#L15)
+- [Wheel](https://github.com/letazancode/claude-3d-builds/blob/fa2d53449a3dfe7c8356695c60f2af1f716740a7/builds/bank-vault-door/source/wheel.part.txt#L40)
+
+Reflection across YZ and the group blend rules are PartUp interpretations. Independent controls use sphere intersections, capsule sections and a cylindrical volume.

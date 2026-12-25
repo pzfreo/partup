@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Sculpt composition and colour points
+
+See tests/mixed_sculpt.rs and tests/m7.rs for #52 and #53. Group blending and reflection are inferred. Further work includes transformed cutting slabs and other profile forms. The colour point is metadata only.
+
 ## Lettering and finite lip edges
 
 See tests/lettering.rs, tests/finish_controls.rs and the #48 interval calculation in docs/compatibility.md. The two bundled ASCII subsets require fonts/LICENSE.txt. The separate #49 blend failures remain open.

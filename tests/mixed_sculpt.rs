@@ -36,3 +36,79 @@ fn twin_posts() {
     assert!(mixed(a, b, -0.5, 0.2).is_err());
     assert!(mixed(a, b, 0., 0.0001).is_err());
 }
+
+fn spheres(bindings: &str, items: &str) -> Result<Model, String> {
+    sculpt(bindings, items, 0.16)
+}
+
+fn sculpt(bindings: &str, items: &str, detail: f64) -> Result<Model, String> {
+    let src = format!(
+        "partdown 2 part \"Mirror\" {{ param diameter:length=4 {bindings} body=sculpt([{items}],blend:0,detail:{detail}) }}"
+    );
+    evaluate(&parse(&src)?, &Default::default())
+}
+
+#[test]
+fn symmetric_groups() {
+    // Two radius-2 spheres separated by 2 overlap in two height-1 caps.
+    let expected = 2. * (32. * PI / 3. - PI * (2. - 1. / 3.));
+    let explicit = spheres("", "ball([-1,0,0],d:4),ball([1,0,0],d:4)")
+        .unwrap()
+        .measurements();
+    assert!((explicit.volume / expected - 1.).abs() < 0.01);
+    for (defs, items) in [
+        ("", "ball([1,0,0],d:diameter,pair:true)"),
+        ("", "group([ball([1,0,0],d:4),ball([-1,0,0],d:4)],blend:0)"),
+        (
+            "let halves=formula(is:group([group([ball([1,0,0],d:diameter)],blend:0)],pair:true))",
+            "halves()",
+        ),
+    ] {
+        let actual = spheres(defs, items).unwrap().measurements();
+        assert_eq!(actual.solids, 1);
+        assert!((actual.volume - explicit.volume).abs() < 1e-7);
+        assert!(actual.centroid.iter().all(|x| x.abs() < 0.01));
+        for (v, e) in actual.dimensions.iter().zip([6., 4., 4.]) {
+            assert!((v - e).abs() < 0.02);
+        }
+    }
+    for item in [
+        "group([])",
+        "group([ball([0,0,0],d:1)],blend:-1)",
+        "ball([0,0,0],d:1,pair:true,pair:false)",
+        "group([ball([1,0,0],d:1,pair:true)],pair:true)",
+    ] {
+        assert!(spheres("", item).is_err());
+    }
+}
+
+#[test]
+fn standing_slabs() {
+    for (plane, item, dimensions) in [
+        (
+            "xz",
+            "limb([[2,-2,0],[2,2,0]],d:[2,2],pair:true)",
+            [10., 6., 6.],
+        ),
+        (
+            "yz",
+            "limb([[-2,2,0],[2,2,0]],d:[2,2]),limb([[-2,-2,0],[2,-2,0]],d:[2,2])",
+            [6., 10., 6.],
+        ),
+    ] {
+        let model = sculpt(
+            "",
+            &format!("slab(rect(10,6),2,on:{plane},round:0),{item}"),
+            0.12,
+        )
+        .unwrap();
+        let actual = model.measurements();
+        let expected = 120. + 2. * PI * (2. + 4. / 3.);
+        assert_eq!(actual.solids, 1);
+        assert!((actual.volume / expected - 1.).abs() < 0.01);
+        for (d, e) in actual.dimensions.iter().zip(dimensions) {
+            assert!((d - e).abs() < 0.03, "{plane}: {d} vs {e}");
+        }
+        assert!(actual.centroid.iter().all(|x| x.abs() < 0.01));
+    }
+}

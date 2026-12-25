@@ -17,7 +17,7 @@ Supply positive literal properties, a positive integer wall count, a positive la
 
 ## Physical properties and colours
 
-`density` accepts g/mm3, g/cm3 or kg/m3. Modulus, yield and ultimate strength use MPa. Use g or kg for mass and a world triple for the centre of mass. A six-digit RGB colour can apply to the part or named faces.
+`density` accepts g/mm3, g/cm3 or kg/m3. Modulus, yield and ultimate strength use MPa. Use g or kg for mass and a world triple for the centre of mass. A six-digit RGB colour can apply to the part or named faces. A near target records a world point in millimetres. It does not validate a face hit or colour STEP faces.
 
 **`stock.part`**
 
@@ -33,6 +33,7 @@ part "Physical properties and colours" {
   sketch p on xy { blank = rect(24,20) }
   plate = extrude(p,6)
   color plate.top + plate.sides "#408080"
+  color plate.near([0,0,6]) "#604020"
 }
 ```
 

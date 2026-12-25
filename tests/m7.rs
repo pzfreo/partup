@@ -145,3 +145,33 @@ fn radial_line_joins_two_concentric_quadrants() {
     .unwrap();
     volume(m, 75. * PI);
 }
+
+#[test]
+fn color_points_follow_parameters_without_cutting_the_solid() {
+    let src = format!(
+        r##"partdown 2 part "Pin" {{
+        param drop:length=2
+        {PIN}
+        color "#010203"
+        color pin.start + pin.near([0,0,10-drop]) "#123456"
+        color pin.near([-4,0,drop]) "#654321"
+    }}"##
+    );
+    let part = parse(&src).unwrap();
+    for drop in [2., 7.] {
+        let m = evaluate(&part, &[("drop".to_string(), drop)].into()).unwrap();
+        assert_eq!(m.metadata.targeted_colors[0].0, ["pin.start", "pin.near"]);
+        assert_eq!(
+            m.metadata.color_points_mm,
+            [((0, 1), [0., 0., 10. - drop]), ((1, 0), [-4., 0., drop])].into()
+        );
+        volume(m, 160. * PI);
+    }
+    for bad in [
+        "missing.near([0,0,0])",
+        "pin.near([0,0,missing])",
+        "pin.near([0,0])",
+    ] {
+        assert!(model(&format!(r##"{PIN} color {bad} "#012345" "##)).is_err());
+    }
+}

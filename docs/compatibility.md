@@ -617,7 +617,9 @@ A witness must lie on a unique surviving edge. Rounding adjacent edges can short
 
 ### Mixed sculpt brushes
 
-One XY slab may precede limb and ball brushes. Its midplane is at zero and its round radius may be at most half the thickness. PartUp samples the slab and brushes on the same grid. Reduce `detail` to study sampling error. Group-returning formulas and `pair:true` remain unresolved (#52).
+One XY, XZ or YZ slab may precede limb and ball brushes. Its midplane is at zero and its round radius may be at most half the thickness. PartUp samples the slab and brushes on the same grid. Reduce `detail` to study sampling error. A zero-argument formula may return nested groups of balls and limbs. Each group folds the smooth union in source order with its blend as the child default. Explicit child blends override it. The group joins its parent with its own blend. PartUp interprets `pair:true` as the union of the entire brush or group and its reflection through YZ before blending into the parent. These are inferred conventions. Only zero blend guarantees order independence. Nested pairing, grouped raises, rotated cutting slabs, and interleaved slabs remain unsupported (#52).
+
+Colour declarations accept a feature's `near([x,y,z])` target (#53). The IR stores the evaluated world point in millimetres by targeted declaration and target index. PartUp checks feature names and coordinates. It makes no face selection for colour and emits no STEP face styling.
 
 ### Crossed sketch boundaries
 

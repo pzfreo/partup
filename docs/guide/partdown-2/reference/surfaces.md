@@ -8,10 +8,11 @@ cut(surface: grid, toward: triple)
 cut(sew: [[railA,railB], ..., [railN,railA]])
 extrude(sketch, length, wrap: sphere.sides)
 sculpt([brush, ...], blend: length, detail: length)
-sculpt([slab(region, thickness, on: xy, round: radius), brush, ...],
+sculpt([slab(region, thickness, on: xy|xz|yz, round: radius), brush, ...],
        blend: length, detail: length)
-ball(centre, d: length|triple [, blend: length])
-limb(centres, d: diameters [, blend: length])
+ball(centre, d: length|triple [, pair: bool] [, blend: length])
+limb(centres, d: diameters [, pair: bool] [, blend: length])
+group([brush, ...] [, pair: bool] [, blend: length])
 raise(brush, by: length [, blend: length])
 group([slab(region, thickness, on: xy, round: radius)], at: triple)
 ```
@@ -134,7 +135,7 @@ part "Inclined sheet" {
 
 ## Slab with posts
 
-Start the list with one slab centred on the XY plane. The round radius can range from zero to half the thickness. Subsequent limbs and balls use world coordinates. A zero blend joins the sampled shapes without smoothing the junction.
+Start the list with one slab centred on the XY, XZ or YZ plane. The round radius can range from zero to half the thickness. Subsequent limbs and balls use world coordinates. A zero blend joins the sampled shapes without smoothing the junction.
 
 **`twin-posts.part`**
 
@@ -167,3 +168,20 @@ part "Sloping roof" {
 ```
 
 The roof rises with X and has mean height 4 mm. The remaining volume is 192 mm³. Reversing the direction leaves 288 mm³.
+
+## Mirrored brush group
+
+A zero-argument formula can return a group of balls and limbs. PartUp reflects the whole group across YZ before joining it to the rest. Here the spheres overlap. The group blend also supplies the default for its children. With smoothing, order can matter. Nested pairs and grouped raises are unsupported.
+
+**`paired-spheres.part`**
+
+```text
+partdown 2
+part "Mirrored brush group" {
+  param sizeD:length = 4
+  let lobes = formula(is:group([
+    ball([1,0,0],d:sizeD)
+  ],pair:true))
+  body = sculpt([lobes()],blend:0,detail:0.2)
+}
+```

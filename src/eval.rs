@@ -347,6 +347,105 @@ fn support_position(
     Err("expected a principal support plane".into())
 }
 
+fn resolve_brush(
+    item: &SculptItem,
+    env: &Env,
+    formulas: &Formulas,
+    default: f64,
+    depth: usize,
+    budget: &mut usize,
+) -> Result<crate::ir::Brush, String> {
+    if depth > 24 || *budget == 0 {
+        return Err("sculpt expansion limit".into());
+    }
+    *budget -= 1;
+    let b = match item {
+        SculptItem::Call(id) => {
+            let Some(([], Profile::SculptGroup(group), captured)) = formulas.get(id) else {
+                return Err(format!("expected sculpt group formula {id}"));
+            };
+            return resolve_brush(group, captured, formulas, default, depth + 1, budget);
+        }
+        SculptItem::Group(items, pair, value) => {
+            let blend = value
+                .as_ref()
+                .map(|e| length(e, env))
+                .transpose()?
+                .unwrap_or(default);
+            if blend < 0. {
+                return Err("invalid group blend".into());
+            }
+            let children = items
+                .iter()
+                .map(|child| resolve_brush(child, env, formulas, blend, depth + 1, budget))
+                .collect::<Result<Vec<_>, _>>()?;
+            if *pair && children.iter().any(has_pair) {
+                return Err("nested sculpt pairs unsupported".into());
+            }
+            return Ok(crate::ir::Brush {
+                children,
+                pair: *pair,
+                blend,
+                by: None,
+                turn: [0.; 3],
+                stations: vec![],
+            });
+        }
+        SculptItem::Shape(b) => b,
+    };
+    let blend = b
+        .blend
+        .as_ref()
+        .map(|e| length(e, env))
+        .transpose()?
+        .unwrap_or(default);
+    let by = b.by.as_ref().map(|e| length(e, env)).transpose()?;
+    if b.centers.len() != b.sizes.len() || blend < 0. {
+        return Err("invalid limb dimensions".into());
+    }
+    let mut turn = [0.; 3];
+    if let Some(t) = &b.turn {
+        for (a, e) in turn.iter_mut().zip(t.iter()) {
+            *a = typed(e, env, ParameterType::Angle)?.to_radians();
+        }
+    }
+    let mut stations = vec![];
+    for (c, d) in b.centers.iter().zip(&b.sizes) {
+        let mut radii = [0.; 3];
+        for (k, r) in radii.iter_mut().enumerate() {
+            let diameter = match d.as_slice() {
+                [
+                    Expr {
+                        kind: ExprKind::Reference(id),
+                        ..
+                    },
+                ] if b.centers.len() == 1 && !env.contains_key(id) => {
+                    let key = format!("{id}.{}", ["x", "y", "z"][k]);
+                    env.get(&key)
+                        .ok_or_else(|| format!("unknown brush diameter {id}"))?
+                        .for_kind(ParameterType::Length)?
+                }
+                _ => length(&d[k % d.len()], env)?,
+            };
+            *r = diameter / 2.;
+            if *r <= 0. {
+                return Err("invalid brush diameter".into());
+            }
+        }
+        stations.push((xyz(c, env)?, radii));
+    }
+    Ok(crate::ir::Brush {
+        stations,
+        turn,
+        by,
+        blend,
+        pair: b.pair,
+        children: vec![],
+    })
+}
+fn has_pair(b: &crate::ir::Brush) -> bool {
+    b.pair || b.children.iter().any(has_pair)
+}
 fn history<'a>(
     part: &'a Part,
     env: &mut Env,
@@ -561,61 +660,20 @@ fn history<'a>(
                     || default < 0.
                     || detail <= 0.
                     || brushes.is_empty()
-                    || (seed.is_none() && brushes[0].by.is_some())
                 {
                     return Err("invalid sculpt".into());
                 }
-                let mut out = vec![];
-                for b in brushes {
-                    let blend = b
-                        .blend
-                        .as_ref()
-                        .map(|e| length(e, env))
-                        .transpose()?
-                        .unwrap_or(default);
-                    let by = b.by.as_ref().map(|e| length(e, env)).transpose()?;
-                    if b.centers.len() != b.sizes.len() || blend < 0. {
-                        return Err("invalid limb dimensions".into());
-                    }
-                    let mut turn = [0.; 3];
-                    if let Some(t) = &b.turn {
-                        for (a, e) in turn.iter_mut().zip(t.iter()) {
-                            *a = typed(e, env, ParameterType::Angle)?.to_radians();
-                        }
-                    }
-                    let mut stations = vec![];
-                    for (c, d) in b.centers.iter().zip(&b.sizes) {
-                        let mut radii = [0.; 3];
-                        for (k, r) in radii.iter_mut().enumerate() {
-                            let diameter = match d.as_slice() {
-                                [
-                                    Expr {
-                                        kind: ExprKind::Reference(id),
-                                        ..
-                                    },
-                                ] if b.centers.len() == 1 && !env.contains_key(id) => {
-                                    let key = format!("{id}.{}", ["x", "y", "z"][k]);
-                                    env.get(&key)
-                                        .ok_or_else(|| format!("unknown brush diameter {id}"))?
-                                        .for_kind(ParameterType::Length)?
-                                }
-                                _ => length(&d[k % d.len()], env)?,
-                            };
-                            *r = diameter / 2.;
-                            if *r <= 0. {
-                                return Err("invalid brush diameter".into());
-                            }
-                        }
-                        stations.push((xyz(c, env)?, radii));
-                    }
-                    out.push(crate::ir::Brush {
-                        stations,
-                        turn,
-                        by,
-                        blend,
-                    });
+                let mut budget = 4096;
+                let out = brushes
+                    .iter()
+                    .map(|item| {
+                        resolve_brush(item, env, &special.formulas, default, 0, &mut budget)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                if seed.is_none() && out[0].by.is_some() {
+                    return Err("invalid sculpt".into());
                 }
-                let (section, height, round) = if let Some(slab) = seed {
+                let (section, height, round, plane) = if let Some(slab) = seed {
                     let h = length(&slab.thickness, env)?;
                     let r = length(&slab.radius, env)?;
                     if h <= 0. || r < 0. || r > h / 2. {
@@ -625,16 +683,20 @@ fn history<'a>(
                         planar::section(&slab.outline, env, &special.formulas)?,
                         h,
                         Some(r),
+                        match slab.outline.support {
+                            Support::Plane(p) => p,
+                            _ => return Err("invalid slab support".into()),
+                        },
                     )
                 } else {
-                    (Section::Contours(vec![]), 0., None)
+                    (Section::Contours(vec![]), 0., None, Plane::Xy)
                 };
                 first = Some(SweepFeature {
                     feature: name.clone(),
                     sketch: String::new(),
                     profile: String::new(),
                     section,
-                    plane: Plane::Xy,
+                    plane,
                     base: -height / 2.,
                     height,
                     motion: Motion::Limbs(out, detail, round),
@@ -2087,6 +2149,12 @@ fn resolve(
         name: part.name.clone(),
         parameters,
     };
+    for (&index, point) in &part.color_points {
+        model
+            .metadata
+            .color_points_mm
+            .insert(index, xyz(point, &env)?);
+    }
     crate::step::inspect(&mut model)?;
     for (axis, e) in &part.size_limits {
         let limit = length(e, &env)?;

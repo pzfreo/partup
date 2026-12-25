@@ -16,6 +16,9 @@ pub struct Metadata {
     pub threads: std::collections::BTreeMap<String, String>,
     pub material: Option<Material>,
     pub color: Option<String>,
+    /// World-space witnesses in mm keyed by (colour declaration, target) indices
+    /// in targeted_colors. Metadata only, without selecting or colouring STEP faces.
+    pub color_points_mm: std::collections::BTreeMap<(usize, usize), [f64; 3]>,
     pub targeted_colors: Vec<(Vec<String>, String)>,
     pub center_of_mass_mm: Option<[f64; 3]>,
     pub mass_g: Option<f64>,
@@ -143,6 +146,8 @@ pub enum Boolean {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Brush {
+    pub pair: bool,
+    pub children: Vec<Brush>,
     pub stations: Vec<([f64; 3], [f64; 3])>,
     pub turn: [f64; 3],
     pub by: Option<f64>,

@@ -1,6 +1,7 @@
 //! Sample the complete sculpt and its subsequent prismatic features as
 //! one implicit solid. Surface nets use one dual vertex per crossing cell.
 use super::*;
+use crate::ir::Plane;
 use springrep::profile::region::Region;
 fn regions(s: &Section) -> Result6<Vec<Region>> {
     profiles_for(s)?
@@ -227,7 +228,23 @@ fn surface(
 // Evaluate a swept, variable-radius ellipsoid in coordinates scaled by
 // the mean segment radii. A single station represents an ellipsoid.
 type P = [f64; 3];
-fn brush(b: &crate::ir::Brush, mut p: P) -> f64 {
+fn union_distance(d: f64, shape: f64, blend: f64) -> f64 {
+    d.min(shape) - (blend - (d - shape).abs()).max(0.).powi(2) / (4. * blend.max(1e-9))
+}
+fn brush(b: &crate::ir::Brush, p: P) -> f64 {
+    let d = single(b, p);
+    if b.pair {
+        d.min(single(b, [-p[0], p[1], p[2]]))
+    } else {
+        d
+    }
+}
+fn single(b: &crate::ir::Brush, mut p: P) -> f64 {
+    if !b.children.is_empty() {
+        return b.children.iter().fold(f64::INFINITY, |d, c| {
+            union_distance(d, brush(c, p), c.blend)
+        });
+    }
     let mut best = f64::INFINITY;
     if b.stations.len() == 1 {
         let (c, r) = b.stations[0];
@@ -282,6 +299,17 @@ fn bounds(b: &crate::ir::Brush) -> (P, P) {
             high[k] = high[k].max(c[k] + pad);
         }
     }
+    for child in &b.children {
+        let (a, c) = bounds(child);
+        for k in 0..3 {
+            low[k] = low[k].min(a[k] - b.blend);
+            high[k] = high[k].max(c[k] + b.blend);
+        }
+    }
+    if b.pair {
+        high[0] = high[0].max(-low[0]);
+        low[0] = -high[0];
+    }
     (low, high)
 }
 struct Grid {
@@ -322,9 +350,7 @@ impl Grid {
                         let t = (1. - shape.max(0.) / b.blend.max(1e-9)).clamp(0., 1.);
                         *d -= by * t * t * (3. - 2. * t);
                     } else {
-                        let smooth = (b.blend - (*d - shape).abs()).max(0.).powi(2)
-                            / (4. * b.blend.max(1e-9));
-                        *d = d.min(shape) - smooth;
+                        *d = union_distance(*d, shape, b.blend);
                     }
                 }
             }
@@ -421,31 +447,38 @@ pub(super) fn sample(m: &Model) -> Result6<Brep> {
                     c[k] = c[k].max(u[k]);
                 }
             }
+            // The slab is centred on its plane, so reversing the normal leaves its distance unchanged.
+            let [u, v, w] = match m.plane {
+                Plane::Xy => [0, 1, 2],
+                Plane::Yz => [1, 2, 0],
+                Plane::Xz => [0, 2, 1],
+            };
             let slab = if let Some(radius) = round {
                 let shapes = regions(&m.section)?;
                 for p in extent_points(&shapes) {
-                    a[0] = a[0].min(p.x);
-                    a[1] = a[1].min(p.y);
-                    c[0] = c[0].max(p.x);
-                    c[1] = c[1].max(p.y);
+                    a[u] = a[u].min(p.x);
+                    a[v] = a[v].min(p.y);
+                    c[u] = c[u].max(p.x);
+                    c[v] = c[v].max(p.y);
                 }
-                a[2] = a[2].min(m.base);
-                c[2] = c[2].max(m.base + m.height);
+                a[w] = a[w].min(m.base);
+                c[w] = c[w].max(m.base + m.height);
                 Some((shapes, *radius))
             } else {
                 None
             };
             let mut grid = Grid::new(a, c, *h)?;
             if let Some((shapes, r)) = slab {
-                let [nx, ny, nz] = grid.size;
-                for y in 0..ny {
-                    for x in 0..nx {
-                        let p = Vec2::new(grid.lo[0] + x as f64 * h, grid.lo[1] + y as f64 * h);
+                let [nx, ny, _] = grid.size;
+                let stride = [1, nx, nx * ny];
+                for y in 0..grid.size[v] {
+                    for x in 0..grid.size[u] {
+                        let p = Vec2::new(grid.lo[u] + x as f64 * h, grid.lo[v] + y as f64 * h);
                         let d = distance(&shapes, p) + r;
-                        for z in 0..nz {
-                            let w = grid.lo[2] + z as f64 * h;
-                            grid.v[x + nx * (y + ny * z)] =
-                                box_distance(d, w.abs() - m.height / 2. + r) - r;
+                        for z in 0..grid.size[w] {
+                            let normal = grid.lo[w] + z as f64 * h;
+                            grid.v[x * stride[u] + y * stride[v] + z * stride[w]] =
+                                box_distance(d, normal.abs() - m.height / 2. + r) - r;
                         }
                     }
                 }

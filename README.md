@@ -155,6 +155,8 @@ AP242 includes stable identifiers by default. Use `--no-uuids` to omit them. Sup
 - Sketch helices can exceed 100 turns subject to a [geometry budget](docs/compatibility.md#file-dependencies-and-resource-limits). A single spline cannot form a periodic loop by repeating the first point.
 
 - Assemblies export a flat AP214 snapshot. Joint motion and hierarchy are omitted. Component volumes include overlaps.
+- Sculpt a leading XY, XZ or YZ slab with balls and limbs. A zero-argument formula can return a brush group. PartUp interprets `pair:true` as reflection across YZ.
+- Colour targets such as `color hub.near([4,0,h]) "#408080"` retain evaluated world coordinates in metadata.
 - Materials, colours, manufacturing routes and frames remain in the intermediate representation. Check export warnings. Inspect critical fits separately, especially for sculpted surfaces, reconstructed meshes and approximated ellipse offsets.
 - Imported cuts expose their local feature name to [shared-edge selectors](docs/compatibility.md#imported-cutters-and-selectors).
 - Use `edges(near:[x,y,z])` for a unique point on an edge. The list form `edges(at:…)`, `precisionSweep`, `directEdit` and `readStep` are [experimental](docs/compatibility.md#experimental-modelling-commands) and disabled by default.

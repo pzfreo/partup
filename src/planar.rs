@@ -912,6 +912,7 @@ impl SketchEval<'_> {
         }
         let child = |p| self.region(p, depth + 1);
         match profile {
+            Profile::SculptGroup(_) => Err("sculpt group cannot be used as a planar region".into()),
             Profile::Text {
                 value,
                 height,
