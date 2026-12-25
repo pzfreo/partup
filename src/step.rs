@@ -7,6 +7,7 @@ mod partition;
 #[cfg(feature = "experimental")]
 mod precision;
 mod select;
+mod transition;
 use crate::{Model, Section};
 use springrep::{
     boolean::difference,
@@ -784,7 +785,11 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 let out = if *fillet {
                     springrep::blend::fillet_edges(&solid, &selected, *radius, name)
                 } else {
-                    springrep::blend::chamfer_edges(&solid, &selected, *radius, name)
+                    springrep::blend::chamfer_edges(&solid, &selected, *radius, name).or_else(
+                        |err| {
+                            transition::chamfer(&solid, &selected, *radius, name).map_err(|_| err)
+                        },
+                    )
                 }?;
                 if needed.contains(name) {
                     named.insert(name, out.clone());

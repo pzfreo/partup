@@ -351,3 +351,15 @@ contain the whole torus. The retained half or three quarters must start
 on the original meridian, have the correct centroid signs, pass topology
 checks and match the analytic sector volume. Otherwise the original
 failure propagates. The fallback leaves the throat exactly on the axis.
+
+### Chamfer across a change of convexity
+
+When an ordinary chamfer fails on one straight edge between a planar
+quadrilateral and a bilinear quadrilateral, UpPart can construct an
+equal-setback transition. The slope across the edge must change sign.
+The end rulings must be perpendicular to the seam, and the bilinear
+patch must have constant projected width. Both setbacks must fit. The
+other faces must be planar with simple straight-edged boundaries.
+The transition joins corresponding contact points with straight lines,
+even at the interior station where the two supports share a tangent.
+This construction does not cover curved seams or simultaneous blends.

@@ -338,3 +338,17 @@ STEP files were opened.
   radial section preserves the Jacobian r. One turn of a disk of radius
   1/2 centred at radius 3 removes 2π × 3 × π/4. The translated and tilted
   control also checks the centre of mass in world coordinates.
+
+## Equal-setback transition ([#19](https://github.com/pzfreo/uppart/issues/19))
+
+The original UpPart geometry report supplies the equal-distance
+construction. No linked design was opened. This is an UpPart modelling
+choice for an existing selector. In each section perpendicular to the
+seam, use the planar direction x and the normal z. At slope m the right
+unit ruling is (x + mz)/√(1 + m²). Write m = 2t/(1 − t²). Both the seam
+station (affine in m) and normalized ruling are rational with common
+denominator 1 − t⁴. Their homogeneous polynomials of degree at most four
+give exact rational Bézier rails for the remaining patch and chamfer.
+The signed triangular area d²m/(2√(1 + m²)) integrates to zero for odd
+slope on a symmetric interval. The regression checks the two contact
+curves and removal of the old seam in addition to volume and closure.

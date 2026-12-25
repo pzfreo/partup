@@ -168,3 +168,37 @@ fn placed_horn_sectors() {
         }
     }
 }
+
+#[test]
+fn changing_convexity_chamfer() {
+    use springrep::math::Vec3;
+    let wedge = "sketch a on yz {p=polygon([[-5,0],[5,0],[5,6],[-5,6]])}
+        sketch b on yz(8) {p=polygon([[-5,0],[5,0],[5,8],[-5,4]])}
+        ramp=loft([a,b])
+        sketch c on yz(-7) {p=rect(10,6,center:[0,3])}
+        block=extrude(c,7)";
+    for y in [-3, 3] {
+        let body = format!("{wedge} bevel=chamfer(edges(near:[0,{y},6]),1.5)");
+        // Slope m=y/20. The signed triangle area d²m/(2√(1+m²))
+        // is odd, so independently check both setback rails after export.
+        let model = verify(&body, 15. * 10. * 6.);
+        let data = export_step(&model).unwrap();
+        let read = springrep::step::read(data.as_bytes(), "transition").unwrap();
+        let b = &read.brep;
+        let on_edge = |p: Vec3| {
+            b.edge_ids().any(|id| {
+                let e = b.edge(id);
+                let Some(c) = &e.curve else { return false };
+                let (lo, hi) = e.range;
+                c.eval(c.project(p, lo.min(hi), lo.max(hi))).dist(p) < 1e-7
+            })
+        };
+        for y in [-4., -1., 0., 2., 4.] {
+            let m: f64 = y / 20.;
+            let x = 1.5 / m.hypot(1.);
+            assert!(on_edge(Vec3::new(-1.5, y, 6.)));
+            assert!(on_edge(Vec3::new(x, y, 6. + m * x)));
+            assert!(!on_edge(Vec3::new(0., y, 6.)));
+        }
+    }
+}

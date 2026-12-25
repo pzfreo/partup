@@ -1,5 +1,12 @@
 # UpPart and partdown-conformance handover
 
+## Chamfer transition (issue #19)
+
+Run `cargo test --locked --test edge_sets changing_convexity`. The fallback
+in `src/step/transition.rs` handles one plane-to-bilinear seam. Check both
+setback curves after export. Volume alone cannot detect a skipped operation
+when the signed area changes cancel.
+
 ## Horn sectors, edge unions, skins and screw motion (issues #15–18)
 
 Run `cargo test --locked --test edge_sets --test profile_forms`. The horn
