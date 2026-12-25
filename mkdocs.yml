@@ -13,6 +13,19 @@ nav:
       - Solids and placement: partdown-2/solids.md
       - Files and assemblies: partdown-2/files.md
       - Export and limits: partdown-2/export.md
+      - Language reference:
+          - Construct index: partdown-2/reference/index.md
+          - Names, types and expressions: partdown-2/reference/expressions.md
+          - Sketch profiles and region operators: partdown-2/reference/profiles.md
+          - Paths, strokes and placement patterns: partdown-2/reference/paths.md
+          - Planes and solid operations: partdown-2/reference/features.md
+          - Holes, frames and shells: partdown-2/reference/drilling.md
+          - Edge selection and finishing: partdown-2/reference/finishes.md
+          - Lofts, tubes and sweeps: partdown-2/reference/sweeps.md
+          - Surface features and sculpting: partdown-2/reference/surfaces.md
+          - Sibling files and mesh stock: partdown-2/reference/imports.md
+          - Assemblies and joint coordinates: partdown-2/reference/assemblies.md
+          - Materials, manufacturing and tolerances: partdown-2/reference/materials.md
 theme:
   name: material
   font: false

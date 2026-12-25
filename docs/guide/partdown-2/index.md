@@ -31,9 +31,11 @@ Both versions measure 40 × 20 × 5 mm. Check the volume to tell them apart. The
 
 ## Where to go next
 
+[Look up a construct](reference/index.md) or [download all 100 examples](reference/examples.zip).
+
 - [Values and sketches](sketches.md) covers units, expressions, profiles and patterns.
 - [Solids and placement](solids.md) explains directions, face names, cuts and finishing.
 - [Files and assemblies](files.md) shows how to reuse a part and connect two components.
 - [Export and limits](export.md) covers tolerances, evidence and diagnostics.
 
-[Download the printable guide](partdown-2.pdf)
+[Download the printable guide and reference](partdown-2.pdf)

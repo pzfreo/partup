@@ -1,0 +1,115 @@
+# Surface features and sculpting
+
+These features have narrower geometry requirements than simple prismatic stock. Inspect the exported shape at the intended scale. Sample spacing is not a bound on surface error.
+
+```ebnf
+skin(grid, thick: length)
+cut(sew: [[railA,railB], ..., [railN,railA]])
+extrude(sketch, length, wrap: sphere.sides)
+sculpt([brush, ...], blend: length, detail: length)
+ball(centre, d: triple [, blend: length])
+limb(centres, d: diameters [, blend: length])
+raise(brush, by: length [, blend: length])
+group([slab(region, thickness, on: xy, round: radius)], at: triple)
+```
+
+The grouped slab form must be followed by one ball. In a raise, put the optional `turn` triple inside the ball call and `by` outside it. These are sampled or interpolated models. The [compatibility notes](https://github.com/pzfreo/partup/blob/main/docs/compatibility.md) describe PartUp’s geometric assumptions.
+
+## Thickened grid
+
+`skin(grid,thick:h)` takes a named rectangular grid of spatial points. The grid below lies in the XZ plane. PartUp thickens it symmetrically.
+
+**`skin.part`**
+
+```text
+partdown 2
+part "Thickened grid" {
+  let net = [[[1,2,4],[4,2,4],[7,2,4]],
+             [[1,2,9],[4,2,9],[7,2,9]]]
+  panel = skin(net,thick:2)
+}
+```
+
+## Sewn cutting strips
+
+A plot formula returns a spatial rail. Pair consecutive rails to form ruled strips, closing the last strip against the first. Use 3 to 16 strips with matching sample counts of 4 to 512. This tool has a square cross-section.
+
+**`sew.part`**
+
+```text
+partdown 2
+part "Sewn cutting strips" {
+  let rail = formula(x,y,is:plot(t,from:0,to:1,count:5,
+    at:[x,y,8*t-1]))
+  sketch p on xy { blank = rect(24,20) }
+  plate = extrude(p,6)
+  opening = cut(sew:[
+    [rail(-2,-2),rail(2,-2)],
+    [rail(2,-2),rail(2,2)],
+    [rail(2,2),rail(-2,2)],
+    [rail(-2,2),rail(-2,-2)]])
+}
+```
+
+## Spherical wrap
+
+A full turn of a semicircle supplies a sphere. The polygon sketch plane must pass through its centre. PartUp projects the straight-sided outline onto the sphere and adds radial thickness. Keep the patch small and free of holes.
+
+**`wrap.part`**
+
+```text
+partdown 2
+part "Spherical wrap" {
+  sketch p on xz {
+    half = path([0,-10],arc([0,10],through:[10,0]))
+  }
+  globe = revolve(p,axis:y)
+  sketch badge on xy { rim = polygon([[-2,-1],[2,-1],[0,2]]) }
+  patch = extrude(badge,1,wrap:globe.sides)
+}
+```
+
+## Limb, ball and local raise
+
+`limb` pairs a sequence of centres with diameters. A triple gives the three diameters of an ellipsoid. `raise` changes the surface locally. The outer blend is the default smoothing distance. Smaller `detail` requests finer sampling and can cost much more memory.
+
+**`brush.part`**
+
+```text
+partdown 2
+part "Limb, ball and local raise" {
+  body = sculpt([
+    limb([[0,0,0],[0,0,5]],d:[4,4]),
+    ball([0,0,5],d:[5,5,4],blend:0.4),
+    raise(ball([2,0,3],d:[2,2,3],turn:[0,0,0]),by:0.4)
+  ],blend:0.2,detail:0.4)
+}
+```
+
+## Rounded slab and ellipsoid
+
+The grouped form positions a rounded XY slab and blends it with one ellipsoid. Keep the slab round no larger than half its thickness. This form has a specific brush order.
+
+**`group.part`**
+
+```text
+partdown 2
+part "Rounded slab and ellipsoid" {
+  body = sculpt([group([slab(rect(10,8),3,on:xy,round:1)],
+    at:[0,0,0]),ball([0,0,3],d:[5,5,5])],blend:0.5,detail:0.5)
+}
+```
+
+## Variable limb stations
+
+A diameter triple at each centre varies the cross-section in three directions. This two-station limb grows wider toward the upper end.
+
+**`limb.part`**
+
+```text
+partdown 2
+part "Variable limb stations" {
+  body = sculpt([limb([[0,0,0],[0,0,6]],
+    d:[[3,4,3],[5,6,5]])],blend:0,detail:0.5)
+}
+```

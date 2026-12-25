@@ -357,3 +357,13 @@ section. Keep links inside each edition relative. The Partdown 2 PDF
 is rebuilt with python3 tools/guide_pdf.py (ReportLab 4.4.9 and DejaVu
 fonts on Linux). Install docs/requirements.txt in a venv, then run
 mkdocs build --strict. The Documentation workflow deploys main to Pages.
+
+### Partdown 2 reference
+
+The source of each runnable file is the named text block in
+docs/guide/partdown-2/reference. Use a unique basename for each file.
+Run `cargo build --locked`, then `python3 tools/check_reference.py target/debug/partup --archive docs/guide/partdown-2/reference/examples.zip`
+to check STEP exports and refresh the download. Without --archive the
+checker compares all archived sources with the Markdown before building.
+Regenerate the PDF after editing either the guide or reference. Update
+the versioned index and navigation when adding a chapter.

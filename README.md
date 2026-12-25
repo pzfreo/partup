@@ -1,6 +1,6 @@
 # PartUp
 
-[PartUp documentation](https://pzfreo.github.io/partup/) · [Language guide](docs/guide/partdown-2/index.md) · [Printable PDF](docs/guide/partdown-2/partdown-2.pdf)
+[PartUp documentation](https://pzfreo.github.io/partup/) · [Partdown 2 language reference](docs/guide/partdown-2/reference/index.md) · [100 examples](docs/guide/partdown-2/reference/examples.zip) · [Printable reference](docs/guide/partdown-2/partdown-2.pdf)
 
 **An independent, clean-room Rust compiler for Partdown 2.** Turn a text description of a mechanical part into a STEP solid on your own machine. No Claude account, ShapeKit installation or cloud service is required.
 

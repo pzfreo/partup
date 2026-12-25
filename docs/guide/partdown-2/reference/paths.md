@@ -1,0 +1,236 @@
+# Paths, strokes and placement patterns
+
+A path starts at a local point. Each segment begins at the last endpoint. PartUp closes a remaining gap with a straight edge. A stroke follows an open centreline with a round pen.
+
+```ebnf
+path(start, segment, ...)
+line(end) | spline(points)
+arc(end, through: pair)
+arc(end, center: pair | radius: length, way: cw|ccw)
+stroke(points, width: length) | stroke(start, segment, ..., width: length)
+move(region, by: pair) | mirror(region, across: x|y)
+turn(region, angle) | rotate(region, angle)
+spin(region, count: integer [, step: angle]) | repeat(region, at: pattern)
+row(from: pair, to: pair, count: integer)
+grid(center: pair, count: pair, step: pair)
+ring(center: pair, d: length, count: integer [, start: angle] [, step: angle])
+mirrored(points, across: x|y|both)
+plot(variable, from: scalar, to: scalar, count: integer, at: pair)
+```
+
+## Line and three-point arc
+
+`arc(end,through:point)` chooses the arc through an intermediate point. The end appears first. The final line back to the start is implicit.
+
+**`arc.part`**
+
+```text
+partdown 2
+part "Line and three-point arc" {
+  sketch plan on xy {
+    outline = path([0,-3],line([8,-3]),
+      arc([8,3],through:[11,0]),line([0,3]))
+  }
+  body = extrude(plan, 2)
+}
+```
+
+## Arc by centre
+
+For `arc(end,center:point,way:ccw)` both endpoints must lie at the same radius. Direction is clockwise or counterclockwise viewed from positive local Z.
+
+**`centre.part`**
+
+```text
+partdown 2
+part "Arc by centre" {
+  sketch plan on xy {
+    outline = path([0,0],line([4,0]),arc([0,4],center:[0,0],way:ccw))
+  }
+  body = extrude(plan, 2)
+}
+```
+
+## Arc by radius and stroke
+
+`stroke(start,steps...,width:w)` takes a full width. A radius must span at least half the chord and selects the minor arc. Use `way:cw` or `way:ccw`.
+
+**`pen.part`**
+
+```text
+partdown 2
+part "Arc by radius and stroke" {
+  sketch plan on xy {
+    outline = stroke([0,4],arc([4,0],radius:4,way:cw),width:1)
+  }
+  body = extrude(plan, 2)
+}
+```
+
+## Interpolating splines
+
+`spline(points)` continues from the previous endpoint through the supplied samples. The last sample is the new endpoint. Supply at least two further points. A named list also works.
+
+**`curve.part`**
+
+```text
+partdown 2
+part "Interpolating splines" {
+  sketch plan on xy {
+    outline = path([0,0],line([8,0]),
+      spline([[9,2],[9,4],[8,6]]),line([0,6]))
+  }
+  body = extrude(plan, 2)
+}
+```
+
+## Move, mirror and turn
+
+`move` adds a local displacement. `mirror` reflects across one local axis. `turn` and `rotate` rotate about the origin, positive counterclockwise. Nested calls apply from inside out.
+
+**`shift.part`**
+
+```text
+partdown 2
+part "Move, mirror and turn" {
+  sketch plan on xy {
+    outline = move(mirror(turn(rect(4,2,center:[3,0]),90 deg),
+      across:x),by:[1,2])
+  }
+  body = extrude(plan, 2)
+}
+```
+
+## Rotated copies
+
+`spin` includes the seed in the count and rotates the shape itself. The optional step replaces the equal full-turn spacing.
+
+**`radial.part`**
+
+```text
+partdown 2
+part "Rotated copies" {
+  sketch plan on xy {
+    outline = spin(rotate(rect(3,1,center:[6,0]),10 deg),count:4,step:80 deg)
+  }
+  body = extrude(plan, 2)
+}
+```
+
+## Linear rows
+
+Include both endpoints in the total count. Use the pattern after `at:` in a sketch repeat.
+
+**`row.part`**
+
+```text
+partdown 2
+part "Linear rows" {
+  sketch plan on xy {
+    outline = repeat(circle(r:1),at:
+      row(from:[-4,0],to:[4,0],count:3))
+  }
+  body = extrude(plan, 2)
+}
+```
+
+## Rectangular grids
+
+The two counts and pitches follow local X and Y. Use the pattern after `at:` in a sketch repeat.
+
+**`grid.part`**
+
+```text
+partdown 2
+part "Rectangular grids" {
+  sketch plan on xy {
+    outline = repeat(circle(r:1),at:
+      grid(center:[0,0],count:[3,2],step:[4,5]))
+  }
+  body = extrude(plan, 2)
+}
+```
+
+## Circular stations
+
+The ring diameter locates centres. Start and step are angles. Each copy keeps its local orientation. Use the pattern after `at:` in a sketch repeat.
+
+**`ring.part`**
+
+```text
+partdown 2
+part "Circular stations" {
+  sketch plan on xy {
+    outline = repeat(circle(r:1),at:
+      ring(center:[0,0],d:12,count:4,start:15 deg,step:90 deg))
+  }
+  body = extrude(plan, 2)
+}
+```
+
+## Reflected stations
+
+Reflect a list about `x`, `y` or `both`. Avoid coincident instances on a mirror axis. Use the pattern after `at:` in a sketch repeat.
+
+**`mirrorpoints.part`**
+
+```text
+partdown 2
+part "Reflected stations" {
+  sketch plan on xy {
+    outline = repeat(circle(r:1),at:
+      mirrored([[3,2]],across:both))
+  }
+  body = extrude(plan, 2)
+}
+```
+
+## Indexed patterns
+
+Select a pattern with a zero-based index. Use the pattern after `at:` in a sketch repeat.
+
+**`choice.part`**
+
+```text
+partdown 2
+part "Indexed patterns" {
+  sketch plan on xy {
+    outline = repeat(circle(r:1),at:
+      [row(from:[0,0],to:[4,0],count:2),
+      row(from:[0,0],to:[8,0],count:3)][1])
+  }
+  body = extrude(plan, 2)
+}
+```
+
+## Plotted points
+
+`plot(variable,from:a,to:b,count:n,at:pair)` samples the interval including its endpoints. A list or a named point pattern also works as a stroke centreline.
+
+**`plot.part`**
+
+```text
+partdown 2
+part "Plotted points" {
+  let pts = plot(i,from:0,to:3,count:4,at:[3*i,i*2])
+  sketch p on xy { ribbon = stroke(pts,width:1) }
+  body = extrude(p,2)
+}
+```
+
+## Named spline samples
+
+A spline step accepts a named list. Use a line for a straight closing segment. Here the spline passes through the sampled points before the straight top edge.
+
+**`sample.part`**
+
+```text
+partdown 2
+part "Named spline samples" {
+  let samples = [[3,1],[6,4],[7,8],[6,10]]
+  sketch p on xy {
+    edge = path([0,0],spline(samples),line([0,10]))
+  }
+  fin = extrude(p,1)
+}
+```
