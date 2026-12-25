@@ -1,5 +1,15 @@
 # PartUp releases
 
+## 0.2.5
+
+- Import a sibling STEP solid with `import("blank.step")` using the native reader. Shell wall exceptions and bounded face offsets support local edits. The [Switch tray](https://github.com/pzfreo/partup/blob/v0.2.5/docs/tray-reader.md) still exceeds the reader’s repair limit.
+- Use JSON diagnostics with `check` and `build`, or create a PNG with `partup render`. **Existing outputs now require `--force`**. Update scripts that reuse output filenames.
+- Corrected signed partial turns and cuts about local Y on rotated frames ([#95](https://github.com/pzfreo/partup/issues/95)), recessed bores, ellipse intersections, named side selections, split loft rims and bevel rounds. Recheck models that compensated for the old partial-turn direction.
+- Added centred lettering with bundled bold and serif fonts, M4 and M5 pilots, planar grid cuts, mirrored sculpt groups and parameterized colour points. Compound fillets and mixed sculpt lists still have limits.
+- The [Partdown 3 preview](https://pzfreo.github.io/partup/partdown-3/) accepts positional spline tubes. The default build includes AP242 and keeps experimental features disabled.
+
+Rust callers constructing AST or IR values directly should review the new profile, colour and sculpt fields. The CLI remains the supported wheel interface.
+
 ## 0.2.4
 
 - Added a [Partdown 3 preview](https://pzfreo.github.io/partup/partdown-3/). Each part and assembly reads its own version header. A literal millimetre default can supply a parameter’s type in version 3. Partdown 2 still requires explicit types. Use `partup info --json` to see the root file’s `partdown_version`.

@@ -62,7 +62,7 @@ Repeat `--set NAME=VALUE` for multiple parameters. Use millimetres for lengths a
 
 ### Agent commands on main
 
-These additions postdate 0.2.4. Use a build from main and check `partup build --help` for `--force`.
+These commands require PartUp 0.2.5 or later. Check `partup build --help` for `--force`.
 
 ```sh
 partup check jig.part --json
@@ -238,7 +238,7 @@ python3 -B tools/test_downloads.py
 python3 tools/check_reference.py target/debug/partup
 ```
 
-The reference checker builds the 92 parts and 10 assemblies from the published Markdown, checks for solid STEP output and verifies the ZIP contents. [Documentation maintenance](HANDOVER.md#partdown-2-reference) covers regenerating the example archive and PDF. To preview the versioned site, install the [MkDocs requirements](docs/requirements.txt) in a virtual environment and run `mkdocs serve`.
+The reference checker builds the 103 parts and 10 assemblies from the published Markdown, checks for solid STEP output and verifies the ZIP contents. [Documentation maintenance](HANDOVER.md#partdown-2-reference) covers regenerating the example archive and PDF. To preview the versioned site, install the [MkDocs requirements](docs/requirements.txt) in a virtual environment and run `mkdocs serve`.
 
 <details>
 <summary>Run the separate public design corpus and STEP verifier</summary>

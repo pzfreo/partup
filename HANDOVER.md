@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.5
+
+This release includes native sibling STEP imports and the signed partial-turn fix through #95. See CHANGELOG.md for CLI overwrite changes and docs/tray-reader.md for the remaining tray limitation. The release uses the locked default features.
+
 ## Signed meridians
 
 For #95 the signed local Y convention in #36 now precedes placement. Check tests/audit.rs for STEP first moments and complementary sector cuts. Volume alone cannot distinguish reflected sectors.
