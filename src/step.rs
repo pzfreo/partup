@@ -845,7 +845,9 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 } else {
                     springrep::blend::chamfer_edges(&solid, &selected, *radius, name).or_else(
                         |err| {
-                            transition::chamfer(&solid, &selected, *radius, name).map_err(|_| err)
+                            transition::chamfer(&solid, &selected, *radius, name)
+                                .or_else(|_| bevel_base(m, op_index, *radius))
+                                .map_err(|_| err)
                         },
                     )
                 }?;
@@ -1623,6 +1625,45 @@ fn bevel_base(m: &Model, index: usize, radius: f64) -> Result6<Brep> {
             _ => return Err("overlapping base bevel".into()),
         }
     }
+    let mut rest = m.clone();
+    rest.first.base += radius;
+    rest.first.height -= radius;
+    // For a union of cap selections, remove only the start rim replaced
+    // by the loft. Keep the remote end rims together on the shortened stock.
+    if let Some(Operation::EdgeFinish { edges, .. }) = rest.following.last_mut() {
+        let count = edges.len();
+        for set in edges.iter() {
+            let crate::ir::EdgeSet::Faces {
+                first,
+                second,
+                convex: None,
+            } = set
+            else {
+                return Err("expected unfiltered caps".into());
+            };
+            let [(id, role)] = first.0.as_slice() else {
+                return Err("expected one cap per selection".into());
+            };
+            let base = id == &m.feature && role == "start";
+            let remote = role == "end"
+                && m.sweeps()
+                    .any(|s| &s.feature == id && s.base + s.height > m.base + 2. * radius);
+            if !second.0.is_empty() || !(base || remote) {
+                return Err("expected separated caps".into());
+            }
+        }
+        edges.retain(
+            |set| matches!(set, crate::ir::EdgeSet::Faces { first, .. } if first.0[0].1 == "end"),
+        );
+        if edges.len() == count {
+            return Err("missing base start".into());
+        }
+        if edges.is_empty() {
+            rest.following.pop();
+        }
+    } else {
+        rest.following.pop();
+    }
     let mut profiles = profiles_for(&m.section)?;
     if profiles.len() != 1 {
         return Err("bevel requires one island".into());
@@ -1649,10 +1690,6 @@ fn bevel_base(m: &Model, index: usize, radius: f64) -> Result6<Brep> {
         true,
         &m.feature,
     )?;
-    let mut rest = m.clone();
-    rest.first.base += radius;
-    rest.first.height -= radius;
-    rest.following.pop();
     combine(&build(&rest)?, &band, Boolean::Add)
 }
 
@@ -1673,5 +1710,32 @@ mod rail_tests {
         assert_eq!(v[0], p[0]);
         p[2][0] += 0.000001;
         assert!(regular_rail(&p).is_none());
+    }
+}
+
+#[test]
+fn separated_cap_fallback_keeps_both_rims() {
+    // Force the fallback even on simple square stock so both setbacks
+    // can be measured independently of the general chamfer kernel.
+    for selection in [
+        "edges(foot.start)+edges(neck.end)",
+        "edges(neck.end)+edges(foot.start)",
+    ] {
+        let source = format!(
+            r#"partdown 2 part "Pedestal" {{
+            sketch a on xy {{ p=rect(20,20) }}
+            foot=extrude(a,5)
+            sketch b on xy(5) {{ q=rect(8,8) }}
+            neck=extrude(b,8)
+            finish=chamfer({selection},1)
+        }}"#
+        );
+        let m = crate::evaluate(&crate::parse(&source).unwrap(), &Default::default()).unwrap();
+        let body = bevel_base(&m, m.following.len() - 1, 1.).unwrap();
+        assert_eq!(body.solid_ids().count(), 1);
+        assert!(springrep::check::check(&body).is_empty());
+        // Four and seven straight millimetres plus two unit-height square frusta.
+        let expected = 400. * 4. + 64. * 7. + (400. + 360. + 324. + 64. + 48. + 36.) / 3.;
+        assert!((measure::volume(&body) - expected).abs() < 1e-6);
     }
 }

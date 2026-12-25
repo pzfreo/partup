@@ -758,3 +758,11 @@ A named operand of a subtraction must not be added back after the
 difference. Reuse and nested transforms are covered by separate original
 tests. This is an inference for other compositions. Elliptical and spline
 outlines use separate evaluators and are outside this change.
+
+### Separated end chamfers
+
+The pinned public [wrist key](https://github.com/elkuku/watch-arm/blob/14eb598d1142a7d31940be04e2ab56c2c2434eba/design/wrist_key.part.txt)
+in tools/dependencies.tsv selects both axial ends in one chamfer. The
+general selector path lost the earlier base construction. The regression
+forces the fallback on a square pedestal with an independently calculable
+frustum at each end. Both selector orders must give the same volume.

@@ -460,3 +460,11 @@ The [public audit](public-audit.md) describes the pre-fix compiler at adfc2b4.
   This extrapolation preserves the observed quadrant and the distinction
   between the two directions. Other bases and full turns are unchanged.
   See [#36](https://github.com/pzfreo/uppart/issues/36).
+
+### Separated cap bevels
+
+If a simultaneous chamfer fails, a terminal union of a linear base start
+and separated end caps can use the existing inset loft at the start.
+This requires a single base profile without a bore, later parallel sweeps
+clear of the bevel, and remote caps more than two setbacks from the start.
+Mixed or filtered selections do not use this fallback.

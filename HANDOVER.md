@@ -289,3 +289,11 @@ measurement. Debug and release exports of that part were byte-identical.
 
 Formatting, locked workspace Clippy and all 136 default-feature tests
 passed. The separate conic and spline evaluators remain outside #58.
+
+### 0.2.1 patch
+
+The public design CI failures at sample 63 and dependency 109 shared
+one cause. General edge unions bypassed the start bevel loft. Restore
+the loft for separated cap chamfers while retaining the remaining end
+selections. See src/step.rs for a square frustum volume check.
+The original compatibility manifest, checks and tolerances are unchanged.
