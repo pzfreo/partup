@@ -443,3 +443,21 @@ where the source leaves a convention open. See the
   some near-face and named-side selectors, general closure constraints,
   and several rounding and shell configurations. Passing a build alone
   establishes neither geometric fidelity nor language-wide compatibility.
+
+## Published geometry checks · 2026-12-25
+
+The [public audit](public-audit.md) records two limits of the current conventions.
+
+- **R040**. UpPart places a flat facing +u. Two published YZ nut pockets
+  have opposite flats at ±v instead. Confidence is high for an unturned
+  six-sided pocket on this plane. The data do not distinguish all possible
+  starting vertices or the phase of other polygons. See [#31](https://github.com/pzfreo/uppart/issues/31).
+- **Partial turns**. The [rotary review](rotary.md) left the XZ sign open.
+  The outside corner STEP confirms the negative world Y quadrant for the
+  published +90° turn of a positive-X profile about local y. The current
+  positive-Y sweep conflicts with that design. Confidence is high for this
+  case only. Explicit frames, other axes and negative angles require
+  separate evidence. See [#36](https://github.com/pzfreo/uppart/issues/36).
+
+The audit documents current behaviour. It does not change the compiler,
+set a numeric acceptance threshold or settle the unobserved cases.

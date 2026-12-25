@@ -245,3 +245,19 @@ Nine further shell and angle candidates brought the new search to 186 public fil
 [Conformance 8f5177d](https://github.com/pzfreo/partdown-conformance/actions/runs/51463539399) passed on Ubuntu 24.04 with exact corpus and evidence comparisons. [Rust](https://github.com/pzfreo/uppart/actions/runs/51463531707) and [wheels](https://github.com/pzfreo/uppart/actions/runs/51463531881) passed on b78eddf. The runner pin resolved the recurring failure. No expected result or tolerance changed.
 
 The [additional search](docs/remaining-evidence.md) screened 1728 new design URLs in 38 repositories. Two related shells establish opening syntax but neither starts with a bore. No placed angular example or required rejection was identified. Counts remain 5376/5387 OBSERVED and 65/65 INFERRED. Use docs/remaining-sources.tsv to avoid rescreening the same revisions. Seek new public negative specifications or designs with dimensioned sleeves and asymmetric swept endpoints.
+
+## December 25 · Public STEP and syntax audit
+
+[Findings and issue index](docs/public-audit.md) cover 5,405 pinned paths and
+3,211 distinct texts at adfc2b46e11f44c875d9085e5f0c1171394edba7. Treat
+readbacks as implementation checks only. Start with #31 and #36, using the
+independent hexagon and sector constructions. Preserve existing checks.
+The broad screen had 367 timeouts. Revisit those with separate budgets,
+and restore missing assets before drawing conclusions about imports.
+
+Verified the default-feature compiler with formatting, locked workspace
+Clippy and 129 passing tests. A fresh build with locked dependencies
+reproduced the parser outcomes and candidate diagnostics. It produced
+byte-identical STEP on all 15 successful focused builds from the main
+inventory. #24 and #25 passed their original reductions and were closed.
+See #53 for the remaining syntax inventory. No external geometry is vendored.

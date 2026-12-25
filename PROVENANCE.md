@@ -689,3 +689,31 @@ D303 | [vadi2/gothenburg-3d/boards.part.txt](https://github.com/vadi2/gothenburg
 D304 | [vadi2/gothenburg-3d/fine.part.txt](https://github.com/vadi2/gothenburg-3d/blob/80e3921c107a35f7b718c4ac0931c77c0a225d62f69e75ba1b6656ed3ee09332/models/cad/lime-tree/fine.part.txt) | `80e3921c107a35f7b718c4ac0931c77c0a225d62f69e75ba1b6656ed3ee09332` | 2026-12-25 | GNU GENERAL PUBLIC LICENSE | sculpt, place, frame, part
 D305 | [vadi2/gothenburg-3d/portal.part.txt](https://github.com/vadi2/gothenburg-3d/blob/80e3921c107a35f7b718c4ac0931c77c0a225d62f69e75ba1b6656ed3ee09332/models/cad/house-kit/portal.part.txt) | `80e3921c107a35f7b718c4ac0931c77c0a225d62f69e75ba1b6656ed3ee09332` | 2026-12-25 | GNU GENERAL PUBLIC LICENSE | mirror, edges, place, cut, frame
 D306 | [vadi2/gothenburg-3d/brackets.part.txt](https://github.com/vadi2/gothenburg-3d/blob/80e3921c107a35f7b718c4ac0931c77c0a225d62f69e75ba1b6656ed3ee09332/models/cad/shelter/brackets.part.txt) | `80e3921c107a35f7b718c4ac0931c77c0a225d62f69e75ba1b6656ed3ee09332` | 2026-12-25 | GNU GENERAL PUBLIC LICENSE | repeat, tube, place, frame, sketch
+
+## Public design and STEP audit · 2026-12-25
+
+The [design register](docs/public-audit.tsv) and [STEP register](docs/public-step-audit.tsv)
+are the per-design source entries for the [audit](docs/public-audit.md).
+All entries accessed 2026-12-25. Every publisher URL embeds the revision.
+The two registers join by audit ID. SHA-256 identifies the downloaded bytes.
+A licence is the repository metadata available at review, not a determination
+of the rights in a file. Unidentified and NOASSERTION mean no usable licence
+was established. The two issue supplements use the licence observations in
+#24 and #25. No third-party model files are redistributed.
+
+Source-only rows establish usage. The STEP register distinguishes candidates
+from examined geometry, assembly snapshots and excluded product mismatches.
+The report describes the hypotheses tested, pairing checks and limits.
+Parser messages, build status and readback of UpPart output are implementation
+observations only. They cannot establish language rules.
+
+Additional revision links from open issues were read on the same date.
+[Volante](https://github.com/gerardoortega74-rgb/volante-de-badminton-3d/blob/7beab763981e05a3464361725a39c6c428eeb160/project/cuerpo.part.txt)
+has two placed circular loft profiles. The complete file stops on dimension
+evaluation, so use the original #20 reproduction for the narrower question.
+Licence unidentified. The [ear trim](https://github.com/starbucks005-alt/etl-lab/blob/ded4b3b256f0c9aa8d3e42b1b83c536eac3c0391/al-panel/3D_printer_files/scripts/copper_v1/ear_trim.part.txt)
+and [hull](https://github.com/makesgamessteve-hash/fukuruma/blob/efa033feb4ac78a6abd2fe620bc20836355c043b/tools/models/walker/hull.part.txt)
+have identical source digests to audit rows 1857 and 125 respectively.
+They show ellipse combinations and rectangular boundaries. Licence status
+for those specific links is unverified. No matching STEP was used for these
+three additional links.
