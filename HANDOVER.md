@@ -1,5 +1,12 @@
 # UpPart and partdown-conformance handover
 
+## Elliptical openings and rectangular clips (issue #14)
+
+Run `cargo test --locked --test ellipse_band` for through openings, first
+moments, split strips and STEP readback. The sketch evaluator retains ellipse
+parameters until `src/step/ellipse.rs` builds the oriented boundary loops.
+See docs/compatibility.md for the containment and clipping limits.
+
 ## Edge selection and horn cuts (issues #8–13)
 
 Run `cargo test --locked --test edge_sets` for five selector families and
@@ -11,8 +18,7 @@ For the limits of the half-turn fallback see docs/compatibility.md.
 
 Run `cargo test --locked --test profile_forms` for the three default-feature
 forms. The new syntax reuses the existing screw and interpolation conventions.
-Ellipses use rational quadratic quarters. Planar combinations of ellipses and
-mixed arc/spline paths remain unsupported. See PROVENANCE.md for assumptions.
+Ellipses use rational quadratic quarters. Mixed arc/spline paths remain unsupported. See PROVENANCE.md for assumptions.
 
 ## Touching extrusions (issue #4)
 

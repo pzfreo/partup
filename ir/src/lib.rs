@@ -65,7 +65,19 @@ pub struct Parameter {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct Oval {
+    pub center: Point,
+    pub radii: Point,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Section {
+    EllipticRegion {
+        outer: Oval,
+        inner: Option<Oval>,
+        /// Lower and upper corners of the rectangular intersection.
+        clip: Option<[Point; 2]>,
+    },
     /// A closed boundary. Two points denote a line, longer runs interpolate a cubic.
     SplinePath(Vec<Vec<Point>>),
     Ellipse {
@@ -448,7 +460,9 @@ impl Model {
                 area = PI * a * b;
                 moment = [x * area, y * area];
             }
-            Section::SplinePath(_) => unreachable!("spline measurements require a built model"),
+            Section::SplinePath(_) | Section::EllipticRegion { .. } => {
+                unreachable!("measurements require a built model")
+            }
             Section::Rectangle { width, depth, bore } => {
                 include([-width / 2., -depth / 2.]);
                 include([width / 2., depth / 2.]);

@@ -281,3 +281,18 @@ use elementary solids and analytic volumes.
   gives π²R³. The radial second moment divided by the first is 5R/4,
   giving a centroid distance 5R/(2π) from the split plane. The axis contact
   has zero volume and must be retained.
+
+## Ellipse subtraction and rectangular intersection ([#14](https://github.com/pzfreo/uppart/issues/14))
+
+Reviewed on 2026-12-25. The UpPart issue supplies an original washer and reports both operators in
+the ear trim design (ded4b3b256f0c9aa8d3e42b1b83c536eac3c0391, no root licence reported). Only the issue description and UpPart
+materials were used. The clipping algorithm follows directly from
+`(x,y) = (cx + a cos t, cy + b sin t)`. Split at quadrants and rectangle
+crossings, classify each interval by its midpoint and reverse inner arcs.
+The tangent intersection is the middle quadratic control point with
+weight equal to the cosine of half the angular span.
+
+Independent checks use the difference of ellipse areas, the half-ellipse
+first moment 2a²b/3 and the area inside a centred strip of half-height h,
+2ab(asin t + t√(1−t²)) with t = min(1,h/b). These also test clips that
+divide a band into separate solids.

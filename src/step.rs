@@ -1,6 +1,7 @@
 mod cavity;
 #[cfg(feature = "experimental")]
 mod edit;
+mod ellipse;
 mod horn;
 mod partition;
 #[cfg(feature = "experimental")]
@@ -237,6 +238,9 @@ fn profiles_for(section: &Section) -> Result6<Vec<Profile>> {
                 ));
             }
             vec![Profile::outline(edges).normalized()?]
+        }
+        Section::EllipticRegion { outer, inner, clip } => {
+            ellipse::profiles(outer, inner.as_ref(), *clip)?
         }
         Section::SplinePath(runs) => {
             let mut edges = vec![];
@@ -1269,7 +1273,10 @@ pub(crate) fn inspect(m: &mut Model) -> Result<(), String> {
     m.topology = topology(&b, m);
     if !m.following.is_empty()
         || m.motion != Motion::Linear
-        || matches!(m.section, Section::SplinePath(_))
+        || matches!(
+            m.section,
+            Section::SplinePath(_) | Section::EllipticRegion { .. }
+        )
     {
         let bb = measure::bbox(&b);
         let mass = measure::mass_properties(&b);

@@ -1,0 +1,79 @@
+use std::f64::consts::PI;
+use uppart::{Model, evaluate, export_step, parse};
+
+const BAND: &str = "ellipse(14,10) - ellipse(10,6)";
+
+fn model(expr: &str) -> Result<Model, String> {
+    let program = parse(&format!(
+        r#"partdown 2 part "Band" {{
+        sketch s on xy {{ region = {expr} }}
+        plate = extrude(s,2)
+    }}"#
+    ))?;
+    evaluate(&program, &Default::default())
+}
+
+fn verify(expr: &str, volume: f64, solids: usize) -> Model {
+    let m = model(expr).unwrap();
+    assert_eq!(m.measurements().solids, solids);
+    assert!((m.measurements().volume - volume).abs() < 1e-7);
+    let data = export_step(&m).unwrap();
+    assert!(data.contains("RATIONAL_B_SPLINE_CURVE"));
+    let read = springrep::step::read(data.as_bytes(), "band").unwrap();
+    assert!(read.rejected.is_empty());
+    assert_eq!(read.brep.solid_ids().count(), solids);
+    assert!(springrep::check::check(&read.brep).is_empty());
+    assert!((springrep::measure::volume(&read.brep) - volume).abs() < 1e-7);
+    #[cfg(feature = "ap242")]
+    {
+        let part = haecceity::step::read_step(data.as_bytes()).unwrap();
+        assert_eq!(part.solids.len(), solids);
+        let v: f64 = (0..solids)
+            .map(|i| part.solid_inertia(i).unwrap().volume)
+            .sum();
+        assert!((v - volume).abs() < 1e-6, "{v} vs {volume}");
+    }
+    m
+}
+
+#[test]
+fn exact_through_opening() {
+    let m = verify(BAND, 40. * PI, 1);
+    for (a, b) in m.measurements().centroid.into_iter().zip([0., 0., 1.]) {
+        assert!((a - b).abs() < 1e-8);
+    }
+    let m = verify("ellipse(14,10) - ellipse(10,6,center:[1,0])", 40. * PI, 1);
+    assert!((m.measurements().centroid[0] + 15. / 20.).abs() < 1e-8);
+}
+
+#[test]
+fn half_band_and_reversed_operands() {
+    // First moment of a right half ellipse about y is 2 a² b / 3.
+    let x = 2. * (49. * 5. - 25. * 3.) / 3. / (10. * PI);
+    for expr in [
+        format!("({BAND}) & rect(10,12,center:[5,0])"),
+        format!("{BAND} result = rect(10,12,center:[5,0]) * region"),
+    ] {
+        let m = verify(&expr, 20. * PI, 1);
+        assert!((m.measurements().centroid[0] - x).abs() < 1e-8);
+    }
+}
+
+#[test]
+fn strip_with_two_islands_or_a_hole() {
+    // Integrate 2a sqrt(1-(y/b)²) from -h to h.
+    let strip = |a: f64, b: f64, h: f64| {
+        let t = (h / b).min(1.);
+        2. * a * b * (t.asin() + t * (1. - t * t).sqrt())
+    };
+    for (h, count) in [(1., 2), (4., 1)] {
+        let v = 2. * (strip(7., 5., h) - strip(5., 3., h));
+        verify(&format!("({BAND}) * rect(16,{})", 2. * h), v, count);
+    }
+}
+
+#[test]
+fn reject_crossing_ellipses_and_empty_clip() {
+    assert!(model("ellipse(14,10) - ellipse(8,12)").is_err());
+    assert!(model(&format!("({BAND}) & rect(1,1)")).is_err());
+}

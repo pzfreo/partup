@@ -1,5 +1,5 @@
-//! SpringRep planar adapter. Resolve in sketch coordinates, then retain only
-//! oriented line and arc boundaries in the kernel-independent model.
+//! SpringRep planar adapter. Resolve in sketch coordinates, retaining lines,
+//! circular arcs and analytic ellipse parameters in the kernel-independent model.
 use super::math::*;
 use crate::{
     ast::*,
@@ -835,6 +835,9 @@ pub(super) fn section(sketch: &Sketch, env: &Env, formulas: &super::Formulas) ->
             _ => {}
         }
     }
+    if sketch.profiles.iter().any(|(_, p)| has_ellipse(p)) {
+        return elliptic_section(sketch, &ctx);
+    }
     for (name, p) in &sketch.profiles {
         let r = ctx.region(p, 0)?;
         if ctx.names.insert(name.clone(), r).is_some() {
@@ -925,4 +928,85 @@ pub(super) fn centers(t: &Transform, env: &Env) -> R<Vec<[f64; 2]>> {
         budget: &std::cell::Cell::new(0),
     };
     Ok(ctx.positions(t)?.into_iter().map(array).collect())
+}
+
+fn has_ellipse(p: &Profile) -> bool {
+    match p {
+        Profile::Ellipse(..) => true,
+        Profile::Combine(a, _, b) => has_ellipse(a) || has_ellipse(b),
+        _ => false,
+    }
+}
+
+// Keep conics out of the circular-arc region engine. Resolve aliases in
+// declaration order, with the same precedence as other profile expressions.
+fn elliptic_section(sketch: &Sketch, ctx: &SketchEval) -> R<Section> {
+    use crate::ir::{Oval, Point};
+    #[derive(Clone)]
+    enum Shape {
+        Band(Oval, Option<Oval>, Option<[Point; 2]>),
+        Rect([Point; 2]),
+    }
+    use Shape::*;
+    fn resolve(p: &Profile, ctx: &SketchEval, names: &BTreeMap<String, Shape>) -> R<Shape> {
+        let center = |c: &Option<Coord>| {
+            c.as_ref()
+                .map(|p| ctx.p(p))
+                .transpose()
+                .map(|v| v.unwrap_or(V::ZERO))
+        };
+        match p {
+            Profile::Reference(k) => names
+                .get(k)
+                .cloned()
+                .ok_or_else(|| format!("unknown profile {k}")),
+            Profile::Ellipse(w, h, c) => Ok(Band(
+                Oval {
+                    center: array(center(c)?),
+                    radii: [ctx.positive(w)? / 2., ctx.positive(h)? / 2.],
+                },
+                None,
+                None,
+            )),
+            Profile::Rect(w, h, o) if o.corners.is_empty() && o.turn.is_none() => {
+                let c = center(&o.center)?;
+                let half = V::new(ctx.positive(w)? / 2., ctx.positive(h)? / 2.);
+                Ok(Rect([array(c - half), array(c + half)]))
+            }
+            Profile::Combine(a, op, b) => {
+                match (resolve(a, ctx, names)?, op, resolve(b, ctx, names)?) {
+                    (Band(a, None, None), Op::Subtract, Band(b, None, None)) => {
+                        // Bound the inner disk in outer unit-circle coordinates
+                        // by its centre displacement plus its largest semiaxis.
+                        let [x, y] = a.center;
+                        let [u, v] = a.radii;
+                        if ((b.center[0] - x) / u).hypot((b.center[1] - y) / v)
+                            + (b.radii[0] / u).max(b.radii[1] / v)
+                            >= 1.
+                        {
+                            return Err(
+                                "ellipse subtraction requires a strictly nested opening".into()
+                            );
+                        }
+                        Ok(Band(a, Some(b), None))
+                    }
+                    (Band(a, b, None), Op::Multiply, Rect(r))
+                    | (Rect(r), Op::Multiply, Band(a, b, None)) => Ok(Band(a, b, Some(r))),
+                    _ => Err("unsupported ellipse combination".into()),
+                }
+            }
+            _ => Err("expected ellipse or axis-aligned rectangle".into()),
+        }
+    }
+    let mut names = BTreeMap::new();
+    for (name, p) in &sketch.profiles {
+        let shape = resolve(p, ctx, &names)?;
+        if names.insert(name.clone(), shape).is_some() {
+            return Err(format!("duplicate region {name}"));
+        }
+    }
+    let Some(Band(outer, inner, clip)) = names.remove(&sketch.profile_name) else {
+        return Err("expected an elliptical result".into());
+    };
+    Ok(Section::EllipticRegion { outer, inner, clip })
 }
