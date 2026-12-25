@@ -347,9 +347,9 @@ fn sweep(
     let frame = |w: f64| {
         if let Some(f) = match &model.motion {
             Motion::Placed(f) | Motion::PlacedThrough(f) => Some(f),
-            Motion::Revolve { placement, .. } | Motion::Helix { placement, .. } => {
-                placement.as_deref()
-            }
+            Motion::Revolve { placement, .. }
+            | Motion::Draft { placement, .. }
+            | Motion::Helix { placement, .. } => placement.as_deref(),
             _ => None,
         } {
             return Frame::new(vector(f.origin) + vector(f.z) * w, vector(f.z), vector(f.x));
@@ -482,7 +482,7 @@ fn sweep(
             radians,
             &model.feature,
         ),
-        Motion::Draft { angle, down } => {
+        Motion::Draft { angle, down, .. } => {
             let blank = extrude(p, &base, height, &model.feature)?;
             let walls = blank
                 .face_ids()
@@ -763,7 +763,7 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
         })
         .collect();
     let mut named = BTreeMap::new();
-    let mut mirrored_kinds = BTreeMap::new();
+    let mut feature_kinds = BTreeMap::new();
     if needed.contains(&m.feature) {
         named.insert(&m.feature, solid.clone());
     }
@@ -936,6 +936,7 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                     return Err(format!("{name}: tool misses stock").into());
                 }
                 if needed.contains(name) {
+                    feature_kinds.insert(name.clone(), Boolean::Cut);
                     named.insert(name, tool);
                 }
                 out
@@ -950,7 +951,7 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 let mut kind = None;
                 for input in inputs {
                     let action = m.sweeps().find(|s| s.feature == *input).map_or_else(
-                        || mirrored_kinds.get(input).copied().unwrap_or(Boolean::Add),
+                        || feature_kinds.get(input).copied().unwrap_or(Boolean::Add),
                         |s| s.op,
                     );
                     if action == Boolean::Intersect
@@ -967,7 +968,7 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 }
                 let seed = group.ok_or("empty pattern")?;
                 let action = kind.ok_or("empty pattern")?;
-                mirrored_kinds.insert(name.clone(), action);
+                feature_kinds.insert(name.clone(), action);
                 let mut result = solid;
                 let mut pattern = seed.clone();
                 for i in 1..*count {
@@ -1003,7 +1004,7 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 if p.placement.is_none() && !topology(&solid, m).faces.contains_key(&p.support) {
                     return Err(format!("missing hole support {}", p.support).into());
                 }
-                mirrored_kinds.insert(p.name.clone(), Boolean::Cut);
+                feature_kinds.insert(p.name.clone(), Boolean::Cut);
                 let mut result = solid;
                 let mut tools = Brep::new();
                 let sign = if p.top { -1. } else { 1. };
@@ -1121,7 +1122,7 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 for input in inputs {
                     let mut tool = named.get(input).ok_or("missing mirror operand")?.clone();
                     let op = m.sweeps().find(|s| s.feature == *input).map_or_else(
-                        || mirrored_kinds.get(input).copied().unwrap_or(Boolean::Add),
+                        || feature_kinds.get(input).copied().unwrap_or(Boolean::Add),
                         |f| f.op,
                     );
                     if kind.replace(op).is_some_and(|k| k != op) || op == Boolean::Intersect {
@@ -1142,7 +1143,7 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 }
                 let tool = combined.ok_or("empty mirror")?;
                 let op = kind.ok_or("missing mirror kind")?;
-                mirrored_kinds.insert(name.clone(), op);
+                feature_kinds.insert(name.clone(), op);
                 let result = combine(&solid, &tool, op)?;
                 if needed.contains(name) {
                     named.insert(name, tool);

@@ -1469,7 +1469,7 @@ fn history<'a>(
                 };
                 let motion = if let Some(e) = &decl.draft {
                     let angle = typed(e, env, ParameterType::Angle)?.to_radians();
-                    if motion != Motion::Linear
+                    if !matches!(motion, Motion::Linear | Motion::Placed(_))
                         || matches!(decl.sweep, Sweep::Both)
                         || angle.abs() >= std::f64::consts::FRAC_PI_2
                     {
@@ -1479,6 +1479,7 @@ fn history<'a>(
                         motion
                     } else {
                         Motion::Draft {
+                            placement: placement.cloned().map(Box::new),
                             angle,
                             down: reversed.contains(&decl.name),
                         }

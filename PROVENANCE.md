@@ -783,3 +783,17 @@ No external designs or reference files were used for this work.
   three disjoint cylinders of radius 0.5 and height 2 from 14 × 14 × 2.
 - #57 and #60 document implementation limits from the evaluator and parser.
   The limits are independent of geometric validity.
+
+### Imported cutter patterns and placed drafts
+
+The original standalone reports in UpPart #62 and #63 were reproduced
+on 6b049ca on 2026-12-25. No external files were used. The assumptions
+are composition of existing operations and invariance under rigid placement.
+
+- Four disjoint cutters remove four times the stock intersection of one
+  cutter. On a 10 × 10 × 2 plate each new test punch overlaps 2 × 1 × 2.
+  The internal and open-edge cases both leave 184 mm³, with surface areas
+  312 and 296 mm² respectively.
+- A 45° draft on a 10 × 8 rectangle reduces each dimension by twice the
+  pull distance. Integrating over 2 mm gives 296/3 mm³ and an axial first
+  moment of 80 mm⁴ about the starting plane, independent of its placement.

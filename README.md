@@ -203,3 +203,7 @@ Imported solids and cutters may use sibling part files themselves.
 Keep their dependencies together in the design directory.
 See [file dependencies and resource limits](docs/compatibility.md#file-dependencies-and-resource-limits)
 for history counting, helix turns and import bounds.
+
+Placed sketches support single-direction drafted extrusions. Imported
+cutters retain their subtractive action in patterns and mirrors. See
+[patterned cutters and placed drafts](docs/compatibility.md#patterned-cutters-and-placed-drafts).

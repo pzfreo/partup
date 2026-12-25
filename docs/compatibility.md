@@ -490,3 +490,12 @@ Mixed or filtered selections do not use this fallback.
 A failed first cut on a full revolution with a revolution surface and no
 secondary hole can retry with the stock seam rotated by 90 degrees.
 Partial turns and already edited stock are excluded.
+
+### Patterned cutters and placed drafts
+
+A named imported cut retains its subtractive action when patterned or
+mirrored. Each copy uses the positioned tool, including any part outside
+the original stock. A single linear extrusion on a placed sketch can
+use draft in either pull direction. The sketch plane stays neutral and
+the pull follows its local normal. Two-sided draft and draft angles
+with magnitude at least 90° remain unsupported.

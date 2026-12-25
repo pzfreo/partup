@@ -161,6 +161,7 @@ pub enum Motion {
         sections: Vec<(f64, Section)>,
     },
     Draft {
+        placement: Option<Box<Frame>>,
         angle: f64,
         down: bool,
     },

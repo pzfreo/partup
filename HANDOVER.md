@@ -309,3 +309,13 @@ sweep limits and made the diagnostics specific (#57, #60).
 All 141 locked default-feature workspace tests passed, plus formatting
 and workspace Clippy with warnings denied. The issue examples for nested
 geometry, loft-cut spin and the quadratic cut each exported a closed shell.
+
+### Imported cuts and drafted placements
+
+For #62, store the cut action with the named imported tool so pattern
+and mirror copies subtract it. For #63, preserve the optional sketch
+frame in Draft motion and use it when constructing the pull. See
+tests/public_forms.rs for STEP volume, area, topology and centroid
+checks on independently dimensioned examples.
+
+All 143 locked default-feature workspace tests, formatting and Clippy passed.

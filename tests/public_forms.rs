@@ -381,3 +381,68 @@ fn diametral_cut_of_quadratic_revolution() {
         close(m.measurements().centroid[1 - axis], 0.);
     }
 }
+
+#[test]
+fn imported_cut_pattern_preserves_subtraction() {
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("uppart-spin-tool-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let plate = r#"partdown 2 part "Rotor" {
+        sketch p on xy { r=rect(10,10) } stock=extrude(p,2)
+        use die=part("die.part")
+        port=cut(import:die,origin:place(origin:[0,0,0],z:[0,0,1],x:[1,0,0]))
+        ports=spin(port,count:4,about:z)
+    }"#;
+    let path = dir.join("rotor.part");
+    fs::write(&path, plate).unwrap();
+    let part = parse(plate).unwrap();
+    // Both punches remove 2 x 1 x 2 per copy. An internal port adds
+    // 12 of wall area, an open notch adds 8 net. Both lose 4 on the caps.
+    for (width, offset, wall) in [(2, 3., 12.), (3, 4.5, 8.)] {
+        fs::write(
+            dir.join("die.part"),
+            format!(
+                r#"partdown 2 part "Die" {{
+            sketch s on xy {{ p=rect({width},1,center:[{offset},0]) }}
+            tool=extrude(s,2)
+        }}"#
+            ),
+        )
+        .unwrap();
+        let m = uppart::evaluate_at(&part, &BTreeMap::new(), &path).unwrap();
+        let step = uppart::export_step(&m).unwrap();
+        let read = springrep::step::read(step.as_bytes(), "rotor").unwrap();
+        assert!(read.rejected.is_empty());
+        assert_eq!(read.brep.solid_ids().count(), 1);
+        assert!(springrep::check::check(&read.brep).is_empty());
+        let (area, volume) = springrep::measure::area_and_volume(&read.brep);
+        close(volume, 200. - 4. * 4.);
+        close(area, 280. + 4. * (wall - 4.));
+        close(m.measurements().centroid[0], 0.);
+        close(m.measurements().centroid[1], 0.);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn placed_draft_follows_sketch_normal() {
+    // Integrate A(t)=(10-2t)(8-2t) and t A(t) from 0 to 2.
+    let volume = 296. / 3.;
+    for (frame, origin, axis) in [
+        ("origin:[0,0,0],z:[0,0,1],x:[1,0,0]", [0., 0., 0.], 2),
+        ("origin:[7,-3,5],z:[1,0,0],x:[0,0,1]", [7., -3., 5.], 0),
+    ] {
+        for down in [false, true] {
+            let m = model(&format!(
+                "sketch p on place({frame}) {{ r=rect(10,8) }}
+                block=extrude(p,2,down:{down},draft:45 deg)"
+            ));
+            verify_step(&m, 1, volume);
+            let mut center = origin;
+            center[axis] += if down { -80. } else { 80. } / volume;
+            for (actual, expected) in m.measurements().centroid.into_iter().zip(center) {
+                close(actual, expected);
+            }
+        }
+    }
+}
