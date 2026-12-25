@@ -261,3 +261,18 @@ reproduced the parser outcomes and candidate diagnostics. It produced
 byte-identical STEP on all 15 successful focused builds from the main
 inventory. #24 and #25 passed their original reductions and were closed.
 See #53 for the remaining syntax inventory. No external geometry is vendored.
+
+## December 25 · First public audit fixes
+
+#31, #33, #36, #38, #40 and #47 have independent regressions in
+tests/audit.rs. The locked default-feature suite passed 135 tests with
+formatting and workspace Clippy clean. A fresh syntax screen accepted
+4,726 part paths with no previously accepted path lost. Open Cascade
+read the original cases and the five public exports (IDs 309, 318,
+1002, 1017 and 1882) as valid. The two room variants progressed past
+their escaped labels to missing same-directory dependencies.
+
+The nut flats now agree with the published pocket. The separate small
+ear rounding residual remains unexplained. The quarter-turn occupies
+the intended quadrant but the complete corner still lacks two groups
+of tabs. Track this independent sketch issue under #58.

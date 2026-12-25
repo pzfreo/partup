@@ -44,7 +44,7 @@ fn segment(edge: &crate::ir::Edge, name: &str) -> NamedSegment {
         } => NamedSegment::arc(uv(center), radius, start, sweep, name),
     }
 }
-fn profile(island: &crate::ir::Island) -> Profile {
+pub(crate) fn profile(island: &crate::ir::Island) -> Profile {
     let loops = island
         .iter()
         .enumerate()

@@ -717,3 +717,28 @@ have identical source digests to audit rows 1857 and 125 respectively.
 They show ellipse combinations and rectangular boundaries. Licence status
 for those specific links is unverified. No matching STEP was used for these
 three additional links.
+
+## Public audit fixes · 2026-12-25
+
+Use the [source register](docs/public-audit.tsv) and [STEP register](docs/public-step-audit.tsv)
+at 0d45494 for publisher links, revision, licence metadata and digests.
+The [audit](docs/public-audit.md) predates these changes.
+
+- #31, IDs 309 and 295. Opposite flats at ±v distinguish the orientation of
+  the unturned YZ hexagonal sockets. Applying the phase in sketch coordinates
+  on other planes and adding an explicit turn to it are inferences.
+- #36, ID 318. The second sweep, connector slots and STEP distinguish world
+  −Y from +Y. Negative turns, equivalent frame notation and subtractive
+  sectors follow from the same local rotation convention.
+- #33, ID 1002. The bore and axis frames occur on rounded stock. An interior
+  centre and strict distance to every boundary segment are the independent
+  containment test for a disk in one simply connected planar region.
+- #38, ID 1017 line 8. A point coordinate has a negative exponent. Uppercase
+  E and optional plus are conventional extensions of the decimal notation.
+- #40, ID 1882 line 15. The plot groups integer steps using floor. Rounding
+  negative arguments toward negative infinity follows mathematical floor.
+- #47, IDs 2913 and 2914 lines 5–7. Escaped quotation marks denote inches
+  in single-line parameter descriptions. No other escape is assumed.
+
+Only original analytic cases are in tests/audit.rs. Local runs check the
+implementation and do not establish language rules.

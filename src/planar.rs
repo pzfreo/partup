@@ -712,9 +712,12 @@ impl SketchEval<'_> {
                 }
                 let half = PI / n as f64;
                 let r = self.positive(d)? / 2. / half.cos();
+                // Published hex sockets have a vertex on +u. Other polygon
+                // phases remain inferred (R040).
+                let phase = usize::from(n != 6);
                 self.poly(
                     &(0..n)
-                        .map(|i| polar((2 * i + 1) as f64 * half) * r)
+                        .map(|i| polar((2 * i + phase) as f64 * half) * r)
                         .collect::<Vec<_>>(),
                     o,
                 )

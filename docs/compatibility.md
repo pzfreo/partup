@@ -36,7 +36,7 @@ term   = unary { ("*" | "/") unary } ;
 unary  = "-" unary | number [ unit ] | id [ "(" expr { "," expr } ")" ] | "(" expr ")" | "[" expr { "," expr } "]" "[" expr "]" ;
 ```
 
-Names use ASCII letters, digits and underscores and cannot start with a digit. Strings are double quoted, single line and unescaped. Use decimal numbers with digits before and after any decimal point. Whitespace and // line comments separate tokens. Expression spans use zero-based UTF-8 byte offsets. Syntax errors use one-based line and column positions.
+Names use ASCII letters, digits and underscores and cannot start with a digit. Strings are double quoted and single line. Use `\"` for a literal quotation mark. Other escapes are rejected. Use decimal numbers with digits before and after any decimal point. An optional exponent consists of `e` or `E`, an optional sign and at least one digit. Values must be finite. Whitespace and // line comments separate tokens. Expression spans use zero-based UTF-8 byte offsets. Syntax errors use one-based line and column positions.
 
 ## Local semantics
 
@@ -50,7 +50,7 @@ Names use ASCII letters, digits and underscores and cannot start with a digit. S
 See [the locator block](../examples/mount.part). The IR is an evaluated feature history. Its dimensions and frames use millimetres and its angles use degrees. Parameters keep the evaluated default, effective value, type, bounds and label. Missing bounds use an unbounded interval with `bounded = false`. Omitted labels default to the identifier. CLI overrides are numeric in the canonical units.
 
 - Length literals accept `mm`, `cm`, `m` and angle literals accept `deg`, `rad`, with optional whitespace after a decimal number. The keyword `in` introduces a parameter range. Count parameters accept exact signed integers within ±(2^53 − 1). Ratio and count are dimensionless.
-- Functions include `sin`, `cos`, `tan` (bare angles in degrees), `asin`, `acos`, `atan` (degrees out), `abs`, binary `min` and `max`, and `sqrt` for nonnegative quantities with even dimension powers. Inline numeric lists support zero-based integer selection. All entries must evaluate and have compatible dimensions. General vector arithmetic and scalar formula declarations are unsupported.
+- Functions include `sin`, `cos`, `tan` (bare angles in degrees), `asin`, `acos`, `atan` (degrees out), `abs`, `floor` for dimensionless arguments (toward negative infinity), binary `min` and `max`, and `sqrt` for nonnegative quantities with even dimension powers. Inline numeric lists support zero-based integer selection. All entries must evaluate and have compatible dimensions. General vector arithmetic and scalar formula declarations are unsupported.
 - Metadata accepts one `material "name"` with optional positive literal properties `density` in g/mm3 and `modulus` and `ultimate` in MPa, a part-wide `color "#RRGGBB"`, positive `mass` in g or kg, `bought` and `designation "text"`. Targeted colour declarations are retained as metadata (see M7).
 - A primary route may be bought or made. Alternatives start with `or made by` or `or bought`. Steps are identifiers or quoted names joined by `then`. Options are `process` (string), `walls` (positive integer), `layer` (positive mm) and `infill` (0 to 100 percent). Routes can carry comma-prefixed material overrides and warning strings and a final `as` label. Routes describe intent only.
 - Named frames resolve after geometry. Explicit `place(origin: [x,y,z], z: [a,b,c], x: [u,v,w])` normalises Z and projects X perpendicular to it. Omitted X uses global X or global Y near the X axis. Zero and parallel directions fail. Y is Z cross X. `place(body.bottom, at: [x,y])` uses cap coordinates, reversing the second coordinate for the lower face. Three-coordinate anchors project onto the plane along its normal. Frame supports accept top, bottom, start and end. Reversing a linear sweep changes which cap is the start. `axis(hole, at: body.top)` uses the named hole centre on that cap.
@@ -62,7 +62,7 @@ These are UpPart conventions inferred from designs or chosen for the local subse
 
 - A sketch uses a right-handed basis. Local (u,v,w) maps to (u,v,w) on XY, (u,−w,v) on XZ and (w,u,v) on YZ. An optional plane offset is signed along the normal. The extrusion distance is total thickness. With offset c and thickness h, the default interval is [c,c+h], `down: true` selects [c−h,c], and `both: true` selects [c−h/2,c+h/2]. For linear sweep supports, `bottom` and `top` identify lower and higher normal coordinates. For a directed extrusion, `start` is the source and `end` the destination. They exchange their relationship to bottom and top when travel reverses. A centred sweep uses the lower cap as start. See R028–R029 for scope. Only one direction flag is accepted.
 - Use the last named region except when every assignment is a direct rectangle, in which case the regions are combined. Earlier regions may be reused by name. Forward references and duplicate names fail. A point is a pair of lengths or a named pair declared by `let`. Scalar expressions and point pairs are distinct.
-- `rect(w,h)`, `ngon(n, across: d)` and `polygon([[x,y],...])` allow a centre translation, rotation via `turn` and a common `corner` radius or list in vertex order. For a regular polygon d is twice the apothem, with a flat facing +u. `circle(d: d)` or `circle(r: r)` accepts an optional `center`.
+- `rect(w,h)`, `ngon(n, across: d)` and `polygon([[x,y],...])` allow a centre translation, rotation via `turn` and a common `corner` radius or list in vertex order. For a regular polygon d is twice the apothem. A hexagon starts at +u with opposite flats at ±v. Other side counts retain the inferred flat facing +u. `circle(d: d)` or `circle(r: r)` accepts an optional `center`.
 - A slot joins two round ends with straight common tangents. Supply `from`, `to`, `width` and optionally `end_width`. A stroke sweeps a round pen along a point list or a sequence of line and arc steps. A path closes with a straight line if needed. Use `line([x,y])` or `arc([x,y], through: [a,b])`. Arcs using `center` or `radius` require `way: cw` or `way: ccw`. A radius selects the minor arc.
 - Use `+` for union, `-` for subtraction and `*` or `&` for intersection. Intersection binds more tightly. Operations at equal precedence associate left. Parentheses group regions. The legacy plain rectangle minus concentric circle requires a strictly contained bore.
 - `move(region, by: [x,y])`, `turn(region, angle)` (alias `rotate`) and `mirror(region, across: x)` or `y` apply local transforms. Positive angles turn counterclockwise. `spin(region, count: n)` unions n evenly rotated copies about the origin. `repeat(region, at: ...)` translates copies without rotation. Positions may be a list, an inclusive `row(from: a, to: b, count: n)`, a centred `grid(center: c, count: [nx,ny], step: [dx,dy])` or `ring(center: c, d: diameter, count: n)` with optional start and step angles.
@@ -74,7 +74,7 @@ See the [hub](../examples/hub.part), [roller](../examples/roller.part) and [regr
 
 - Start with an additive sweep. Sketches and local bindings resolve in source order. Later extrusions and revolutions add material to the running body. A sketch such as `sketch t on plate.top` requires a unique surviving supported plane at that step. A bottom support reverses the outward direction. The history limit is 1,024 statements.
 - `cut(t)` extends through the body's bounds with a 1 mm margin on each end. `cut(t, depth: 3)` goes inward. An ordinary finite cut measures `from` and `depth` in that same inward direction. With outward unit normal n and sketch point P the interval runs from P − n × from to P − n × (from + depth). Omitted `from` defaults to zero. Negative values start outside the plane. Additive extrusion offsets still follow the outward normal. See R071 for the unresolved combinations with true direction or intersection flags. The linear direction flags are `down` and `both`. A cut with `outside: true` keeps the intersection.
-- `revolve(s, axis: y, at: 2, angle: 180 deg)` rotates around the local line x = 2. For axis x, the offset specifies y. For a nonzero direction vector [u,v], the signed offset follows the normal [−v,u] divided by the vector length. Omitted offsets are zero. Signed turns must have magnitude greater than zero and at most 360 degrees. The default is a full turn. Use `cut(s, axis: y)` for a revolved cutter.
+- `revolve(s, axis: y, at: 2, angle: 180 deg)` rotates around the local line x = 2. For axis x, the offset specifies y. For a nonzero direction vector [u,v], the signed offset follows the normal [−v,u] divided by the vector length. Omitted offsets are zero. Signed turns must have magnitude greater than zero and at most 360 degrees. The default is a full turn. On XZ, positive partial turns about local y move a +u point toward negative world Y. Use `cut(s, axis: y)` for a revolved cutter.
 - UpPart also accepts explicit `union(a,b)`, `difference(a,b)` and `intersection(a,b)`. Operands name individual sweep tools or previous explicit boolean results. The result replaces the running body.
 - In Rust, `model.topology.face(key)` checks a surviving face name. Raw topology labels use the stored positive-height sweep, so their start/end aliases can differ from the directed references in Partdown. `model.topology.edge(a,b)` finds a unique edge shared by two named faces and returns its endpoints. Missing or ambiguous matches fail. These references depend on surviving generating names. They cannot recover an arbitrary face after a split or deletion.
 - A terminal named through-hole can cut a multi-feature body. H7 and position support remains limited to the original plate case. A planar datum can reference a surviving later extrusion cap. AP242 requires one solid.
@@ -132,7 +132,7 @@ size = "tolerance" id "=" "size" "(" wall "," "fit" ":" '"H7"' ")" ;
 position = "tolerance" id "=" "position" "(" wall "," "within" ":" expr "," "from" ":" "[" id "]" ")" ;
 ```
 
-A single named hole passes through a plain rectangular plate along the sketch normal. Its centre is in sketch coordinates. The entire circle must lie inside the plate. The compiler resolves the extrusion's top and bottom and the named hole's wall. Named declaration IDs must be unique within the requirements. Tolerance names are source identifiers only.
+A single named hole passes through a rectangular plate or a single unperforated line-and-arc contour along the sketch normal. Its centre is in sketch coordinates. The entire circle must lie strictly inside the plate, clear of every boundary segment including rounded corners. The compiler resolves the extrusion's top and bottom and the named hole's wall. Named declaration IDs must be unique within the requirements. Tolerance names are source identifiers only.
 
 A datum attaches to one planar cap. A position declaration references one previously declared datum and applies a cylindrical zone to the bore, with the stated diameter in mm. H7 is encoded as an ISO 286 hole class on a diameter dimension. No numeric limits, basic locating dimensions or extra datums are inferred. The example demonstrates data exchange and does not fully constrain the bore's XY position. Graphical callouts are outside this milestone.
 
@@ -446,18 +446,17 @@ where the source leaves a convention open. See the
 
 ## Published geometry checks · 2026-12-25
 
-The [public audit](public-audit.md) records two limits of the current conventions.
+The [public audit](public-audit.md) describes the pre-fix compiler at adfc2b4.
 
-- **R040**. UpPart places a flat facing +u. Two published YZ nut pockets
-  have opposite flats at ±v instead. Confidence is high for an unturned
-  six-sided pocket on this plane. The data do not distinguish all possible
-  starting vertices or the phase of other polygons. See [#31](https://github.com/pzfreo/uppart/issues/31).
-- **Partial turns**. The [rotary review](rotary.md) left the XZ sign open.
-  The outside corner STEP confirms the negative world Y quadrant for the
-  published +90° turn of a positive-X profile about local y. The current
-  positive-Y sweep conflicts with that design. Confidence is high for this
-  case only. Explicit frames, other axes and negative angles require
-  separate evidence. See [#36](https://github.com/pzfreo/uppart/issues/36).
-
-The audit documents current behaviour. It does not change the compiler,
-set a numeric acceptance threshold or settle the unobserved cases.
+- **R040**. Two YZ nut-pocket designs establish hexagonal flats at ±v.
+  The same phase applies in local coordinates on all sketch planes.
+  The phase for other side counts remains inferred. Existing designs
+  that compensated for the old default should review their explicit turn.
+  See [#31](https://github.com/pzfreo/uppart/issues/31).
+- **Partial turns**. The outside corner STEP confirms negative world Y for
+  a positive quarter-turn of a positive-X profile on XZ about local y.
+  UpPart uses that sign for partial turns and cuts on this basis, including
+  an equivalent explicit frame. Reversing the signed angle reverses the sweep.
+  This extrapolation preserves the observed quadrant and the distinction
+  between the two directions. Other bases and full turns are unchanged.
+  See [#36](https://github.com/pzfreo/uppart/issues/36).

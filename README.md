@@ -96,6 +96,10 @@ Try a [two-link assembly](examples/pair.asm) with a cylindrical joint using `upp
 
 **Current limits.** Assembly STEP files flatten the hierarchy and omit motion. Sculpted and reconstructed mesh surfaces are faceted approximations. Verify critical fits separately. Booleans on spline profiles and some complex surface operations remain unsupported. Unsupported geometry produces an error. Materials, manufacturing routes, colours and named frames remain in the intermediate representation. The CLI warns when export omits them. See the [compatibility notes](docs/compatibility.md) for exact syntax, limits and interpretation choices.
 
+Decimal exponents such as `1e-3`, `floor(t/4)` in point plots and escaped quotes such as `1\"` in parameter labels are supported. A named through-hole on a rounded plate keeps its axis frames and must clear the curved perimeter.
+
+Check the [orientation notes](docs/compatibility.md#published-geometry-checks--2026-12-25) when upgrading a design with hexagonal sockets or partial XZ turns about local y.
+
 You can drill a single hole and keep machining the part. A named frame also supports plain through-holes and blind counterbores. For reversed extrusions, `start` and `end` follow the direction of travel. See the [language audit](docs/language-audit.md) for the dimensions behind these decisions and the rules that remain uncertain.
 
 ### Manufacturing data in STEP

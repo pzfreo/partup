@@ -1398,6 +1398,18 @@ fn history<'a>(
                     if degrees == 0. || degrees.abs() > 360. {
                         return Err("turn must be nonzero and at most 360 degrees".into());
                     }
+                    // The published XZ quarter-turn sweeps +u toward the
+                    // sketch normal about local y. SpringRep uses the opposite
+                    // right-hand sign. Preserve full turns and other bases.
+                    let xz = placement.map_or(*plane == Plane::Xz, |frame| {
+                        frame.x == [1., 0., 0.] && frame.z == [0., -1., 0.]
+                    });
+                    let radians = degrees.to_radians();
+                    let radians = if xz && direction[0] == 0. && degrees.abs() < 360. {
+                        -radians
+                    } else {
+                        radians
+                    };
                     (
                         *offset,
                         0.,
@@ -1405,7 +1417,7 @@ fn history<'a>(
                             placement: placement.cloned().map(Box::new),
                             origin,
                             direction,
-                            radians: degrees.to_radians(),
+                            radians,
                         },
                     )
                 } else if let Some(height) = &decl.height {
@@ -1611,15 +1623,26 @@ fn resolve(
             {
                 return Err("hole requires the extrusion's top face".into());
             }
-            let Section::Rectangle {
-                width,
-                depth,
-                bore: None,
-            } = section
-            else {
-                return Err("named hole requires a plain rectangle".into());
+            let radius = d / 2.;
+            let inside = match section {
+                Section::Rectangle {
+                    width,
+                    depth,
+                    bore: None,
+                } => center[0].abs() + radius < width / 2. && center[1].abs() + radius < depth / 2.,
+                Section::Contours(islands) if islands.len() == 1 && islands[0].len() == 1 => {
+                    // Preserve the same strict clearance on exact lines and
+                    // circular arcs, including translated and rounded plates.
+                    let profile = crate::step::profile(&islands[0]);
+                    let region = springrep::profile::region::Region::of(&profile)
+                        .map_err(|e| e.to_string())?;
+                    let point = springrep::math::Vec2::new(center[0], center[1]);
+                    region.segs().all(|s| s.geom.closest(point).0 > radius)
+                        && region.contains(point)
+                }
+                _ => return Err("named hole requires a single unperforated plate outline".into()),
             };
-            if center[0].abs() + d / 2. >= width / 2. || center[1].abs() + d / 2. >= depth / 2. {
+            if !inside {
                 return Err("hole must lie strictly inside plate".into());
             }
             through = Some(ThroughHole {

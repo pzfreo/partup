@@ -427,15 +427,24 @@ impl<'a> Reader<'a> {
     }
     fn string(&mut self) -> Result<String, String> {
         self.expect("\"")?;
-        let (s, tail) = self
-            .rest
-            .split_once('"')
-            .ok_or_else(|| self.error("unterminated string"))?;
-        if s.contains(['\\', '\n', '\r']) {
-            return Err(self.error("unsupported string escape or line break"));
+        let mut text = String::new();
+        loop {
+            let end = self
+                .rest
+                .find(['"', '\\', '\n', '\r'])
+                .ok_or_else(|| self.error("unterminated string"))?;
+            text.push_str(&self.rest[..end]);
+            self.rest = &self.rest[end..];
+            if let Some(tail) = self.rest.strip_prefix('"') {
+                self.rest = tail;
+                return Ok(text);
+            }
+            self.rest = self
+                .rest
+                .strip_prefix("\\\"")
+                .ok_or_else(|| self.error("unsupported string escape or line break"))?;
+            text.push('"');
         }
-        self.rest = tail;
-        Ok(s.to_owned())
     }
     fn number(&mut self) -> Result<f64, String> {
         self.skip();
@@ -450,6 +459,17 @@ impl<'a> Reader<'a> {
                 return Err(self.error("expected fractional digits"));
             }
             n += 1 + places;
+        }
+        if self.rest[n..].starts_with(['e', 'E']) {
+            n += 1;
+            if self.rest[n..].starts_with(['+', '-']) {
+                n += 1;
+            }
+            let places = digits(&self.rest[n..]);
+            if places == 0 {
+                return Err(self.error("expected exponent digits"));
+            }
+            n += places;
         }
         let (value, tail) = self.rest.split_at(n);
         if tail.starts_with(ident_char)

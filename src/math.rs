@@ -155,6 +155,16 @@ fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value, String> {
                 dim: v.dim.map(|d| d.map(|p| p / 2)),
             })
         }
+        ("floor", [a]) => {
+            let v = eval(a, env)?;
+            if v.dim.is_some_and(|d| d != SCALAR) {
+                return Err("floor requires a scalar".into());
+            }
+            Ok(Value {
+                n: v.n.floor(),
+                ..v
+            })
+        }
         ("abs", [a]) => {
             let v = eval(a, env)?;
             Ok(Value { n: v.n.abs(), ..v })
