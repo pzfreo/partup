@@ -180,6 +180,7 @@ pub enum PartRef {
 #[derive(Debug, PartialEq)]
 pub enum Statement {
     Skin(String, String, Expr),
+    SurfaceCut(String, String, Box<[Expr; 3]>),
     EdgeFinish {
         stop_at_ends: bool,
         name: String,

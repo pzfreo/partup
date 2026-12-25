@@ -947,3 +947,7 @@ PartUp #86 provided a self-contained crossing and rectangle. The independent 6 �
 Only the self-contained text and mathematical constraints in PartUp [#87](https://github.com/pzfreo/partup/issues/87), [#88](https://github.com/pzfreo/partup/issues/88) and [#89](https://github.com/pzfreo/partup/issues/89) were used. No linked repositories were consulted. For the closed rim, tests/linear_splines.rs rotates the first radial moment of a square minus a quarter disk. For the drafted prism it integrates the product of two widths decreasing linearly with height.
 
 The test in src/step/parabola.rs cuts a prism with two independently constructed Bézier lofts. With k = 1 − z/20 the section spans −3 ≤ x ≤ 3 and has depth 8k + 0.015x²/k. Integration gives 48k + 0.27/k per layer. The test checks the volume before and after joining, both finishes and rejection of a mismatched curvature at a common tangent.
+
+### Grid cuts and spatial tube paths (2026-12-25)
+
+PartUp [#92](https://github.com/pzfreo/partup/issues/92) supplies an original planar cut and literal grid. The [Partdown 2 register](docs/language-audit.md#surface-grid-parameterization) records the separate bicubic hypothesis. For #42, tests/grid_tubes.rs integrates height and its first moment on an inclined 3 × 4 plot in both directions. The [Partdown 3 tube notes](docs/guide/partdown-3/index.md#tubes-in-partdown-3) record #90 and #91. Tests use an annulus, normal offsets at interior spline stations and a quarter turn past one full turn. Only PartUp issue descriptions were consulted.

@@ -386,6 +386,44 @@ fn history<'a>(
     };
     for item in &part.history {
         match item {
+            Statement::SurfaceCut(name, grid, toward) => {
+                if first.is_none() || !names.insert(name.clone()) {
+                    return Err("surface cut requires stock and a unique name".into());
+                }
+                let points = special.grids.get(grid).ok_or("unknown surface grid")?;
+                let (mut frame, width, depth) =
+                    skin_frame(points).map_err(|e| e.replace("skin", "surface cut"))?;
+                let dir = unit([
+                    scalar(&toward[0], env)?,
+                    scalar(&toward[1], env)?,
+                    scalar(&toward[2], env)?,
+                ])?;
+                let dot = frame.z.iter().zip(dir).map(|(a, b)| a * b).sum::<f64>();
+                if dot.abs() <= springrep::tol::ANGULAR {
+                    return Err("surface cut direction lies in the plane".into());
+                }
+                if dot < 0. {
+                    frame.z = frame.z.map(|a| -a);
+                }
+                // A blind cutter with its floor at the datum extends from
+                // that plane past the entire stock along the chosen normal.
+                following.push(Operation::Sweep(Box::new(SweepFeature {
+                    feature: name.clone(),
+                    sketch: grid.clone(),
+                    profile: grid.clone(),
+                    section: Section::Rectangle {
+                        width,
+                        depth,
+                        bore: None,
+                    },
+                    plane: Plane::Xy,
+                    base: 0.,
+                    height: 0.,
+                    motion: Motion::PlacedBore(frame),
+                    op: Boolean::Cut,
+                    support: None,
+                })));
+            }
             Statement::Skin(name, grid, thickness) => {
                 let points = special.grids.get(grid).ok_or("unknown skin grid")?;
                 let height = length(thickness, env)?;

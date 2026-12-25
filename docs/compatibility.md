@@ -628,3 +628,9 @@ When a single sketch outline fails the simplicity check and two straight segment
 A path made entirely of lines and unconstrained spline runs whose samples advance strictly along their chords uses the ordinary polygon construction. Adjacent collinear edges merge before drafting or revolving. The rule does not flatten a curved spline. Drafting a genuinely curved spline face remains unsupported.
 
 PartUp can finish a witnessed cap rim split across two parabolic loft faces on a centred cut with parallel side planes. The join requires aligned rulings and matching quadratic sections over the full clipped width. PartUp checks the reconstructed stock, retains the original face names, and resolves the witness again. A shared tangent alone is insufficient. Other lofts still use the existing finish operations.
+
+### Planar surface cuts and Partdown 3 tubes
+
+`cut(surface: net, toward: [0,0,1])` takes a named literal or nested plot grid with the same planar restrictions as `skin`. PartUp removes the side indicated by the sign of the dot product with the plane normal. Zero and tangent directions fail. Nonplanar bicubic surfaces remain unsupported.
+
+Partdown 3 supports both positional and named spatial spline paths for `tube`. Partdown 2 still requires `along:`. The existing chord-based interpolant and inward wall calculation are unchanged.

@@ -2,7 +2,7 @@
 
 Find a construct by name or search for an argument such as `counterbore_depth`. Every example is a complete file for PartUp with default features. New to Partdown? [Build a spacer](../index.md) first.
 
-[Download all 109 examples and their dependencies](examples.zip) · [Printable reference](../partdown-2.pdf)
+[Download all 110 examples and their dependencies](examples.zip) · [Printable reference](../partdown-2.pdf)
 
 ## Construct index
 

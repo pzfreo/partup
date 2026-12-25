@@ -4,6 +4,7 @@ These features have narrower geometry requirements than simple prismatic stock. 
 
 ```ebnf
 skin(grid, thick: length)
+cut(surface: grid, toward: triple)
 cut(sew: [[railA,railB], ..., [railN,railA]])
 extrude(sketch, length, wrap: sphere.sides)
 sculpt([brush, ...], blend: length, detail: length)
@@ -147,3 +148,22 @@ part "Twin posts" {
   ],blend:0,detail:0.15)
 }
 ```
+
+## Cut toward one side of a plane
+
+Use a named rectangular grid of evenly spaced coplanar points. The direction selects the side to remove. It must have a nonzero component normal to the grid. The cutter extends from the finite rectangle past the stock along that normal. Reversing the sample order preserves the selected side.
+
+**`inclined-cut.part`**
+
+```text
+partdown 2
+part "Sloping roof" {
+  sketch s on xy { a = rect(8,6) }
+  stock = extrude(s,10)
+  let net = plot(v,from:-1,to:1,count:3,
+    at:plot(u,from:-1,to:1,count:4,at:[9*u,6*v,4+3*u]))
+  slope = cut(surface:net,toward:[0,0,1])
+}
+```
+
+The roof rises with X and has mean height 4 mm. The remaining volume is 192 mm³. Reversing the direction leaves 288 mm³.

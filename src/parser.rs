@@ -1220,6 +1220,24 @@ pub fn parse(source: &str) -> Result<Part, String> {
                     r.expect(")")?;
                     history.push(Statement::Split(name, plane, offset, half));
                 }
+                "cut"
+                    if {
+                        let before = r.rest;
+                        let yes = r.take("surface") && r.take(":");
+                        if !yes {
+                            r.rest = before;
+                        }
+                        yes
+                    } =>
+                {
+                    let grid = r.ident()?.to_owned();
+                    for k in [",", "toward", ":"] {
+                        r.expect(k)?;
+                    }
+                    let direction = r.triple()?;
+                    r.expect(")")?;
+                    history.push(Statement::SurfaceCut(name, grid, direction));
+                }
                 "cut" if r.take("sew") => {
                     r.expect(":")?;
                     r.expect("[")?;
@@ -1513,9 +1531,13 @@ pub fn parse(source: &str) -> Result<Part, String> {
                     } else {
                         None
                     };
-                    r.expect("along")?;
-                    r.expect(":")?;
-                    let coil = if sketch.is_none() && r.take("helix") {
+                    let positional =
+                        version == LanguageVersion::V3 && op == "tube" && r.take("spline");
+                    if !positional {
+                        r.expect("along")?;
+                        r.expect(":")?;
+                    }
+                    let coil = if !positional && sketch.is_none() && r.take("helix") {
                         for t in ["(", "d", ":"] {
                             r.expect(t)?;
                         }
@@ -1548,7 +1570,8 @@ pub fn parse(source: &str) -> Result<Part, String> {
                     } else {
                         None
                     };
-                    let spline = sketch.is_none() && coil.is_none() && r.take("spline");
+                    let spline =
+                        positional || (sketch.is_none() && coil.is_none() && r.take("spline"));
                     let mut points = vec![];
                     if coil.is_none() {
                         if spline {

@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Planar grid cuts and spatial tubes
+
+See tests/grid_tubes.rs for #42 and #90–#92. Curved tensor patches and uneven sample parameterization are outside the planar reduction.
+
 ## Drafts and smooth rim seams
 
 See tests/linear_splines.rs for #87 and the straight case of #89. Curved spline drafts remain unsupported. The independent #88 stock and rejection control live in src/step/parabola.rs.
