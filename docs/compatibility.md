@@ -531,3 +531,9 @@ with magnitude at least 90° remain unsupported.
   three incident planes per vertex, all shared edges between selected
   supports, perpendicular end faces and an unchanged inset incidence
   graph. It checks the sewn solid before accepting it.
+
+## Spread and repeated seats
+
+The [Jetson cover](../PROVENANCE.md#additional-public-pairs) establishes the staggered pitch and row offsets in one rounded rectangle. See [the runnable example](guide/partdown-2/reference/paths.md#filling-a-rectangular-field). PartUp treats the earlier named field as construction geometry. For width W, height H, step S and margin M it uses floor((W − 2M)/S) + 1 columns. Staggered rows have pitch P = S√3/2 and count 2 floor((H/2 − M)/P) + 1. Odd-index rows lose one column. Both axes centre on the field. Rectangular spacing uses the column rule on both axes. These count rules, centre clearance at rounded corners, unstaggered mode and enumeration order are implementation choices. Other field shapes and rotations remain unsupported.
+
+Local drills on a repeated blind cut can resolve several complete coplanar circular floors when every centre has a unique containing disk. Frames anchored to that floor use the drill entry height. Split faces, missing matches and ambiguous sketch supports still fail. [Regression tests](../tests/spread.rs) check analytic volumes, STEP topology, centres and failure cases.

@@ -462,7 +462,32 @@ impl Reader<'_> {
                                 };
                                 Transform::Spin(n, step)
                             }
-                            _ => self.pattern()?,
+                            _ => {
+                                self.arg("at")?;
+                                let mark = self.rest;
+                                if self.take("spread") && self.take("(") {
+                                    let field = self.ident()?.to_owned();
+                                    self.arg("step")?;
+                                    let step = self.expr()?;
+                                    self.arg("margin")?;
+                                    let margin = self.expr()?;
+                                    self.arg("stagger")?;
+                                    let stagger = self.take("true");
+                                    if !stagger {
+                                        self.expect("false")?;
+                                    }
+                                    self.expect(")")?;
+                                    Transform::Spread {
+                                        field,
+                                        step,
+                                        margin,
+                                        stagger,
+                                    }
+                                } else {
+                                    self.rest = mark;
+                                    self.placements()?
+                                }
+                            }
                         };
                         Profile::Transform(Box::new(p), Box::new(t))
                     }

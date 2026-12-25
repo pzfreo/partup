@@ -2,7 +2,7 @@
 
 **Compile Partdown 2 text into STEP solids on your own machine.** PartUp is an independent Rust compiler for parametric parts and static assemblies. Change a dimension in a text file or on the command line, inspect the resulting geometry, and export a CAD model. Compilation runs locally without a cloud service.
 
-[**Documentation**](https://pzfreo.github.io/partup/) · [Partdown 2 reference](https://pzfreo.github.io/partup/partdown-2/reference/) · [50-page PDF](https://pzfreo.github.io/partup/partdown-2/partdown-2.pdf) · [100 runnable examples (ZIP)](https://pzfreo.github.io/partup/partdown-2/reference/examples.zip)
+[**Documentation**](https://pzfreo.github.io/partup/) · [Partdown 2 reference](https://pzfreo.github.io/partup/partdown-2/reference/) · [52-page PDF](https://pzfreo.github.io/partup/partdown-2/partdown-2.pdf) · [102 runnable examples (ZIP)](https://pzfreo.github.io/partup/partdown-2/reference/examples.zip)
 
 [![Rust CI](https://github.com/pzfreo/partup/actions/workflows/ci.yml/badge.svg)](https://github.com/pzfreo/partup/actions/workflows/ci.yml)
 [![Licence](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
@@ -13,7 +13,7 @@
 
 Choose one installation method.
 
-- **Python with a native wheel.** Download the artifact for your platform from a successful [CLI wheels run](https://github.com/pzfreo/partup/actions/workflows/wheels.yml). Unzip it, then run `python -m pip install path/to/file.whl` with the extracted filename. No Rust toolchain is needed. Main builds target Linux. Manual and version-tag builds also target macOS and Windows.
+- **Python with a native wheel.** Download a matching `.whl` from [GitHub Releases](https://github.com/pzfreo/partup/releases/latest) or a zipped artifact from a successful [CLI wheels run](https://github.com/pzfreo/partup/actions/workflows/wheels.yml). Extract the ZIP if applicable, then run `python -m pip install path/to/file.whl` with the extracted filename. No Rust toolchain is needed. Main builds target Linux. Manual and version-tag builds also target macOS and Windows.
 - **Python from source.** With Python 3.9+, Git and stable Rust, run `python -m pip install "git+https://github.com/pzfreo/partup.git"`. This compiles the native CLI. PartUp is not published to PyPI.
 - **Cargo.** With stable Rust, run `cargo install --locked --git https://github.com/pzfreo/partup.git partup`.
 
@@ -141,7 +141,7 @@ AP242 includes stable identifiers by default. Use `--no-uuids` to omit them. Sup
 
 ## Verification
 
-The 100 original teaching examples are separate from the [100 pinned public designs](tools/designs.tsv). The latter include 93 parts and seven assemblies that passed independent STEP readback. This measures transfer on a fixed sample. A successful round trip alone cannot prove the intended shape.
+The 102 original teaching examples are separate from the [100 pinned public designs](tools/designs.tsv). The latter include 93 parts and seven assemblies that passed independent STEP readback. This measures transfer on a fixed sample. A successful round trip alone cannot prove the intended shape.
 
 <details>
 <summary>Development method, source breakdown and historical results</summary>
@@ -157,7 +157,7 @@ Our clean-room approach used **public design files as language evidence**. Some 
 3. **Implement the general rule in Rust.** Parse into a typed syntax tree, check dimensions and lower the design into a kernel-independent model. SpringRep builds the solid. Haecceity handles semantic AP242 data.
 4. **Run the unchanged designs again.** Identify each file’s first failure, add support for the next common feature and raise the per-file minimum in CI once the result is verified.
 
-One example of inference is the countersink on the jig. The design specifies the mouth and bore diameters. PartUp assumes a 90° included angle. We document the assumption and [test the volume removed](tests/m8.rs), so readers can see exactly what the compiler does.
+PartUp uses a 90° included angle for countersinks. The [public hub geometry](PROVENANCE.md#additional-public-pairs) supports this reading for through holes. [Analytic tests](tests/spread.rs) check the volume removed, ring and row placement, drilling repeated circular seats and staggered `spread` fields.
 
 ## The 100-design corpus
 
@@ -213,7 +213,7 @@ python3 -B tools/test_downloads.py
 python3 tools/check_reference.py target/debug/partup
 ```
 
-The reference checker builds the 90 parts and 10 assemblies from the published Markdown, checks for solid STEP output and verifies the ZIP contents. [Documentation maintenance](HANDOVER.md#partdown-2-reference) covers regenerating the example archive and PDF. To preview the versioned site, install the [MkDocs requirements](docs/requirements.txt) in a virtual environment and run `mkdocs serve`.
+The reference checker builds the 92 parts and 10 assemblies from the published Markdown, checks for solid STEP output and verifies the ZIP contents. [Documentation maintenance](HANDOVER.md#partdown-2-reference) covers regenerating the example archive and PDF. To preview the versioned site, install the [MkDocs requirements](docs/requirements.txt) in a virtual environment and run `mkdocs serve`.
 
 <details>
 <summary>Run the separate public design corpus and STEP verifier</summary>

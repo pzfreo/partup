@@ -1,5 +1,15 @@
 # PartUp releases
 
+## 0.2.3
+
+- UpPart is now **PartUp**. Use the `partup` command, Python distribution and Rust crate. Update scripts that call `uppart`. The repository is now [pzfreo/partup](https://github.com/pzfreo/partup).
+- Fill rectangular sketch fields with `repeat(..., at: spread(...))`, including staggered rows. Drill repeated circular pocket floors and anchor axis frames at their seats.
+- Use quoted sibling filenames in `import("core.part")` and `cut(import: "numerals.part")`.
+- Fixed shell selection, offset transitions, loft seams and rolling corner geometry (#64–70).
+- Published a [Partdown 2 reference](https://pzfreo.github.io/partup/partdown-2/reference/) with 102 runnable examples and a printable guide.
+
+The default build includes AP242 and keeps experimental syntax disabled. Spread currently requires an axis-aligned rectangle with uniform corners. Minimum wall checks remain unsupported.
+
 ## 0.2.2
 
 - Fixed imported cutters in patterns and mirrors (#62). Earlier versions could silently leave holes missing or add material. Rebuild affected designs and check the resulting solids.

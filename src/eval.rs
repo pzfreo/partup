@@ -263,28 +263,39 @@ fn transverse(face: &FaceRef) -> bool {
         "left" | "right" | "front" | "back" | "floor"
     )
 }
+fn floor_key(
+    face: &FaceRef,
+    following: &[Operation],
+    reversed: &BTreeSet<String>,
+) -> Result<String, String> {
+    if !following.iter().any(|op| {
+        matches!(op,Operation::Sweep(s)
+        if s.feature==face.feature && s.op==Boolean::Cut && s.motion==Motion::Linear)
+    }) {
+        return Err("floor requires a blind cut".into());
+    }
+    let role = if reversed.contains(&face.feature) {
+        "bottom"
+    } else {
+        "top"
+    };
+    Ok(format!("{}.{role}", face.feature))
+}
+
 fn support_position(
     face: &FaceRef,
     first: Option<&SweepFeature>,
     following: &[Operation],
     reversed: &BTreeSet<String>,
+    drills: Option<&[[f64; 2]]>,
 ) -> Result<(String, Plane, f64, bool), String> {
     let first = first.ok_or("missing stock for support")?;
     let key = if face.role == "floor" {
-        if !following.iter().any(|op|matches!(op,Operation::Sweep(s) if s.feature==face.feature && s.op==Boolean::Cut && s.motion==Motion::Linear)){return Err("floor requires a blind cut".into());}
-        format!(
-            "{}.{}",
-            face.feature,
-            if reversed.contains(&face.feature) {
-                "bottom"
-            } else {
-                "top"
-            }
-        )
+        floor_key(face, following, reversed)?
     } else {
         format!("{}.{}", face.feature, face.role)
     };
-    let f = crate::step::support_plane(first, following, &key)?;
+    let f = crate::step::support_plane(first, following, &key, drills)?;
     for plane in [Plane::Xy, Plane::Xz, Plane::Yz] {
         let [x, y, z] = plane.local(f.z);
         if x.hypot(y) < 1e-10 {
@@ -699,6 +710,14 @@ fn history<'a>(
                 } else {
                     None
                 };
+                let floor_points = if support.role == "floor"
+                    && world.is_none()
+                    && !matches!(at.as_ref(), Transform::World(_))
+                {
+                    Some(planar::centers(at, env)?)
+                } else {
+                    None
+                };
                 let (key, plane, start, top, placement) = if support.role.is_empty() {
                     let frame = if let Some(w) = station {
                         let plane = match support.feature.as_str() {
@@ -755,8 +774,13 @@ fn history<'a>(
                     }
                     (support.feature.clone(), Plane::Xy, 0., true, Some(frame))
                 } else if transverse(support) {
-                    let (key, plane, w, top) =
-                        support_position(support, first.as_ref(), &following, reversed)?;
+                    let (key, plane, w, top) = support_position(
+                        support,
+                        first.as_ref(),
+                        &following,
+                        reversed,
+                        floor_points.as_deref(),
+                    )?;
                     (key, plane, w, top, None)
                 } else {
                     let (key, top) = cap_key(support, reversed)?;
@@ -768,7 +792,9 @@ fn history<'a>(
                     }
                     (key, plane, base + if top { height } else { 0. }, top, None)
                 };
-                let mut centers = if let Some(points) = world {
+                let mut centers = if let Some(points) = floor_points {
+                    points
+                } else if let Some(points) = world {
                     points
                         .iter()
                         .map(|&p| {
@@ -839,7 +865,7 @@ fn history<'a>(
                     Support::Plane(p) => (*p, len(&s.offset, env)?, 1., None),
                     Support::Face(face) if transverse(face) => {
                         let (key, plane, w, top) =
-                            support_position(face, first.as_ref(), &following, reversed)?;
+                            support_position(face, first.as_ref(), &following, reversed, None)?;
                         let sign = if top { 1. } else { -1. };
                         (plane, w + sign * len(&s.offset, env)?, sign, Some(key))
                     }
@@ -1962,7 +1988,9 @@ fn frames(
             let offset = if support.feature == *hole && support.role == "floor" {
                 p.start - sign * p.depth.ok_or("through hole has no floor")?
             } else {
-                let key = if transverse(support) {
+                let key = if support.role == "floor" {
+                    floor_key(support, &model.following, reversed)?
+                } else if transverse(support) {
                     format!("{}.{}", support.feature, support.role)
                 } else {
                     cap_key(support, reversed)?.0

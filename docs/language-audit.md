@@ -1,5 +1,8 @@
 # What public Partdown designs tell us about PartUp
 
+**December 25 supplement.** The [four additional public pairs](../PROVENANCE.md#additional-public-pairs) corroborate multi-point row endpoints (R060), equal ring spacing with a supplied start (R065), 90° through countersinks (R105) and positive XY start-face drilling (R029, R098). See [spread and repeated seats](compatibility.md#spread-and-repeated-seats) for the new subset. The tables and counts below retain their original audit scope.
+
+
 Public Partdown files and the matching STEP files published with them may inform compiler and conformance work. Record links, commit, access date and licence under the [public evidence policy](../CLEAN_ROOM.md#public-evidence). Private test results and output from any compiler we run ourselves are excluded as language evidence. Historical findings below retain their original evidence basis.
 
 On 23 December 2026 we checked the [PartUp implementation before this audit](https://github.com/pzfreo/partup/tree/798bbeef5cd384e81a19dcfa2c3d38d961540f5e) and the corrections in this revision. **57 entries are OBSERVED and 80 are INFERRED.** These are grouped rules, not a pass rate. Ordinary single top holes can precede later machining. Reversed linear sweeps now keep start and end distinct from top and bottom. Named frames now support plain through-holes and blind counterbores. A [second review of cut](cut-from.md) resolved the direction of explicit starts in ordinary depth cuts.

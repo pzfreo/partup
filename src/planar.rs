@@ -424,6 +424,7 @@ fn union(mut regions: Vec<Region>) -> R<Region> {
     Ok(regions.pop().unwrap())
 }
 struct SketchEval<'a> {
+    profiles: &'a [(String, Profile)],
     env: &'a Env,
     formulas: &'a super::Formulas<'a>,
     budget: &'a std::cell::Cell<usize>,
@@ -642,6 +643,85 @@ impl SketchEval<'_> {
                     add(self.p(pt)?)?;
                 }
             }
+            Spread {
+                field,
+                step,
+                margin,
+                stagger,
+            } => {
+                // Require an earlier construction region, even when a later
+                // declaration has a matching name.
+                if !self.names.contains_key(field) {
+                    return Err(format!("unknown spread field {field}"));
+                }
+                let Some((_, Profile::Rect(w, h, options))) =
+                    self.profiles.iter().find(|(name, _)| name == field)
+                else {
+                    return Err("spread requires a rectangular field".into());
+                };
+                if options.turn.is_some() || options.corners.len() > 1 {
+                    return Err("spread requires an axis-aligned field with uniform corners".into());
+                }
+                let center = options
+                    .center
+                    .as_ref()
+                    .map(|p| self.p(p))
+                    .transpose()?
+                    .unwrap_or(V::ZERO);
+                let radius = options
+                    .corners
+                    .first()
+                    .map(|e| length(e, self.env))
+                    .transpose()?
+                    .unwrap_or(0.);
+                let half = V::new(self.positive(w)? / 2., self.positive(h)? / 2.);
+                let step = self.positive(step)?;
+                let margin = length(margin, self.env)?;
+                if margin < 0. || margin > half.x.min(half.y) {
+                    return Err("invalid spread margin".into());
+                }
+                let pitch = if *stagger {
+                    step * 3_f64.sqrt() / 2.
+                } else {
+                    step
+                };
+                let columns = (2. * (half.x - margin) / step).floor() + 1.;
+                // Staggered rows grow in pairs about a row at the field centre.
+                let rows = if *stagger {
+                    2. * ((half.y - margin) / pitch).floor() + 1.
+                } else {
+                    (2. * (half.y - margin) / pitch).floor() + 1.
+                };
+                // With a single column every second staggered row is empty.
+                let max_rows = if *stagger && columns == 1. {
+                    2. * 1024. - 1.
+                } else {
+                    1024.
+                };
+                if !(1. ..=1024.).contains(&columns) || !(1. ..=max_rows).contains(&rows) {
+                    return Err("pattern expansion limit".into());
+                }
+                let (nx, ny) = (columns as usize, rows as usize);
+                let inset_radius = (radius - margin).max(0.);
+                let inner = half - V::new(margin + inset_radius, margin + inset_radius);
+                for j in 0..ny {
+                    let n = nx - usize::from(*stagger && j % 2 == 1);
+                    let y = (j as f64 - (rows - 1.) / 2.) * pitch;
+                    for i in 0..n {
+                        let x = (i as f64 - (n as f64 - 1.) / 2.) * step;
+                        // The count already clips straight edges. Test only the rounded corners.
+                        if inset_radius > 0.
+                            && (x.abs() - inner.x)
+                                .max(0.)
+                                .hypot((y.abs() - inner.y).max(0.))
+                                > inset_radius
+                        {
+                            continue;
+                        }
+                        add(center + V::new(x, y))?;
+                    }
+                }
+            }
             Row(a, b, n) => {
                 let (a, b, n) = (self.p(a)?, self.p(b)?, self.count(n)?);
                 for i in 0..n {
@@ -698,6 +778,7 @@ impl SketchEval<'_> {
                     local.insert(name.clone(), eval(e, self.env)?);
                 }
                 SketchEval {
+                    profiles: &[],
                     env: &local,
                     names: Default::default(),
                     formulas: self.formulas,
@@ -977,6 +1058,7 @@ fn ellipse_instances(ctx: &SketchEval, p: &Profile) -> R<Option<Vec<(crate::ir::
 pub(super) fn section(sketch: &Sketch, env: &Env, formulas: &super::Formulas) -> R<Section> {
     let budget = std::cell::Cell::new(1024);
     let mut ctx = SketchEval {
+        profiles: &sketch.profiles,
         formulas,
         budget: &budget,
         env,
@@ -1093,9 +1175,13 @@ pub(super) fn section(sketch: &Sketch, env: &Env, formulas: &super::Formulas) ->
                 inputs(a, used);
                 inputs(b, used);
             }
-            Profile::Transform(p, _) | Profile::Offset(p, _) | Profile::Round(p, _) => {
-                inputs(p, used)
+            Profile::Transform(p, t) => {
+                if let Transform::Spread { field, .. } = t.as_ref() {
+                    used.insert(field);
+                }
+                inputs(p, used);
             }
+            Profile::Offset(p, _) | Profile::Round(p, _) => inputs(p, used),
             _ => {}
         }
     }
@@ -1175,6 +1261,7 @@ fn contours(region: Region) -> R<Section> {
 
 pub(super) fn centers(t: &Transform, env: &Env) -> R<Vec<[f64; 2]>> {
     let ctx = SketchEval {
+        profiles: &[],
         env,
         names: Default::default(),
         formulas: &Default::default(),

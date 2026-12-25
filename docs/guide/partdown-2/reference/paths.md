@@ -11,6 +11,7 @@ stroke(points, width: length) | stroke(start, segment, ..., width: length)
 move(region, by: pair) | mirror(region, across: x|y)
 turn(region, angle) | rotate(region, angle)
 spin(region, count: integer [, step: angle]) | repeat(region, at: pattern)
+spread(field, step: length, margin: length, stagger: true|false)
 row(from: pair, to: pair, count: integer)
 grid(center: pair, count: pair, step: pair)
 ring(center: pair, d: length, count: integer [, start: angle] [, step: angle])
@@ -232,5 +233,27 @@ part "Named spline samples" {
     edge = path([0,0],spline(samples),line([0,10]))
   }
   fin = extrude(p,1)
+}
+```
+
+## Filling a rectangular field
+
+Use `spread` inside `repeat`. Name an earlier axis-aligned rectangle in the same sketch. It sets the field and contributes no solid area of its own. A uniform corner radius is allowed. The positive step measures centre spacing. The nonnegative margin constrains centres, so allow room for the full profile.
+
+With staggering, PartUp centres an odd number of rows at vertical pitch step × √3 / 2. Starting with a full row, alternate rows have one fewer position and shift by half a step. Without staggering, both pitches equal the step. PartUp omits centres outside the inset rounded boundary. This panel has rows of four, three and four openings.
+
+**`spread.part`**
+
+```text
+partdown 2
+part "Vent panel" {
+  sketch stock on xy { outline = rect(40,30) }
+  plate = extrude(stock,6)
+  sketch mesh on xy(6) {
+    field = rect(16,12,center:[2,1],corner:2)
+    vents = repeat(ngon(6,across:2),at:
+      spread(field,step:4,margin:1,stagger:true))
+  }
+  openings = cut(mesh,depth:6)
 }
 ```

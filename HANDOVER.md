@@ -1,5 +1,10 @@
 # PartUp and partdown-conformance handover
 
+## Public geometry supplement, December 25
+
+See [four pinned pairs](PROVENANCE.md#additional-public-pairs) and `tests/spread.rs`. The cover and both Eclipse designs export with default features. The hub uses unsupported `check min_wall` and its rounded outline also needs investigation. Preserve both diagnostics. The reference now includes spread and repeated seats (92 parts, 10 assemblies). Keep the separate 100-design manifest unchanged.
+
+
 ## Public design review, December 25
 
 Use the [source index](PROVENANCE.md#public-syntax-review-december-2026)

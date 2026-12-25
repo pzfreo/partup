@@ -130,6 +130,12 @@ pub enum Transform {
     Mirrored(Box<Transform>, String),
     Plot(String, Box<[Expr; 3]>, Coord),
     Repeat(Vec<Coord>),
+    Spread {
+        field: String,
+        step: Expr,
+        margin: Expr,
+        stagger: bool,
+    },
     Row(Coord, Coord, Expr),
     Grid(Coord, Coord, Coord),
     Ring(Coord, Expr, Expr, Option<Expr>, Option<Expr>),

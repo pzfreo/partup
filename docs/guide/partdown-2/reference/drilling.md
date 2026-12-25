@@ -127,3 +127,22 @@ part "World-space hole stations" {
   bores = hole(plate.bottom,at:points,d:2)
 }
 ```
+
+## Drilling repeated circular seats
+
+A blind cut can leave several complete circular floors in one plane. Each local drill centre must fall strictly inside one disk. Use the same floor for the axis frames to put their origins at the seats, here 4 mm above the base. A sketch still requires a unique support.
+
+**`seats.part`**
+
+```text
+partdown 2
+part "Recessed fasteners" {
+  let stations = [[-7,2],[5,2]]
+  sketch stock on xy { outline = rect(40,30) }
+  plate = extrude(stock,6)
+  sketch seats on xy(6) { pads = repeat(circle(r:3),at:stations) }
+  pockets = cut(seats,depth:2)
+  holes = hole(pockets.floor,at:stations,d:2)
+  frame axes = axis(holes,at:pockets.floor)
+}
+```

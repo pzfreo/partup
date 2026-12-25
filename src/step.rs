@@ -1401,10 +1401,81 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
     }
     Ok(solid)
 }
+// A repeated cut can have several disjoint floors. Resolve each drill
+// against one complete disk, never an arbitrary fragment of a split face.
+fn circular_floors(
+    b: &Brep,
+    key: &str,
+    count: usize,
+    points: &[[f64; 2]],
+) -> Option<crate::ir::Frame> {
+    let (feature, role) = key.rsplit_once('.')?;
+    let cap = if role == "bottom" { "start" } else { "end" };
+    let mut disks = Vec::new();
+    for id in b.face_ids() {
+        let face = b.face(id);
+        if !face
+            .names
+            .iter()
+            .any(|n| n.feature == feature && n.face == cap)
+        {
+            continue;
+        }
+        let (Surface::Plane(p), [lp]) = (&face.surface, face.loops.as_slice()) else {
+            return None;
+        };
+        let [co] = b.lp(*lp).coedges.as_slice() else {
+            return None;
+        };
+        let Some(springrep::geom::Curve::Circle(c)) = &b.edge(b.coedge(*co).edge).curve else {
+            return None;
+        };
+        disks.push((
+            c.frame.origin,
+            c.radius,
+            if face.reversed { -p.frame.z } else { p.frame.z },
+            p.frame.x,
+        ));
+    }
+    let &(origin, _, z, x) = disks.first()?;
+    if disks.len() != count
+        || disks
+            .iter()
+            .any(|(o, _, n, _)| *n != z || (*o - origin).dot(z) != 0.)
+    {
+        return None;
+    }
+    use crate::ir::Plane;
+    let plane = [Plane::Xy, Plane::Xz, Plane::Yz]
+        .into_iter()
+        .find(|p| p.local(array(z))[2].abs() == 1.)?;
+    let w = plane.local(array(origin))[2];
+    for &[mut u, v] in points {
+        if plane.local(array(z))[2] < 0. {
+            u = -u;
+        }
+        let pt = vector(plane.world([u, v], w));
+        if disks
+            .iter()
+            .filter(|(o, r, _, _)| (pt - *o).norm() < *r)
+            .count()
+            != 1
+        {
+            return None;
+        }
+    }
+    Some(crate::ir::Frame {
+        origin: array(origin),
+        z: array(z),
+        x: array(x),
+    })
+}
+
 pub(crate) fn support_plane(
     first: &SweepFeature,
     following: &[Operation],
     key: &str,
+    drills: Option<&[[f64; 2]]>,
 ) -> Result<crate::ir::Frame, String> {
     let m = Model {
         first: first.clone(),
@@ -1421,6 +1492,13 @@ pub(crate) fn support_plane(
     };
     let solid = build(&m).map_err(|e| e.to_string())?;
     let t = topology(&solid, &m);
+    if let Some(points) = drills
+        && let Some(&count) = t.faces.get(key)
+        && count > 1
+        && let Some(frame) = circular_floors(&solid, key, count, points)
+    {
+        return Ok(frame);
+    }
     t.face(key)?;
     t.planes
         .get(key)
