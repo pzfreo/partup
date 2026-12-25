@@ -300,6 +300,7 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value, String> {
         | ExprKind::Triple(_)
         | ExprKind::Function(..)
         | ExprKind::WorldPoints(_)
+        | ExprKind::PlotGrid(..)
         | ExprKind::Grid(_)
         | ExprKind::Pattern(_)
         | ExprKind::Points(_)

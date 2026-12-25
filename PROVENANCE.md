@@ -915,3 +915,11 @@ PartUp [21](https://github.com/pzfreo/partup/issues/21), [54](https://github.com
 ### Named flanks and circular notches (2026-12-25)
 
 Standalone inputs from PartUp [32](https://github.com/pzfreo/partup/issues/32) and [41](https://github.com/pzfreo/partup/issues/41). No external files fetched. tests/named_sides.rs checks swept triangular losses, winding reversal and the setback at 16 equally spaced grooves and 16 intervening spans. Original zero-based polygon numbering follows the local path convention. The indexed hole comment explicitly leaves frame orientation unsettled.
+
+### Rotary finishes and upright contact checks (2026-12-25)
+
+PartUp [22](https://github.com/pzfreo/partup/issues/22) and [27](https://github.com/pzfreo/partup/issues/27) give independent complete-turn controls. tests/meridians.rs compares both directions of the trim correspondence and solves for the unit rolling ball touching the two radius-2.9 tubes. The [82](https://github.com/pzfreo/partup/issues/82) three-file example already passes with the prism join fix. The new local test uses a parabola and an independent chord equation. No external files retrieved.
+
+### Plot grids and scalar sizes (2026-12-25)
+
+PartUp [42](https://github.com/pzfreo/partup/issues/42) and [52](https://github.com/pzfreo/partup/issues/52) describe nested sampling and scalar diameters. Tests use a 5–12–13 inclined sheet and equivalent scalar and vector brush definitions. No assumption about freeform surface interpolation or paired brush transforms.

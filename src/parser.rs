@@ -191,6 +191,20 @@ impl<'a> Reader<'a> {
             _ => Err(self.error("expected convex or concave")),
         }
     }
+    fn plot_range(&mut self) -> Result<(String, [Expr; 3]), String> {
+        self.expect("(")?;
+        let var = self.ident()?.to_string();
+        let mut values = vec![];
+        for key in ["from", "to", "count", "at"] {
+            self.expect(",")?;
+            self.expect(key)?;
+            self.expect(":")?;
+            if key != "at" {
+                values.push(self.expr()?);
+            }
+        }
+        Ok((var, values.try_into().unwrap()))
+    }
     fn binding_value(&mut self, name: &str) -> Result<Expr, String> {
         let start = self.offset();
         let mark = self.rest;
@@ -251,6 +265,20 @@ impl<'a> Reader<'a> {
                         kind: ExprKind::WorldPoints(points),
                     });
                 }
+            }
+        }
+        self.rest = mark;
+        if self.take("plot") {
+            let outer = self.plot_range()?;
+            if self.take("plot") {
+                let inner = self.plot_range()?;
+                let p = self.triple()?;
+                self.expect(")")?;
+                self.expect(")")?;
+                return Ok(Expr {
+                    span: start..self.offset(),
+                    kind: ExprKind::PlotGrid(Box::new([outer, inner]), p),
+                });
             }
         }
         self.rest = mark;
@@ -336,22 +364,12 @@ impl<'a> Reader<'a> {
         }
         self.rest = start_body;
         let body = if self.take("plot") {
-            self.expect("(")?;
-            let var = self.ident()?.to_string();
-            let mut val = vec![];
-            for k in ["from", "to", "count", "at"] {
-                self.expect(",")?;
-                self.expect(k)?;
-                self.expect(":")?;
-                if k != "at" {
-                    val.push(self.expr()?);
-                }
-            }
+            let (var, range) = self.plot_range()?;
             let point = self.triple()?;
             self.expect(")")?;
             Profile::Plot {
                 var,
-                range: Box::new(val.try_into().unwrap()),
+                range: Box::new(range),
                 point,
             }
         } else if self.rest.starts_with('[') {
@@ -977,7 +995,12 @@ pub fn parse(source: &str) -> Result<Part, String> {
                                 r.expect(k)?;
                             }
                             if ball {
-                                sizes.push(Vec::from(*r.triple()?));
+                                r.skip();
+                                sizes.push(if r.rest.starts_with('[') {
+                                    Vec::from(*r.triple()?)
+                                } else {
+                                    vec![r.expr()?]
+                                });
                             } else {
                                 r.expect("[")?;
                                 loop {

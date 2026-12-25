@@ -43,6 +43,40 @@ fn bind_special<'a>(
                 .collect::<Result<Vec<_>, _>>()?;
             special.world.insert(name.into(), values);
         }
+        ExprKind::PlotGrid(axes, point) => {
+            let [(row, outer), (column, inner)] = axes.as_ref();
+            fn stations(e: &[Expr; 3], env: &Env) -> Result<Vec<f64>, String> {
+                let a = scalar(&e[0], env)?;
+                let b = scalar(&e[1], env)?;
+                let n = typed(&e[2], env, ParameterType::Count)? as usize;
+                if !(2..=8192).contains(&n) || a == b {
+                    return Err("invalid plot grid range".into());
+                }
+                Ok((0..n)
+                    .map(|i| a + (b - a) * i as f64 / (n - 1) as f64)
+                    .collect())
+            }
+            let values = stations(outer, env)?;
+            let mut rows: Vec<Vec<[f64; 3]>> = Vec::new();
+            let mut scope = env.clone();
+            for v in &values {
+                scope.insert(row.clone(), parameter(*v, ParameterType::Ratio)?);
+                let columns = stations(inner, &scope)?;
+                if columns.len() * values.len() > 16384
+                    || rows.first().is_some_and(|r| r.len() != columns.len())
+                {
+                    return Err("expected bounded rectangular grid".into());
+                }
+                let mut local = scope.clone();
+                let mut points = Vec::new();
+                for u in columns {
+                    local.insert(column.clone(), parameter(u, ParameterType::Ratio)?);
+                    points.push(xyz(point, &local)?);
+                }
+                rows.push(points);
+            }
+            special.grids.insert(name.into(), rows);
+        }
         ExprKind::Grid(rows) => {
             let points = rows
                 .iter()
@@ -515,7 +549,21 @@ fn history<'a>(
                     for (c, d) in b.centers.iter().zip(&b.sizes) {
                         let mut radii = [0.; 3];
                         for (k, r) in radii.iter_mut().enumerate() {
-                            *r = length(&d[k % d.len()], env)? / 2.;
+                            let diameter = match d.as_slice() {
+                                [
+                                    Expr {
+                                        kind: ExprKind::Reference(id),
+                                        ..
+                                    },
+                                ] if b.centers.len() == 1 && !env.contains_key(id) => {
+                                    let key = format!("{id}.{}", ["x", "y", "z"][k]);
+                                    env.get(&key)
+                                        .ok_or_else(|| format!("unknown brush diameter {id}"))?
+                                        .for_kind(ParameterType::Length)?
+                                }
+                                _ => length(&d[k % d.len()], env)?,
+                            };
+                            *r = diameter / 2.;
                             if *r <= 0. {
                                 return Err("invalid brush diameter".into());
                             }

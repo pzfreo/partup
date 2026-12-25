@@ -789,6 +789,98 @@ fn circle_section(s: &Section) -> Option<([f64; 2], f64)> {
         _ => None,
     }
 }
+// A half turn around the revolution axis is a symmetry of a complete
+// sweep. Rebuild the union and resolve the witnesses afresh so no edge ID
+// from the failed trim or rolling construction crosses the seam change.
+fn retry_meridians(m: &Model) -> Result6<Brep> {
+    let [
+        Operation::Sweep(second),
+        Operation::EdgeFinish {
+            edges,
+            radius,
+            fillet,
+            name,
+            stop_at_ends: false,
+        },
+    ] = m.following.as_slice()
+    else {
+        return Err("expected a single union and finish".into());
+    };
+    if second.op != Boolean::Add
+        || m.hole.is_some()
+        || !edges
+            .iter()
+            .all(|s| matches!(s, crate::ir::EdgeSet::Near(_)))
+    {
+        return Err("expected witnessed union".into());
+    }
+    fn opposite(s: &SweepFeature) -> Result6<SweepFeature> {
+        let mut out = s.clone();
+        let Motion::Revolve {
+            origin,
+            direction,
+            radians,
+            placement,
+        } = &mut out.motion
+        else {
+            return Err("expected full revolution".into());
+        };
+        if radians.abs() != std::f64::consts::TAU {
+            return Err("expected full revolution".into());
+        }
+        let f = placement.get_or_insert_with(|| {
+            Box::new(crate::ir::Frame {
+                origin: [0.; 3],
+                x: s.plane.world([1., 0.], 0.),
+                z: s.plane.world([0., 0.], 1.),
+            })
+        });
+        let x = vector(f.x);
+        let z = vector(f.z);
+        let y = z.cross(x);
+        let axis = (x * direction[0] + y * direction[1])
+            .unit()
+            .ok_or("invalid rotation axis")?;
+        let half_turn = |v: Vec3| axis * (2. * v.dot(axis)) - v;
+        let offset = x * origin[0] + y * origin[1] + z * s.base;
+        f.origin = array(vector(f.origin) + offset - half_turn(offset));
+        f.x = array(half_turn(x));
+        f.z = array(-z);
+        Ok(out)
+    }
+    let a = opposite(&m.first)?;
+    let b = opposite(second)?;
+    let mut last = "no equivalent seam".to_owned();
+    for (left, right) in [(&a, second.as_ref()), (&m.first, &b), (&a, &b)] {
+        let attempt = || -> Result6<Brep> {
+            let stock = sweep(left, None, None)?;
+            let tool = sweep(right, None, Some(&stock))?;
+            let solid = combine(&stock, &tool, Boolean::Add)?;
+            let mut selected = Vec::new();
+            for set in edges {
+                for id in select::resolve(&solid, name, set)? {
+                    if !selected.contains(&id) {
+                        selected.push(id);
+                    }
+                }
+            }
+            let out = if *fillet {
+                springrep::blend::fillet_edges(&solid, &selected, *radius, name)?
+            } else {
+                springrep::blend::chamfer_edges(&solid, &selected, *radius, name)?
+            };
+            if !springrep::check::check(&out).is_empty() {
+                return Err("invalid finished revolution".into());
+            }
+            Ok(out)
+        };
+        match attempt() {
+            Ok(out) => return Ok(out),
+            Err(e) => last = e.to_string(),
+        }
+    }
+    Err(last.into())
+}
 // A loft through full circles admits a common change of angular origin.
 // Rotate each section basis, counter-rotate its centre, and recompute the
 // cut and edge witnesses. Do not reuse edge IDs from a different seam.
@@ -1038,6 +1130,7 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                                 .or_else(|_| lens::finish(m, &solid, &selected, *radius, name))
                                 .or_else(|_| prism::finish(&solid, edges, *radius, name, true))
                                 .or_else(|_| reseamed_fillet(m, edges, *radius, name))
+                                .or_else(|_| retry_meridians(m))
                                 .map_err(|_| err)
                         },
                     )
@@ -1047,6 +1140,7 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                             transition::chamfer(&solid, &selected, *radius, name)
                                 .or_else(|_| prism::finish(&solid, edges, *radius, name, false))
                                 .or_else(|_| bevel_base(m, op_index, *radius))
+                                .or_else(|_| retry_meridians(m))
                                 .map_err(|_| err)
                         },
                     )

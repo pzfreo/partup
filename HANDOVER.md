@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Rotary finishes, samples and spline regression
+
+See tests/meridians.rs, tests/plot_brush.rs and the upright chamfer regression in src/step/prism.rs. Nested plot grids and scalar ball sizes address parts of #42 and #52 only.
+
 ## Side identity and bevels
 
 See tests/named_sides.rs for #32 and #41. Hole placement on indexed sides remains unresolved.

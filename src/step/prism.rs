@@ -275,6 +275,27 @@ mod tests {
         }
     }
     #[test]
+    fn upright_chamfer_crosses_smooth_join() {
+        let x = -0.02;
+        let y = 5. - x * x / 10.;
+        let b = finished(x, [x, y, 1.], false);
+        // Solve the chord setback on y = 5 - u²/10. The contact lies
+        // beyond the split at u=0 even though the selected corner does not.
+        let (mut lo, mut hi) = (0., 0.2);
+        for _ in 0..60 {
+            let u = (lo + hi) / 2.;
+            if (u - x).hypot(5. - u * u / 10. - y) > 0.2 {
+                hi = u;
+            } else {
+                lo = u;
+            }
+        }
+        for z in [0., 0.5, 1., 1.5, 2.] {
+            edge(&b, Vec3::new(x, y - 0.2, z));
+            edge(&b, Vec3::new(lo, 5. - lo * lo / 10., z));
+        }
+    }
+    #[test]
     fn fillet_contact_beyond_join() {
         let b = finished(-0.02, [-0.02, 4.99996, 1.], true);
         // The centre is 0.2 from x=-0.02, and the normal at t is (t/5,1).

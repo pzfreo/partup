@@ -326,6 +326,7 @@ pub enum ExprKind {
     PointComponent(String, std::sync::Arc<Vec<Expr>>),
     WorldPoints(Vec<[Expr; 3]>),
     Grid(Vec<Vec<[Expr; 3]>>),
+    PlotGrid(Box<[(String, [Expr; 3]); 2]>, Box<[Expr; 3]>),
     Pattern(Box<Transform>),
     Formula(Vec<String>, Box<Profile>),
     Points(Vec<Coord>),

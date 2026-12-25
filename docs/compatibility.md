@@ -596,3 +596,11 @@ For explicit edge sets such as `edges(near:[9,7,3])`, fillet and chamfer accept 
 For a single original extruded profile, use `edges(base.end, base.side(outline.left))` or an indexed polygon member such as `base.side(outline.edge[0])`. Each member must survive as a unique face. The parser retains `hole(stock.side(edge[6]),...)` but evaluation diagnoses the unresolved drilling frame. No top-facing default is assumed.
 
 A top bevel on a circular plate with disjoint scallops can be constructed from opposed cones when the ordinary edge construction fails. The radius of the parent disk decreases by the axial setback while each notch radius increases by the same amount. Overlapping expanded cutters and setbacks reaching the base are excluded from this construction.
+
+### Complete turns and smooth prism joins
+
+When a witnessed finish on the union of two complete turns fails, PartUp can rotate each starting meridian by half a turn about the same axis, rebuild the union and resolve the same world points. This retry excludes partial turns, extra edits and secondary holes. Upright chamfer contacts can cross two cubic spans when the prisms satisfy the existing C² join checks.
+
+### Nested samples and brush diameters
+
+A nested `plot` may supply the rows of a rectangular `skin` grid. Row and column variables are local to the sample expressions. The same planar grid checks apply as for literals. A ball accepts a scalar diameter, including a named length, or three diameters. Mesh sampling and the existing sculpt approximation warning are unchanged.
