@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Partdown 3 source survey, December 25
+
+See [the six licensed source observations](PROVENANCE.md#partdown-3-source-observations). Keep version handling separate. These files provide syntax evidence only.
+
 ## Helical sweeps and spline closure, December 25
 
 The #72 sketch helix budget counts all boundary segments before sweeping. Retain the separate wire coil limit. The #71 diagnostic explains why an open interpolant cannot serve as a single periodic loop. See `tests/profile_forms.rs` for independent analytic controls. No periodic spline convention was inferred.
