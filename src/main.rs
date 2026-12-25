@@ -216,7 +216,7 @@ fn run(o: Options) -> Result<(), Box<dyn std::error::Error>> {
         }
         if o.cmd == "info" {
             info(
-                doc.version,
+                a.version,
                 &a.name,
                 &a.measurements,
                 a.faces,
@@ -235,15 +235,15 @@ fn run(o: Options) -> Result<(), Box<dyn std::error::Error>> {
         }
         return Ok(());
     }
-    let model = partup::parse(&source)
-        .and_then(|p| partup::evaluate_at(&p, &o.overrides, &o.input))
+    let part = partup::parse(&source).map_err(|e| format!("{}:{e}", o.input.display()))?;
+    let model = partup::evaluate_at(&part, &o.overrides, &o.input)
         .map_err(|e| format!("{}:{e}", o.input.display()))?;
     if model.uses_facets() {
         warn_facets();
     }
     if o.cmd == "info" {
         info(
-            doc.version,
+            part.version,
             &model.name,
             &model.measurements(),
             model.topology.face_count,

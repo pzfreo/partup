@@ -4,6 +4,10 @@
 
 The [Partdown 3 preview](guide/partdown-3/index.md) uses the shared operations below. It additionally lowers an untyped parameter with a literal millimetre default to a length binding, including bounds and overrides. This is deliberately narrow. An untyped bare number could mean a count or ratio. PartUp refuses to guess. Version 2 still requires explicit types. Mixed-version imports and assemblies are a PartUp compatibility choice.
 
+Source arguments keep their dimensions through sibling imports, imported tools and nested assembly instances. PartUp checks compatibility at the receiving declaration. Bare numeric overrides retain their contextual units. In a supported sibling, a parameter may follow a sketch and refer to preceding bindings. Reading declarations does not build the sibling solid. For a body that cannot be parsed, only the existing limited declaration scan is available.
+
+Rust callers can read `ast::Part::version` and `Assembly::version`. Code constructing a `Part` using a struct literal must now provide its language version.
+
 ## Partdown 2 subset
 
 Experimental rules for PartUp. No claim of complete Partdown compatibility.

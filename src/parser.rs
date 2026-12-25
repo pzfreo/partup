@@ -391,7 +391,10 @@ impl<'a> Reader<'a> {
     }
 
     fn error(&self, message: &str) -> String {
-        let prefix = &self.source[..self.source.len() - self.rest.len()];
+        self.error_at(self.offset(), message)
+    }
+    fn error_at(&self, offset: usize, message: &str) -> String {
+        let prefix = &self.source[..offset];
         let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
         let column = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
         format!("{line}:{column}: {message}")
@@ -693,7 +696,10 @@ fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> Result<Bind
         let kind = ty
             .or_else(|| version.inferred_parameter(&value))
             .ok_or_else(|| {
-                r.error("cannot infer parameter type: use an explicit type or a literal in mm")
+                r.error_at(
+                    value.span.start,
+                    "cannot infer parameter type: use an explicit type or a literal in mm",
+                )
             })?;
         let range = if r.take("in") {
             let low = r.expr()?;
@@ -1749,6 +1755,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
         return Err(r.error("unexpected trailing input"));
     }
     Ok(Part {
+        version,
         imports,
         name,
         metadata,
@@ -1956,6 +1963,30 @@ pub(crate) fn declarations_of(source: &str) -> Result<Declarations, String> {
     }
     if opening.trim().is_empty() {
         return Err("missing imported declarations".into());
+    }
+    // Late parameters may depend on earlier lets. Read actual statements
+    // in order, without building any child geometry. Keep declaration-only
+    // imports available for siblings whose bodies are outside the subset.
+    if opening.contains("param")
+        && let Ok(part) = parse(source)
+        && part
+            .history
+            .iter()
+            .any(|s| matches!(s, Statement::Parameter(_)))
+    {
+        let mut items = part.bindings;
+        for statement in part.history {
+            match statement {
+                Statement::Parameter(b) => items.push(*b),
+                Statement::Let(name, value) => items.push(Binding {
+                    name,
+                    value,
+                    kind: BindingKind::Let,
+                }),
+                _ => {}
+            }
+        }
+        return Ok((part.imports, items));
     }
     // Capture self-contained point literals declared between features.
     let mut bindings = h.bindings;

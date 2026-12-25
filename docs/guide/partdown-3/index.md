@@ -36,6 +36,10 @@ part "Holder" {
 
 Each imported part or nested assembly keeps its own header. The parent can override a parameter without changing the child's language. A Partdown 2 parameter still needs a type, for example `param width: length = 8 mm`. Changing just the version header can change what a file means.
 
+### Override a dimension safely
+
+Try changing `width:10` to `width:1 cm` in the holder. Both set the pad width to 10 mm. An angle such as `width:10 deg` fails before export. PartUp checks the argument against the parameter type and range in the receiving file, including parameters declared after a sketch. This applies to assembly components too. A bare command-line override uses the receiving parameter's native units.
+
 ## Scope of the preview
 
 PartUp shares its existing [part and assembly operations](../partdown-2/reference/index.md) across versions. The preview uses the same geometry rules where no separate version rule has been established. This is a compatibility choice. It does not establish that every shared form has identical meaning in both languages.

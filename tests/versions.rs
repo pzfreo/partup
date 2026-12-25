@@ -101,3 +101,106 @@ fn v3_assembly_can_use_v2_parts() {
     assert_eq!(a.measurements.solids, 2);
     assert!((a.measurements.volume - 20.).abs() < 1e-9);
 }
+
+#[test]
+fn inference_errors_point_at_the_default() {
+    let text = "partdown 3 part \"Pad\" {\n  param width = 8 // mm missing\n  sketch s on xy { p=rect(width,2) } a=extrude(s,1) }";
+    for error in [parse(text).unwrap_err(), check_preamble(text).unwrap_err()] {
+        assert!(
+            error.starts_with("2:17: cannot infer parameter type"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn mixed_version_overrides_preserve_dimensions_and_late_parameters() {
+    let dir = std::env::temp_dir().join(format!("partup-typed-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("parent.part");
+    let asm = dir.join("root.asm");
+    let child = dir.join("pad.part");
+    let late = r#"partdown 3 part "Pad" {
+        sketch s on xy { face=rect(4 mm,5 mm) }
+        let lower=2 mm
+        param depth = 8 mm in lower..60 mm
+        body=extrude(s,depth)
+    }"#;
+    fs::write(&child, late).unwrap();
+    let pad = parse(late).unwrap();
+    assert_eq!(pad.version, LanguageVersion::V3);
+    let direct = evaluate_at(&pad, &BTreeMap::from([("depth".into(), 10.)]), &child).unwrap();
+    assert_eq!(direct.dimensions(), [4., 5., 10.]);
+    let load = |arg: &str| {
+        let source = format!(
+            r#"partdown 2 part "Parent" {{
+            use pad=part("pad.part",depth:{arg})
+            stock=import(pad)
+            check size.z <= pad.depth
+        }}"#
+        );
+        fs::write(&path, &source).unwrap();
+        let part = parse(&source).unwrap();
+        assert_eq!(part.version, LanguageVersion::V2);
+        evaluate_at(&part, &Default::default(), &path)
+    };
+    let assembly = |arg: &str| {
+        let source =
+            format!(r#"partdown 2 assembly "Root" {{ use p=part("pad.part",depth:{arg}) }}"#);
+        fs::write(&asm, &source).unwrap();
+        compile_assembly(&source, &asm)
+    };
+    for value in ["10", "10 mm", "1 cm", "2 * 5 mm"] {
+        let single = load(value).unwrap();
+        let group = assembly(value).unwrap();
+        assert_eq!(group.version, LanguageVersion::V2);
+        for volume in [single.measurements().volume, group.measurements.volume] {
+            assert!((volume - 200.).abs() < 1e-8);
+        }
+    }
+    for value in ["10 deg", "1 rad", "5 deg + 5 deg", "10 mm / 1 mm"] {
+        for error in [load(value).unwrap_err(), assembly(value).err().unwrap()] {
+            assert!(
+                error.matches("pad.part").count() == 1
+                    && error.contains("override depth: expected Length"),
+                "{error}"
+            );
+        }
+    }
+    assert!(load("1 mm").unwrap_err().contains("outside range"));
+    assert!(load("61 mm").unwrap_err().contains("outside range"));
+    fs::write(
+        dir.join("module.asm"),
+        r#"partdown 3 assembly "Module" {
+        param size = 8 mm
+        use p=part("pad.part",depth:size)
+    }"#,
+    )
+    .unwrap();
+    let nested = r#"partdown 2 assembly "Root" { use m=assembly("module.asm",size:1 cm) }"#;
+    let a = compile_assembly(nested, &asm).unwrap();
+    assert!((a.measurements.volume - 200.).abs() < 1e-8);
+    assert!(
+        compile_assembly(&nested.replace("1 cm", "1 rad"), &asm)
+            .err()
+            .unwrap()
+            .contains("override size: expected Length")
+    );
+    // The same check applies to the older explicit syntax and to parameters
+    // declared before the first sketch.
+    let early = designs()
+        .0
+        .replace("partdown 3", "partdown 2")
+        .replace("width =", "depth: length =")
+        .replace("rect(width,", "rect(depth,");
+    fs::write(&child, early).unwrap();
+    assert_eq!(load("1 cm").unwrap().dimensions(), [10., 5., 2.]);
+    assert!(load("10 deg").unwrap_err().contains("expected Length"));
+    assert!(
+        assembly("10 deg")
+            .err()
+            .unwrap()
+            .contains("expected Length")
+    );
+    fs::remove_dir_all(dir).unwrap();
+}

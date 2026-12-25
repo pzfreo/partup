@@ -3,7 +3,7 @@
 use super::Reader;
 use crate::ir::{Frame, Measurements};
 use crate::{
-    eval::Env,
+    eval::{Env, Overrides, evaluate_component, numeric_overrides},
     ir::{Parameter, ParameterType, Plane},
 };
 use springrep::{geom::Surface, math::Vec3, measure, topo::Brep};
@@ -15,8 +15,9 @@ use std::{
 
 type Result<T> = std::result::Result<T, String>;
 type Frames = BTreeMap<String, Frame>;
-type Params = BTreeMap<String, f64>;
+
 pub struct Assembly {
+    pub version: crate::LanguageVersion,
     pub name: String,
     pub parameters: Vec<Parameter>,
     pub frames: Frames,
@@ -45,7 +46,7 @@ struct Use {
     file: String,
     nested: bool,
     copies: usize,
-    params: Params,
+    params: Overrides,
     mirror: Option<Plane>,
 }
 struct Joint {
@@ -58,6 +59,7 @@ struct Joint {
     travel: f64,
 }
 struct Plan {
+    version: crate::LanguageVersion,
     parameters: Vec<Parameter>,
     name: String,
     uses: Vec<Use>,
@@ -226,7 +228,7 @@ impl Reader<'_> {
         })
     }
 }
-fn parse(s: &str, overrides: &Params) -> Result<Plan> {
+fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
     let (doc, mut r) = super::version::document(s)?;
     if doc.kind != super::DocumentKind::Assembly {
         return Err(r.error("expected assembly, found part"));
@@ -275,7 +277,7 @@ fn parse(s: &str, overrides: &Params) -> Result<Plan> {
                     }
                     r.expect("(")?;
                     let file = r.string()?;
-                    let mut params = Params::new();
+                    let mut params = BTreeMap::new();
                     let mut mirror = None;
                     let mut copies = None;
                     while r.take(",") {
@@ -296,7 +298,9 @@ fn parse(s: &str, overrides: &Params) -> Result<Plan> {
                             });
                         } else if key == "mirror"
                             || key == "copies"
-                            || params.insert(key.into(), env.number(&r.expr()?)?).is_some()
+                            || params
+                                .insert(key.into(), env.argument(&r.expr()?)?)
+                                .is_some()
                         {
                             return Err(r.error("unsupported or duplicate instance option"));
                         }
@@ -357,6 +361,7 @@ fn parse(s: &str, overrides: &Params) -> Result<Plan> {
         return Err("unknown assembly parameter".into());
     }
     Ok(Plan {
+        version: doc.version,
         parameters,
         name,
         uses,
@@ -459,10 +464,10 @@ impl Loader<'_> {
         }
         let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
         let mut result = if u.nested {
-            self.solve(parse(&text, &u.params).map_err(|e| format!("{}: {e}", u.file))?)?
+            self.solve(parse(&text, &u.params)?)?
         } else {
-            let part = crate::parse(&text).map_err(|e| format!("{}: {e}", u.file))?;
-            let m = crate::evaluate_at(&part, &u.params, &path)?;
+            let part = crate::parse(&text)?;
+            let m = evaluate_component(&part, &u.params, &path)?;
             if !m.pmi.is_empty() {
                 return Err("cannot flatten component PMI".into());
             }
@@ -599,10 +604,15 @@ impl Loader<'_> {
     }
 }
 pub fn compile_assembly(source: &str, path: &Path) -> Result<Assembly> {
-    compile_assembly_with(source, path, &Params::new())
+    compile_assembly_with(source, path, &BTreeMap::new())
 }
-pub fn compile_assembly_with(source: &str, path: &Path, overrides: &Params) -> Result<Assembly> {
-    let plan = parse(source, overrides)?;
+pub fn compile_assembly_with(
+    source: &str,
+    path: &Path,
+    overrides: &BTreeMap<String, f64>,
+) -> Result<Assembly> {
+    let plan = parse(source, &numeric_overrides(overrides))?;
+    let version = plan.version;
     let parameters = plan.parameters.clone();
     let path = path.canonicalize().map_err(|e| e.to_string())?;
     let root = path.parent().ok_or("missing assembly directory")?;
@@ -641,6 +651,7 @@ pub fn compile_assembly_with(source: &str, path: &Path, overrides: &Params) -> R
     }
     let faces = solid.face_ids().count();
     Ok(Assembly {
+        version,
         parameters,
         uses_facets,
         name,

@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "math.rs"]
 mod math;
-pub(crate) use math::Env;
 use math::*;
+pub(crate) use math::{Env, Overrides, numeric_overrides};
 pub(crate) fn check_bindings(items: &[Binding]) -> Result<(), String> {
     bindings(items, &Default::default(), Env::new()).map(|_| ())
 }
@@ -108,7 +108,7 @@ fn bind_special<'a>(
 }
 fn bindings<'a>(
     items: &'a [Binding],
-    overrides: &BTreeMap<String, f64>,
+    overrides: &Overrides,
     mut env: Env,
 ) -> Result<(Env, Vec<Parameter>, Special<'a>), String> {
     let mut special = Special::default();
@@ -128,7 +128,12 @@ fn bindings<'a>(
                 } else {
                     [f64::NEG_INFINITY, f64::INFINITY]
                 };
-                let n = *overrides.get(&b.name).unwrap_or(&default);
+                let n = match overrides.get(&b.name) {
+                    Some(v) => v
+                        .for_kind(*kind)
+                        .map_err(|reason| format!("override {}: {reason}", b.name))?,
+                    None => default,
+                };
                 let value = parameter(n, *kind)?;
                 for v in [default, n] {
                     if !(range[0]..=range[1]).contains(&v) {
@@ -309,7 +314,7 @@ fn history<'a>(
     part: &'a Part,
     env: &mut Env,
     mut special: Special<'a>,
-    overrides: &BTreeMap<String, f64>,
+    overrides: &Overrides,
     parameters: &mut Vec<Parameter>,
     loader: Option<&mut imports::Loader<'_>>,
     reversed: &mut BTreeSet<String>,
@@ -633,7 +638,7 @@ fn history<'a>(
             Statement::Tool(id, file, params) => {
                 let mut overrides = BTreeMap::new();
                 for (k, e) in params {
-                    if overrides.insert(k.clone(), scalar(e, env)?).is_some() {
+                    if overrides.insert(k.clone(), eval(e, env)?).is_some() {
                         return Err("duplicate tool override".into());
                     }
                 }
@@ -1576,14 +1581,15 @@ pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model,
     if !part.imports.is_empty() {
         return Err("imports require evaluate_at with a source path".into());
     }
-    resolve(part, overrides, Env::new(), None)
+    resolve(part, &numeric_overrides(overrides), Env::new(), None)
 }
 #[path = "imports.rs"]
 mod imports;
 pub use imports::evaluate_at;
+pub(crate) use imports::evaluate_component;
 fn resolve(
     part: &Part,
-    overrides: &BTreeMap<String, f64>,
+    overrides: &Overrides,
     env: Env,
     loader: Option<&mut imports::Loader<'_>>,
 ) -> Result<Model, String> {
@@ -2126,7 +2132,7 @@ fn frames(
 pub(crate) fn assembly_binding(
     env: &mut Env,
     b: &Binding,
-    overrides: &BTreeMap<String, f64>,
+    overrides: &Overrides,
 ) -> Result<Option<Parameter>, String> {
     let mut supplied = BTreeMap::new();
     if let Some(value) = overrides.get(&b.name) {

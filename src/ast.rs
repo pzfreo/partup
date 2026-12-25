@@ -10,6 +10,7 @@ pub struct Import {
 }
 #[derive(Debug, PartialEq)]
 pub struct Part {
+    pub version: crate::LanguageVersion,
     pub imports: Vec<Import>,
     pub name: String,
     pub metadata: crate::ir::Metadata,

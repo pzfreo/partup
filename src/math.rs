@@ -11,9 +11,29 @@ pub(crate) struct Value {
     n: f64,
     dim: Option<Dimension>,
 }
+pub(crate) type Overrides = BTreeMap<String, Value>;
+
+// Public numeric overrides (including --set) take their units from the
+// declaration. Source expressions keep their dimensions until binding.
+pub(crate) fn numeric_overrides(raw: &BTreeMap<String, f64>) -> Overrides {
+    raw.iter()
+        .map(|(key, &n)| (key.clone(), Value { n, dim: None }))
+        .collect()
+}
+
+impl Value {
+    pub(super) fn for_kind(self, kind: ParameterType) -> Result<f64, String> {
+        let expected = parameter(self.n, kind)?;
+        if self.dim.is_some() && self.dim != expected.dim {
+            return Err(format!("expected {kind:?}"));
+        }
+        Ok(self.n)
+    }
+}
+
 #[derive(Default, Clone)]
 pub(crate) struct Env {
-    pub(super) arguments: BTreeMap<String, BTreeMap<String, f64>>,
+    pub(super) arguments: BTreeMap<String, Overrides>,
     pub(super) values: BTreeMap<String, Value>,
     functions: BTreeMap<String, std::rc::Rc<Function>>,
     calls: std::rc::Rc<std::cell::Cell<usize>>,
@@ -42,8 +62,8 @@ impl Env {
         };
         self.functions.insert(name.into(), std::rc::Rc::new(f));
     }
-    pub(crate) fn number(&self, e: &Expr) -> Result<f64, String> {
-        Ok(eval(e, self)?.n)
+    pub(crate) fn argument(&self, e: &Expr) -> Result<Value, String> {
+        eval(e, self)
     }
     pub(crate) fn typed(&self, e: &Expr, k: ParameterType) -> Result<f64, String> {
         typed(e, self, k)
@@ -268,12 +288,9 @@ pub(super) fn parameter(n: f64, kind: ParameterType) -> Result<Value, String> {
     Ok(Value { n, dim: Some(d) })
 }
 pub(super) fn typed(e: &Expr, env: &Env, kind: ParameterType) -> Result<f64, String> {
-    let v = eval(e, env)?;
-    let expected = parameter(v.n, kind)?;
-    if v.dim.is_some() && v.dim != expected.dim {
-        return Err(format!("byte {}: expected {kind:?}", e.span.start));
-    }
-    Ok(v.n)
+    eval(e, env)?
+        .for_kind(kind)
+        .map_err(|reason| format!("byte {}: {reason}", e.span.start))
 }
 pub(super) fn length(e: &Expr, env: &Env) -> Result<f64, String> {
     typed(e, env, ParameterType::Length)

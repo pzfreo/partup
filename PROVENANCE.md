@@ -867,3 +867,7 @@ Design | Revision | Licence | Observation and limits
 ### Version selection and parameter types
 
 The [Partdown 3 observations](#partdown-3-source-observations) above establish distinct headers and the omitted type on a millimetre parameter in the tie design. They do not justify replacing a header or assuming universal semantic equivalence. PartUp chooses file-local dispatch, including mixed-version assemblies, and shares existing geometry as a preview. Interpreting the bare lower bound as millimetres is an inference for a millimetre default. No inch conversion, pitch interpolation or thread geometry follows from this change.
+
+### Cross-file parameter validation
+
+The same dimensional checks used for a local parameter apply at an import or assembly boundary. This is a consistency choice for both language versions. The original regression in `tests/versions.rs` uses a 4 × 5 mm section and a 1 cm depth, giving 200 mm³. An angle cannot specify that length. Parameter order follows the child's declarations, including after a sketch. No external geometry or compiler output supplied these expectations.

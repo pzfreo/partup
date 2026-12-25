@@ -8,6 +8,14 @@ pub fn evaluate_at(
     overrides: &BTreeMap<String, f64>,
     source: &Path,
 ) -> Result<Model, String> {
+    evaluate_component(part, &numeric_overrides(overrides), source)
+}
+
+pub(crate) fn evaluate_component(
+    part: &Part,
+    overrides: &Overrides,
+    source: &Path,
+) -> Result<Model, String> {
     if part.imports.is_empty()
         && !part.history.iter().any(|s| match s {
             Statement::Tool(..)
@@ -19,7 +27,7 @@ pub fn evaluate_at(
             _ => false,
         })
     {
-        return evaluate(part, overrides);
+        return resolve(part, overrides, Env::new(), None);
     }
     let src = source.canonicalize().map_err(|e| e.to_string())?;
     let root = src.parent().ok_or("missing design directory")?;
@@ -66,16 +74,12 @@ impl Loader<'_> {
         Ok((path, text))
     }
 
-    fn model(&mut self, part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model, String> {
+    fn model(&mut self, part: &Part, overrides: &Overrides) -> Result<Model, String> {
         let env = self.imports(&part.imports, &part.bindings, overrides)?;
         resolve(part, overrides, env, Some(self))
     }
 
-    pub(super) fn geometry(
-        &mut self,
-        file: &str,
-        overrides: &BTreeMap<String, f64>,
-    ) -> Result<Model, String> {
+    pub(super) fn geometry(&mut self, file: &str, overrides: &Overrides) -> Result<Model, String> {
         let (path, text) = self.open(file)?;
         let part = crate::parse(&text).map_err(|e| format!("{file}: {e}"))?;
         let result = self.model(&part, overrides);
@@ -87,7 +91,7 @@ impl Loader<'_> {
         &mut self,
         list: &[Import],
         parent: &[Binding],
-        overrides: &BTreeMap<String, f64>,
+        overrides: &Overrides,
     ) -> Result<Env, String> {
         let mut env = Env::new();
         for import in list {
@@ -104,7 +108,7 @@ impl Loader<'_> {
                     .collect();
                 let (scope, ..) = bindings(prefix, &supplied, env.clone())?;
                 for (k, e) in &import.arguments {
-                    if args.insert(k.clone(), scope.number(e)?).is_some() {
+                    if args.insert(k.clone(), scope.argument(e)?).is_some() {
                         return Err("duplicate import argument".into());
                     }
                 }

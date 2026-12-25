@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Version review fixes
+
+The parser retains each language version on the part or assembly plan. Source overrides must stay dimensioned until bound. Only public numeric overrides use contextual values at entry. Sibling declarations include late parameters and preceding lets for parsed parts. Exercise `tests/versions.rs` for typed and inferred declarations, nested assemblies, range checks and source locations.
+
 ## File language selection
 
 See [the preview](docs/guide/partdown-3/index.md) and `tests/versions.rs`. Add supported versions and their distinct rules to `src/version.rs`. Parse each dependency with its own header. Normalize declarations to typed bindings before evaluation. If a future version changes the meaning of an operation, preserve that distinction explicitly in the AST. Do not rewrite headers or retry another grammar after an error.
