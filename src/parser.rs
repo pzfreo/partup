@@ -549,7 +549,7 @@ impl<'a> Reader<'a> {
             if self.take("[") {
                 let index = self.binary(0, depth + 1)?;
                 self.expect("]")?;
-                ExprKind::Select(values, Box::new(index))
+                ExprKind::Select(values, std::sync::Arc::new(index))
             } else if values.iter().all(|e| matches!(e.kind, ExprKind::Pair(_))) {
                 ExprKind::Points(
                     values
@@ -603,36 +603,41 @@ impl<'a> Reader<'a> {
                     self.expect(")")?;
                     ExprKind::Call(id.into(), args)
                 }
-            } else if self.take("[") {
-                let index = self.number()?;
-                if index.fract() != 0. || index > 1023. {
-                    return Err(self.error("invalid point index"));
-                }
-                self.expect("]")?;
-                let (prefix, axis) = if self.take("[") {
-                    let axis = self.number()?;
-                    self.expect("]")?;
-                    (format!("{id}.{index}"), axis)
-                } else {
-                    (id.to_owned(), index)
-                };
-                if axis.fract() != 0. || axis > 1023. {
-                    return Err(self.error("invalid coordinate index"));
-                }
-                let field = match axis as usize {
-                    0 => "x".into(),
-                    1 => "y".into(),
-                    2 => "z".into(),
-                    _ => axis.to_string(),
-                };
-                ExprKind::Reference(format!("{prefix}.{field}"))
             } else {
                 self.rest = rest;
-                if self.rest.starts_with('.') && !self.rest.starts_with("..") {
+                let id = if self.rest.starts_with('.') && !self.rest.starts_with("..") {
                     self.expect(".")?;
-                    ExprKind::Reference(format!("{id}.{}", self.ident()?))
+                    format!("{id}.{}", self.ident()?)
                 } else {
-                    ExprKind::Reference(id.into())
+                    id.to_owned()
+                };
+                let end = self.rest;
+                if self.take("[") {
+                    let index = self.number()?;
+                    if index.fract() != 0. || index > 1023. {
+                        return Err(self.error("invalid point index"));
+                    }
+                    self.expect("]")?;
+                    let (prefix, axis) = if self.take("[") {
+                        let axis = self.number()?;
+                        self.expect("]")?;
+                        (format!("{id}.{index}"), axis)
+                    } else {
+                        (id, index)
+                    };
+                    if axis.fract() != 0. || axis > 1023. {
+                        return Err(self.error("invalid coordinate index"));
+                    }
+                    let field = match axis as usize {
+                        0 => "x".into(),
+                        1 => "y".into(),
+                        2 => "z".into(),
+                        _ => axis.to_string(),
+                    };
+                    ExprKind::Reference(format!("{prefix}.{field}"))
+                } else {
+                    self.rest = end;
+                    ExprKind::Reference(id)
                 }
             }
         };

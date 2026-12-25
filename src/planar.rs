@@ -1376,6 +1376,7 @@ fn elliptic_section(sketch: &Sketch, ctx: &SketchEval) -> R<Section> {
         Inset(Oval, f64),
         Band(Oval, Option<Oval>, Option<[Point; 2]>),
         Rect([Point; 2]),
+        Notch([Point; 2], Oval),
     }
     use Shape::*;
     fn resolve(p: &Profile, ctx: &SketchEval, names: &BTreeMap<String, Shape>) -> R<Shape> {
@@ -1409,8 +1410,39 @@ fn elliptic_section(sketch: &Sketch, ctx: &SketchEval) -> R<Section> {
                 let half = V::new(ctx.positive(w)? / 2., ctx.positive(h)? / 2.);
                 Ok(Rect([array(c - half), array(c + half)]))
             }
+            Profile::Polygon(pts, o)
+                if pts.len() == 4
+                    && o.corners.is_empty()
+                    && o.center.is_none()
+                    && o.turn.is_none() =>
+            {
+                let vertices = pts
+                    .iter()
+                    .map(|v| match v {
+                        Vertex::Direct(c) => ctx.p(c),
+                        _ => Err("expected explicit rectangle corners".into()),
+                    })
+                    .collect::<R<Vec<_>>>()?;
+                let [a, b, c, d] = vertices[..] else {
+                    unreachable!()
+                };
+                // Require exact alternating horizontal/vertical edges and a
+                // nonzero diagonal. Never substitute a polygon's bounding box.
+                if a.x == c.x
+                    || a.y == c.y
+                    || !((a.x == b.x && b.y == c.y && c.x == d.x && d.y == a.y)
+                        || (a.y == b.y && b.x == c.x && c.y == d.y && d.x == a.x))
+                {
+                    return Err("expected axis-aligned rectangle".into());
+                }
+                Ok(Rect([
+                    [a.x.min(c.x), a.y.min(c.y)],
+                    [a.x.max(c.x), a.y.max(c.y)],
+                ]))
+            }
             Profile::Combine(a, op, b) => {
                 match (resolve(a, ctx, names)?, op, resolve(b, ctx, names)?) {
+                    (Rect(r), Op::Subtract, Band(e, None, None)) => Ok(Notch(r, e)),
                     (Band(a, None, None), Op::Subtract, Band(b, None, None)) => {
                         // Bound the inner disk in outer unit-circle coordinates
                         // by its centre displacement plus its largest semiaxis.
@@ -1442,6 +1474,9 @@ fn elliptic_section(sketch: &Sketch, ctx: &SketchEval) -> R<Section> {
         }
     }
     let shape = names.remove(&sketch.profile_name);
+    if let Some(Notch(r, e)) = shape {
+        return Ok(Section::NotchedRect(r, e));
+    }
     if let Some(Inset(e, d)) = shape {
         return Ok(Section::InsetEllipse(e, d));
     }

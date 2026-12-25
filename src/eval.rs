@@ -999,23 +999,56 @@ fn history<'a>(
                 }
                 let (s, plane, base, _, _, section) =
                     sketches.get(&sections[0]).ok_or("missing loft sketch")?;
-                let mut levels = vec![];
+                let explicit = sections.iter().any(|id| placed.contains_key(id));
+                let mut frames = Vec::new();
+                let mut levels = Vec::new();
+                let mut heights = Vec::new();
+                let mut normal = None;
                 for id in sections {
                     let (_, p, w, _, support, shape) =
                         sketches.get(id).ok_or("missing loft section")?;
-                    if placed.contains_key(id) || p != plane || support.is_some() {
+                    if support.is_some() || (!explicit && p != plane) {
                         return Err("expected parallel independent loft planes".into());
                     }
-                    levels.push((*w, shape.clone()));
+                    if explicit {
+                        let mut frame = placed.get(id).cloned().unwrap_or_else(|| Frame {
+                            origin: [0.; 3],
+                            x: p.world([1., 0.], 0.),
+                            z: p.world([0., 0.], 1.),
+                        });
+                        let axis = *normal.get_or_insert(frame.z);
+                        if frame.z.iter().zip(axis).any(|(a, b)| (a - b).abs() > 1e-12) {
+                            return Err("expected parallel independent loft planes".into());
+                        }
+                        frame.origin = std::array::from_fn(|i| frame.origin[i] + w * frame.z[i]);
+                        heights.push(
+                            frame
+                                .origin
+                                .iter()
+                                .zip(axis)
+                                .map(|(a, b)| a * b)
+                                .sum::<f64>(),
+                        );
+                        frames.push((frame, shape.clone()));
+                    } else {
+                        heights.push(*w);
+                        levels.push((*w, shape.clone()));
+                    }
                 }
-                let end = levels.last().unwrap().0;
-                if levels
+                let end = *heights.last().unwrap();
+                if heights
                     .windows(2)
-                    .any(|v| (v[1].0 - v[0].0) * (end - base) <= 0.)
+                    .any(|v| (v[1] - v[0]) * (end - heights[0]) <= 0.)
                 {
                     return Err("loft sections must advance monotonically".into());
                 }
-                features.insert(name.clone(), (*plane, *base, end - base));
+                let motion = if explicit {
+                    // Off-axis caps cannot be described by an offset in the first sketch plane.
+                    Motion::PlacedLoft { sections: frames }
+                } else {
+                    features.insert(name.clone(), (*plane, *base, end - base));
+                    Motion::Loft { sections: levels }
+                };
                 let f = SweepFeature {
                     feature: name.clone(),
                     sketch: s.name.clone(),
@@ -1024,7 +1057,7 @@ fn history<'a>(
                     plane: *plane,
                     base: *base,
                     height: 0.,
-                    motion: Motion::Loft { sections: levels },
+                    motion,
                     op: if *cut { Boolean::Cut } else { Boolean::Add },
                     support: None,
                 };

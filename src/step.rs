@@ -244,8 +244,9 @@ fn profiles_for(section: &Section) -> Result6<Vec<Profile>> {
             .iter()
             .map(|(o, a)| ellipse_profile(o.center, o.radii, *a))
             .collect::<Result6<Vec<_>>>()?,
+        Section::NotchedRect(r, e) => ellipse::profiles(None, Some(e), Some(*r))?,
         Section::EllipticRegion { outer, inner, clip } => {
-            ellipse::profiles(outer, inner.as_ref(), *clip)?
+            ellipse::profiles(Some(outer), inner.as_ref(), *clip)?
         }
         Section::SplinePath(runs) => {
             let mut edges = vec![];
@@ -410,6 +411,18 @@ fn sweep(
         (model.base, model.height)
     };
     let base = frame(start)?;
+    if let Motion::PlacedLoft { sections } = &model.motion {
+        let mut levels = Vec::new();
+        for (f, s) in sections {
+            let mut shapes = profiles_for(s)?;
+            if shapes.len() != 1 {
+                return Err("loft requires one island per section".into());
+            }
+            let basis = Frame::new(vector(f.origin), vector(f.z), vector(f.x))?;
+            levels.push(springrep::loft::Section::new(shapes.remove(0), basis));
+        }
+        return Ok(springrep::loft::loft(&levels, true, &model.feature)?);
+    }
     if let Motion::Loft { sections } = &model.motion {
         let mut levels = vec![];
         for (w, s) in sections {
@@ -1728,12 +1741,33 @@ fn topology(b: &Brep, m: &Model) -> Topology {
             }
         }
         for key in &keys {
-            *t.faces.entry(key.clone()).or_default() += 1;
-            if let Some(p) = &plane {
-                t.planes.insert(key.clone(), p.clone());
+            let count = t.faces.entry(key.clone()).or_default();
+            *count += 1;
+            // Keep a candidate only as long as every fragment agrees. Once
+            // lost, a later plane cannot restore an ambiguous support.
+            if *count == 1 {
+                if let Some(p) = &plane {
+                    t.planes.insert(key.clone(), p.clone());
+                }
+            } else if let Some(first) = t.planes.get(key)
+                && !plane.as_ref().is_some_and(|p| {
+                    let z = vector(first.z);
+                    (z - vector(p.z)).norm() <= 1e-12
+                        && (vector(first.origin) - vector(p.origin)).dot(z).abs()
+                            <= springrep::tol::LINEAR
+                })
+            {
+                t.planes.remove(key);
             }
         }
         labels.insert(id, keys);
+    }
+    for (key, p) in &t.planes {
+        if t.faces[key] > 1 && (key.ends_with(".top") || key.ends_with(".bottom")) {
+            t.extremities
+                .entry(key.clone())
+                .or_insert_with(|| p.clone());
+        }
     }
     t.planes.retain(|k, _| t.faces.get(k) == Some(&1));
     for edge in b.edge_ids() {
@@ -1780,6 +1814,7 @@ pub(crate) fn inspect(m: &mut Model) -> Result<(), String> {
             Section::InsetEllipse(..)
                 | Section::OrientedEllipses(_)
                 | Section::SplinePath(_)
+                | Section::NotchedRect(..)
                 | Section::EllipticRegion { .. }
         )
     {

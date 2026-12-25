@@ -9,6 +9,30 @@ impl Reader<'_> {
         self.expect(":")
     }
     pub(super) fn coord(&mut self) -> R<Coord> {
+        // Split an indexed list of points into two scalar selections with
+        // the same index. The expression parser bounds depth and list size.
+        let saved = self.rest;
+        let nested = self.take("[") && self.take("[");
+        self.rest = saved;
+        if nested {
+            let expr = self.expr()?;
+            let ExprKind::Select(points, index) = expr.kind else {
+                return Err(self.error("expected indexed points"));
+            };
+            let mut axes = [vec![], vec![]];
+            for p in points {
+                let ExprKind::Pair(pair) = p.kind else {
+                    return Err(self.error("expected coordinate pair"));
+                };
+                let [x, y] = *pair;
+                axes[0].push(x);
+                axes[1].push(y);
+            }
+            return Ok(Box::new(axes.map(|values| Expr {
+                span: expr.span.clone(),
+                kind: ExprKind::Select(values, index.clone()),
+            })));
+        }
         if self.take("[") {
             let x = self.expr()?;
             self.expect(",")?;
@@ -82,7 +106,7 @@ impl Reader<'_> {
                             self.expect("]")?;
                             o.corners = vec![Expr {
                                 span: index.span.clone(),
-                                kind: ExprKind::Select(o.corners, Box::new(index)),
+                                kind: ExprKind::Select(o.corners, std::sync::Arc::new(index)),
                             }];
                         }
                     } else {

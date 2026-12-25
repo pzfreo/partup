@@ -77,3 +77,23 @@ fn reject_crossing_ellipses_and_empty_clip() {
     assert!(model("ellipse(14,10) - ellipse(8,12)").is_err());
     assert!(model(&format!("({BAND}) & rect(1,1)")).is_err());
 }
+
+#[test]
+fn transverse_notches_and_holes() {
+    for x in [-9, 9] {
+        verify(
+            &format!("rect(18,12)-ellipse(10,4,center:[{x},1])"),
+            432. - 10. * PI,
+            1,
+        );
+    }
+    verify("rect(18,12)-ellipse(10,4)", 432. - 20. * PI, 1);
+}
+
+#[test]
+fn rectangular_polygons() {
+    for poly in ["[[0,-6],[9,-6],[9,6],[0,6]]", "[[9,6],[9,-6],[0,-6],[0,6]]"] {
+        verify(&format!("polygon({poly}) & ellipse(12,8)"), 24. * PI, 1);
+    }
+    assert!(model("ellipse(12,8) & polygon([[0,-6],[9,-6],[9,6],[1,6]])").is_err());
+}

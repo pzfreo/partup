@@ -80,6 +80,7 @@ pub struct Oval {
 pub enum Section {
     InsetEllipse(Oval, f64),
     OrientedEllipses(Vec<(Oval, f64)>),
+    NotchedRect([Point; 2], Oval),
     EllipticRegion {
         outer: Oval,
         inner: Option<Oval>,
@@ -161,6 +162,9 @@ pub enum Motion {
     Placed(Frame),
     /// Drill floor at base, extended outwards to clear the whole stock.
     PlacedBore(Frame),
+    PlacedLoft {
+        sections: Vec<(Frame, Section)>,
+    },
     Loft {
         sections: Vec<(f64, Section)>,
     },
@@ -509,6 +513,7 @@ impl Model {
             Section::InsetEllipse(..)
             | Section::OrientedEllipses(_)
             | Section::SplinePath(_)
+            | Section::NotchedRect(..)
             | Section::EllipticRegion { .. } => {
                 unreachable!("measurements require a built model")
             }

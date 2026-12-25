@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Placed sections, clipping and indexing
+
+See tests/frame_planes.rs and tests/ellipse_band.rs for #20, #34, #26, #30 and #37. Preserve per-section bases and the distinction between placement planes and face identities.
+
 ## Datum and arithmetic regressions
 
 Run cargo test --locked --test datum_ratios for #73–75, #35 and #39. PlacedBore extends only the outer entry. Keep count validation strict and midpoint rounding explicit.

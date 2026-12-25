@@ -903,3 +903,7 @@ The following are self-contained reports in PartUp. Reproduced on 73206f63f7440b
 ### Recessed bores and expression contexts (2026-12-25)
 
 PartUp issues [73](https://github.com/pzfreo/partup/issues/73), [74](https://github.com/pzfreo/partup/issues/74), [75](https://github.com/pzfreo/partup/issues/75), [35](https://github.com/pzfreo/partup/issues/35) and [39](https://github.com/pzfreo/partup/issues/39) supply standalone inputs and observations. No external files fetched. Independent checks in tests/datum_ratios.rs use occupied axial lengths, triangular sections swept about the tube axis, cylinder volumes and similar triangles. Midpoint rounding remains unspecified.
+
+### Parallel sections, ellipse windows and point choices (2026-12-25)
+
+Original reproductions from PartUp [20](https://github.com/pzfreo/partup/issues/20), [34](https://github.com/pzfreo/partup/issues/34), [26](https://github.com/pzfreo/partup/issues/26), [30](https://github.com/pzfreo/partup/issues/30) and [37](https://github.com/pzfreo/partup/issues/37). No external files retrieved. Tests use rigid motion of a conical frustum, equal cap heights, complementary half ellipses, cylinder bounds and scoped numeric lookup.

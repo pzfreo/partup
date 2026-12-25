@@ -578,3 +578,9 @@ A sibling tool used by `lid = cut(import:"cap.part")` contributes faces under th
 ### Recessed bores, cap filters and dimensional expressions
 
 A plain blind hole on a frame clears material outward to the exterior across any gaps. Its floor is one depth inward from the datum. This rule does not change stepped seats or ordinary cuts. The circular filter on a sum of extrusion caps selects incident circles, including inner rims. A bare length quotient such as `span/20` can denote a count when integral, while `span/2` can still denote a length. A bare rise divided by a length can form a slope. Unary `round` accepts scalar non-ties. Exact half-integers report an error pending evidence.
+
+### Parallel sections and profile choices
+
+Independent loft sketches may use parallel explicit frames with matching normals. Section order follows the signed projection of each origin onto the common axis. Face-supported sections and tilted normals remain unsupported. A placement can use a cap split into coplanar fragments with matching normals, including a point in a gap. Operations requiring one face still require a unique match.
+
+An axis-aligned four-corner polygon can clip an ellipse in either winding. Rectangle subtraction retains the reversed ellipse arcs inside the rectangle and the straight intervals outside the opening. Indexed point literals use the same checked index for both coordinates. Sibling pairs expose components 0 and 1 through the existing scoped import evaluator.

@@ -331,7 +331,7 @@ pub enum ExprKind {
     Number(f64),
     Quantity(f64, Unit),
     Call(String, Vec<Expr>),
-    Select(Vec<Expr>, Box<Expr>),
+    Select(Vec<Expr>, std::sync::Arc<Expr>),
     Pair(Box<[Expr; 2]>),
     Reference(String),
     Negate(Box<Expr>),

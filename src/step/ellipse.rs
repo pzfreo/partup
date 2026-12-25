@@ -60,7 +60,7 @@ fn rim(e: &Oval, hole: bool, clip: Option<[Point; 2]>, pieces: &mut Vec<Piece>) 
 
 // Traverse a rectangle counterclockwise. The ellipse equation gives the
 // two possible crossings on each supporting line directly.
-fn sides(outer: &Oval, inner: Option<&Oval>, bounds: [Point; 2], pieces: &mut Vec<Piece>) {
+fn sides(outer: Option<&Oval>, inner: Option<&Oval>, bounds: [Point; 2], pieces: &mut Vec<Piece>) {
     for (axis, k) in [(0, 0), (1, 1), (0, 1), (1, 0)] {
         let fixed = bounds[k][1 - axis];
         let (lo, hi) = (bounds[0][axis], bounds[1][axis]);
@@ -72,7 +72,7 @@ fn sides(outer: &Oval, inner: Option<&Oval>, bounds: [Point; 2], pieces: &mut Ve
             }
         };
         let mut cuts = vec![lo, hi];
-        for e in std::iter::once(outer).chain(inner) {
+        for e in outer.into_iter().chain(inner) {
             let h = (fixed - e.center[1 - axis]) / e.radii[1 - axis];
             if h.abs() <= 1. {
                 let delta = e.radii[axis] * (1. - h * h).sqrt();
@@ -90,7 +90,7 @@ fn sides(outer: &Oval, inner: Option<&Oval>, bounds: [Point; 2], pieces: &mut Ve
         }
         for pair in cuts.windows(2) {
             let mid = point((pair[0] + pair[1]) / 2.);
-            if inside(outer, mid) && !inner.is_some_and(|e| inside(e, mid)) {
+            if outer.is_none_or(|e| inside(e, mid)) && !inner.is_some_and(|e| inside(e, mid)) {
                 let (p, q) = (point(pair[0]), point(pair[1]));
                 pieces.push((
                     p,
@@ -103,13 +103,15 @@ fn sides(outer: &Oval, inner: Option<&Oval>, bounds: [Point; 2], pieces: &mut Ve
 }
 
 pub(super) fn profiles(
-    outer: &Oval,
+    outer: Option<&Oval>,
     inner: Option<&Oval>,
     clip: Option<[Point; 2]>,
 ) -> Result6<Vec<Profile>> {
     let mut pieces = vec![];
     let mut holes = vec![];
-    rim(outer, false, clip, &mut pieces)?;
+    if let Some(e) = outer {
+        rim(e, false, clip, &mut pieces)?;
+    }
     if let Some(e) = inner {
         if clip.is_none_or(|bounds| {
             (0..2).all(|i| {
