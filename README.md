@@ -1,29 +1,33 @@
 # PartUp
 
-[PartUp documentation](https://pzfreo.github.io/partup/) · [Partdown 2 language reference](docs/guide/partdown-2/reference/index.md) · [100 examples](docs/guide/partdown-2/reference/examples.zip) · [Printable reference](docs/guide/partdown-2/partdown-2.pdf)
+**Compile Partdown 2 text into STEP solids on your own machine.** PartUp is an independent Rust compiler for parametric parts and static assemblies. Change a dimension in a text file or on the command line, inspect the resulting geometry, and export a CAD model. Compilation runs locally without a cloud service.
 
-**An independent, clean-room Rust compiler for Partdown 2.** Turn a text description of a mechanical part into a STEP solid on your own machine. No Claude account, ShapeKit installation or cloud service is required.
+[**Documentation**](https://pzfreo.github.io/partup/) · [Partdown 2 reference](https://pzfreo.github.io/partup/partdown-2/reference/) · [50-page PDF](https://pzfreo.github.io/partup/partdown-2/partdown-2.pdf) · [100 runnable examples (ZIP)](https://pzfreo.github.io/partup/partdown-2/reference/examples.zip)
 
 [![Rust CI](https://github.com/pzfreo/partup/actions/workflows/ci.yml/badge.svg)](https://github.com/pzfreo/partup/actions/workflows/ci.yml)
 [![Licence](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
 
-**100 of 100 public designs** compile unchanged and pass independent STEP readback. The [test corpus](#the-100-design-corpus) includes 93 parts and seven assemblies. Assemblies export as static sets of solids. Some surfaces are approximate. This measures STEP transfer, not agreement with another compiler.
+[Install and build](#try-it-locally) · [Agents and automation](#agents-and-automation) · [Supported features](#what-can-i-build) · [Limits](#limits) · [Development](#development)
 
-The [original Springcraft judge](https://github.com/pzfreo/partdown-conformance/tree/main/results/combined) passed **3,011 of 5,217 cases (57.72%)** with native PartUp and syntax observed in public designs. That includes 2,999 strict geometry passes and 12 permitted refusals. A full case can require several builds, measurements and transformations. The separate program scores below measure individual files.
+## Try it locally
 
-The full run retained all 2,793 prior passes and added 218, including all 180 wins from the first three [family trials](https://github.com/pzfreo/partdown-conformance/tree/main/observed/families). The [new samples](https://github.com/pzfreo/partdown-conformance/tree/main/observed/families/sections) passed one of three each for lofts, variable or noncircular blends and corner transitions. Those three wins remain separate.
+Choose one installation method.
 
-The native Rust writer passes **5,452 of 5,452 expanded programs** and **387 of 387 shared programs** in the [evidence-track benchmark](https://github.com/pzfreo/partdown-conformance/tree/main/evidence). The overlapping suites are reported separately. Expanded includes 5,393 STEP checks and 59 required rejections. [Periodic face partitioning](docs/compatibility.md#native-periodic-step-export) runs inside the Rust writer with no Open Cascade dependency. The 65 inferred programs still need independent language evidence. See the [original benchmark](https://github.com/pzfreo/partdown-conformance/tree/main/results) for earlier measurements on different input files.
+- **Python with a native wheel.** Download the artifact for your platform from a successful [CLI wheels run](https://github.com/pzfreo/partup/actions/workflows/wheels.yml). Unzip it, then run `python -m pip install path/to/file.whl` with the extracted filename. No Rust toolchain is needed. Main builds target Linux. Manual and version-tag builds also target macOS and Windows.
+- **Python from source.** With Python 3.9+, Git and stable Rust, run `python -m pip install "git+https://github.com/pzfreo/partup.git"`. This compiles the native CLI. PartUp is not published to PyPI.
+- **Cargo.** With stable Rust, run `cargo install --locked --git https://github.com/pzfreo/partup.git partup`.
 
-See the [387 examples using observed syntax](https://github.com/pzfreo/partdown-conformance/tree/main/examples). [Experimental trials](https://github.com/pzfreo/partdown-conformance/tree/main/experimental) are excluded from the Partdown score.
+Run these commands in an empty directory. The first writes a bundled [drilling jig](examples/jig.part) to a file. The last two produce separate STEP models from the same design.
 
-## What is Partdown?
+```sh
+partup example jig > jig.part
+partup check jig.part
+partup info jig.part --json
+partup build jig.part -o jig.step
+partup build jig.part --set pitch=26 -o wide-jig.step
+```
 
-Partdown is the text-based CAD format used by Claude’s 3D Builds. A design can describe how to make a part, from a dimension or a sketch through to the features cut into it. It can also name faces and specify manufacturing requirements such as a bore fit.
-
-That makes the design easy to review in a diff. With PartUp you can keep the source in Git, change a parameter from the command line and rebuild the solid in CI.
-
-Here’s a [drilling jig](examples/jig.part). The hole spacing is a parameter called `pitch`. The plate width is `pitch + 14`, so the hole centres always stay 7 mm from the ends.
+The plate grows from **34 × 18 × 6 mm** to **40 × 18 × 6 mm**. The hole centres stay 7 mm from each end. Open the STEP files in a CAD viewer to inspect the two Ø4 mm bores and Ø8 mm countersinks.
 
 ![Illustration of the same jig at 20 mm and 26 mm pitch. The plate grows from 34 to 40 mm wide while the end margins stay fixed.](docs/jig.svg)
 
@@ -40,101 +44,107 @@ part "Drilling jig" {
 }
 ```
 
-## Upgrading
+The pitch range is inclusive. Try `partup check jig.part --set pitch=32` to see a range error. Run `partup example` to list all 13 bundled parts or [build a simpler spacer](https://pzfreo.github.io/partup/partdown-2/).
 
-The CLI is `partup`. Existing installations keep their original executable until upgraded. The STEP wrapper reads `PARTUP` first and still accepts the legacy environment variable. The AP242 UUID namespace is unchanged.
+## Agents and automation
 
-## Try it locally
+Use the [versioned language reference](https://pzfreo.github.io/partup/partdown-2/reference/) for syntax and the [Markdown source](docs/guide/partdown-2/reference/index.md) for local lookup. Match the file header `partdown 2` to the language version. The CLI version is separate.
 
-Install the CLI with Python 3.9+, Git and stable Rust. This builds the native executable from source. PartUp is not published to PyPI.
+| Task | Command | Result |
+| --- | --- | --- |
+| Identify the executable | `partup --version` | Package version. Record the Git revision or wheel hash separately. |
+| Validate a model | `partup check jig.part` | Resolves names and builds geometry in memory without writing STEP. |
+| Inspect a variant | `partup info jig.part --set pitch=26 --json` | JSON on standard output, including parameters and measurements. |
+| Export that variant | `partup build jig.part --set pitch=26 -o variant.step` | A new STEP file. An existing output path is an error. |
+| Discover flags | `partup build --help` | Supported export options for the installed binary. |
 
-```sh
-python -m pip install "git+https://github.com/pzfreo/partup.git"
-partup --help
-partup example jig > jig.part
-partup check jig.part
-partup info jig.part --json
-partup build jig.part
-partup build jig.part --set pitch=26 -o wide-jig.step
+Repeat `--set NAME=VALUE` for multiple parameters. Use millimetres for lengths and degrees for angles. Overrides apply to one invocation. Keep stderr separate from JSON and surface warnings about omitted data. Exit codes are **0** for success, **1** for input, modelling or I/O errors, and **2** for incorrect CLI usage.
+
+### Verify before export
+
+This Python example uses only the standard library and the installed CLI. It runs in a fresh temporary directory, checks the requested variant and prints the retained output path.
+
+```python
+import json
+import math
+import subprocess
+import tempfile
+from pathlib import Path
+
+work = Path(tempfile.mkdtemp(prefix="partup-"))
+source = work / "jig.part"
+source.write_bytes(subprocess.check_output(["partup", "example", "jig"]))
+variant = [str(source), "--set", "pitch=26"]
+model = json.loads(subprocess.check_output(["partup", "info", *variant, "--json"]))
+size = model["dimensions_mm"]
+expected = [40, 18, 6]
+if model["solids"] != 1 or len(size) != 3 or not all(
+    math.isclose(a, b, abs_tol=1e-6) for a, b in zip(size, expected)
+):
+    raise ValueError(f"Unexpected geometry: {model}")
+output = work / "jig.step"
+subprocess.run(["partup", "build", *variant, "-o", str(output)], check=True, stdout=subprocess.DEVNULL)
+print(output)
 ```
 
-For an install without Rust, download a matching artifact from [CLI wheels](https://github.com/pzfreo/partup/actions/workflows/wheels.yml), unzip it and run `python -m pip install` with the path to the wheel. Pushes build Linux wheels. Manual and version-tag builds also target macOS and Windows.
+For parts, inspect `volume_mm3`, `centroid_mm`, `faces`, `has_pmi` and `parameters` as needed. Parameter records include the name, kind, default, effective value, label and range. Use tolerances for floating-point comparisons. These measurements describe the in-memory model. Read the STEP back independently when transfer fidelity matters.
 
-Use `partup example` to list bundled designs and `partup help build` for export options. Run `partup info jig.part` for parameter bounds, dimensions, volume and centroid. By default, `build` writes a new STEP file beside the input and refuses to overwrite existing files.
+### Pin a compiler revision
 
-### Run directly with Cargo
+For a repeatable source install, replace the revision below with the full commit you intend to run. The example pins a known revision with the same compiler source as the reference. The Python distribution installs the `partup` command. Invoke it as a subprocess.
 
 ```sh
-git clone https://github.com/pzfreo/partup.git partup
-cd partup
-cargo run --locked -- check examples/jig.part
-cargo run --locked -- build examples/jig.part -o jig.step
-cargo run --locked -- build examples/jig.part --set pitch=26 -o wide-jig.step
+python -m pip install "git+https://github.com/pzfreo/partup.git@8d54b21dac1190cb108a3429941eeaec4cbc8c89"
 ```
 
-Open the two STEP files in a CAD viewer. The plate grows from 34 × 18 × 6 mm to 40 × 18 × 6 mm. Both have two Ø4 mm through-holes with Ø8 mm countersinks. Try `--set pitch=32` to see the declared range enforced.
+Use `partup` as the executable name. The optional [STEP wrapper](tools/partup_split.py) reads `PARTUP` for a custom executable path and accepts the legacy environment variable.
 
-`check` builds the geometry and resolves named references without writing a file. `build` requires a new output path. The CLI returns 0 for success, 1 for input, build or I/O errors and 2 for incorrect usage.
+For a binary-only workflow, retain the matching wheel and its SHA-256 with your build record. GitHub Actions artifacts expire. Record the input files, overrides and output hash too.
+
+## What is Partdown?
+
+Partdown is the text-based CAD language used by Claude’s 3D Builds. A part contains an ordered history of sketches and operations. An assembly places components using named coordinate frames and joints. PartUp implements a documented subset independently. Keep sibling files together when you move a design.
 
 ## What can I build?
 
-| Start with | What it demonstrates |
-|---|---|
-| [Parametric coupon](examples/coupon.part) | Change width and bore diameter together with `--set span=50 --set bore=10`. Dependent dimensions update automatically. |
-| [Slotted flange](examples/flange.part) | Combine planar regions, cut slots and repeat holes on a grid. |
-| [Stepped hub](examples/hub.part) | Sketch on an existing face, add a boss and bore through both features. |
-| [Grooved roller](examples/roller.part) | Revolve a section around a sketch axis. Explicitly placed sketches can also turn around their own local axes. |
-| [Lead-in bushing](examples/bushing.part) | Select inner and outer rims by name and chamfer both ends. |
-| [Bent rod](examples/elbow.part) | Sweep a round section along a three-dimensional path with tangent bends. |
-| [Bent rail](examples/rail.part) | Sweep a rectangular profile around a bend. |
-| [Fin](examples/fin.part) | Extrude a smooth interpolating spline outlined by a list of points. |
-| [Bearing plate](examples/bearing.part) | Export a datum, H7 fit and positional tolerance as semantic STEP AP242 data. |
+The [reference index](https://pzfreo.github.io/partup/partdown-2/reference/) covers 11 chapters with complete files. Extract the [example ZIP](https://pzfreo.github.io/partup/partdown-2/reference/examples.zip) into one directory. Run `partup build named.part -o named.step` for imported stock and a cutter, or `partup build twins.asm -o twins.step` for a plate with two pegs.
 
-PartUp also supports typed parameters, units, arithmetic and trigonometry, reusable profile formulas, oriented sketch planes, solid booleans, combined edge selections for fillets and chamfers, equal-setback chamfers across a change in slope on a bilinear face, planar rectangular skins, helical cuts and sweeps with placed sections, ellipses with optional elliptical openings and rectangular clips, inline spline point lists, ruled lofts, shells with planar or curved walls, mirrors and circular arrays. Disconnected parts can be exported as multiple STEP solids.
-
-The [public design extensions](docs/compatibility.md#public-design-extensions) include scalar formulas, signed offsets, placed through cuts, draft, wire springs, patterned tools and parameterized static assemblies. The [geometry tests](tests/public_forms.rs) show small examples and their expected measurements.
-
-Default builds reject four locally designed forms. To try the [experimental proposals](docs/compatibility.md#experimental-modelling-commands), build with `cargo build --release --locked --features experimental`. This enables `precisionSweep`, `directEdit`, `readStep` and `edges(at:…)`.
-
-Select [edges](docs/compatibility.md#edge-sets-on-the-current-solid) by feature, shared faces, pocket floor or a unique point such as `edges(near:[0,-10,6])`. Reserve the list form such as `rim = chamfer(edges(at:[[0,2,8]]),1)` for experiments.
-
-Use `stock = import("core.part")` to start from a sibling part and `opening = cut(import: "numerals.part")` to subtract one. A quoted file uses its parameter defaults. Use a named `use` declaration for overrides.
-
-Try a [two-link assembly](examples/pair.asm) with a cylindrical joint using `partup build examples/pair.asm -o pair.step`. PartUp resolves sibling parts, applies component parameters and places each solid at its declared joint position.
-
-**Current limits.** Assembly STEP files flatten the hierarchy and omit motion. Sculpted and reconstructed mesh surfaces are faceted approximations. Verify critical fits separately. Booleans on spline profiles and some complex surface operations remain unsupported. Unsupported geometry produces an error. Materials, manufacturing routes, colours and named frames remain in the intermediate representation. The CLI warns when export omits them. See the [compatibility notes](docs/compatibility.md) for exact syntax, limits and interpretation choices.
-
-Decimal exponents such as `1e-3`, `floor(t/4)` in point plots and escaped quotes such as `1\"` in parameter labels are supported. A named through-hole on a rounded plate keeps its axis frames and must clear the curved perimeter.
-
-In a line-and-arc sketch, independent patterns contribute together. Named regions used to construct another region remain available for reuse without adding their outlines back into the result.
-
-Check the [orientation notes](docs/compatibility.md#published-geometry-checks--2026-12-25) when upgrading a design with hexagonal sockets or partial XZ turns about local y.
-
-You can drill a single hole and keep machining the part. A named frame also supports plain through-holes and blind counterbores. For reversed extrusions, `start` and `end` follow the direction of travel. See the [language audit](docs/language-audit.md) for the dimensions behind these decisions and the rules that remain uncertain.
+| Design task | Reference | Start from |
+| --- | --- | --- |
+| Drive dimensions with parameters, units and formulas | [Expressions](https://pzfreo.github.io/partup/partdown-2/reference/expressions/) | [Coupon](examples/coupon.part) |
+| Draw profiles, offsets, slots and repeated holes | [Profiles](https://pzfreo.github.io/partup/partdown-2/reference/profiles/) · [Paths and patterns](https://pzfreo.github.io/partup/partdown-2/reference/paths/) | [Flange](examples/flange.part) |
+| Extrude, revolve, cut and combine solids | [Solid operations](https://pzfreo.github.io/partup/partdown-2/reference/features/) | [Hub](examples/hub.part) · [Roller](examples/roller.part) |
+| Drill, shell, fillet and chamfer | [Holes and shells](https://pzfreo.github.io/partup/partdown-2/reference/drilling/) · [Edge selection](https://pzfreo.github.io/partup/partdown-2/reference/finishes/) | [Bushing](examples/bushing.part) |
+| Create rails, lofts, helical sweeps and sculpted forms | [Sweeps](https://pzfreo.github.io/partup/partdown-2/reference/sweeps/) · [Surfaces](https://pzfreo.github.io/partup/partdown-2/reference/surfaces/) | [Rail](examples/rail.part) · [Elbow](examples/elbow.part) |
+| Import sibling parts or connect components | [Imports](https://pzfreo.github.io/partup/partdown-2/reference/imports/) · [Assemblies](https://pzfreo.github.io/partup/partdown-2/reference/assemblies/) | [Two links](examples/pair.asm) and [their part](examples/link.part) |
+| Attach a datum, fit and position tolerance | [Manufacturing](https://pzfreo.github.io/partup/partdown-2/reference/materials/) | [Bearing plate](examples/bearing.part) |
 
 ### Manufacturing data in STEP
 
-```sh
-cargo run --locked -- build examples/bearing.part -o bearing.step
-cargo run --locked -- build examples/blank.part --ap242 -o plate.step
-```
-
-The bearing plate carries a Ø12 H7 bore, datum A on the lower face and a Ø0.05 mm positional tolerance relative to A. PartUp reads back the semantic product and manufacturing information (PMI) and checks its association with the geometry. This is an exchange example. A single datum plane leaves the bore’s XY position underconstrained.
-
-PMI selects AP242 automatically. Geometry alone defaults to AP214. Use `--ap242` to request AP242 explicitly. Building with `--no-default-features` disables AP242 and makes PMI export fail explicitly.
-
-AP242 includes stable UUIDs for named features and faces by default. Use
-`--no-uuids` to omit them. The part name determines the default namespace.
-For independent designs with the same name, supply a distinct UUID for each
-design and reuse it across revisions. This override also selects AP242.
+Geometry defaults to AP214. Supported product and manufacturing information (PMI) selects AP242 automatically. Try these commands from the repository root.
 
 ```sh
-partup build examples/bearing.part --no-uuids -o legacy.step
-partup build examples/blank.part --uuid-namespace 550e8400-e29b-41d4-a716-446655440000 -o blank.step
+partup build examples/bearing.part -o bearing.step
+partup build examples/blank.part --ap242 -o plate.step
 ```
 
-Library callers can use `export_ap242_with_uuids` with `UuidPolicy::Disabled`
-or `UuidPolicy::Namespace`. See [identity rules](docs/compatibility.md#ap242-identifiers).
+The bearing plate declares a Ø12 H7 bore, datum A and a Ø0.05 mm position tolerance. A single datum plane leaves the XY position underconstrained. Check the receiving CAD system for semantic PMI support.
+
+AP242 includes stable identifiers by default. Use `--no-uuids` to omit them. Supply `--uuid-namespace UUID` to distinguish unrelated designs sharing a name, then reuse that value across revisions. The override selects AP242. See the [identity rules](docs/compatibility.md#ap242-identifiers). Building without default features disables AP242. Rust callers can pass `UuidPolicy::Disabled` or `UuidPolicy::Namespace` to `export_ap242_with_uuids`.
+
+## Limits
+
+- Assemblies export a flat AP214 snapshot. Joint motion and hierarchy are omitted. Component volumes include overlaps.
+- Materials, colours, manufacturing routes and frames remain in the intermediate representation. Check export warnings. Inspect critical fits separately, especially for sculpted surfaces, reconstructed meshes and approximated ellipse offsets.
+- Use `edges(near:[x,y,z])` for a unique point on an edge. The list form `edges(at:…)`, `precisionSweep`, `directEdit` and `readStep` are [experimental](docs/compatibility.md#experimental-modelling-commands) and disabled by default.
+- See the [compatibility notes](docs/compatibility.md) for [file limits](docs/compatibility.md#file-dependencies-and-resource-limits), [placed drafts and patterned cutters](docs/compatibility.md#patterned-cutters-and-placed-drafts), and [shell and offset geometry](docs/compatibility.md#shell-witnesses-and-parallel-geometry). The [language audit](docs/language-audit.md) distinguishes observed syntax from inferred behaviour.
+
+## Verification
+
+The 100 original teaching examples are separate from the [100 pinned public designs](tools/designs.tsv). The latter include 93 parts and seven assemblies that passed independent STEP readback. This measures transfer on a fixed sample. A successful round trip alone cannot prove the intended shape.
+
+<details>
+<summary>Development method, source breakdown and historical results</summary>
 
 ## How we built an independent implementation
 
@@ -177,9 +187,21 @@ For a stricter audit or a comparison with independently produced STEP files, see
 
 The [Springcraft STEP reader checks](docs/springrep.md#partup-file-results) passed **100/100** exports with a 600-second limit per call. At the default 120 seconds, 99 passed and the watch arm timed out. The [standard kernel benchmark](docs/springrep.md#local-baseline-on-23-december-2026) scores SpringRep separately.
 
+### Historical comparison results
+
+The [original Springcraft judge](https://github.com/pzfreo/partdown-conformance/tree/main/results/combined) passed **3,011 of 5,217 cases (57.72%)** with native PartUp and syntax observed in public designs. That includes 2,999 strict geometry passes and 12 permitted refusals. A full case can require several builds, measurements and transformations. The separate program scores below measure individual files.
+
+The full run retained all 2,793 prior passes and added 218, including all 180 wins from the first three [family trials](https://github.com/pzfreo/partdown-conformance/tree/main/observed/families). The [new samples](https://github.com/pzfreo/partdown-conformance/tree/main/observed/families/sections) passed one of three each for lofts, variable or noncircular blends and corner transitions. Those three wins remain separate.
+
+The native Rust writer passes **5,452 of 5,452 expanded programs** and **387 of 387 shared programs** in the [evidence-track benchmark](https://github.com/pzfreo/partdown-conformance/tree/main/evidence). The overlapping suites are reported separately. Expanded includes 5,393 STEP checks and 59 required rejections. [Periodic face partitioning](docs/compatibility.md#native-periodic-step-export) runs inside the Rust writer with no Open Cascade dependency. The 65 inferred programs still need independent language evidence. See the [original benchmark](https://github.com/pzfreo/partdown-conformance/tree/main/results) for earlier measurements on different input files.
+
+See the [387 examples using observed syntax](https://github.com/pzfreo/partdown-conformance/tree/main/examples). [Experimental trials](https://github.com/pzfreo/partdown-conformance/tree/main/experimental) are excluded from the Partdown score.
+
+</details>
+
 ## Development
 
-The compiler and verifier are Rust. Python’s standard library orchestrates the public corpus run. From the repository root, run the same checks locally.
+Read [AGENTS.md](AGENTS.md) and the [clean-room policy](CLEAN_ROOM.md) before contributing. From the repository root, run the local checks with stable Rust and Python 3.12.
 
 ```sh
 cargo fmt --all --check
@@ -187,6 +209,18 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked
 cargo test --locked --no-default-features
 cargo build --locked
+python3 -B tools/test_downloads.py
+python3 tools/check_reference.py target/debug/partup
+```
+
+The reference checker builds the 90 parts and 10 assemblies from the published Markdown, checks for solid STEP output and verifies the ZIP contents. [Documentation maintenance](HANDOVER.md#partdown-2-reference) covers regenerating the example archive and PDF. To preview the versioned site, install the [MkDocs requirements](docs/requirements.txt) in a virtual environment and run `mkdocs serve`.
+
+<details>
+<summary>Run the separate public design corpus and STEP verifier</summary>
+
+The last command downloads pinned public inputs unless you supply an offline directory. Transient download errors use bounded retries. A missing input or mismatched checksum fails the check.
+
+```sh
 cargo run --locked --manifest-path verify/Cargo.toml -- target/debug/partup
 cargo build --release --locked --example probe
 cargo build --release --locked --manifest-path verify/Cargo.toml
@@ -194,6 +228,8 @@ python3 tools/compatibility.py
 ```
 
 Use `python3 tools/compatibility.py --offline DIR` with files numbered 0 through 99 for designs and 100 through 129 for dependencies, each in manifest order, plus 130 for the encoded STL to reuse a local copy. [CI](https://github.com/pzfreo/partup/actions/workflows/ci.yml) tracks each file separately, so a newly supported part cannot hide a regression in another. Changed inputs, unavailable sources, crashes and failed readbacks also fail the run.
+
+</details>
 
 CI checks the Rust library on `wasm32-unknown-unknown` with and without AP242. A browser API is not packaged yet.
 
@@ -204,18 +240,3 @@ For library use, start with [`parse`, `evaluate`, `export_step` and `export_ap24
 A useful compatibility report includes a small original design, the command you ran and the geometry you expected. Please keep [the implementation independent](AGENTS.md) and distinguish observed syntax from proposed semantics.
 
 PartUp is an independent project, unaffiliated with Anthropic. [Apache-2.0](LICENSE).
-
-### Nested part files and limits
-
-Imported solids and cutters may use sibling part files themselves.
-Keep their dependencies together in the design directory.
-See [file dependencies and resource limits](docs/compatibility.md#file-dependencies-and-resource-limits)
-for history counting, helix turns and import bounds.
-
-Placed sketches support single-direction drafted extrusions. Imported
-cutters retain their subtractive action in patterns and mirrors. See
-[patterned cutters and placed drafts](docs/compatibility.md#patterned-cutters-and-placed-drafts).
-
-See [shell witnesses and parallel geometry](docs/compatibility.md#shell-witnesses-and-parallel-geometry)
-for point-selected shell openings, conical wall thickness, disappearing
-offset edges, ellipse parallels and fillets meeting at corners.

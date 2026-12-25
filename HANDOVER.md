@@ -374,3 +374,9 @@ Rust run 51804026665 exhausted its downloads with HTTP 503 from the
 raw-content backend. Two fetch workers now back off independently on
 transient errors. Four geometry workers, the pinned hashes and all STEP
 checks remain unchanged. Run python3 -B tools/test_downloads.py offline.
+
+### README entry points
+
+The README links the versioned documentation, printable guide and
+example archive. Its quick start uses the bundled jig. Recheck both
+the shell and Python examples when CLI flags or JSON fields change.
