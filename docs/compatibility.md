@@ -618,3 +618,7 @@ A witness must lie on a unique surviving edge. Rounding adjacent edges can short
 ### Mixed sculpt brushes
 
 One XY slab may precede limb and ball brushes. Its midplane is at zero and its round radius may be at most half the thickness. PartUp samples the slab and brushes on the same grid. Reduce `detail` to study sampling error. Group-returning formulas and `pair:true` remain unresolved (#52).
+
+### Crossed sketch boundaries
+
+When a single sketch outline fails the simplicity check and two straight segments strictly cross in their interiors, PartUp reports `invalid input` at their intersection. Touches, near contacts and unsupported curved cases retain the kernel diagnostic. The CLI still exits with failure and writes no solid in either case.

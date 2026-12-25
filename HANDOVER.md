@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Dimension reports and sketch diagnostics
+
+See tests/evidence_controls.rs for the original controls behind #83–#86. Keep version 3 dimension reports separate from the Partdown 2 audit. No general interacting blend or flange construction is implied.
+
 ## Pilot dimensions and spatial copies
 
 The #44 and #53 changes cover M4 and M5 pilots and explicit translations. Fits and the broader audit stay open. See tests/thread_pilots.rs and tests/solid_offsets.rs.

@@ -29,6 +29,32 @@ fn polar(a: f64) -> V {
 fn array(v: V) -> [f64; 2] {
     [v.x, v.y]
 }
+// The kernel reports contacts and proper crossings together. Only classify
+// a crossing when both line segments strictly straddle the other's support.
+fn transverse_crossing(segs: &[Seg]) -> Option<V> {
+    use springrep::tol::{LINEAR, TANGENT};
+    let opposite = |a: f64, b: f64| (a > LINEAR && b < -LINEAR) || (b > LINEAR && a < -LINEAR);
+    for (i, first) in segs.iter().enumerate() {
+        let Geom::Line { a, b } = first.geom else {
+            continue;
+        };
+        let u = (b - a) * a.dist(b).recip();
+        for second in &segs[i + 1..] {
+            let Geom::Line { a: c, b: d } = second.geom else {
+                continue;
+            };
+            let v = (d - c) * c.dist(d).recip();
+            let det = u.cross(v);
+            if det.abs() > TANGENT
+                && opposite(u.cross(c - a), u.cross(d - a))
+                && opposite(v.cross(a - c), v.cross(b - c))
+            {
+                return Some(a + u * ((c - a).cross(v) / det));
+            }
+        }
+    }
+    None
+}
 fn outline(edges: Vec<Geom>) -> R<Region> {
     if edges.iter().any(|g| !g.len().is_finite() || g.len() < 1e-9) {
         return Err("invalid or zero-length sketch edge".into());
@@ -45,7 +71,17 @@ fn outline(edges: Vec<Geom>) -> R<Region> {
         loops: vec![Loop { segs }],
     }
     .outline_ccw();
-    r.check_simple().map_err(error)?;
+    if let Err(e) = r.check_simple() {
+        if matches!(e, springrep::Error::Unsupported(_))
+            && let Some(p) = transverse_crossing(&r.loops[0].segs)
+        {
+            return Err(error(springrep::Error::InvalidInput(format!(
+                "the region crosses itself near ({:.6}, {:.6})",
+                p.x, p.y
+            ))));
+        }
+        return Err(error(e));
+    }
     Ok(r)
 }
 // Conceptual full-depth external spur gear. Circular lands and roots,

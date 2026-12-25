@@ -1,0 +1,143 @@
+use partup::{evaluate, export_step, parse};
+use springrep::{check, math::Vec3, measure, step, tol::LINEAR, topo::Brep};
+use std::f64::consts::PI;
+fn solid(version: u8, body: &str) -> Result<Brep, String> {
+    let src = format!("partdown {version} part \"Control\" {{ {body} }}");
+    let model = evaluate(&parse(&src)?, &Default::default())?;
+    let b = step::read_part(export_step(&model).unwrap().as_bytes(), "control").unwrap();
+    assert!(check::check(&b).is_empty());
+    assert_eq!(b.solid_ids().count(), 1);
+    Ok(b)
+}
+fn volume(b: &Brep, v: f64) {
+    assert!(
+        (measure::volume(b) - v).abs() < 1e-7,
+        "{} vs {v}",
+        measure::volume(b)
+    );
+}
+fn on(b: &Brep, p: [f64; 3]) {
+    assert!(
+        measure::face_at(b, Vec3::new(p[0], p[1], p[2])).unwrap().1 < LINEAR,
+        "{p:?}"
+    );
+}
+#[test]
+fn crossing_or_touch() {
+    let make = |path: &str| {
+        solid(
+            2,
+            &format!("sketch a on xy {{p=path([0,0],line([6,0]),{path})}} stock=extrude(a,3)"),
+        )
+        .err()
+        .unwrap()
+    };
+    // Diagonals of a 6 by 4 rectangle cross at their common midpoint.
+    assert!(
+        make("line([0,4]),line([6,4])")
+            .contains("invalid input: the region crosses itself near (3.000000, 2.000000)")
+    );
+    for y in ["0", "0.00000001"] {
+        let e = make(&format!("line([6,4]),line([3,{y}]),line([0,4])"));
+        assert!(e.contains("unsupported:"), "{e}");
+    }
+    let b = solid(
+        2,
+        "sketch a on xy {p=path([0,0],line([6,0]),line([6,4]),line([0,4]))} stock=extrude(a,3)",
+    )
+    .unwrap();
+    volume(&b, 72.);
+    assert!((measure::area(&b) - 108.).abs() < 1e-7);
+}
+#[test]
+fn inward_and_start() {
+    let cup = solid(
+        2,
+        "sketch a on xy {p=rect(16,12)} block=extrude(a,9) cup=shell(open:block.top,wall:2)",
+    )
+    .unwrap();
+    volume(&cup, 16. * 12. * 9. - 12. * 8. * 7.);
+    for p in [[0., 0., 2.], [6., 0., 7.], [0., 4., 6.], [7., 0., 9.]] {
+        on(&cup, p);
+    }
+    let rim=solid(2,"sketch a on xy {p=circle(r:6)} pin=extrude(a,8) bevel=chamfer(edges(pin.start,pin.sides),1)").unwrap();
+    volume(&rim, PI * (7. * 36. + (25. + 30. + 36.) / 3.));
+    for p in [[5.5, 0., 0.5], [6., 0., 7.5]] {
+        on(&rim, p);
+    }
+}
+#[test]
+fn boss_foot() {
+    let b=solid(2,"sketch a on xy {p=rect(40,32)} plate=extrude(a,6) sketch b on xy(6) {q=circle(r:7)} boss=extrude(b,9) root=fillet(edges(near:[0,7,6]),2) rim=fillet(edges(near:[0,16,6]),3)").unwrap();
+    let d = 2f64.sqrt();
+    on(&b, [0., 9. - d, 8. - d]);
+    on(&b, [0., 13. + 3. / d, 3. + 3. / d]);
+}
+#[test]
+fn v3_flutes() {
+    // Disk overlap of two circles of radii 10 and 2 at centre distance 10.
+    let b=solid(3,"sketch a on xy {p=circle(r:10)} blank=extrude(a,4) sketch b on xy(4) {q=circle(r:2,center:[10,0])} flute=cut(b,depth:4) rest=spin(flute,count:6,about:z)").unwrap();
+    let lens = 100. * 0.98f64.acos() + 4. * 0.1f64.acos() - 2. * 99f64.sqrt();
+    volume(&b, 4. * (100. * PI - 6. * lens));
+    for i in 0..6 {
+        let a = i as f64 * PI / 3.;
+        on(&b, [8. * a.cos(), 8. * a.sin(), 2.]);
+    }
+}
+#[test]
+fn v3_grid_and_strokes() {
+    let b=solid(3,"sketch a on xy {p=rect(22,18)} plate=extrude(a,2) holes=hole(plate.top,at:grid(center:[2,1],count:[2,2],step:[10,6]),d:2)").unwrap();
+    volume(&b, 2. * (396. - 4. * PI));
+    for x in [-3., 7.] {
+        for y in [-2., 4.] {
+            on(&b, [x + 1., y, 1.]);
+        }
+    }
+    let slot = solid(
+        3,
+        "sketch a on xy {p=stroke([[0,0],[0,7]],width:2)} pin=extrude(a,3)",
+    )
+    .unwrap();
+    volume(&slot, 3. * (14. + PI));
+    on(&slot, [0., -1., 1.]);
+    on(&slot, [0., 8., 1.]);
+    let arc = solid(
+        3,
+        "sketch a on xy {p=stroke([6,1],arc([1,6],through:[4,5]),width:2)} ring=extrude(a,2)",
+    )
+    .unwrap();
+    volume(&arc, 2. * (5. * PI + PI));
+    on(&arc, [3.4, 4.2, 1.]);
+    on(&arc, [4.6, 5.8, 1.]);
+}
+
+// Before trimming, the two independently constructed rounds meet the
+// plate on a circle of radius 9 and a line at y=8. This tests their
+// common contact locus without assuming a particular transition patch.
+#[test]
+fn intersecting_contact_loci() {
+    let plate = "sketch a on xy {p=rect(36,22)} plate=extrude(a,6)";
+    let root=solid(2,&format!("{plate} sketch b on xy(6) {{q=circle(r:7)}} boss=extrude(b,9) root=fillet(edges(near:[0,7,6]),2)")).unwrap();
+    let rim = solid(2, &format!("{plate} rim=fillet(edges(near:[0,11,6]),3)")).unwrap();
+    for x in [-17f64.sqrt(), 17f64.sqrt()] {
+        for b in [&root, &rim] {
+            let (_, d) = measure::edge_at(b, Vec3::new(x, 8., 6.)).unwrap();
+            assert!(d < LINEAR);
+        }
+    }
+}
+#[test]
+fn v3_straight_wall_dimensions() {
+    // Construct the straight wall explicitly, with no bend allowance.
+    // Thickness 2 inside the footprint, total height 9, inset 4 per end.
+    let b=solid(3,"sketch a on xy {p=rect(28,20)} base=extrude(a,2) sketch s on xy(2) {q=rect(2,12,center:[13,0])} wall=extrude(s,7)").unwrap();
+    volume(&b, 28. * 20. * 2. + 2. * 12. * 7.);
+    for x in [12., 14.] {
+        for y in [-6., 6.] {
+            assert!(
+                b.vertex_ids()
+                    .any(|id| b.vertex(id).point.dist(Vec3::new(x, y, 9.)) < LINEAR)
+            );
+        }
+    }
+}

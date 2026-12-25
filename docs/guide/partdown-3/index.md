@@ -46,7 +46,30 @@ PartUp shares its existing [part and assembly operations](../partdown-2/referenc
 
 - Omit the parameter type only for a literal in `mm`, including a signed literal. Use an explicit type for expressions, counts, angles and ratios.
 - Continue to write lengths with units. PartUp still accepts contextual bare numbers in shared syntax.
-- Scaled imports, variable-pitch helix lists, modelled threads, nested plot grids and inch literals remain unsupported. The existing gear undercut check still applies.
+- Scaled imports, variable-pitch helix lists, modelled threads and inch literals remain unsupported. The existing gear undercut check still applies.
 - Unknown versions fail at the header. PartUp never retries a failed document in another language version.
 
 See the [pinned public syntax observations](https://github.com/pzfreo/partup/blob/main/PROVENANCE.md#partdown-3-source-observations) for the evidence behind this preview.
+
+## Partdown 3 dimension reports
+
+[Issue #84](https://github.com/pzfreo/partup/issues/84) and [issue #85](https://github.com/pzfreo/partup/issues/85) describe three RAVEN-AMPS designs at revision `55382f33c08f02253f73a452b16b0f205963dd6b` from 24 December 2026. The reports describe [reserved hardware rights](https://github.com/HermiTech-L3C/RAVEN-AMPS/blob/55382f33c08f02253f73a452b16b0f205963dd6b/LICENSE). These are links and attributed observations only. PartUp did not retrieve or reproduce the files for this update.
+
+### Repeated flute cuts
+
+The [knob](https://github.com/HermiTech-L3C/RAVEN-AMPS/blob/55382f33c08f02253f73a452b16b0f205963dd6b/cad/source/knob.part) and [export](https://github.com/HermiTech-L3C/RAVEN-AMPS/blob/55382f33c08f02253f73a452b16b0f205963dd6b/cad/step/knob.step) reportedly have a radius 18 mm stock surface and thirty radius 1.6 mm flute surfaces. These match the specified 36 and 3.2 mm diameters and the count. The count leaves the starting angle and cutter order undetermined. The independent control subtracts six disjoint circular lenses from a disk and checks all six roots and the volume.
+
+### Flush walls and centred holes
+
+The [tray](https://github.com/HermiTech-L3C/RAVEN-AMPS/blob/55382f33c08f02253f73a452b16b0f205963dd6b/cad/source/tray.part#L9-L50) and [export](https://github.com/HermiTech-L3C/RAVEN-AMPS/blob/55382f33c08f02253f73a452b16b0f205963dd6b/cad/step/tray.step) constrain several dimensions in this example.
+
+- The reported heights of 116 and 25 mm include the 1.5 mm base. The wall thickness lies inside the original footprint. A 14 mm inset shortens each end of a 222 mm attachment edge, leaving endpoints at ±97 mm. The paired radii of 3 and 1.5 mm do not establish a general bend allowance.
+- The two 2 × 2 grids use centre ± half the step on each axis. For example, centre (125, 10) and steps (70, 120) give x values 90 and 160 and y values −50 and 70. The reported bore radius is 1.75 mm for diameter 3.5 mm.
+
+The wall control constructs the straight section explicitly. PartUp does not yet implement a general flange operation.
+
+### Stroke width
+
+The [power key](https://github.com/HermiTech-L3C/RAVEN-AMPS/blob/55382f33c08f02253f73a452b16b0f205963dd6b/cad/source/power_key.part#L17-L20) and [export](https://github.com/HermiTech-L3C/RAVEN-AMPS/blob/55382f33c08f02253f73a452b16b0f205963dd6b/cad/step/power_key.step) show a reported 1.2 mm stroke around a 4.2 mm arc. Its radii are 3.6 and 4.8 mm. A second arc through three points has a slightly displaced centre near (0.0002143, 0.0002143) mm. Offsetting by 0.6 mm preserves that centre. The slot end centres coincide with its path endpoints, extending the total length by one stroke width. Other joins and caps remain unproven.
+
+[Independent PartUp tests](https://github.com/pzfreo/partup/blob/main/tests/evidence_controls.rs) check different dimensions, including the two offsets of a three-point arc and the overall extent of a round-ended slot.

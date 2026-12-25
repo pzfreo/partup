@@ -935,3 +935,9 @@ PartUp issues #48, #49 and #51 motivate independent boundary tests. In tests/fin
 ### Leading slab and limb brushes (2026-12-25)
 
 PartUp #52 describes a slab preceding limbs. The slab uses the existing grouped XY slab convention at zero translation. The two-post test integrates the rectangular cross sections through each rounded end and adds the exposed cylinders and hemispheres. It also reverses the order of the two limbs at zero blend. No external model or reference export was used.
+
+### Issue-supplied dimension reports and crossing classification (2026-12-25)
+
+The [Partdown 2 register](docs/language-audit.md#partdown-2-dimension-reports-from-december-25) records #83. The [Partdown 3 preview](docs/guide/partdown-3/index.md#partdown-3-dimension-reports) records #84 and #85 separately. All external links and reported dimensions came from those issues. No external files were opened. Original controls in tests/evidence_controls.rs exercise each constraint with independently chosen dimensions. The flange control uses straight extrusions and the interacting fillet control checks contact loci only.
+
+PartUp #86 provided a self-contained crossing and rectangle. The independent 6 × 4 test distinguishes an interior crossing from endpoint and near contacts using the existing linear and tangent thresholds.
