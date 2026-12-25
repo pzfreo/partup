@@ -296,3 +296,17 @@ Independent checks use the difference of ellipse areas, the half-ellipse
 first moment 2a²b/3 and the area inside a centred strip of half-height h,
 2ab(asin t + t√(1−t²)) with t = min(1,h/b). These also test clips that
 divide a band into separate solids.
+
+## Persistent AP242 identifiers
+
+[UpPart #2](https://github.com/pzfreo/uppart/issues/2) defines stability
+under parameter changes and local renames. The proposal in
+[Quiddity #468](https://github.com/pzfreo/quiddity/issues/468) motivates
+UUIDv5 from distinct feature and face names and avoiding order-based IDs.
+The project owner chose a fixed UpPart root, a part-name namespace with
+an optional direct override, and opt-out AP242 emission. These are UpPart
+export choices. They do not change Partdown syntax or depend on a final
+Quiddity design. The root was generated once with Python uuid.uuid4().
+The reference values in tests/uuids.rs use Python uuid.uuid5() independently
+of the Rust implementation. Tests parse Part 21 targets and validate EXPRESS
+structure with the locked Haecceity dependency.

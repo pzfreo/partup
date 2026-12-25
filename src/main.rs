@@ -41,7 +41,7 @@ fn help(cmd: &str) -> Result<(), String> {
             "Usage: uppart info FILE [--set NAME=VALUE]... [--json]\n\nShow the resolved dimensions, volume, solid count, parameters and ranges.\n  --json    Emit machine-readable output."
         ),
         "build" => println!(
-            "Usage: uppart build FILE [-o OUTPUT.step] [--set NAME=VALUE]... [--ap242]\n\n  -o, --output PATH    Write to PATH (default: FILE with .step extension)\n  --ap242              Request AP242 even without manufacturing data\n\nExisting files are never replaced. Geometry defaults to AP214. PMI selects AP242.\nAssembly files produce a flat AP214 snapshot of the declared pose."
+            "Usage: uppart build FILE [-o OUTPUT.step] [--set NAME=VALUE]... [--ap242] [--no-uuids | --uuid-namespace UUID]\n\n  -o, --output PATH    Write to PATH (default: FILE with .step extension)\n  --ap242              Request AP242 even without manufacturing data\n  --no-uuids           Omit stable AP242 identifiers\n  --uuid-namespace UUID  Use this part namespace and select AP242\n\nExisting files are never replaced. Geometry defaults to AP214. PMI selects AP242.\nAssembly files produce a flat AP214 snapshot of the declared pose."
         ),
         "example" => {
             println!(
@@ -60,6 +60,7 @@ fn help(cmd: &str) -> Result<(), String> {
 struct Options {
     cmd: String,
     ap242: bool,
+    uuids: uppart::UuidPolicy,
     json: bool,
     input: PathBuf,
     output: Option<PathBuf>,
@@ -105,6 +106,17 @@ fn options() -> Result<Option<Options>, String> {
                 return Ok(None);
             }
             "--ap242" if o.cmd == "build" && !o.ap242 => o.ap242 = true,
+            "--no-uuids" | "--uuid-namespace" if o.cmd == "build" => {
+                if o.uuids != uppart::UuidPolicy::PartName {
+                    return Err("specify only one UUID option".into());
+                }
+                o.uuids = if flag == "--no-uuids" {
+                    uppart::UuidPolicy::Disabled
+                } else {
+                    let value = args.next().ok_or("expected UUID after --uuid-namespace")?;
+                    uppart::UuidPolicy::Namespace(value.into_string().map_err(|_| "invalid UUID")?)
+                };
+            }
             "--json" if o.cmd == "info" && !o.json => o.json = true,
             "-o" | "--output" if o.cmd == "build" && o.output.is_none() => {
                 o.output = Some(args.next().ok_or("expected an output path")?.into())
@@ -191,8 +203,9 @@ fn info(
 }
 fn run(o: Options) -> Result<(), Box<dyn std::error::Error>> {
     let source = fs::read_to_string(&o.input).map_err(|e| format!("{}: {e}", o.input.display()))?;
+    let ap242 = o.ap242 || matches!(o.uuids, uppart::UuidPolicy::Namespace(_));
     if uppart::is_assembly(&source) {
-        if !o.overrides.is_empty() || o.ap242 {
+        if !o.overrides.is_empty() || ap242 {
             return Err("assembly export supports the declared pose and AP214 only".into());
         }
         let a = uppart::compile_assembly(&source, &o.input)?;
@@ -236,8 +249,8 @@ fn run(o: Options) -> Result<(), Box<dyn std::error::Error>> {
                 "warning: manufacturing metadata, colour and named frames are retained in the IR only and omitted from STEP"
             );
         }
-        let data = if o.ap242 {
-            uppart::export_ap242(&model)?
+        let data = if ap242 || !model.pmi.is_empty() {
+            uppart::export_ap242_with_uuids(&model, &o.uuids)?
         } else {
             uppart::export_step(&model)?
         };

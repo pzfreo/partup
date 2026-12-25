@@ -15,11 +15,12 @@ uppart-ir = { path = "ir" }
 springrep = "2.6.1"
 serde_json = "1"
 base64 = "0.22"
+uuid = { version = "1.30.0", default-features = false, features = ["v5"], optional = true }
 
 [features]
 default = ["ap242"]
 experimental = []
-ap242 = ["dep:haecceity"]
+ap242 = ["dep:haecceity", "dep:uuid"]
 
 [dependencies.haecceity]
 version = "=0.7.3"

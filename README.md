@@ -107,6 +107,19 @@ The bearing plate carries a Ø12 H7 bore, datum A on the lower face and a Ø0.05
 
 PMI selects AP242 automatically. Geometry alone defaults to AP214. Use `--ap242` to request AP242 explicitly. Building with `--no-default-features` disables AP242 and makes PMI export fail explicitly.
 
+AP242 includes stable UUIDs for named features and faces by default. Use
+`--no-uuids` to omit them. The part name determines the default namespace.
+For independent designs with the same name, supply a distinct UUID for each
+design and reuse it across revisions. This override also selects AP242.
+
+```sh
+uppart build examples/bearing.part --no-uuids -o legacy.step
+uppart build examples/blank.part --uuid-namespace 550e8400-e29b-41d4-a716-446655440000 -o blank.step
+```
+
+Library callers can use `export_ap242_with_uuids` with `UuidPolicy::Disabled`
+or `UuidPolicy::Namespace`. See [identity rules](docs/compatibility.md#ap242-identifiers).
+
 ## How we built an independent implementation
 
 We started with a question. Could someone take a publicly shared Partdown design, edit it and generate a usable solid without access to the system that created it?

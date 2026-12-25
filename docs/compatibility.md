@@ -131,6 +131,30 @@ A datum attaches to one planar cap. A position declaration references one previo
 
 SpringRep names identify source faces. Haecceity writes semantic PMI and UpPart then labels the supported faces in the emitted Part 21 document. Export fails on missing or ambiguous names, changed face order, unexpected cap or bore geometry, refused items or readback differences. See [Quiddity #860](https://github.com/pzfreo/quiddity/issues/860). The resulting geometry and PMI are read back with Haecceity, so this check does not establish compatibility with other CAD readers.
 
+### AP242 identifiers
+
+Both explicit AP242 and automatic PMI exports write `V5_UUID_ATTRIBUTE` with
+a singleton `UUID_SET_ITEM` for each named feature and unambiguous face.
+A named `SHAPE_ASPECT` groups the feature's labelled faces through
+`GEOMETRIC_ITEM_SPECIFIC_USAGE`. Each named face has its own identifier on
+the `ADVANCED_FACE`. Coverage follows the existing cap and bore labels.
+Unnamed faces and repeated ambiguous roles get no individual UUID.
+STEP instance numbers and traversal order never determine identity.
+
+1. Compute UUIDv5 of the exact UTF-8 part name under the permanent root
+   `da315302-bd25-49d2-9bee-22462e111705`. An explicit `--uuid-namespace UUID`
+   replaces this computed part namespace directly and selects AP242.
+2. Compute UUIDv5 under the part namespace for each exact UTF-8 name,
+   such as `plate`, `plate.bottom` or `bearing.wall`.
+
+Changing dimensions or position preserves IDs while the names remain.
+Renaming a feature changes its ID and those of its named faces. Renaming
+the part changes all default IDs. Keep the same explicit namespace to
+preserve them across a part rename. Same-named parts with matching item
+names share IDs by default. Use distinct overrides when they are unrelated.
+`--no-uuids` omits the extra aspects and identifiers and cannot be combined
+with the override. AP214 remains unchanged.
+
 ## M10 static assemblies and advanced features
 
 The [pair](../examples/pair.asm) uses two instances of the [link](../examples/link.part). Run `uppart build examples/pair.asm -o pair.step`. The [M10 tests](../tests/m10.rs) check placement, limits, mass properties and rejection of invalid references.

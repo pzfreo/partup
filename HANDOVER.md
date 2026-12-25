@@ -1,5 +1,12 @@
 # UpPart and partdown-conformance handover
 
+## Stable AP242 identifiers (issue #2)
+
+Run `cargo test --locked --test uuids --test ap242`. UUIDs are enabled
+by default on AP242 per the owner's revised decision. Keep the root in
+`src/ap242.rs` fixed. The default and override vectors are pinned in
+`tests/uuids.rs`. New feature aspects participate in PMI readback.
+
 ## Elliptical openings and rectangular clips (issue #14)
 
 Run `cargo test --locked --test ellipse_band` for through openings, first

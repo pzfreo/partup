@@ -1312,14 +1312,32 @@ pub fn export_step(model: &Model) -> Result<String, Box<dyn std::error::Error>> 
     }
 }
 
+/// Stable identifiers for AP242 exports.
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+pub enum UuidPolicy {
+    /// Derive the part namespace from its name under UpPart's fixed UUID.
+    #[default]
+    PartName,
+    /// Use this UUID directly as the part namespace.
+    Namespace(String),
+    Disabled,
+}
+
 pub fn export_ap242(model: &Model) -> Result<String, Box<dyn std::error::Error>> {
+    export_ap242_with_uuids(model, &UuidPolicy::default())
+}
+
+pub fn export_ap242_with_uuids(
+    model: &Model,
+    policy: &UuidPolicy,
+) -> Result<String, Box<dyn std::error::Error>> {
     #[cfg(feature = "ap242")]
     {
-        crate::ap242::convert(model, spring_step(model)?)
+        crate::ap242::convert(model, spring_step(model)?, policy)
     }
     #[cfg(not(feature = "ap242"))]
     {
-        let _ = model;
+        let _ = (model, policy);
         Err("rebuild with the ap242 feature to export semantic PMI".into())
     }
 }

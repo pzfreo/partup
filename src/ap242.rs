@@ -1,5 +1,5 @@
 //! Bridge SpringRep operation names to Haecceity topology, then check the written file.
-use crate::Model;
+use crate::{Model, UuidPolicy};
 use haecceity::{
     brep::Part,
     brep_write::{self, WriteOptions},
@@ -8,6 +8,8 @@ use haecceity::{
     pmi::{self, *},
     step,
 };
+use std::collections::BTreeMap;
+use uuid::Uuid;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn mm(n: f64) -> Result<Value> {
@@ -116,13 +118,21 @@ fn author(m: &Model, part: &Part, doc: &Document) -> Result<PartPmi> {
 // Track native label support at https://github.com/pzfreo/quiddity/issues/860.
 // The geometry writer creates fresh STEP entities. Rebind using the reported
 // face order, cross-check against geometry, and label only unambiguous roles.
-fn label_faces(m: &Model, bytes: Vec<u8>, original: &Part, source: &Document) -> Result<Vec<u8>> {
+fn label_faces(
+    m: &Model,
+    bytes: Vec<u8>,
+    original: &Part,
+    source: &Document,
+    namespace: Option<Uuid>,
+    expected: &mut PartPmi,
+) -> Result<Vec<u8>> {
     let part = step::read_step(&bytes)?;
     let doc = Document::parse(bytes)?;
     if part.solids.len() != 1 || part.faces.len() != original.faces.len() {
         return Err("AP242 topology changed".into());
     }
     let mut edit = haecceity::p21::Edit::new();
+    let mut faces = BTreeMap::<String, Vec<(usize, u64)>>::new();
     let mut label = |index: usize, key: String| -> Result<()> {
         let id = part.face_source(index).ok_or("missing face source")?.entity;
         let mut record = doc.get(id).ok_or("missing face entity")?.clone();
@@ -134,6 +144,9 @@ fn label_faces(m: &Model, bytes: Vec<u8>, original: &Part, source: &Document) ->
         };
         if name != "ADVANCED_FACE" {
             return Err("expected ADVANCED_FACE".into());
+        }
+        for role in key.split(';') {
+            faces.entry(role.to_owned()).or_default().push((index, id));
         }
         *attributes.first_mut().ok_or("missing name field")? = Attribute::String(key);
         edit.replace(id, record);
@@ -178,9 +191,98 @@ fn label_faces(m: &Model, bytes: Vec<u8>, original: &Part, source: &Document) ->
         }
         label(i, format!("{hole}.wall"))?;
     }
+    if let Some(ns) = namespace
+        && !faces.is_empty()
+    {
+        add_uuids(&doc, &mut edit, ns, faces, expected)?;
+    }
     Ok(doc.apply(&edit)?.bytes)
 }
-pub(crate) fn convert(m: &Model, source: String) -> Result<String> {
+// Permanent identity root. Changing this would invalidate existing exports.
+const UPPART: Uuid = Uuid::from_u128(0xda315302_bd25_49d2_9bee_22462e111705);
+
+fn add_uuids(
+    doc: &Document,
+    edit: &mut haecceity::p21::Edit,
+    ns: Uuid,
+    faces: BTreeMap<String, Vec<(usize, u64)>>,
+    expected: &mut PartPmi,
+) -> Result<()> {
+    use haecceity::p21::{Attribute as A, simple};
+    let mut shapes = doc.iter().filter_map(|(_, record)| match record {
+        RawEntity::Simple {
+            name, attributes, ..
+        } if name == "SHAPE_DEFINITION_REPRESENTATION" => Some(attributes.as_slice()),
+        _ => None,
+    });
+    let Some([shape, rep]) = shapes.next() else {
+        return Err("missing AP242 shape definition".into());
+    };
+    if shapes.next().is_some() {
+        return Err("ambiguous AP242 shape definition".into());
+    }
+    let attribute = |name: &str, item| {
+        simple(
+            "V5_UUID_ATTRIBUTE",
+            vec![
+                A::String(Uuid::new_v5(&ns, name.as_bytes()).to_string()),
+                A::Typed {
+                    type_name: "UUID_SET_ITEM".into(),
+                    value: Box::new(A::List(vec![item])),
+                },
+            ],
+        )
+    };
+    let mut features = BTreeMap::<&str, std::collections::BTreeSet<(usize, u64)>>::new();
+    for (role, ids) in &faces {
+        let (feature, _) = role.rsplit_once('.').ok_or("missing AP242 face role")?;
+        features.entry(feature).or_default().extend(ids);
+        // Never derive an identity from the writer's entity order.
+        if let [(_, id)] = ids.as_slice() {
+            edit.add(attribute(role, A::EntityRef(*id)));
+        }
+    }
+    for (name, ids) in features {
+        let aspect = edit.add(simple(
+            "SHAPE_ASPECT",
+            vec![
+                A::String(name.into()),
+                A::String(String::new()),
+                shape.clone(),
+                A::Enum("T".into()),
+            ],
+        ));
+        edit.add(attribute(name, aspect.to_ref()));
+        // Each new shape aspect is a semantic feature on readback.
+        expected.features.push(Feature::Items(
+            ids.iter()
+                .map(|&(i, _)| Anchor::Face(FaceIndex(i)))
+                .collect(),
+        ));
+        for (_, id) in ids {
+            edit.add(simple(
+                "GEOMETRIC_ITEM_SPECIFIC_USAGE",
+                vec![
+                    A::String(String::new()),
+                    A::String(String::new()),
+                    aspect.to_ref(),
+                    rep.clone(),
+                    A::EntityRef(id),
+                ],
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn convert(m: &Model, source: String, policy: &UuidPolicy) -> Result<String> {
+    let namespace = match policy {
+        UuidPolicy::PartName => Some(Uuid::new_v5(&UPPART, m.name.as_bytes())),
+        UuidPolicy::Namespace(value) => {
+            Some(Uuid::parse_str(value).map_err(|_| "invalid UUID namespace")?)
+        }
+        UuidPolicy::Disabled => None,
+    };
     let original = step::read_step(source.as_bytes())?;
     let doc = Document::parse(source.into_bytes())?;
     let p = author(m, &original, &doc)?;
@@ -194,16 +296,17 @@ pub(crate) fn convert(m: &Model, source: String) -> Result<String> {
     if !report.face_order_preserved {
         return Err("cannot establish AP242 face correspondence".into());
     }
-    let bytes = label_faces(m, bytes, &original, &doc)?;
+    let mut expected = pmi::write::standard_form(&p);
+    let bytes = label_faces(m, bytes, &original, &doc, namespace, &mut expected)?;
     let defs = step::read_part_definitions(&bytes)?;
     let out = Document::parse(bytes)?;
     let read = pmi::read(&out, &defs)?;
     if !read.findings.is_empty() {
         return Err(format!("PMI findings on reimport: {:?}", read.findings).into());
     }
-    if read.parts.len() != 1 || read.parts[0] != pmi::write::standard_form(&p) {
+    if read.parts.len() != 1 || read.parts[0] != expected {
         return Err(format!(
-            "PMI readback mismatch: expected {p:?}, got {:?}",
+            "PMI readback mismatch: expected {expected:?}, got {:?}",
             read.parts
         )
         .into());
