@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Signed meridians
+
+For #95 the signed local Y convention in #36 now precedes placement. Check tests/audit.rs for STEP first moments and complementary sector cuts. Volume alone cannot distinguish reflected sectors.
+
 ## Rounded bevels
 
 The pod shell in #49 now passes the bevel and the eye round through line 39. The lug fillet at line 40 still fails, as do the anchor and mount cases. See src/step/bevel.rs and the independent volume integral in tests/finish_controls.rs. Keep the complete-rim and clearance guards.

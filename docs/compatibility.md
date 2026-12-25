@@ -466,11 +466,13 @@ The [public audit](public-audit.md) describes the pre-fix compiler at adfc2b4.
   See [#31](https://github.com/pzfreo/partup/issues/31).
 - **Partial turns**. The outside corner STEP confirms negative world Y for
   a positive quarter-turn of a positive-X profile on XZ about local y.
-  PartUp uses that sign for partial turns and cuts on this basis, including
-  an equivalent explicit frame. Reversing the signed angle reverses the sweep.
-  This extrapolation preserves the observed quadrant and the distinction
-  between the two directions. Other bases and full turns are unchanged.
-  See [#36](https://github.com/pzfreo/partup/issues/36).
+  PartUp applies this rule in sketch coordinates on every plane and explicit
+  frame. A positive quarter-turn about local +Y sends +X to the sketch normal.
+  Reversing the axis or angle reverses the sweep. The same rule applies to cuts.
+  Recheck models that compensated for the previous sign outside XZ.
+  Full turns and axes other than local ±Y are unchanged.
+  See [#36](https://github.com/pzfreo/partup/issues/36) and
+  [#95](https://github.com/pzfreo/partup/issues/95).
 
 ### Separated cap bevels
 

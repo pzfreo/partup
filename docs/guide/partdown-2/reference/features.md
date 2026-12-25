@@ -117,7 +117,7 @@ part "Intersection cut" {
 
 ## Additive and subtractive turns
 
-`revolve(sketch,axis:y,at:k)` rotates around local x = k. Local Y in an XZ sketch points along world Z. For axis X the offset sets y. Omit `angle` for 360 degrees. A signed partial angle chooses the direction. Do not combine an axis with linear depth or direction flags. Use `cut` with an axis to remove a turned tool.
+`revolve(sketch,axis:y,at:k)` rotates around local x = k. Local Y in an XZ sketch points along world Z. For axis X the offset sets y. Omit `angle` for 360 degrees. About local +Y, a positive quarter-turn carries the positive X radius toward the sketch normal. A negative one takes it the other way. The same rule applies after placement and to cuts. Do not combine an axis with linear depth or direction flags. Use `cut` with an axis to remove a turned tool.
 
 **`turn.part`**
 

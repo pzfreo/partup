@@ -989,3 +989,7 @@ Reused the MIT shell and camera dimensions cited under “Text syntax and finish
 ### M8 tee nut (#44, 2026-12-25)
 
 The [tee nut](https://github.com/matthewyongenwang-coder/fence-without-barriers/blob/f144b2e71330b144dd697f866331652602d22a59/cad/source/teenut.part.txt#L10-L20) at f144b2e71330b144dd697f866331652602d22a59 ([CERN-OHL-S-2.0](https://github.com/matthewyongenwang-coder/fence-without-barriers/blob/f144b2e71330b144dd697f866331652602d22a59/LICENSE)) specifies an M8 hole at the flange centre. Its 9.9 mm barrel diameter is external. No independently dimensioned pilot or identifiable standalone nut STEP file was found at that revision. No STEP was used. The declaration alone cannot fix a drill convention.
+
+### Signed partial revolutions (2026-12-25)
+
+[PartUp #95](https://github.com/pzfreo/partup/issues/95) supplies two original rectangles related by a rigid rotation. The XZ sign comes from [the previous rotary audit](docs/rotary.md). A sector of radius R and height H through 90 degrees has volume πR²H/4 and both transverse centroid magnitudes 4R/(3π). Applying the sketch basis and translation to this local centroid gives a separate check of angle direction. The offset cut control uses the complementary first moment. No external design or STEP was opened for this fix.

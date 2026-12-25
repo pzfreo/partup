@@ -28,6 +28,8 @@ After reviewing the designs, we exported an original XZ rectangle of size 2 × 5
 
 The [later audit](public-audit.md) checks the publisher's outside-corner
 STEP at the same revision. It confirms that the XZ quarter-turn goes into
-negative Y. The fix changes the signed partial angle for this basis and
-local y axis, including equivalent explicit placements. The older export
+negative Y. The initial correction for local y was restricted to XZ.
+[Issue #95](https://github.com/pzfreo/partup/issues/95) showed that a rigid
+rotation could then invert the sweep. The local y sign now follows the sketch
+on every placement, including cuts. The older export
 above documents behaviour before the fix.

@@ -1824,14 +1824,11 @@ fn history<'a>(
                     if degrees == 0. || degrees.abs() > 360. {
                         return Err("turn must be nonzero and at most 360 degrees".into());
                     }
-                    // The published XZ quarter-turn sweeps +u toward the
-                    // sketch normal about local y. SpringRep uses the opposite
-                    // right-hand sign. Preserve full turns and other bases.
-                    let xz = placement.map_or(*plane == Plane::Xz, |frame| {
-                        frame.x == [1., 0., 0.] && frame.z == [0., -1., 0.]
-                    });
+                    // About local +y a positive turn carries +x toward the
+                    // sketch normal (#36). Apply that convention before any
+                    // placement so rigid rotations preserve the sector (#95).
                     let radians = degrees.to_radians();
-                    let radians = if xz && direction[0] == 0. && degrees.abs() < 360. {
+                    let radians = if direction[0] == 0. && degrees.abs() < 360. {
                         -radians
                     } else {
                         radians

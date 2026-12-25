@@ -180,3 +180,66 @@ fn independent_patterns_are_unioned_without_their_inputs() {
     .unwrap();
     verify(&m, 1, 4800. - 48. * PI);
 }
+
+#[test]
+fn signed_sector_follows_its_meridian() {
+    // Local coordinates of the quarter-cylinder centroid are
+    // (4R/(3pi), H/2, +/-4R/(3pi)). Transform that point independently.
+    let k = 4. / PI;
+    for (plane, x, y, z) in [
+        (Some("xz"), [1., 0., 0.], [0., 0., 1.], [0., -1., 0.]),
+        (Some("yz"), [0., 1., 0.], [0., 0., 1.], [1., 0., 0.]),
+        (Some("xy"), [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]),
+        (
+            None,
+            [0.6, 0.8, 0.],
+            [-0.64, 0.48, -0.6],
+            [-0.48, 0.36, 0.8],
+        ),
+    ] {
+        let origin = [7., -3., 5.];
+        let placed = format!("place(origin:{origin:?},z:{z:?},x:{x:?})");
+        let principal = plane.map(|basis| (basis, [0.; 3]));
+        for (basis, shift) in principal.into_iter().chain([(placed.as_str(), origin)]) {
+            for sign in [-1., 1.] {
+                let angle = 90. * sign;
+                let m = build(&format!(
+                    "sketch s on {basis} {{ p=rect(3,2,center:[1.5,1]) }}
+                     b=revolve(s,axis:y,angle:{angle} deg)"
+                ))
+                .unwrap();
+                let file = partup::export_step(&m).unwrap();
+                let step = springrep::step::read(file.as_bytes(), "sector").unwrap();
+                assert!(step.rejected.is_empty());
+                assert!(springrep::check::check(&step.brep).is_empty());
+                assert_eq!(step.brep.solid_ids().count(), 1);
+                let mass = springrep::measure::mass_properties(&step.brep);
+                close(mass.volume, 4.5 * PI);
+                let c = mass.centre;
+                for (i, value) in [c.x, c.y, c.z].into_iter().enumerate() {
+                    close(value, shift[i] + k * x[i] + y[i] + sign * k * z[i]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn offset_sector_cut_uses_the_local_axis() {
+    // Remove one quarter of a cylinder. The remaining centroid moves
+    // one third of the removed sector's centroid distance the other way.
+    for (axis, at, sign) in [("y", 2, 1.), ("[0,2]", -2, 1.), ("[0,-2]", 2, -1.)] {
+        let m = build(&format!(
+            "sketch s on yz {{ p=rect(3,2,center:[3.5,1]) }}
+            b=revolve(s,axis:y,at:2)
+            sketch q on yz {{ p=rect(3,2,center:[3.5,1]) }}
+            c=cut(q,axis:{axis},at:{at},angle:90 deg)"
+        ))
+        .unwrap();
+        let [x, y, z] = m.measurements().centroid;
+        close(x, -sign * 4. / (3. * PI));
+        close(y, 2. - 4. / (3. * PI));
+        close(z, 1.);
+        verify(&m, 1, 13.5 * PI);
+    }
+}
