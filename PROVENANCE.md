@@ -981,3 +981,11 @@ Public Partdown 2 syntax inspected 2026-12-25. Both repositories carried MIT lic
 - [Wheel](https://github.com/letazancode/claude-3d-builds/blob/fa2d53449a3dfe7c8356695c60f2af1f716740a7/builds/bank-vault-door/source/wheel.part.txt#L40)
 
 Reflection across YZ and the group blend rules are PartUp interpretations. Independent controls use sphere intersections, capsule sections and a cylindrical volume.
+
+### Rounding bevel rims (#49, 2026-12-25)
+
+Reused the MIT shell and camera dimensions cited under “Text syntax and finish investigation” above. The shell supplies a chamfer followed by a round across two rims. The new 28 × 22 × 9 mm fixture is independent. For a corner radius q the horizontal slice contains a 16 × 10 rectangle, four strips of total area 52q and four quarter disks. Integrating this area along the filleted height gives a volume control. STEP readback of PartUp builds is an implementation check only.
+
+### M8 tee nut (#44, 2026-12-25)
+
+The [tee nut](https://github.com/matthewyongenwang-coder/fence-without-barriers/blob/f144b2e71330b144dd697f866331652602d22a59/cad/source/teenut.part.txt#L10-L20) at f144b2e71330b144dd697f866331652602d22a59 ([CERN-OHL-S-2.0](https://github.com/matthewyongenwang-coder/fence-without-barriers/blob/f144b2e71330b144dd697f866331652602d22a59/LICENSE)) specifies an M8 hole at the flange centre. Its 9.9 mm barrel diameter is external. No independently dimensioned pilot or identifiable standalone nut STEP file was found at that revision. No STEP was used. The declaration alone cannot fix a drill convention.

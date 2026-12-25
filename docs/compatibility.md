@@ -607,7 +607,7 @@ A nested `plot` may supply the rows of a rectangular `skin` grid. Row and column
 
 ### Thread pilots and world offsets
 
-`hole(stock.top,at:[0,0],thread:"M4")` cuts a 3.3 mm pilot and `"M5"` cuts a 4.2 mm pilot. PartUp stores the designation in `model.metadata.threads` under the feature name. STEP contains a plain cylindrical pilot. No helical thread or automatic thread PMI is emitted. Other thread sizes and assembly fit rules remain unresolved.
+`hole(stock.top,at:[0,0],thread:"M4")` cuts a 3.3 mm pilot and `"M5"` cuts a 4.2 mm pilot. PartUp stores the designation in `model.metadata.threads` under the feature name. STEP contains a plain cylindrical pilot. No helical thread or automatic thread PMI is emitted. Other thread sizes and assembly fit rules remain unresolved. In particular the tee nut in #44 gives an external barrel diameter, which cannot establish an M8 pilot.
 
 `repeat(block,at:[[0,0,0],[5,0,2],[0,8,4]])` uses world translation offsets. The seed already exists, so a single zero offset adds no new copy. Duplicate offsets are rejected. As with counted patterns, a group must have one common Boolean operation.
 
@@ -653,11 +653,13 @@ The specified z = 10.7 is on the lower edges only. The upper points are on the s
 
 ### Compound blend limits
 
-The [#49](https://github.com/pzfreo/partup/issues/49) feature bisections found three distinct stops on 25 December 2026. Each preceding prefix built as one solid and passed the native solid check after STEP readback.
+PartUp can round the complete wall rim or both rims of a 45° chamfer on the first extrusion. The cross-section must be one convex contour of tangent lines and arcs. It checks the selected edges against both actual rims before building planes, cylinders, cones and toroidal patches. Each round of radius *r* consumes *r* tan(π/8) along the bevel. The two trims must leave positive clearance. Tight bends requiring horn or spindle tori are outside this construction.
+
+The [#49](https://github.com/pzfreo/partup/issues/49) feature bisections found three remaining stops on 25 December 2026. Each preceding prefix built as one solid and passed the native solid check after STEP readback.
 
 | Part | Last successful operation | First failing operation | Remaining geometry |
 | --- | --- | --- | --- |
-| Pod shell | Front bevel (line 25) | Round between bevel and block (26) | Endpoint on multiple incident faces |
+| Pod shell | Eye round (line 39) | Round on lug ends (40) | Miter beside a cylindrical wall |
 | Cord anchor | Eye round (33) | Round on lug ends (34) | Turning chain and vanishing contact |
 | Rear mount | Bed bevel (23) | Round on bevel edges (24) | Tangentially meeting supports |
 

@@ -1,3 +1,4 @@
+mod bevel;
 mod cavity;
 #[cfg(feature = "experimental")]
 mod edit;
@@ -1136,6 +1137,9 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                     springrep::blend::fillet_edges(&solid, &selected, *radius, name).or_else(
                         |err| {
                             rolling::finish(&solid, &selected, *radius, name)
+                                .or_else(|_| {
+                                    bevel::finish(m, op_index, &solid, &selected, *radius, name)
+                                })
                                 .or_else(|_| lens::finish(m, &solid, &selected, *radius, name))
                                 .or_else(|_| prism::finish(&solid, edges, *radius, name, true))
                                 .or_else(|_| reseamed_fillet(m, edges, *radius, name))

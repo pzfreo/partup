@@ -105,3 +105,67 @@ fn gap_limits_lip() {
         .unwrap();
     assert!(err.contains("no edge"), "{err}");
 }
+
+// Sum horizontal slices of a rounded rectangle. Its 16 x 10 core is
+// unchanged, with a variable-radius parallel body around it.
+fn bevel_volume(both: bool) -> f64 {
+    let area = |q: f64| 160. + 52. * q + PI * q * q;
+    let integral = |a: f64, b: f64, f: &dyn Fn(f64) -> f64| {
+        let step = (b - a) / 512.;
+        (0..512)
+            .map(|i| {
+                let x = a + i as f64 * step;
+                (f(x) + 4. * f(x + step / 2.) + f(x + step)) * step / 6.
+            })
+            .sum::<f64>()
+    };
+    let angle = PI / 4.;
+    let setback = 2. * (angle / 2.).tan();
+    let shoulder = 7. - setback;
+    let mut volume = area(6.) * shoulder;
+    volume += integral(0., angle, &|a| area(4. + 2. * a.cos()) * 2. * a.cos());
+    let stop = if both { 9. - setback * angle.sin() } else { 9. };
+    volume += integral(shoulder + 2. * angle.sin(), stop, &|z| area(13. - z));
+    if both {
+        volume += integral(angle, 2. * angle, &|a| {
+            area(4. - setback + 2. * a.cos()) * 2. * a.cos()
+        });
+    }
+    volume
+}
+#[test]
+fn rounded_bevel_rims() {
+    use springrep::geom::Surface;
+    for (plane, cap) in [("xy", "end"), ("xz", "start")] {
+        let stock = format!(
+            "sketch s on {plane}(3) {{ p=rect(28,22,corner:6) }} stock=extrude(s,9) bevel=chamfer(edges(stock.{cap},stock.sides),2)"
+        );
+        for (target, both) in [("stock", true), ("stock.sides", false)] {
+            let b = body(&format!("{stock} f=fillet(edges(bevel,{target}),2)")).unwrap();
+            let expected = bevel_volume(both);
+            let actual = measure::volume(&b);
+            assert!(
+                (actual - expected).abs() < 1e-7,
+                "{plane} {cap} {both}: {actual} vs {expected}"
+            );
+            // Wall contact sits one setback below the original bevel.
+            let z = 7. - 2. * (PI / 8.).tan();
+            let p = if cap == "end" {
+                Vec3::new(14., 0., 3. + z)
+            } else {
+                Vec3::new(14., -(12. - z), 0.)
+            };
+            assert!(measure::edge_at(&b, p).unwrap().1 < LINEAR);
+            let mut rounds = 0;
+            for id in b.face_ids() {
+                if let Surface::Torus(t) = &b.face(id).surface {
+                    assert!((t.minor - 2.).abs() < LINEAR);
+                    rounds += 1;
+                }
+            }
+            assert_eq!(rounds, if both { 8 } else { 4 });
+        }
+        // Two setbacks of 4*tan(pi/8) cannot fit on the bevel.
+        assert!(body(&format!("{stock} f=fillet(edges(bevel,stock),4)")).is_err());
+    }
+}

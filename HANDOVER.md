@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Rounded bevels
+
+The pod shell in #49 now passes the bevel and the eye round through line 39. The lug fillet at line 40 still fails, as do the anchor and mount cases. See src/step/bevel.rs and the independent volume integral in tests/finish_controls.rs. Keep the complete-rim and clearance guards.
+
 ## Sculpt composition and colour points
 
 See tests/mixed_sculpt.rs and tests/m7.rs for #52 and #53. Group blending and reflection are inferred. Further work includes transformed cutting slabs and other profile forms. The colour point is metadata only.
