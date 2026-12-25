@@ -143,3 +143,27 @@ fn shoulder_reflection() {
     close(a.centroid[1], b.centroid[1]);
     close(a.centroid[2], -b.centroid[2]);
 }
+
+#[test]
+fn shell_witness_on_curved_trims() {
+    let cup = |pt: &str| {
+        format!(
+            "sketch p on xy {{ r=rect(18,12,corner:4) }} pad=extrude(p,7) cup=shell(open:pad.near([{pt}]),wall:1)"
+        )
+    };
+    let area = |w: f64, d: f64, r: f64| w * d - (4. - std::f64::consts::PI) * r * r;
+    // (8,4.5) is inside the arc at (5,2) but beyond its chord.
+    for pt in ["0,0,7", "8,4.5,7", "-8,-4.5,7", "0,0,0"] {
+        check(&cup(pt), 7. * area(18., 12., 4.) - 6. * area(16., 10., 3.));
+    }
+    for pt in ["7.4,5.2,7", "8,5,7", "9,2,7", "0,0,6.99"] {
+        assert!(model(&cup(pt)).is_err(), "{pt}");
+    }
+    let disk = "sketch s on xy {r=circle(r:5)} stock=extrude(s,8) cup=shell(open:stock.near([0,0,8]),wall:1)";
+    check(disk, (25. * 8. - 16. * 7.) * std::f64::consts::PI);
+    assert!(
+        model(&disk.replace("r=circle(r:5)", "r=circle(r:5)-circle(r:2)"))
+            .unwrap_err()
+            .contains("missing planar shell opening")
+    );
+}

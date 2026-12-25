@@ -151,8 +151,8 @@ pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> Result6<
     Ok(selected)
 }
 
-// A witness must be strictly inside one trimmed planar polygon. Count
-// crossings over all loops so a point over a hole cannot select its rim.
+// Project each oriented trim into the face plane. Signed winding handles
+// circular segments, whole circles and internal loops without tessellation.
 pub(super) fn shell_face(b: &Brep, feature: &str, p: Vec3) -> Result6<springrep::topo::FaceId> {
     let mut selected = None;
     'face: for id in b.face_ids() {
@@ -167,27 +167,50 @@ pub(super) fn shell_face(b: &Brep, feature: &str, p: Vec3) -> Result6<springrep:
         if (p - frame.origin).dot(frame.z).abs() > springrep::tol::LINEAR {
             continue;
         }
-        let mut inside = false;
+        use springrep::{
+            geom::Curve,
+            profile::region::{Geom, Loop, Region, Seg},
+        };
+        let project = |v: Vec3| Vec2::new((v - p).dot(frame.x), (v - p).dot(frame.y));
+        let mut region = Region::default();
         for &lp in &face.loops {
+            let mut segs = vec![];
             for &co in &b.lp(lp).coedges {
-                let e = b.edge(b.coedge(co).edge);
-                let Some(springrep::geom::Curve::Line(_)) = &e.curve else {
-                    continue 'face;
+                let usage = b.coedge(co);
+                let e = b.edge(usage.edge);
+                let geom = match &e.curve {
+                    Some(Curve::Line(_)) => Geom::Line {
+                        a: project(b.vertex(b.coedge_start(co)).point),
+                        b: project(b.vertex(b.coedge_end(co)).point),
+                    },
+                    Some(curve @ Curve::Circle(circle)) => {
+                        let (a, b) = if usage.reversed {
+                            (e.range.1, e.range.0)
+                        } else {
+                            e.range
+                        };
+                        let c = project(circle.frame.origin);
+                        let start = project(curve.eval(a)) - c;
+                        Geom::Arc {
+                            c,
+                            r: circle.radius,
+                            a0: start.y.atan2(start.x),
+                            sweep: (b - a) * circle.frame.z.dot(frame.z).signum(),
+                        }
+                    }
+                    _ => continue 'face,
                 };
-                let a = b.vertex(b.coedge_start(co)).point - p;
-                let z = b.vertex(b.coedge_end(co)).point - p;
-                let d = z - a;
-                if (a + d * ((-a.dot(d) / d.dot(d)).clamp(0., 1.))).norm() <= springrep::tol::LINEAR
-                {
+                if geom.closest(Vec2::ZERO).0 <= springrep::tol::LINEAR {
                     return Err("shell witness on boundary".into());
                 }
-                let (u, v) = (a.dot(frame.y), z.dot(frame.y));
-                if (u > 0.) != (v > 0.) && (a - d * (u / (v - u))).dot(frame.x) > 0. {
-                    inside = !inside;
-                }
+                segs.push(Seg {
+                    geom,
+                    names: Default::default(),
+                });
             }
+            region.loops.push(Loop { segs });
         }
-        if inside && selected.replace(id).is_some() {
+        if region.contains(Vec2::ZERO) && selected.replace(id).is_some() {
             return Err("ambiguous shell witness".into());
         }
     }
