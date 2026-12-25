@@ -207,39 +207,39 @@ fn along_path(
     legs.push(Leg::Line { length: remaining });
     Ok(along(&profile, &base, &legs, name)?)
 }
+fn ellipse_profile([x, y]: [f64; 2], [a, b]: [f64; 2], angle: f64) -> Result6<Profile> {
+    let (sin, cos) = angle.sin_cos();
+    let point = |u: f64, v: f64| Vec3::new(x + u * cos - v * sin, y + u * sin + v * cos, 0.);
+    // Exact rational quadratic quarters. The middle pole is the
+    // intersection of the two endpoint tangents.
+    let mut edges = Vec::new();
+    let offsets = [(a, 0.), (0., b), (-a, 0.), (0., -b), (a, 0.)];
+    for (i, pair) in offsets.windows(2).enumerate() {
+        let (u, v) = pair[0];
+        let (s, t) = pair[1];
+        let curve = springrep::geom::NurbsCurve::new(
+            2,
+            vec![0., 0., 0., 1., 1., 1.],
+            vec![point(u, v), point(u + s, v + t), point(s, t)],
+            Some(vec![1., std::f64::consts::FRAC_1_SQRT_2, 1.]),
+        )?;
+        edges.push(NamedSegment::new(
+            springrep::profile::Segment::Nurbs {
+                curve,
+                reversed: false,
+            },
+            format!("quarter_{i}"),
+        ));
+    }
+    Ok(Profile::outline(edges).normalized()?)
+}
 fn profiles_for(section: &Section) -> Result6<Vec<Profile>> {
     let mut profiles = match section {
-        Section::Ellipse {
-            center: [x, y],
-            radii: [a, b],
-        } => {
-            // Exact rational quadratic quarters. The middle pole is the
-            // intersection of the two endpoint tangents.
-            let mut edges = Vec::new();
-            let offsets = [(*a, 0.), (0., *b), (-a, 0.), (0., -b), (*a, 0.)];
-            for (i, pair) in offsets.windows(2).enumerate() {
-                let (u, v) = pair[0];
-                let (s, t) = pair[1];
-                let curve = springrep::geom::NurbsCurve::new(
-                    2,
-                    vec![0., 0., 0., 1., 1., 1.],
-                    vec![
-                        Vec3::new(x + u, y + v, 0.),
-                        Vec3::new(x + u + s, y + v + t, 0.),
-                        Vec3::new(x + s, y + t, 0.),
-                    ],
-                    Some(vec![1., std::f64::consts::FRAC_1_SQRT_2, 1.]),
-                )?;
-                edges.push(NamedSegment::new(
-                    springrep::profile::Segment::Nurbs {
-                        curve,
-                        reversed: false,
-                    },
-                    format!("quarter_{i}"),
-                ));
-            }
-            vec![Profile::outline(edges).normalized()?]
-        }
+        Section::Ellipse { center, radii } => vec![ellipse_profile(*center, *radii, 0.)?],
+        Section::OrientedEllipses(items) => items
+            .iter()
+            .map(|(o, a)| ellipse_profile(o.center, o.radii, *a))
+            .collect::<Result6<Vec<_>>>()?,
         Section::EllipticRegion { outer, inner, clip } => {
             ellipse::profiles(outer, inner.as_ref(), *clip)?
         }
@@ -346,7 +346,7 @@ fn sweep(
     }
     let frame = |w: f64| {
         if let Some(f) = match &model.motion {
-            Motion::Placed(f) => Some(f),
+            Motion::Placed(f) | Motion::PlacedThrough(f) => Some(f),
             Motion::Revolve { placement, .. } | Motion::Helix { placement, .. } => {
                 placement.as_deref()
             }
@@ -360,7 +360,15 @@ fn sweep(
             vector(model.plane.world([1., 0.], 0.)),
         )
     };
-    let (start, height) = if model.motion == Motion::Through {
+    let (start, height) = if let Motion::PlacedThrough(p) = &model.motion {
+        // Project the whole bounding box. Opposite min/max corners alone
+        // fail for axes with mixed signs.
+        let bb = measure::bbox(target.ok_or("through cut requires a target")?);
+        let z = vector(p.z);
+        let mid = ((bb.min + bb.max) * 0.5 - vector(p.origin)).dot(z);
+        let half = (bb.max - bb.min).dot(Vec3::new(z.x.abs(), z.y.abs(), z.z.abs())) * 0.5;
+        (mid - half - 1., 2. * half + 2.)
+    } else if model.motion == Motion::Through {
         let bb = measure::bbox(target.ok_or("through cut requires a target")?);
         let a = model.plane.local(array(bb.min))[2];
         let b = model.plane.local(array(bb.max))[2];
@@ -381,8 +389,38 @@ fn sweep(
         return Ok(springrep::loft::loft(&levels, true, &model.feature)?);
     }
     let profiles = profiles_for(&model.section)?;
-    if let Motion::Tube { points, bend } = &model.motion {
-        return along_path(points, *bend, &profiles[0], &model.feature, None);
+    if let Motion::Tube {
+        points,
+        bend,
+        bore,
+        spline,
+    } = &model.motion
+    {
+        let mut profile = profiles.into_iter().next().ok_or("missing tube profile")?;
+        if let Some(d) = bore {
+            profile = profile.with_holes(Profile::named_circle(Vec2::ZERO, *d, "bore").loops);
+        }
+        if *spline {
+            let pts = points.iter().copied().map(vector).collect::<Vec<_>>();
+            let curve = springrep::geom::BSpline::interpolate_bessel(&pts)?;
+            let range = curve.domain();
+            let path = springrep::geom::Curve::BSpline(curve);
+            let z = path
+                .d1(range.0)
+                .1
+                .unit()
+                .ok_or("degenerate spline tangent")?;
+            let start = Frame::new(pts[0], z, z.any_perpendicular())?;
+            return Ok(springrep::sweep::along_curve(
+                &profile,
+                &start,
+                &path,
+                range,
+                0.,
+                &model.feature,
+            )?);
+        }
+        return along_path(points, *bend, &profile, &model.feature, None);
     }
     if let Motion::Path {
         frame,
@@ -416,6 +454,7 @@ fn sweep(
             origin,
             axis,
             pitch,
+            left,
             turns,
             ..
         } => springrep::sweep::helix(
@@ -425,7 +464,7 @@ fn sweep(
                 origin: vector(origin),
                 axis: vector(axis),
                 rise: pitch / std::f64::consts::TAU,
-                sign: 1.,
+                sign: if left { -1. } else { 1. },
             },
             turns * std::f64::consts::TAU,
             &model.feature,
@@ -443,6 +482,25 @@ fn sweep(
             radians,
             &model.feature,
         ),
+        Motion::Draft { angle, down } => {
+            let blank = extrude(p, &base, height, &model.feature)?;
+            let walls = blank
+                .face_ids()
+                .filter(|&id| {
+                    blank
+                        .face(id)
+                        .names
+                        .iter()
+                        .any(|n| !matches!(n.face.as_str(), "start" | "end"))
+                })
+                .collect::<Vec<_>>();
+            let neutral = if down {
+                Frame::new(base.origin + base.z * height, -base.z, base.x)?
+            } else {
+                base
+            };
+            springrep::edit::draft(&blank, &walls, &neutral, angle)
+        }
         _ => extrude(p, &base, height, &model.feature),
     });
     let mut solid = solids.next().ok_or("empty profile")??;
@@ -673,7 +731,7 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
         .following
         .iter()
         .flat_map(|op| match op {
-            Operation::Spin { inputs, .. } | Operation::Mirror { inputs, .. } => {
+            Operation::Pattern { inputs, .. } | Operation::Mirror { inputs, .. } => {
                 inputs.iter().collect()
             }
             Operation::Combine { left, right, .. } => vec![left, right],
@@ -856,45 +914,56 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 }
                 out
             }
-            Operation::Spin {
+            Operation::Pattern {
                 name,
                 inputs,
                 count,
-                axis,
+                increment,
             } => {
                 let mut group = None;
+                let mut kind = None;
                 for input in inputs {
-                    if !m
-                        .sweeps()
-                        .any(|s| s.feature == *input && s.op == Boolean::Add)
+                    let action = m.sweeps().find(|s| s.feature == *input).map_or_else(
+                        || mirrored_kinds.get(input).copied().unwrap_or(Boolean::Add),
+                        |s| s.op,
+                    );
+                    if action == Boolean::Intersect
+                        || kind.replace(action).is_some_and(|old| old != action)
                     {
-                        return Err("spin requires additive sweeps".into());
+                        return Err("pattern requires like additive or subtractive features".into());
                     }
-                    let tool = named.get(input).ok_or("missing spin input")?;
+                    let tool = named.get(input).ok_or("missing pattern input")?;
                     group = Some(if let Some(prev) = group {
                         combine(&prev, tool, Boolean::Add)?
                     } else {
                         tool.clone()
                     });
                 }
-                let seed = group.ok_or("empty spin")?;
-                let mut direction = [0.; 3];
-                direction[*axis] = 1.;
+                let seed = group.ok_or("empty pattern")?;
+                let action = kind.ok_or("empty pattern")?;
+                mirrored_kinds.insert(name.clone(), action);
                 let mut result = solid;
                 let mut pattern = seed.clone();
                 for i in 1..*count {
+                    use crate::ir::PatternStep;
+                    use springrep::math::Transform;
                     let mut copy = seed.clone();
-                    copy.transform(&springrep::math::Transform::rotation(
-                        Vec3::ZERO,
-                        vector(direction),
-                        std::f64::consts::TAU * i as f64 / *count as f64,
-                    ));
+                    copy.transform(&match increment {
+                        PatternStep::Rotate(axis, step) => {
+                            let mut dir = [0.; 3];
+                            dir[*axis] = 1.;
+                            Transform::rotation(Vec3::ZERO, vector(dir), *step * i as f64)
+                        }
+                        PatternStep::Translate(by) => {
+                            Transform::translation(vector(*by) * i as f64)
+                        }
+                    });
                     copy.rename_faces(|n| {
                         let mut k = n.clone();
                         k.feature = name.clone();
                         [k]
                     });
-                    result = combine(&result, &copy, Boolean::Add)?;
+                    result = combine(&result, &copy, action)?;
                     if needed.contains(name) {
                         pattern = combine(&pattern, &copy, Boolean::Add)?;
                     }
@@ -970,10 +1039,12 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
             Operation::Shell {
                 name,
                 feature,
-                cap,
+                caps,
                 wall,
             } => {
-                if op_index == 0
+                if let [cap] = caps.as_slice()
+                    && matches!(cap.as_str(), "start" | "end")
+                    && op_index == 0
                     && m.first.feature == *feature
                     && matches!(m.first.motion, Motion::Loft { .. })
                 {
@@ -983,18 +1054,24 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                     }
                     continue;
                 }
-                let faces: Vec<_> = solid
-                    .face_ids()
-                    .filter(|&id| {
-                        solid
-                            .face(id)
-                            .names
-                            .iter()
-                            .any(|f| f.feature == *feature && f.face == *cap)
-                    })
-                    .collect();
-                if faces.len() != 1 {
-                    return Err("shell needs one opening".into());
+                let mut faces = vec![];
+                for cap in caps {
+                    let mut matches = solid.face_ids().filter(|&id| {
+                        let face = solid.face(id);
+                        let role = if let Surface::Plane(p) = &face.surface {
+                            direction(array(if face.reversed { -p.frame.z } else { p.frame.z }))
+                        } else {
+                            None
+                        };
+                        face.names.iter().any(|f| {
+                            f.feature == *feature && (f.face == *cap || role == Some(cap.as_str()))
+                        })
+                    });
+                    let id = matches.next().ok_or("missing shell opening")?;
+                    if matches.next().is_some() || faces.contains(&id) {
+                        return Err("ambiguous or duplicate shell opening".into());
+                    }
+                    faces.push(id);
                 }
                 let result = springrep::edit::shell(
                     &solid,
@@ -1140,7 +1217,7 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 // pass an empty body into a stock-dependent operation or export.
                 let can_continue_empty = matches!(m.following.get(op_index + 1),
                     Some(Operation::Sweep(next)) if next.support.is_none()
-                        && !matches!(next.motion, Motion::Through | Motion::Wrap(_)));
+                        && !matches!(next.motion, Motion::Through | Motion::PlacedThrough(_) | Motion::Wrap(_)));
                 let result = boolean_result(&solid, &tool, f.op)
                     .or_else(|err| {
                         if op_index == 0 {
@@ -1178,6 +1255,43 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
     }
     Ok(solid)
 }
+pub(crate) fn support_plane(
+    first: &SweepFeature,
+    following: &[Operation],
+    key: &str,
+) -> Result<crate::ir::Frame, String> {
+    let m = Model {
+        first: first.clone(),
+        following: following.to_vec(),
+        name: String::new(),
+        metadata: Default::default(),
+        hole: None,
+        frames: Default::default(),
+        frame_sets: Default::default(),
+        parameters: vec![],
+        topology: Default::default(),
+        evaluated: None,
+        pmi: Default::default(),
+    };
+    let solid = build(&m).map_err(|e| e.to_string())?;
+    let t = topology(&solid, &m);
+    t.face(key)?;
+    t.planes
+        .get(key)
+        .cloned()
+        .ok_or_else(|| format!("expected planar face {key}"))
+}
+
+fn direction([x, y, _]: [f64; 3]) -> Option<&'static str> {
+    let parallel = 1. - 1e-12;
+    if x.abs() > parallel {
+        Some(if x > 0. { "right" } else { "left" })
+    } else if y.abs() > parallel {
+        Some(if y > 0. { "back" } else { "front" })
+    } else {
+        None
+    }
+}
 fn topology(b: &Brep, m: &Model) -> Topology {
     let mut t = Topology::default();
     let mut labels = BTreeMap::new();
@@ -1201,6 +1315,9 @@ fn topology(b: &Brep, m: &Model) -> Topology {
         };
         for name in &f.names {
             keys.insert(name.to_string());
+            if let Some(role) = plane.as_ref().and_then(|p| direction(p.z)) {
+                keys.insert(format!("{}.{role}", name.feature));
+            }
             let alias = match name.face.as_str() {
                 "start" => Some("bottom"),
                 "end" => Some("top"),
@@ -1292,7 +1409,7 @@ pub(crate) fn inspect(m: &mut Model) -> Result<(), String> {
         || m.motion != Motion::Linear
         || matches!(
             m.section,
-            Section::SplinePath(_) | Section::EllipticRegion { .. }
+            Section::OrientedEllipses(_) | Section::SplinePath(_) | Section::EllipticRegion { .. }
         )
     {
         let bb = measure::bbox(&b);

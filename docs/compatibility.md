@@ -5,27 +5,31 @@ Experimental rules for UpPart. No claim of complete Partdown compatibility.
 The [language audit](language-audit.md) distinguishes observed rules from assumptions, with [pinned designs](language-sources.tsv) and [searches by rule](language-search.tsv). The grammar below is a sketch. The audit covers additional accepted forms and records evidence for the specific readings. The [follow-up on explicit cut starts](cut-from.md) resolves R070 for ordinary depth cuts.
 
 ```ebnf
-file   = "partdown" "2" "part" string "{" { param | binding | metadata | frame } (sketch | id "=" tube) { sketch | binding | solid | metadata | frame } [ hole ] { metadata | frame | datum | size | position } "}" EOF ;
+file   = "partdown" "2" "part" string "{" { param | binding | metadata | frame } (sketch | id "=" tube) { sketch | binding | param | solid | metadata | frame | sizecheck } [ hole ] { metadata | frame | datum | size | position } "}" EOF ;
 param  = "param" id ":" ("length" | "angle" | "ratio" | "count") "=" expr [ "in" expr ".." expr ] [ string ] ;
-binding = "let" id "=" (expr | "formula" "(" { id "," } "is" ":" profile ")") ;
+binding = "let" id "=" (expr | "formula" "(" { id "," } "is" ":" (profile | expr) ")") ;
 sketch = "sketch" id "on" (("xy" | "xz" | "yz") [ "(" expr ")" ] | id "." id | placement) "{" id "=" profile { id "=" profile } "}" ;
 profile = primitive | id | id "(" [expr {"," expr}] ")" | transform | "(" profile ")" | profile ("+" | "-" | "*" | "&") profile ;
-solid  = id "=" ( "extrude" "(" id "," expr options ")" | ("revolve" | "cut") "(" id options ")" | drill | spin | finish | tube | loft | mirror | shell | pathcut | helical | skin | ("union" | "difference" | "intersection") "(" id "," id ")" ) ;
-drill = "hole" "(" (cap | id) "," "at" ":" pattern "," "d" ":" expr { "," ("depth" | "countersink_d" | "counterbore_d" | "counterbore_depth") ":" expr } ")" ;
-spin = "spin" "(" id { "+" id } "," "count" ":" expr "," "about" ":" ("x" | "y" | "z") ")" ;
+solid  = id "=" ( "extrude" "(" id "," expr options ")" | ("revolve" | "cut") "(" id options ")" | drill | spin | repeat | finish | tube | loft | mirror | shell | pathcut | helical | skin | ("union" | "difference" | "intersection") "(" id "," id ")" ) ;
+drill = "hole" "(" (cap | id | ("xy" | "yz" | "xz") "(" expr ")") "," "at" ":" pattern "," "d" ":" expr { "," ("depth" | "countersink_d" | "counterbore_d" | "counterbore_depth") ":" expr } ")" ;
+spin = "spin" "(" id { "+" id } "," "count" ":" expr "," [ "step" ":" expr "," ] "about" ":" ("x" | "y" | "z") [ "," "step" ":" expr ] ")" ;
+repeat = "repeat" "(" id { "+" id } "," "count" ":" expr "," "by" ":" triple ")" ;
+sizecheck = "check" "size" "." ("x" | "y" | "z") "<=" expr ;
 placement = "place" "(" "origin" ":" triple "," "z" ":" triple [ "," "x" ":" triple ] ")" ;
 finish = ("fillet" | "chamfer") "(" "edges" "(" selector ")" "," expr ")" ;
 selector = cap | id "," "circular" | cap { "+" cap } "," id "." "sides" | id | "near" ":" triple | id "." "floor" "," id "." "walls" | (id "," id | id "." "sides" "," id "." "walls") [ "," ("convex" | "concave") ] ;
-cap = id "." ("top" | "bottom" | "start" | "end") ;
+cap = id "." ("top" | "bottom" | "start" | "end" | "right" | "left" | "front" | "back") ;
 tube = "tube" pathargs ;
 pathcut = "cut" pathargs ;
-pathargs = "(" "along" ":" "[" triple { "," triple } "]" "," "d" ":" expr [ "," "bend" ":" expr ] ")" ;
+pathargs = "(" "along" ":" (path | "spline" "(" path ")" | coil) "," "d" ":" expr { "," ("bend" | "wall") ":" expr } ")" ;
+path = "[" triple { "," triple } "]" ;
+coil = "helix" "(" "d" ":" expr "," "pitch" ":" expr "," "turns" ":" expr [ "," "about" ":" placement ] ")" ;
 triple = "[" expr "," expr "," expr "]" ;
 skin = "skin" "(" id "," "thick" ":" expr ")" ;
 helical = ("cut" | "sweep") "(" id "," "along" ":" "helix" "(" "pitch" ":" expr "," "turns" ":" expr "," "about" ":" id ")" ")" ;
 loft = "loft" "(" "[" id { "," id } "]" ")" ;
 mirror = "mirror" "(" id { "+" id } "," "across" ":" ("xy" | "xz" | "yz") ")" ;
-shell = "shell" "(" "open" ":" cap "," "wall" ":" expr ")" ;
+shell = "shell" "(" "open" ":" cap { "+" cap } "," "wall" ":" expr ")" ;
 options = { "," id ":" (expr | "true" | "false" | "[" expr "," expr "]") } ;
 expr   = term { ("+" | "-") term } ;
 term   = unary { ("*" | "/") unary } ;
@@ -45,10 +49,10 @@ Names use ASCII letters, digits and underscores and cannot start with a digit. S
 
 See [the locator block](../examples/mount.part). The IR is an evaluated feature history. Its dimensions and frames use millimetres and its angles use degrees. Parameters keep the evaluated default, effective value, type, bounds and label. Missing bounds use an unbounded interval with `bounded = false`. Omitted labels default to the identifier. CLI overrides are numeric in the canonical units.
 
-- Length literals accept `mm`, `cm`, `m` and angle literals accept `deg`, `rad`, separated from a decimal number by whitespace. The keyword `in` introduces a parameter range. Count parameters accept exact signed integers within ±(2^53 − 1). Ratio and count are dimensionless.
+- Length literals accept `mm`, `cm`, `m` and angle literals accept `deg`, `rad`, with optional whitespace after a decimal number. The keyword `in` introduces a parameter range. Count parameters accept exact signed integers within ±(2^53 − 1). Ratio and count are dimensionless.
 - Functions include `sin`, `cos`, `tan` (bare angles in degrees), `asin`, `acos`, `atan` (degrees out), `abs`, binary `min` and `max`, and `sqrt` for nonnegative quantities with even dimension powers. Inline numeric lists support zero-based integer selection. All entries must evaluate and have compatible dimensions. General vector arithmetic and scalar formula declarations are unsupported.
 - Metadata accepts one `material "name"` with optional positive literal properties `density` in g/mm3 and `modulus` and `ultimate` in MPa, a part-wide `color "#RRGGBB"`, positive `mass` in g or kg, `bought` and `designation "text"`. Targeted colour declarations are retained as metadata (see M7).
-- A primary `made by` route excludes `bought`. Alternatives start with `or made by`. Steps are identifiers or quoted names joined by `then`. Options are `process` (string), `walls` (positive integer), `layer` (positive mm) and `infill` (0 to 100 percent). Routes can carry comma-prefixed material overrides and warning strings and a final `as` label. Routes describe intent only.
+- A primary route may be bought or made. Alternatives start with `or made by` or `or bought`. Steps are identifiers or quoted names joined by `then`. Options are `process` (string), `walls` (positive integer), `layer` (positive mm) and `infill` (0 to 100 percent). Routes can carry comma-prefixed material overrides and warning strings and a final `as` label. Routes describe intent only.
 - Named frames resolve after geometry. Explicit `place(origin: [x,y,z], z: [a,b,c], x: [u,v,w])` normalises Z and projects X perpendicular to it. Omitted X uses global X or global Y near the X axis. Zero and parallel directions fail. Y is Z cross X. `place(body.bottom, at: [x,y])` uses cap coordinates, reversing the second coordinate for the lower face. Three-coordinate anchors project onto the plane along its normal. Frame supports accept top, bottom, start and end. Reversing a linear sweep changes which cap is the start. `axis(hole, at: body.top)` uses the named hole centre on that cap.
 - Metadata and frames can precede the sketch or follow the extrusion. STEP carries geometry and supported semantic PMI. Other M4 declarations remain available in the IR. The CLI warns on export. A named through-hole remains separate from a sketch subtraction in the IR.
 
@@ -99,7 +103,7 @@ See the [drilling jig](../examples/jig.part) and [M8 tests](../tests/m8.rs).
 - Select a named pair's components with literal indices 0 and 1. Named arrays of pairs work in `repeat` and `hole`. Other placement patterns are explicit lists, rows, grids and rings. Pattern coordinates use the original sketch axes, reversing the second axis on the bottom face. An individual through-hole on `top` may precede other features. In that case it is an ordered drill. A final simple top hole retains its dedicated representation for PMI. Features still cannot follow a datum or tolerance.
 - Patterned holes are ordered cuts on linear caps. Depth is positive and measured inward. Omission drills through the body in that direction. The countersink diameter sets the mouth of a locally assumed 90-degree included cone. Overlapping footprints and cutters missing the solid fail. The IR records all centres and stores patterned `axis` declarations as ordered groups in `model.frame_sets`. A blind pattern also accepts `at: holes.floor` for axes at the nominal depth. These groups are separate from scalar frames.
 - For placement on a revolved top or bottom, use the outermost planar support in the axial direction. This resolves a plane for a frame even when several faces share the same height. Geometry and datum consumers still reject ambiguous face references.
-- Sketches can use an explicit placement with an origin, normal and optional X direction. This supports finite linear sweeps and revolutions. Revolution axes and offsets are local to the placed sketch. A point on the axis transforms with the sketch origin, and the axis direction rotates with its basis. The IR carries the orthonormal frame in `Motion::Placed` for an extrusion and in `Motion::Revolve` for a turn. A solid `spin` repeats one or more additive sweep tools around a principal world axis through the origin. The integer count (2–256) includes the original. Copies are evenly spaced over one turn.
+- Sketches can use an explicit placement with an origin, normal and optional X direction. This supports linear sweeps, through cuts and revolutions. Revolution axes and offsets are local to the placed sketch. A point on the axis transforms with the sketch origin, and the axis direction rotates with its basis. The IR carries the orthonormal frame in `Motion::Placed` for an extrusion and in `Motion::Revolve` for a turn. A solid `spin` repeats one or more like sweep tools around a principal world axis through the origin. The integer count (2–256) includes the original. Copies default to even spacing over one turn.
 
 ## M9 profiles and linked declarations
 
@@ -108,8 +112,8 @@ See the [fin](../examples/fin.part), [rail](../examples/rail.part) and [M9 tests
 - A path segment `spline(edge)` interpolates the current point and at least two further points from a named list of pairs or an inline list such as `spline([[8,2],[8,4],[8,6]])` with a SpringRep Bessel cubic B-spline. A single line/spline outline closes automatically. Planar boolean operations on these curves are unsupported.
 - `sweep(section, along: [[0,0,0], [0,0,30], [24,0,30]], bend: 8)` accepts a single region bounded by lines and circular arcs. The path has 2 to 256 points. It starts in the section plane and leaves along either normal. Offset sections keep their displacement. A zero bend gives sharp mitres and a positive radius rounds the corners. Ruled lofts also accept sections on successively offset parallel principal planes.
 - A grid, row or ring can be bound with `let`. World-space triples in drilling lists project onto the selected cap.
-- An explicit frame can replace a cap in `hole`. Use local pairs or a pattern. The drill starts at the frame plane and travels along negative frame Z. Plain holes can be blind or through. A blind hole may also take `counterbore_d` and `counterbore_depth`. The head recess starts on the same plane, must be wider than the pilot and must end before its floor. Frame countersinks, through counterbores and world triples on frames remain unsupported. In the Rust IR, `DrillPattern.placement` holds an explicit frame for the new forms and is `None` on a cap. Plain blind frame holes still lower to placed sweeps.
-- `gear(n, module: m, backlash: b, turn: a)` sketches a conceptual external spur gear with 18 to 128 teeth. We assume 20° pressure by default, addendum m and dedendum 1.25m. Backlash reduces tooth thickness at the pitch circle by b. Each flank uses 12 chords, with radial root connections and circular tips. This approximation is unsuitable for cutting production gears.
+- An explicit frame can replace a cap in `hole`. Use local pairs or a pattern. The drill starts at the frame plane and travels along negative frame Z. Plain holes can be blind or through. A blind hole may also take `counterbore_d` and `counterbore_depth`. The head recess starts on the same plane, must be wider than the pilot and must end before its floor. Frame countersinks and through counterbores are supported. World triples on frames remain unsupported. In the Rust IR, `DrillPattern.placement` holds an explicit frame for the new forms and is `None` on a cap. Plain blind frame holes still lower to placed sweeps.
+- `gear(n, module: m, backlash: b, turn: a)` sketches a conceptual external spur gear with up to 128 teeth, subject to the pressure-angle limit below. We assume 20° pressure by default, addendum m and dedendum 1.25m. Backlash reduces tooth thickness at the pitch circle by b. Each flank uses 12 chords, with radial root connections and circular tips. This approximation is unsuitable for cutting production gears.
 - Use `use alias = part("other.part")` in the header and refer to `alias.name`. The CLI and Rust `evaluate_at` read scalar defaults and bindings from sibling .part or .part.txt files. The declaration prefix suffices for header bindings. See M10 for geometry imports and later point literals. Resolution rejects cycles and limits file size to 1 MiB and imports to 64.
 
 ## Measurement references
@@ -162,7 +166,7 @@ with the override. AP214 remains unchanged.
 
 The [pair](../examples/pair.asm) uses two instances of the [link](../examples/link.part). Run `uppart build examples/pair.asm -o pair.step`. The [M10 tests](../tests/m10.rs) check placement, limits, mass properties and rejection of invalid references.
 
-- Resolve sibling parts and assemblies from the input directory, optionally with a .txt suffix. Bind numeric overrides per instance. Anchor to world, an explicit assembly frame or the one undriven component. A joint aligns X, opposes Z by default and preserves Z with `same_way: true`. Rotate about parent Z in degrees and translate along it in mm. Fixed, revolute and cylindrical joints support a static snapshot. Alternate pose coordinates are checked against the declared axes and limits. There is no motion solver or pose selection. Copies require a matching frame set. Mirroring reverses the attached frame's local Y.
+- Resolve sibling parts and assemblies from the input directory, optionally with a .txt suffix. Bind numeric overrides per instance. Anchor to world, an explicit assembly frame or the one undriven component. A joint aligns X, opposes Z by default and preserves Z with `same_way: true`. Rotate about parent Z in degrees and translate along it in mm. Fixed, revolute, prismatic and cylindrical joints support a static snapshot. Alternate pose coordinates are checked against the declared axes and limits. There is no motion solver or pose selection. Copies require a matching frame set or individual indexed joints. Mirroring reverses the attached frame's local Y.
 - AP214 contains the transformed solids together. Mass properties sum all instances, including any overlaps. Export does not preserve hierarchy, alternate poses, joints, materials or component PMI. Assemblies with PMI and AP242 assembly requests are rejected.
 - The declaration loader also recognises standalone literal point pairs after the header. A sibling part can be imported as stock or positioned as a subtractive tool with numeric overrides. Geometry imports require a standalone part. Other additions include point formulas, indexed points, sketches on named frames, rectangular island unions, counterbores, combined cap selections and clipping by principal planes. When the original stock roof is trimmed away, a finite cut can use its highest surviving horizontal roof. A prismatic start bevel can use a loft to an inward offset.
 - Plotted strips sample a formula uniformly and join interpolated boundaries with caps. Spherical wraps project polygon vertices along great circles and clip radial walls to an outer sphere. The loft shell insets individual sections and shortens the cavity at the closed end. This approximates wall thickness on slopes.
@@ -363,3 +367,79 @@ other faces must be planar with simple straight-edged boundaries.
 The transition joins corresponding contact points with straight lines,
 even at the interior station where the two supports share a tangent.
 This construction does not cover curved seams or simultaneous blends.
+
+## Public design extensions
+
+[Source IDs and limits](../PROVENANCE.md#public-syntax-review-december-2026)
+refer to published design text. The following interpretations are local
+where the source leaves a convention open. See the
+[analytic tests](../tests/public_forms.rs) for executable examples.
+
+### Expressions and declarations
+
+- Scalar formulas bind positional arguments in the caller and capture
+  preceding declarations. Expansion is bounded by depth 24 and 65,536
+  calls per shared numeric environment. `atan2(y,x)` returns degrees.
+  Literal indices on named lists are zero-based. An indexed choice of
+  placement patterns produces only the chosen set.
+- Part parameters can appear after earlier features. Their values become
+  available in source order. `check size.x <= 100` constrains the final
+  geometric bounds. The Y and Z forms work the same way.
+- Sibling declarations and imported stock use the same supplied parameter
+  values. A header import can use earlier bindings in its arguments.
+  The existing sibling file, traversal, recursion and size checks apply.
+- Metadata retains centre of mass in mm, material yield strength in MPa,
+  stock and printing options, and alternative procurement routes. A declared
+  mass centre does not change geometric measurements or inertia. Density
+  in g/cm3 or kg/m3 converts to g/mm3.
+
+### Profiles and sweeps
+
+- A signed `offset` grows a planar region for a positive distance and
+  shrinks it for a negative one. Plots use uniformly spaced samples including
+  endpoints when there are at least two. A stroke joins consecutive samples
+  with round-ended strips. Reflection in X changes Y and vice versa.
+- Rigid placement and separated patterns of standalone ellipses transform
+  the control points of exact rational quadrants. Multiple copies require
+  disjoint bounding circles. General conic Boolean operations remain limited.
+- Positive extrusion draft narrows the material along the direction of
+  travel from the sketch. Negative draft widens it. Only one-sided linear
+  pulls are supported. A placed through cut projects all bounding-box
+  extrema onto the tool normal, including for mixed-sign components.
+- For wire on a helix, `d` inside `helix` is the centreline diameter.
+  The outer `d` is the wire diameter. The section starts on local +X,
+  normal to the tangent of a right-handed helix. Spline tube paths use
+  Bessel interpolation. `wall` subtracts a concentric bore from a
+  non-helical tube. Closed or self-intersecting rail solutions are not
+  guaranteed.
+- Solid `repeat` translates the seed by integer multiples of `by`.
+  `spin` accepts an explicit angular step. Counts include the seed.
+  Mirrored and patterned cuts retain their subtractive action. Mixed
+  additive and subtractive pattern inputs are rejected.
+- For the conceptual full-depth gear the no-undercut condition is
+  `n sin²(pressure_angle) >= 2`. This follows from limiting rack addendum
+  to the pitch radius times sin² of the pressure angle. The default
+  remains 20 degrees and requires at least 18 teeth.
+
+### Topology and assembly
+
+- Direction names use world normals. Right is +X, left is −X, front is −Y,
+  back is +Y. A directional sketch uses the projected principal-plane
+  coordinates. Its normal points out of the material. A blind pocket floor
+  uses the far tool cap. A single support must resolve uniquely. Shell
+  openings can combine distinct faces of the same feature.
+- Grouped edge selectors test the two adjacent faces in both orders.
+  Plus denotes a union. Vertical selects straight edges parallel to world Z.
+  The existing convexity filter still excludes smooth transitions.
+- Assembly `param` values accept CLI overrides. Static placement supports
+  indexed copies, reflected frames, prismatic travel, local joint offsets
+  and follower coordinates. A zero copy count disables that instance.
+  The driver must precede its follower. Use a ratio for like coordinates,
+  or signed length per turn to convert between degrees and distance.
+  The declared configuration is evaluated once. Alternate poses do not
+  drive a simulation. A spun frame set rotates both its origin and basis.
+- Unsupported inputs still include font-dependent text profiles, thread
+  shorthand without explicit drill geometry, many sculpt combinations,
+  some near-face and named-side selectors, general closure constraints,
+  and several rounding and shell configurations. Passing a build alone
+  establishes neither geometric fidelity nor language-wide compatibility.

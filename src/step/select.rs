@@ -32,7 +32,10 @@ pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> Result6<
     use springrep::pick;
     let filter = match set {
         EdgeSet::Near(p) => return Ok(vec![edge(b, name, *p)?]),
-        EdgeSet::Shared {
+        EdgeSet::Faces {
+            convex: Some(want), ..
+        }
+        | EdgeSet::Shared {
             convex: Some(want), ..
         } => Some((
             *want,
@@ -52,7 +55,40 @@ pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> Result6<
                 n.feature == feature && (!lateral || !matches!(n.face.as_str(), "start" | "end"))
             })
         };
+        let belongs = |face, group: &crate::ir::FaceGroup| {
+            let f = b.face(face);
+            if group.0.is_empty() {
+                return true;
+            }
+            let orientation = if let Surface::Plane(p) = &f.surface {
+                direction(array(if f.reversed { -p.frame.z } else { p.frame.z }))
+            } else {
+                None
+            };
+            group.0.iter().any(|(feature, role)| {
+                f.names.iter().any(|n| {
+                    if n.feature != *feature {
+                        return false;
+                    }
+                    match role.as_str() {
+                        "" => true,
+                        "sides" | "walls" => !matches!(n.face.as_str(), "start" | "end"),
+                        "start" | "end" => n.face == *role,
+                        r => orientation == Some(r),
+                    }
+                })
+            })
+        };
         let matches = match set {
+            EdgeSet::Faces { first, second, .. } => {
+                (belongs(a, first) && belongs(c, second))
+                    || (belongs(c, first) && belongs(a, second))
+            }
+            EdgeSet::Vertical(f) => {
+                has(a, f, false)
+                    && has(c, f, false)
+                    && matches!(&b.edge(id).curve,Some(springrep::geom::Curve::Line(l)) if l.dir.x.hypot(l.dir.y)<1e-10)
+            }
             EdgeSet::All(f) => has(a, f, false) && has(c, f, false),
             EdgeSet::Shared {
                 first,

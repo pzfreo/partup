@@ -1,5 +1,36 @@
 # UpPart and partdown-conformance handover
 
+## Public design review, December 25
+
+Use the [source index](PROVENANCE.md#public-syntax-review-december-2026)
+and [interpretation notes](docs/compatibility.md#public-design-extensions).
+The report groups first diagnostics. Individual linked examples can exercise
+several features and may expose another failure after one is fixed.
+
+Run `cargo test --locked --test public_forms` for the original geometry,
+assembly, metadata and rejection tests. The STEP round trips check volumes
+and closed topology for a pocket boss, oblique cut, draft in both pull
+directions and rotated ellipses. Also run `cargo test --workspace --locked`,
+`cargo fmt --check` and `cargo clippy --workspace --locked --all-targets -- -D warnings`.
+These commands use default features.
+
+On December 25 the default-feature release build exported 90 of 307
+linked sources in isolation. Rechecking 22 with available linked siblings
+from the same revision and directory added five exports. All 95 were parts.
+No full assembly exported. Of 212 unresolved designs, 40 stopped at missing
+siblings, 93 at syntax or option diagnostics, 35 at evaluation, 33 at geometry
+checks and six at non-STL imports. Four isolated builds exceeded 120 seconds
+on retry and one assembly with siblings exceeded 45 seconds. These are local
+run observations only. The first-error inventory is much larger than its
+linked examples. No result here applies to unlinked designs.
+
+For follow-up, reproduce each outstanding form in isolation. Separate missing
+siblings and source-only metadata from geometry errors. Text needs a font
+and layout convention. Thread shorthand needs evidence for pilot diameter
+and pitch defaults. Preserve the undercut, face uniqueness, sampling and
+topology checks. A valid STEP envelope alone says nothing about fit.
+No third-party design or generated STEP belongs in the source tree.
+
 ## Chamfer transition (issue #19)
 
 Run `cargo test --locked --test edge_sets changing_convexity`. The fallback

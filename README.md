@@ -86,6 +86,8 @@ Open the two STEP files in a CAD viewer. The plate grows from 34 × 18 × 6 mm t
 
 UpPart also supports typed parameters, units, arithmetic and trigonometry, reusable profile formulas, oriented sketch planes, solid booleans, combined edge selections for fillets and chamfers, equal-setback chamfers across a change in slope on a bilinear face, planar rectangular skins, helical cuts and sweeps with placed sections, ellipses with optional elliptical openings and rectangular clips, inline spline point lists, ruled lofts, shells with planar or curved walls, mirrors and circular arrays. Disconnected parts can be exported as multiple STEP solids.
 
+The [public design extensions](docs/compatibility.md#public-design-extensions) include scalar formulas, signed offsets, placed through cuts, draft, wire springs, patterned tools and parameterized static assemblies. The [geometry tests](tests/public_forms.rs) show small examples and their expected measurements.
+
 Default builds reject four locally designed forms. To try the [experimental proposals](docs/compatibility.md#experimental-modelling-commands), build with `cargo build --release --locked --features experimental`. This enables `precisionSweep`, `directEdit`, `readStep` and `edges(at:…)`.
 
 Select [edges](docs/compatibility.md#edge-sets-on-the-current-solid) by feature, shared faces, pocket floor or a unique point such as `edges(near:[0,-10,6])`. Reserve the list form such as `rim = chamfer(edges(at:[[0,2,8]]),1)` for experiments.

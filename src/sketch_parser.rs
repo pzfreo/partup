@@ -18,9 +18,34 @@ impl Reader<'_> {
         } else {
             let start = self.offset();
             let mut name = self.ident()?.to_string();
+            if self.formulas.contains_key(&name) && self.take("(") {
+                let mut args = vec![];
+                if !self.take(")") {
+                    loop {
+                        args.push(self.expr()?);
+                        if !self.take(",") {
+                            break;
+                        }
+                    }
+                    self.expect(")")?;
+                }
+                let args = std::sync::Arc::new(args);
+                return Ok(Box::new(["x", "y"].map(|axis| Expr {
+                    span: start..self.offset(),
+                    kind: ExprKind::PointComponent(format!("{name}.{axis}"), args.clone()),
+                })));
+            }
             if self.take(".") {
                 name.push('.');
                 name.push_str(self.ident()?);
+            }
+            if self.take("[") {
+                let n = self.number()?;
+                if n.fract() != 0. || n > 1023. {
+                    return Err(self.error("invalid point index"));
+                }
+                self.expect("]")?;
+                name.push_str(&format!(".{n}"));
             }
             Ok(Box::new(["x", "y"].map(|axis| Expr {
                 span: start..self.offset(),
@@ -28,7 +53,7 @@ impl Reader<'_> {
             })))
         }
     }
-    fn points(&mut self) -> R<Vec<Coord>> {
+    pub(super) fn points(&mut self) -> R<Vec<Coord>> {
         self.expect("[")?;
         let mut pts = vec![self.coord()?];
         while self.take(",") {
@@ -52,6 +77,14 @@ impl Reader<'_> {
                             o.corners.push(self.expr()?);
                         }
                         self.expect("]")?;
+                        if self.take("[") {
+                            let index = self.expr()?;
+                            self.expect("]")?;
+                            o.corners = vec![Expr {
+                                span: index.span.clone(),
+                                kind: ExprKind::Select(o.corners, Box::new(index)),
+                            }];
+                        }
                     } else {
                         o.corners.push(self.expr()?);
                     }
@@ -72,6 +105,15 @@ impl Reader<'_> {
     }
     fn path2d(&mut self, stroke: bool) -> R<Profile> {
         self.skip();
+        if stroke && !self.rest.starts_with('[') {
+            let mark = self.rest;
+            if let Ok(path) = self.placements()
+                && self.arg("width").is_ok()
+            {
+                return Ok(Profile::BoundStroke(Box::new(path), self.expr()?));
+            }
+            self.rest = mark;
+        }
         // A stroke may begin with either a point list or a single point followed by path steps.
         if stroke && self.rest.starts_with('[') {
             let mark = self.rest;
@@ -140,6 +182,41 @@ impl Reader<'_> {
     }
     pub(super) fn placements(&mut self) -> R<Transform> {
         self.skip();
+        let mark = self.rest;
+        if self.take("[") {
+            self.skip();
+            if !self.rest.starts_with('[') {
+                let ahead = self.rest;
+                let is_formula =
+                    self.ident().is_ok_and(|id| self.formulas.contains_key(id)) && self.take("(");
+                self.rest = ahead;
+                if is_formula {
+                    self.rest = mark;
+                    return self.positions_item();
+                }
+                let mut choices = vec![];
+                loop {
+                    choices.push(self.positions_item()?);
+                    if choices.len() > 128 {
+                        return Err(self.error("pattern choice limit"));
+                    }
+                    if !self.take(",") {
+                        break;
+                    }
+                }
+                self.expect("]")?;
+                if self.take("[") {
+                    let index = self.expr()?;
+                    self.expect("]")?;
+                    return Ok(Transform::Choice(choices, index));
+                }
+            }
+        }
+        self.rest = mark;
+        self.positions_item()
+    }
+    fn positions_item(&mut self) -> R<Transform> {
+        self.skip();
         if self.rest.starts_with('[') {
             let mark = self.rest;
             if let Ok(p) = self.points() {
@@ -159,6 +236,31 @@ impl Reader<'_> {
             return Ok(Transform::Named(k.into()));
         }
         let pattern = match k {
+            "mirrored" => {
+                self.skip();
+                let points = if self.rest.starts_with('[') {
+                    Transform::Repeat(self.points()?)
+                } else {
+                    Transform::Named(self.ident()?.into())
+                };
+                self.arg("across")?;
+                let axis = self.ident()?;
+                if !matches!(axis, "x" | "y" | "both") {
+                    return Err(self.error("invalid mirror axis"));
+                }
+                Transform::Mirrored(Box::new(points), axis.into())
+            }
+            "plot" => {
+                let var = self.ident()?.into();
+                self.arg("from")?;
+                let a = self.expr()?;
+                self.arg("to")?;
+                let b = self.expr()?;
+                self.arg("count")?;
+                let n = self.expr()?;
+                self.arg("at")?;
+                Transform::Plot(var, Box::new([a, b, n]), self.coord()?)
+            }
             "row" => {
                 self.expect("from")?;
                 self.expect(":")?;
@@ -221,11 +323,14 @@ impl Reader<'_> {
                         let teeth = self.expr()?;
                         self.arg("module")?;
                         let module = self.expr()?;
-                        let (mut backlash, mut turn) = (None, None);
+                        let (mut backlash, mut turn, mut pressure) = (None, None, None);
                         while self.take(",") {
                             let k = self.ident()?;
                             self.expect(":")?;
                             match k {
+                                "pressure_angle" if pressure.is_none() => {
+                                    pressure = Some(self.expr()?)
+                                }
                                 "backlash" if backlash.is_none() => backlash = Some(self.expr()?),
                                 "turn" if turn.is_none() => turn = Some(self.expr()?),
                                 _ => return Err(self.error("invalid gear option")),
@@ -235,6 +340,7 @@ impl Reader<'_> {
                             teeth,
                             module,
                             backlash,
+                            pressure,
                             turn,
                         }
                     }
@@ -268,7 +374,7 @@ impl Reader<'_> {
                         } =>
                     {
                         Profile::BoundPolygon(
-                            self.ident()?.to_string(),
+                            Box::new(self.placements()?),
                             self.options2d(true, true)?,
                         )
                     }
@@ -296,6 +402,11 @@ impl Reader<'_> {
                         }
                         self.expect("]")?;
                         Profile::Polygon(v, self.options2d(true, true)?)
+                    }
+                    "offset" => {
+                        let child = self.shape(depth + 1, 0)?;
+                        self.expect(",")?;
+                        Profile::Offset(Box::new(child), self.expr()?)
                     }
                     "round" => {
                         let child = self.shape(depth + 1, 0)?;
@@ -341,7 +452,15 @@ impl Reader<'_> {
                             }
                             "spin" => {
                                 self.arg("count")?;
-                                Transform::Spin(self.expr()?)
+                                let n = self.expr()?;
+                                let step = if self.take(",") {
+                                    self.expect("step")?;
+                                    self.expect(":")?;
+                                    Some(self.expr()?)
+                                } else {
+                                    None
+                                };
+                                Transform::Spin(n, step)
                             }
                             _ => self.pattern()?,
                         };

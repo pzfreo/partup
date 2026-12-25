@@ -205,15 +205,22 @@ fn run(o: Options) -> Result<(), Box<dyn std::error::Error>> {
     let source = fs::read_to_string(&o.input).map_err(|e| format!("{}: {e}", o.input.display()))?;
     let ap242 = o.ap242 || matches!(o.uuids, uppart::UuidPolicy::Namespace(_));
     if uppart::is_assembly(&source) {
-        if !o.overrides.is_empty() || ap242 {
+        if ap242 {
             return Err("assembly export supports the declared pose and AP214 only".into());
         }
-        let a = uppart::compile_assembly(&source, &o.input)?;
+        let a = uppart::compile_assembly_with(&source, &o.input, &o.overrides)?;
         if a.uses_facets {
             warn_facets();
         }
         if o.cmd == "info" {
-            info(&a.name, &a.measurements, a.faces, &[], false, o.json)
+            info(
+                &a.name,
+                &a.measurements,
+                a.faces,
+                &a.parameters,
+                false,
+                o.json,
+            )
         } else if let Some(path) = o.output {
             eprintln!(
                 "warning: exporting all solids in the declared pose without assembly hierarchy, joints or metadata"

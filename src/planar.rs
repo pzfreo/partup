@@ -48,13 +48,19 @@ fn outline(edges: Vec<Geom>) -> R<Region> {
     r.check_simple().map_err(error)?;
     Ok(r)
 }
-// Conceptual 20-degree external spur gear. Circular lands and roots,
+// Conceptual full-depth external spur gear. Circular lands and roots,
 // chordal involute flanks and radial relief below the base circle.
-fn gear(n: usize, m: f64, backlash: f64, phase: f64) -> R<Region> {
-    if !(18..=128).contains(&n) || backlash < 0. {
-        return Err("expected 18..128 teeth and nonnegative backlash".into());
+fn gear(n: usize, m: f64, backlash: f64, pressure: f64, phase: f64) -> R<Region> {
+    // Full-depth rack undercut limit. At 20 degrees the minimum remains 18.
+    if !(3..=128).contains(&n) || n as f64 * pressure.sin().powi(2) < 2. || backlash < 0. {
+        return Err(
+            "expected teeth above the rack undercut limit, at most 128, and nonnegative backlash"
+                .into(),
+        );
     }
-    let pressure = 20_f64.to_radians();
+    if !(0. ..PI / 2.).contains(&pressure) || pressure == 0. {
+        return Err("invalid pressure angle".into());
+    }
     let pitch = m * n as f64 / 2.;
     let base = pitch * pressure.cos();
     let tip = pitch + m;
@@ -442,10 +448,15 @@ impl SketchEval<'_> {
             Move(c) => return Ok(transform(r, self.p(c)?, 0., false)),
             Turn(e) => return Ok(transform(r, V::ZERO, self.radians(e)?, false)),
             Mirror(x) => return Ok(transform(r, V::ZERO, if *x { 0. } else { PI }, true)),
-            Spin(n) => {
+            Spin(n, step) => {
                 let n = self.count(n)?;
+                let step = step
+                    .as_ref()
+                    .map(|e| self.radians(e))
+                    .transpose()?
+                    .unwrap_or(TAU / n as f64);
                 for i in 0..n {
-                    add(V::ZERO, TAU * i as f64 / n as f64)?;
+                    add(V::ZERO, step * i as f64)?;
                 }
             }
             _ => {
@@ -467,6 +478,45 @@ impl SketchEval<'_> {
             Ok(())
         };
         match t {
+            Choice(items, i) => {
+                let index = typed(i, self.env, ParameterType::Count)?;
+                if index < 0. {
+                    return Err("invalid pattern index".into());
+                }
+                return self.positions(items.get(index as usize).ok_or("invalid pattern index")?);
+            }
+            Mirrored(list, axis) => {
+                for p in self.positions(list)? {
+                    add(p)?;
+                    if axis != "x" && p.x != 0. {
+                        add(V::new(-p.x, p.y))?;
+                    }
+                    if axis != "y" && p.y != 0. {
+                        add(V::new(p.x, -p.y))?;
+                    }
+                    if axis == "both" && p.x != 0. && p.y != 0. {
+                        add(-p)?;
+                    }
+                }
+            }
+            Plot(var, range, point) => {
+                let [a, b, n] = range.as_ref();
+                let (a, b, n) = (scalar(a, self.env)?, scalar(b, self.env)?, self.count(n)?);
+                let mut local = self.env.clone();
+                for i in 0..n {
+                    local.insert(
+                        var.clone(),
+                        parameter(
+                            a + (b - a) * i as f64 / (n - 1).max(1) as f64,
+                            ParameterType::Ratio,
+                        )?,
+                    );
+                    add(V::new(
+                        length(&point[0], &local)?,
+                        length(&point[1], &local)?,
+                    ))?;
+                }
+            }
             Named(key) => {
                 for i in 0..=1024 {
                     if !self.env.contains_key(&format!("{key}.{i}.x")) {
@@ -551,6 +601,7 @@ impl SketchEval<'_> {
                 teeth,
                 module,
                 backlash,
+                pressure,
                 turn,
             } => gear(
                 self.count(teeth)?,
@@ -560,6 +611,11 @@ impl SketchEval<'_> {
                     .map(|e| length(e, self.env))
                     .transpose()?
                     .unwrap_or(0.),
+                pressure
+                    .as_ref()
+                    .map(|e| self.radians(e))
+                    .transpose()?
+                    .unwrap_or(20_f64.to_radians()),
                 turn.as_ref()
                     .map(|e| self.radians(e))
                     .transpose()?
@@ -590,12 +646,20 @@ impl SketchEval<'_> {
                 ))
                 .map_err(error)
             }
-            Profile::BoundPolygon(key, o) => {
-                self.poly(&self.positions(&Transform::Named(key.clone()))?, o)
+            Profile::BoundPolygon(key, o) => self.poly(&self.positions(key)?, o),
+            Profile::BoundStroke(path, width) => {
+                let w = self.positive(width)?;
+                let pts = self.positions(path)?;
+                union(
+                    pts.windows(2)
+                        .map(|p| stroke(Geom::Line { a: p[0], b: p[1] }, w))
+                        .collect::<R<_>>()?,
+                )
             }
             Profile::Ellipse(..) => Err("ellipse requires a standalone outline".into()),
             Profile::Plot { .. } => Err("plot requires sew".into()),
             Profile::Point(_) => Err("point formula needs a vertex context".into()),
+            Profile::Offset(p, d) => child(p)?.offset(length(d, self.env)?).map_err(error),
             Profile::Round(p, r) => {
                 let radius = self.positive(r)?;
                 let mut shape = child(p)?;
@@ -735,6 +799,70 @@ fn touching_islands(points: &[V], radii: &[f64]) -> R<Option<Section>> {
     contours(Region { loops }).map(Some)
 }
 
+// Preserve exact conics through rigid transformations. Separate profiles
+// must be disjoint, so use a conservative bounding circle test.
+fn ellipse_instances(ctx: &SketchEval, p: &Profile) -> R<Option<Vec<(crate::ir::Oval, f64)>>> {
+    let Profile::Transform(child, t) = p else {
+        if let Profile::Ellipse(w, h, c) = p {
+            let center = array(c.as_ref().map(|p| ctx.p(p)).transpose()?.unwrap_or(V::ZERO));
+            return Ok(Some(vec![(
+                crate::ir::Oval {
+                    center,
+                    radii: [ctx.positive(w)? / 2., ctx.positive(h)? / 2.],
+                },
+                0.,
+            )]));
+        }
+        return Ok(None);
+    };
+    let Some(items) = ellipse_instances(ctx, child)? else {
+        return Ok(None);
+    };
+    let mut result = vec![];
+    let mut copy = |delta: V, a: f64| -> R<()> {
+        let x = polar(a);
+        for (oval, angle) in &items {
+            if result.len() >= 1024 {
+                return Err("ellipse pattern limit".into());
+            }
+            let mut o = oval.clone();
+            o.center = array(delta + x * oval.center[0] + x.perp() * oval.center[1]);
+            result.push((o, angle + a));
+        }
+        Ok(())
+    };
+    match t.as_ref() {
+        Transform::Move(p) => copy(ctx.p(p)?, 0.)?,
+        Transform::Turn(e) => copy(V::ZERO, ctx.radians(e)?)?,
+        Transform::Spin(n, step) => {
+            let n = ctx.count(n)?;
+            let step = step
+                .as_ref()
+                .map(|e| ctx.radians(e))
+                .transpose()?
+                .unwrap_or(TAU / n as f64);
+            for i in 0..n {
+                copy(V::ZERO, step * i as f64)?;
+            }
+        }
+        Transform::Mirror(_) => return Err("unsupported ellipse reflection".into()),
+        other => {
+            for delta in ctx.positions(other)? {
+                copy(delta, 0.)?;
+            }
+        }
+    }
+    for (i, (o, _)) in result.iter().enumerate() {
+        for (other, _) in &result[..i] {
+            let d = (o.center[0] - other.center[0]).hypot(o.center[1] - other.center[1]);
+            if d <= o.radii[0].max(o.radii[1]) + other.radii[0].max(other.radii[1]) {
+                return Err("ellipse copies need separated bounding circles".into());
+            }
+        }
+    }
+    Ok(Some(result))
+}
+
 pub(super) fn section(sketch: &Sketch, env: &Env, formulas: &super::Formulas) -> R<Section> {
     let budget = std::cell::Cell::new(1024);
     let mut ctx = SketchEval {
@@ -745,6 +873,11 @@ pub(super) fn section(sketch: &Sketch, env: &Env, formulas: &super::Formulas) ->
     };
     let plain = |o: &Options| o == &Options::default();
     if let [(_, p)] = sketch.profiles.as_slice() {
+        if matches!(p, Profile::Transform(..))
+            && let Some(items) = ellipse_instances(&ctx, p)?
+        {
+            return Ok(Section::OrientedEllipses(items));
+        }
         match p {
             Profile::Polygon(pts, opts)
                 if opts.turn.is_none()

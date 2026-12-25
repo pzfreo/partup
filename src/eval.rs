@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "math.rs"]
 mod math;
+pub(crate) use math::Env;
 use math::*;
 pub(crate) fn check_bindings(items: &[Binding]) -> Result<(), String> {
     bindings(items, &Default::default(), Env::new()).map(|_| ())
@@ -13,6 +14,7 @@ type Formulas<'a> = BTreeMap<String, (&'a [String], &'a Profile, Env)>;
 #[derive(Default)]
 struct Special<'a> {
     formulas: Formulas<'a>,
+    world: BTreeMap<String, Vec<[f64; 3]>>,
     grids: BTreeMap<String, Vec<Vec<[f64; 3]>>>,
 }
 
@@ -22,15 +24,25 @@ fn bind_special<'a>(
     env: &mut Env,
     special: &mut Special<'a>,
 ) -> Result<bool, String> {
-    if env.contains_key(name)
+    if env.defined(name)
+        || env.contains_key(name)
         || env.contains_key(&format!("{name}.x"))
         || env.contains_key(&format!("{name}.0.x"))
         || special.formulas.contains_key(name)
+        || special.world.contains_key(name)
         || special.grids.contains_key(name)
     {
         return Err(format!("duplicate binding {name}"));
     }
     match &expr.kind {
+        ExprKind::Function(params, body) => env.define(name, params, body),
+        ExprKind::WorldPoints(pts) => {
+            let values = pts
+                .iter()
+                .map(|p| xyz(p, env))
+                .collect::<Result<Vec<_>, _>>()?;
+            special.world.insert(name.into(), values);
+        }
         ExprKind::Grid(rows) => {
             let points = rows
                 .iter()
@@ -42,7 +54,28 @@ fn bind_special<'a>(
                 .collect::<Result<Vec<_>, _>>()?;
             special.grids.insert(name.into(), points);
         }
+        ExprKind::List(items) => {
+            for (i, e) in items.iter().enumerate() {
+                let field = match i {
+                    0 => "x".into(),
+                    1 => "y".into(),
+                    2 => "z".into(),
+                    _ => i.to_string(),
+                };
+                env.insert(format!("{name}.{field}"), eval(e, env)?);
+            }
+        }
+        ExprKind::Triple(p) => {
+            for (k, e) in ["x", "y", "z"].iter().zip(p.iter()) {
+                env.insert(format!("{name}.{k}"), eval(e, env)?);
+            }
+        }
         ExprKind::Formula(args, body) => {
+            if let Profile::Point(p) = body.as_ref() {
+                for (axis, e) in ["x", "y"].iter().zip(p) {
+                    env.define(&format!("{name}.{axis}"), args, e);
+                }
+            }
             special
                 .formulas
                 .insert(name.into(), (args, body, env.clone()));
@@ -185,14 +218,104 @@ fn skin_frame(rows: &[Vec<[f64; 3]>]) -> Result<(Frame, f64, f64), String> {
     ))
 }
 
+fn coil_motion(c: &Coil, env: &Env, wire: f64) -> Result<Motion, String> {
+    let f = match &c.axis {
+        Some(p) => explicit_frame(p, env)?,
+        None => Frame {
+            origin: [0.; 3],
+            x: [1., 0., 0.],
+            z: [0., 0., 1.],
+        },
+    };
+    let radius = length(&c.diameter, env)? / 2.;
+    let pitch = length(&c.pitch, env)?;
+    let turns = scalar(&c.turns, env)?;
+    if radius <= wire / 2. || pitch <= 0. || turns <= 0. || turns > 100. {
+        return Err("invalid coil dimensions".into());
+    }
+    // The wire section is normal to the helix derivative at zero.
+    let x = f.x;
+    let z = f.z;
+    let y = [
+        z[1] * x[2] - z[2] * x[1],
+        z[2] * x[0] - z[0] * x[2],
+        z[0] * x[1] - z[1] * x[0],
+    ];
+    let section = Frame {
+        origin: std::array::from_fn(|i| f.origin[i] + radius * x[i]),
+        x,
+        z: unit(std::array::from_fn(|i| {
+            radius * y[i] + pitch / std::f64::consts::TAU * z[i]
+        }))?,
+    };
+    Ok(Motion::Helix {
+        placement: Some(Box::new(section)),
+        origin: f.origin,
+        axis: z,
+        left: false,
+        pitch,
+        turns,
+    })
+}
+fn transverse(face: &FaceRef) -> bool {
+    matches!(
+        face.role.as_str(),
+        "left" | "right" | "front" | "back" | "floor"
+    )
+}
+fn support_position(
+    face: &FaceRef,
+    first: Option<&SweepFeature>,
+    following: &[Operation],
+    reversed: &BTreeSet<String>,
+) -> Result<(String, Plane, f64, bool), String> {
+    let first = first.ok_or("missing stock for support")?;
+    let key = if face.role == "floor" {
+        if !following.iter().any(|op|matches!(op,Operation::Sweep(s) if s.feature==face.feature && s.op==Boolean::Cut && s.motion==Motion::Linear)){return Err("floor requires a blind cut".into());}
+        format!(
+            "{}.{}",
+            face.feature,
+            if reversed.contains(&face.feature) {
+                "bottom"
+            } else {
+                "top"
+            }
+        )
+    } else {
+        format!("{}.{}", face.feature, face.role)
+    };
+    let f = crate::step::support_plane(first, following, &key)?;
+    for plane in [Plane::Xy, Plane::Xz, Plane::Yz] {
+        let [x, y, z] = plane.local(f.z);
+        if x.hypot(y) < 1e-10 {
+            return Ok((key, plane, plane.local(f.origin)[2], z > 0.));
+        }
+    }
+    Err("expected a principal support plane".into())
+}
+
 fn history<'a>(
     part: &'a Part,
     env: &mut Env,
     mut special: Special<'a>,
+    overrides: &BTreeMap<String, f64>,
+    parameters: &mut Vec<Parameter>,
     root: Option<&std::path::Path>,
     reversed: &mut BTreeSet<String>,
 ) -> Result<(SweepFeature, Vec<Operation>), String> {
     let mut tools = BTreeMap::new();
+    for import in &part.imports {
+        tools.insert(
+            &import.alias,
+            (
+                &import.file,
+                env.arguments
+                    .get(&import.alias)
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
+        );
+    }
     let mut sketches = BTreeMap::new();
     let mut placed = BTreeMap::new();
     let mut features = BTreeMap::<String, (Plane, f64, f64)>::new();
@@ -444,12 +567,15 @@ fn history<'a>(
                 let file = &part
                     .imports
                     .iter()
-                    .find(|(k, _)| k == id)
+                    .find(|i| &i.alias == id)
                     .ok_or("unknown part")?
-                    .1;
+                    .file;
                 let path = imports::sibling(root.ok_or("import requires a path")?, file)?;
                 let source = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-                let model = evaluate(&crate::parse(&source)?, &Default::default())?;
+                let model = evaluate(
+                    &crate::parse(&source)?,
+                    &tools.get(id).ok_or("unknown part")?.1,
+                )?;
                 if !model.pmi.is_empty() {
                     return Err("cannot flatten imported PMI".into());
                 }
@@ -512,12 +638,19 @@ fn history<'a>(
                     pose: pose.as_ref().map(|p| explicit_frame(p, env)).transpose()?,
                 });
             }
+            Statement::Parameter(b) => {
+                if parameters.iter().any(|p| p.name == b.name) {
+                    return Err(format!("duplicate parameter {}", b.name));
+                }
+                parameters.push(assembly_binding(env, b, overrides)?.ok_or("expected parameter")?);
+            }
             Statement::Let(id, expr) => {
                 if !bind_special(id, expr, env, &mut special)? {
                     env.insert(id.clone(), eval(expr, env)?);
                 }
             }
             Statement::Drill {
+                station,
                 name,
                 support,
                 at,
@@ -548,22 +681,40 @@ fn history<'a>(
                 {
                     return Err(format!("invalid hole pattern {name}"));
                 }
+                let world = if let Transform::Named(id) = at.as_ref() {
+                    special.world.get(id)
+                } else {
+                    None
+                };
                 let (key, plane, start, top, placement) = if support.role.is_empty() {
-                    let def = part
-                        .frames
-                        .iter()
-                        .find(|f| f.name == support.feature)
-                        .ok_or("unknown drill frame")?;
-                    let frame = explicit_frame(&def.definition, env)?;
+                    let frame = if let Some(w) = station {
+                        let plane = match support.feature.as_str() {
+                            "xy" => Plane::Xy,
+                            "xz" => Plane::Xz,
+                            _ => Plane::Yz,
+                        };
+                        Frame {
+                            origin: plane.world([0., 0.], length(w, env)?),
+                            z: plane.world([0., 0.], 1.),
+                            x: plane.world([1., 0.], 0.),
+                        }
+                    } else {
+                        let def = part
+                            .frames
+                            .iter()
+                            .find(|f| f.name == support.feature)
+                            .ok_or("unknown drill frame")?;
+                        explicit_frame(&def.definition, env)?
+                    };
                     if first.is_none()
-                        || countersink.is_some()
-                        || (depth.is_none() && counterbore.is_some())
+                        || world.is_some()
                         || matches!(at.as_ref(), Transform::World(_))
                     {
                         return Err("unsupported frame drill".into());
                     }
                     // Keep the simple blind sweep available to sampled stocks.
                     if let Some(h) = depth
+                        && countersink.is_none()
                         && counterbore.is_none()
                     {
                         let [a, b, c] = frame.x;
@@ -590,6 +741,10 @@ fn history<'a>(
                         continue;
                     }
                     (support.feature.clone(), Plane::Xy, 0., true, Some(frame))
+                } else if transverse(support) {
+                    let (key, plane, w, top) =
+                        support_position(support, first.as_ref(), &following, reversed)?;
+                    (key, plane, w, top, None)
                 } else {
                     let (key, top) = cap_key(support, reversed)?;
                     let &(plane, base, height) = features
@@ -600,7 +755,15 @@ fn history<'a>(
                     }
                     (key, plane, base + if top { height } else { 0. }, top, None)
                 };
-                let mut centers = if let Transform::World(points) = at.as_ref() {
+                let mut centers = if let Some(points) = world {
+                    points
+                        .iter()
+                        .map(|&p| {
+                            let [x, y, _] = plane.local(p);
+                            [x, y]
+                        })
+                        .collect()
+                } else if let Transform::World(points) = at.as_ref() {
                     if points.len() > 1024 {
                         return Err("too many hole locations".into());
                     }
@@ -614,9 +777,10 @@ fn history<'a>(
                 } else {
                     planar::centers(at, env)?
                 };
-                if !top && !matches!(at.as_ref(), Transform::World(_)) {
+                if !top && world.is_none() && !matches!(at.as_ref(), Transform::World(_)) {
                     for pt in &mut centers {
-                        pt[1] = -pt[1];
+                        let axis = usize::from(!transverse(support));
+                        pt[axis] = -pt[axis];
                     }
                 }
                 for (i, p) in centers.iter().enumerate() {
@@ -660,6 +824,12 @@ fn history<'a>(
                         (Plane::Xy, len(&s.offset, env)?, 1., None)
                     }
                     Support::Plane(p) => (*p, len(&s.offset, env)?, 1., None),
+                    Support::Face(face) if transverse(face) => {
+                        let (key, plane, w, top) =
+                            support_position(face, first.as_ref(), &following, reversed)?;
+                        let sign = if top { 1. } else { -1. };
+                        (plane, w + sign * len(&s.offset, env)?, sign, Some(key))
+                    }
                     Support::Face(face) => {
                         let (key, top) = cap_key(face, reversed)?;
                         let &(plane, base, h) = features
@@ -791,15 +961,29 @@ fn history<'a>(
                 }
             }
             Statement::Shell { name, open, wall } => {
-                let (_, top) = cap_key(open, reversed)?;
+                let feature = open.first().ok_or("missing shell opening")?.feature.clone();
+                let mut caps = vec![];
+                for open in open {
+                    if open.feature != feature {
+                        return Err("shell openings must share a feature".into());
+                    }
+                    let cap = if transverse(open) && open.role != "floor" {
+                        open.role.clone()
+                    } else if cap_key(open, reversed)?.1 {
+                        "end".into()
+                    } else {
+                        "start".into()
+                    };
+                    caps.push(cap);
+                }
                 let wall = length(wall, env)?;
-                if wall <= 0. || !names.contains(&open.feature) || !names.insert(name.clone()) {
+                if wall <= 0. || !names.contains(&feature) || !names.insert(name.clone()) {
                     return Err("invalid shell".into());
                 }
                 following.push(Operation::Shell {
                     name: name.clone(),
-                    feature: open.feature.clone(),
-                    cap: if top { "end" } else { "start" }.into(),
+                    feature,
+                    caps,
                     wall,
                 });
             }
@@ -807,22 +991,38 @@ fn history<'a>(
                 name,
                 inputs,
                 count,
-                axis,
+                ..
+            }
+            | Statement::Repeat {
+                name,
+                inputs,
+                count,
+                ..
             } => {
                 let count = typed(count, env, ParameterType::Count)?;
                 if !(2. ..=256.).contains(&count)
-                    || *axis >= 3
                     || inputs.is_empty()
                     || inputs.iter().any(|s| !names.contains(s))
                     || !names.insert(name.clone())
                 {
                     return Err("invalid solid pattern".into());
                 }
-                following.push(Operation::Spin {
+                following.push(Operation::Pattern {
                     name: name.clone(),
                     inputs: inputs.clone(),
                     count: count as usize,
-                    axis: *axis,
+                    increment: match item {
+                        Statement::Spin { axis, step, .. } if *axis < 3 => PatternStep::Rotate(
+                            *axis,
+                            step.as_ref()
+                                .map(|e| typed(e, env, ParameterType::Angle))
+                                .transpose()?
+                                .unwrap_or(360. / count)
+                                .to_radians(),
+                        ),
+                        Statement::Repeat { by, .. } => PatternStep::Translate(xyz(by, env)?),
+                        _ => return Err("invalid pattern axis".into()),
+                    },
                 });
             }
             Statement::Mirror {
@@ -840,6 +1040,9 @@ fn history<'a>(
                 });
             }
             Statement::Tube {
+                coil,
+                spline,
+                wall,
                 name,
                 points,
                 diameter,
@@ -852,7 +1055,15 @@ fn history<'a>(
                     .collect::<Result<Vec<_>, _>>()?;
                 let diameter = length(diameter, env)?;
                 let bend = bend.as_ref().map(|e| length(e, env)).transpose()?;
-                if points.len() < 2
+                let bore = wall
+                    .as_ref()
+                    .map(|w| length(w, env).map(|w| diameter - 2. * w))
+                    .transpose()?;
+                if bore.is_some_and(|d| d <= 0. || d >= diameter) {
+                    return Err("invalid tube wall".into());
+                }
+                if (points.len() < 2 && coil.is_none())
+                    || (*spline && bend.is_some())
                     || diameter <= 0.
                     || bend.is_some_and(|b| b <= diameter / 2.)
                     || !names.insert(name.clone())
@@ -868,7 +1079,19 @@ fn history<'a>(
                     plane: Plane::Xy,
                     base: 0.,
                     height: 0.,
-                    motion: Motion::Tube { points, bend },
+                    motion: if let Some(c) = coil {
+                        if bend.is_some() || bore.is_some() {
+                            return Err("unsupported coil option".into());
+                        }
+                        coil_motion(c, env, diameter)?
+                    } else {
+                        Motion::Tube {
+                            points,
+                            bend,
+                            bore,
+                            spline: *spline,
+                        }
+                    },
                     op: if *cut { Boolean::Cut } else { Boolean::Add },
                     support: None,
                 };
@@ -959,7 +1182,37 @@ fn history<'a>(
                 let mut selected = Vec::new();
                 for set in edges {
                     selected.push(match set {
+                        EdgeSet::Faces {
+                            first,
+                            second,
+                            convex,
+                        } => {
+                            let resolve = |g: &FaceGroup| -> Result<FaceGroup, String> {
+                                let mut out = g.clone();
+                                for (id, role) in &mut out.0 {
+                                    if !names.contains(id) {
+                                        return Err(format!("unknown feature {id}"));
+                                    }
+                                    match role.as_str() {
+                                        "top" => *role = "end".into(),
+                                        "bottom" => *role = "start".into(),
+                                        "start" if reversed.contains(id) => *role = "end".into(),
+                                        "end" if reversed.contains(id) => *role = "start".into(),
+                                        _ => {}
+                                    }
+                                }
+                                Ok(out)
+                            };
+                            EdgeSet::Faces {
+                                first: resolve(first)?,
+                                second: resolve(second)?,
+                                convex: *convex,
+                            }
+                        }
                         EdgeSet::Near(p) if first.is_some() => EdgeSet::Near(xyz(p, env)?),
+                        EdgeSet::Vertical(id) if names.contains(id) => {
+                            EdgeSet::Vertical(id.clone())
+                        }
                         EdgeSet::All(id) if names.contains(id) => EdgeSet::All(id.clone()),
                         EdgeSet::Shared {
                             first,
@@ -1057,6 +1310,7 @@ fn history<'a>(
                     .ok_or_else(|| format!("unknown sketch {}", decl.sketch))?;
                 let placement = placed.get(&decl.sketch);
                 if placement.is_some()
+                    && decl.op != Boolean::Cut
                     && decl.height.is_none()
                     && decl.axis.is_none()
                     && decl.helix.is_none()
@@ -1078,7 +1332,7 @@ fn history<'a>(
                         return Err("invalid wrap support or height".into());
                     }
                     (*offset, h, Motion::Wrap(key.clone()))
-                } else if let Some((pitch, turns, about)) = &decl.helix {
+                } else if let Some((pitch, turns, about, left)) = &decl.helix {
                     let (origin, axis) = match part
                         .frames
                         .iter()
@@ -1093,7 +1347,7 @@ fn history<'a>(
                                 scalar(&z[2], env)?,
                             ])?,
                         ),
-                        None if decl.op == Boolean::Add => (
+                        None => (
                             [0.; 3],
                             match about.as_str() {
                                 "x" => [1., 0., 0.],
@@ -1117,6 +1371,7 @@ fn history<'a>(
                             axis,
                             origin,
                             pitch,
+                            left: *left,
                             turns,
                         },
                     )
@@ -1186,7 +1441,32 @@ fn history<'a>(
                         (base, h, Motion::Linear)
                     }
                 } else {
-                    (*offset, 0., Motion::Through)
+                    (
+                        *offset,
+                        0.,
+                        placement
+                            .cloned()
+                            .map_or(Motion::Through, Motion::PlacedThrough),
+                    )
+                };
+                let motion = if let Some(e) = &decl.draft {
+                    let angle = typed(e, env, ParameterType::Angle)?.to_radians();
+                    if motion != Motion::Linear
+                        || matches!(decl.sweep, Sweep::Both)
+                        || angle.abs() >= std::f64::consts::FRAC_PI_2
+                    {
+                        return Err("draft needs one linear pull below 90 degrees".into());
+                    }
+                    if angle == 0. {
+                        motion
+                    } else {
+                        Motion::Draft {
+                            angle,
+                            down: reversed.contains(&decl.name),
+                        }
+                    }
+                } else {
+                    motion
                 };
                 if !base.is_finite() || !(base + height).is_finite() {
                     return Err("invalid sweep bounds".into());
@@ -1239,9 +1519,27 @@ fn resolve(
     env: Env,
     root: Option<&std::path::Path>,
 ) -> Result<Model, String> {
-    let (mut env, parameters, special) = bindings(&part.bindings, overrides, env)?;
+    let early = overrides
+        .iter()
+        .filter(|(id, _)| {
+            !part
+                .history
+                .iter()
+                .any(|s| matches!(s,Statement::Parameter(b) if b.name==**id))
+        })
+        .map(|(k, v)| (k.clone(), *v))
+        .collect();
+    let (mut env, mut parameters, special) = bindings(&part.bindings, &early, env)?;
     let mut reversed = BTreeSet::new();
-    let (first, mut following) = history(part, &mut env, special, root, &mut reversed)?;
+    let (first, mut following) = history(
+        part,
+        &mut env,
+        special,
+        overrides,
+        &mut parameters,
+        root,
+        &mut reversed,
+    )?;
     let section = &first.section;
     let dim = |e: &Expr| {
         let n = length(e, &env)?;
@@ -1262,7 +1560,7 @@ fn resolve(
             || following.iter().any(|op| match op {
                 Operation::Drill(d) => d.name == hole.name,
                 Operation::Sweep(f) => f.feature == hole.name,
-                Operation::Spin { name, .. }
+                Operation::Pattern { name, .. }
                 | Operation::Mirror { name, .. }
                 | Operation::Shell { name, .. }
                 | Operation::EdgeFinish { name, .. }
@@ -1397,6 +1695,16 @@ fn resolve(
         parameters,
     };
     crate::step::inspect(&mut model)?;
+    for (axis, e) in &part.size_limits {
+        let limit = length(e, &env)?;
+        let actual = model.measurements().dimensions[*axis];
+        if actual > limit {
+            return Err(format!(
+                "size.{} is {actual} above {limit}",
+                ["x", "y", "z"][*axis]
+            ));
+        }
+    }
     for datum in &model.pmi.datums {
         let role = if datum.cap == Cap::Top {
             "top"
@@ -1509,6 +1817,33 @@ fn explicit_frame(place: &Placement, env: &Env) -> Result<Frame, String> {
         _ => Err("expected explicit frame".into()),
     }
 }
+fn spin_frames(
+    seed: &Placement,
+    count: &Expr,
+    axis: usize,
+    env: &Env,
+) -> Result<Vec<Frame>, String> {
+    let n = typed(count, env, ParameterType::Count)?;
+    if !(1. ..=1024.).contains(&n) || n.fract() != 0. {
+        return Err("invalid frame count".into());
+    }
+    let f = explicit_frame(seed, env)?;
+    let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
+    Ok((0..n as usize)
+        .map(|i| {
+            let (s, c) = (std::f64::consts::TAU * i as f64 / n).sin_cos();
+            let rotate = |mut v: [f64; 3]| {
+                (v[a], v[b]) = (c * v[a] - s * v[b], s * v[a] + c * v[b]);
+                v
+            };
+            Frame {
+                origin: rotate(f.origin),
+                x: rotate(f.x),
+                z: rotate(f.z),
+            }
+        })
+        .collect())
+}
 type Frames = (BTreeMap<String, Frame>, BTreeMap<String, Vec<Frame>>);
 fn frames(
     part: &Part,
@@ -1519,7 +1854,11 @@ fn frames(
     let mut sets = BTreeMap::new();
     let mut out = BTreeMap::new();
     let cap = |face: &FaceRef| -> Result<Frame, String> {
-        let (key, _) = cap_key(face, reversed)?;
+        let key = if transverse(face) {
+            format!("{}.{}", face.feature, face.role)
+        } else {
+            cap_key(face, reversed)?.0
+        };
         model.topology.face(&key)?;
         model
             .topology
@@ -1534,18 +1873,64 @@ fn frames(
         }
         if let Placement::Axis { hole, support } = &decl.definition
             && let Some(p) = model.following.iter().find_map(|o| match o {
-                Operation::Drill(p) if p.placement.is_none() && &p.name == hole => Some(p),
+                Operation::Drill(p) if &p.name == hole => Some(p),
                 _ => None,
             })
         {
-            let sign = if p.top { 1. } else { -1. };
+            if let Some(frame) = &p.placement {
+                let mut target = cap(support)?;
+                let x = frame.x;
+                let [a, b, c] = x;
+                let [u, v, w] = frame.z;
+                let y = [v * c - w * b, w * a - u * c, u * b - v * a];
+                let dot = |d: [f64; 3]| -> f64 { d.iter().zip(frame.z).map(|(i, j)| i * j).sum() };
+                let along = dot(std::array::from_fn(|i| frame.origin[i] - target.origin[i]));
+                if dot(target.z).abs() < 1. - 1e-12
+                    || along < 0.
+                    || p.depth.is_some_and(|h| along > h)
+                {
+                    return Err("axis outside drilled span".into());
+                }
+                target.x = x;
+                let group = p
+                    .centers
+                    .iter()
+                    .map(|[dx, dy]| Frame {
+                        origin: std::array::from_fn(|i| {
+                            frame.origin[i] + x[i] * dx + y[i] * dy - frame.z[i] * along
+                        }),
+                        ..target.clone()
+                    })
+                    .collect();
+                sets.insert(decl.name.clone(), group);
+                continue;
+            }
+            let mut sign = if p.top { 1. } else { -1. };
             let offset = if support.feature == *hole && support.role == "floor" {
                 p.start - sign * p.depth.ok_or("through hole has no floor")?
             } else {
-                if cap_key(support, reversed)?.0 != p.support {
-                    return Err("hole axis requires original support or floor".into());
+                let key = if transverse(support) {
+                    format!("{}.{}", support.feature, support.role)
+                } else {
+                    cap_key(support, reversed)?.0
+                };
+                if key == p.support {
+                    p.start
+                } else {
+                    let f = model
+                        .topology
+                        .planes
+                        .get(&key)
+                        .ok_or("axis requires a unique planar support")?;
+                    let [a, b, z] = p.plane.local(f.z);
+                    let w = p.plane.local(f.origin)[2];
+                    let along = (p.start - w) * sign;
+                    if a.hypot(b) > 1e-10 || along < 0. || p.depth.is_some_and(|h| along > h) {
+                        return Err("axis outside drilled span".into());
+                    }
+                    sign = z.signum();
+                    w
                 }
-                p.start
             };
             let group = p
                 .centers
@@ -1561,7 +1946,11 @@ fn frames(
         }
         let frame = match &decl.definition {
             Placement::Explicit { .. } => explicit_frame(&decl.definition, env)?,
-            Placement::Face { support, at } => {
+            Placement::Spin { seed, count, axis } => {
+                sets.insert(decl.name.clone(), spin_frames(seed, count, *axis, env)?);
+                continue;
+            }
+            Placement::Face { support, at, x } => {
                 let (mut f, top) = if support.role == "floor" {
                     let Some(Operation::Split {
                         plane: Plane::Xy,
@@ -1584,7 +1973,11 @@ fn frames(
                         !*positive,
                     )
                 } else {
-                    let (key, top) = cap_key(support, reversed)?;
+                    let (key, top) = if transverse(support) {
+                        (format!("{}.{}", support.feature, support.role), true)
+                    } else {
+                        cap_key(support, reversed)?
+                    };
                     let f = if let Some(end) = model.topology.extremities.get(&key) {
                         end.clone()
                     } else {
@@ -1614,6 +2007,18 @@ fn frames(
                         _ => [a, b, f.origin[2]],
                     };
                 }
+                if let Some(dir) = x {
+                    let dir = unit([
+                        scalar(&dir[0], env)?,
+                        scalar(&dir[1], env)?,
+                        scalar(&dir[2], env)?,
+                    ])?;
+                    let dot: f64 = dir.iter().zip(f.z).map(|(a, b)| a * b).sum();
+                    if dot.abs() > 1. - 1e-12 {
+                        return Err("parallel frame directions".into());
+                    }
+                    f.x = unit(std::array::from_fn(|i| dir[i] - dot * f.z[i]))?;
+                }
                 f
             }
             Placement::Axis {
@@ -1637,8 +2042,25 @@ fn frames(
     Ok((out, sets))
 }
 
-pub(crate) fn assembly_frame(place: &Placement) -> Result<Frame, String> {
-    explicit_frame(place, &Env::new())
+pub(crate) fn assembly_binding(
+    env: &mut Env,
+    b: &Binding,
+    overrides: &BTreeMap<String, f64>,
+) -> Result<Option<Parameter>, String> {
+    let mut supplied = BTreeMap::new();
+    if let Some(value) = overrides.get(&b.name) {
+        supplied.insert(b.name.clone(), *value);
+    }
+    let (next, mut params, special) =
+        bindings(std::slice::from_ref(b), &supplied, std::mem::take(env))?;
+    if !special.world.is_empty() || !special.formulas.is_empty() || !special.grids.is_empty() {
+        return Err("unsupported assembly binding".into());
+    }
+    *env = next;
+    Ok(params.pop())
+}
+pub(crate) fn assembly_frame(place: &Placement, env: &Env) -> Result<Frame, String> {
+    explicit_frame(place, env)
 }
 
 #[cfg(test)]

@@ -13,8 +13,10 @@ pub struct Metadata {
     pub material: Option<Material>,
     pub color: Option<String>,
     pub targeted_colors: Vec<(Vec<String>, String)>,
+    pub center_of_mass_mm: Option<[f64; 3]>,
     pub mass_g: Option<f64>,
     pub bought: bool,
+    pub alternative_bought: bool,
     pub designation: Option<String>,
     /// Primary route first, followed by alternatives in declaration order.
     pub routes: Vec<Route>,
@@ -24,6 +26,7 @@ pub struct Material {
     pub name: String,
     pub density_g_mm3: Option<f64>,
     pub modulus_mpa: Option<f64>,
+    pub yield_mpa: Option<f64>,
     pub ultimate_mpa: Option<f64>,
 }
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -36,6 +39,9 @@ pub struct Route {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Process {
     pub name: String,
+    pub stock: Option<String>,
+    pub supports: Option<bool>,
+    pub multicolor: Option<bool>,
     pub process: Option<String>,
     pub walls: Option<u32>,
     pub infill_percent: Option<f64>,
@@ -72,6 +78,7 @@ pub struct Oval {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Section {
+    OrientedEllipses(Vec<(Oval, f64)>),
     EllipticRegion {
         outer: Oval,
         inner: Option<Oval>,
@@ -153,7 +160,14 @@ pub enum Motion {
     Loft {
         sections: Vec<(f64, Section)>,
     },
+    Draft {
+        angle: f64,
+        down: bool,
+    },
+    PlacedThrough(Frame),
     Tube {
+        spline: bool,
+        bore: Option<f64>,
         points: Vec<[f64; 3]>,
         bend: Option<f64>,
     },
@@ -161,6 +175,7 @@ pub enum Motion {
         placement: Option<Box<Frame>>,
         origin: [f64; 3],
         axis: [f64; 3],
+        left: bool,
         pitch: f64,
         turns: f64,
     },
@@ -205,8 +220,21 @@ pub struct DrillPattern {
     pub counterbore: Option<[f64; 2]>,
 }
 #[derive(Debug, Clone, PartialEq)]
+pub enum PatternStep {
+    Translate([f64; 3]),
+    Rotate(usize, f64),
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct FaceGroup(pub Vec<(String, String)>);
+#[derive(Debug, Clone, PartialEq)]
 pub enum EdgeSet<P> {
+    Faces {
+        first: FaceGroup,
+        second: FaceGroup,
+        convex: Option<bool>,
+    },
     Near(P),
+    Vertical(String),
     All(String),
     Shared {
         first: String,
@@ -259,11 +287,11 @@ pub enum Operation {
         tool: Box<Model>,
         pose: Option<Frame>,
     },
-    Spin {
+    Pattern {
         name: String,
         inputs: Vec<String>,
         count: usize,
-        axis: usize,
+        increment: PatternStep,
     },
     Drill(DrillPattern),
     Mirror {
@@ -274,7 +302,7 @@ pub enum Operation {
     Shell {
         name: String,
         feature: String,
-        cap: String,
+        caps: Vec<String>,
         wall: f64,
     },
     Finish {
@@ -461,7 +489,9 @@ impl Model {
                 area = PI * a * b;
                 moment = [x * area, y * area];
             }
-            Section::SplinePath(_) | Section::EllipticRegion { .. } => {
+            Section::OrientedEllipses(_)
+            | Section::SplinePath(_)
+            | Section::EllipticRegion { .. } => {
                 unreachable!("measurements require a built model")
             }
             Section::Rectangle { width, depth, bore } => {

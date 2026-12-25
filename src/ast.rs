@@ -2,8 +2,15 @@
 use std::ops::Range;
 
 #[derive(Debug, PartialEq)]
+pub struct Import {
+    pub alias: String,
+    pub file: String,
+    pub arguments: Vec<(String, Expr)>,
+    pub preceding: usize,
+}
+#[derive(Debug, PartialEq)]
 pub struct Part {
-    pub imports: Vec<(String, String)>,
+    pub imports: Vec<Import>,
     pub name: String,
     pub metadata: crate::ir::Metadata,
     pub frames: Vec<FrameDecl>,
@@ -11,6 +18,7 @@ pub struct Part {
     pub history: Vec<Statement>,
     pub hole: Option<Hole>,
     pub requirements: Vec<Requirement>,
+    pub size_limits: Vec<(usize, Expr)>,
 }
 #[derive(Debug, PartialEq)]
 pub struct Binding {
@@ -66,6 +74,7 @@ pub enum Profile {
         teeth: Expr,
         module: Expr,
         backlash: Option<Expr>,
+        pressure: Option<Expr>,
         turn: Option<Expr>,
     },
     Formula(String, Vec<Expr>),
@@ -73,10 +82,12 @@ pub enum Profile {
     Rect(Expr, Expr, Options),
     Ellipse(Expr, Expr, Option<Coord>),
     Circle(Expr, bool, Options),
-    Point(Coord),
+    Point([std::sync::Arc<Expr>; 2]),
+    Offset(Box<Profile>, Expr),
     Round(Box<Profile>, Expr),
     Polygon(Vec<Vertex>, Options),
-    BoundPolygon(String, Options),
+    BoundPolygon(Box<Transform>, Options),
+    BoundStroke(Box<Transform>, Expr),
     Ngon(Expr, Expr, Options),
     Path(Coord, Vec<Step>, Option<Expr>),
     Slot(Coord, Coord, Expr, Option<Expr>),
@@ -109,12 +120,15 @@ pub enum ArcSpec {
 }
 #[derive(Debug, PartialEq)]
 pub enum Transform {
+    Choice(Vec<Transform>, Expr),
     World(Vec<[Expr; 3]>),
     Named(String),
     Move(Coord),
     Turn(Expr),
     Mirror(bool),
-    Spin(Expr),
+    Spin(Expr, Option<Expr>),
+    Mirrored(Box<Transform>, String),
+    Plot(String, Box<[Expr; 3]>, Coord),
     Repeat(Vec<Coord>),
     Row(Coord, Coord, Expr),
     Grid(Coord, Coord, Coord),
@@ -132,6 +146,13 @@ pub enum Support {
     Placed(Box<Placement>),
     Plane(crate::ir::Plane),
     Face(FaceRef),
+}
+#[derive(Debug, PartialEq)]
+pub struct Coil {
+    pub diameter: Expr,
+    pub pitch: Expr,
+    pub turns: Expr,
+    pub axis: Option<Placement>,
 }
 #[derive(Debug, PartialEq)]
 pub enum Statement {
@@ -175,13 +196,21 @@ pub enum Statement {
         points: Vec<[Expr; 3]>,
         bend: Option<Expr>,
     },
+    Repeat {
+        name: String,
+        inputs: Vec<String>,
+        count: Expr,
+        by: Box<[Expr; 3]>,
+    },
     Spin {
         name: String,
         inputs: Vec<String>,
         count: Expr,
         axis: usize,
+        step: Option<Expr>,
     },
     Drill {
+        station: Option<Expr>,
         name: String,
         support: FaceRef,
         at: Box<Transform>,
@@ -197,7 +226,7 @@ pub enum Statement {
     },
     Shell {
         name: String,
-        open: FaceRef,
+        open: Vec<FaceRef>,
         wall: Expr,
     },
     Loft {
@@ -205,7 +234,11 @@ pub enum Statement {
         name: String,
         sections: Vec<String>,
     },
+    Parameter(Box<Binding>),
     Tube {
+        coil: Option<Box<Coil>>,
+        spline: bool,
+        wall: Option<Expr>,
         name: String,
         points: Vec<[Expr; 3]>,
         diameter: Expr,
@@ -237,8 +270,9 @@ pub enum Axis {
 }
 #[derive(Debug, PartialEq)]
 pub struct SweepDecl {
+    pub draft: Option<Expr>,
     pub wrap: Option<String>,
-    pub helix: Option<(Expr, Expr, String)>,
+    pub helix: Option<(Expr, Expr, String, bool)>,
     pub name: String,
     pub sketch: String,
     pub sweep: Sweep,
@@ -256,6 +290,11 @@ pub struct Expr {
 }
 #[derive(Debug, PartialEq)]
 pub enum ExprKind {
+    Function(Vec<String>, std::sync::Arc<Expr>),
+    List(Vec<Expr>),
+    Triple(Box<[Expr; 3]>),
+    PointComponent(String, std::sync::Arc<Vec<Expr>>),
+    WorldPoints(Vec<[Expr; 3]>),
     Grid(Vec<Vec<[Expr; 3]>>),
     Pattern(Box<Transform>),
     Formula(Vec<String>, Box<Profile>),
@@ -317,12 +356,18 @@ pub struct FrameDecl {
 }
 #[derive(Debug, PartialEq)]
 pub enum Placement {
+    Spin {
+        seed: Box<Placement>,
+        count: Expr,
+        axis: usize,
+    },
     Explicit {
         origin: Box<[Expr; 3]>,
         z: Box<[Expr; 3]>,
         x: Option<Box<[Expr; 3]>>,
     },
     Face {
+        x: Option<Box<[Expr; 3]>>,
         support: FaceRef,
         at: Vec<Expr>,
     },

@@ -15,9 +15,93 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    fn face_group(&mut self, id: &str) -> Result<crate::ir::FaceGroup, String> {
+        let mut id = id.to_owned();
+        let mut group = vec![];
+        loop {
+            let role = if self.take(".") { self.ident()? } else { "" };
+            if !matches!(
+                role,
+                "" | "top"
+                    | "bottom"
+                    | "start"
+                    | "end"
+                    | "left"
+                    | "right"
+                    | "front"
+                    | "back"
+                    | "walls"
+                    | "sides"
+            ) {
+                return Err(self.error("expected face group"));
+            }
+            group.push((id, role.to_owned()));
+            if !self.take("+") {
+                break;
+            }
+            if group.len() >= 256 {
+                return Err(self.error("face group limit"));
+            }
+            id = self.ident()?.to_owned();
+        }
+        Ok(crate::ir::FaceGroup(group))
+    }
+    fn grouped_edges(
+        &mut self,
+        combined: bool,
+        id: &str,
+    ) -> Result<Option<crate::ir::EdgeSet<Box<[Expr; 3]>>>, String> {
+        let a = self.face_group(id)?;
+        let mut b = crate::ir::FaceGroup(vec![]);
+        let mut convex = None;
+        if self.take(",") {
+            let other = self.ident()?;
+            match other {
+                "circular" => return Ok(None),
+                "convex" | "concave" => convex = Some(other == "convex"),
+                _ => {
+                    b = self.face_group(other)?;
+                    convex = self.edge_filter()?;
+                }
+            }
+        }
+        self.skip();
+        if !self.rest.starts_with(')') {
+            return Ok(None);
+        }
+        // Preserve the existing cap-specific bevel and pocket construction.
+        if !combined
+            && !self.rest[1..].trim_start().starts_with('+')
+            && convex.is_none()
+            && a.0
+                .iter()
+                .all(|(f, r)| f == id && matches!(r.as_str(), "start" | "end" | "top" | "bottom"))
+            && (b.0.is_empty()
+                || (b.0.len() == 1
+                    && ((b.0[0].0 == id && b.0[0].1 == "sides")
+                        || (a.0.len() == 1
+                            && matches!(a.0[0].1.as_str(), "bottom" | "start")
+                            && b.0[0].1 == "walls"))))
+        {
+            return Ok(None);
+        }
+        if a.0.len() == 1
+            && b.0.len() == 1
+            && ((a.0[0].1.is_empty() && b.0[0].1.is_empty())
+                || (a.0[0].1 == "sides" && b.0[0].1 == "walls"))
+        {
+            return Ok(None);
+        }
+        Ok(Some(crate::ir::EdgeSet::Faces {
+            first: a,
+            second: b,
+            convex,
+        }))
+    }
     // Leave cap and circular selectors for the existing finish grammar.
     fn edge_set(
         &mut self,
+        combined: bool,
         feature: &str,
     ) -> Result<Option<crate::ir::EdgeSet<Box<[Expr; 3]>>>, String> {
         use crate::ir::EdgeSet;
@@ -29,6 +113,10 @@ impl<'a> Reader<'a> {
             return Ok(Some(EdgeSet::Near(self.triple()?)));
         }
         let mark = self.rest;
+        if let Ok(Some(group)) = self.grouped_edges(combined, feature) {
+            return Ok(Some(group));
+        }
+        self.rest = mark;
         let lateral = self.take(".");
         if lateral && !self.take("sides") {
             self.rest = mark;
@@ -36,6 +124,9 @@ impl<'a> Reader<'a> {
         }
         self.expect(",")?;
         let second = self.ident()?;
+        if !lateral && second == "vertical" {
+            return Ok(Some(EdgeSet::Vertical(feature.into())));
+        }
         if !lateral && second == "circular" {
             self.rest = mark;
             return Ok(None);
@@ -103,7 +194,34 @@ impl<'a> Reader<'a> {
             }
         }
         self.rest = mark;
-        if (self.take("grid") || self.take("row") || self.take("ring")) && self.take("(") {
+        if self.take("[") {
+            let inner = self.rest;
+            if self.take("[") {
+                self.rest = inner;
+                if let Ok(p) = self.triple() {
+                    let mut points = vec![*p];
+                    while self.take(",") {
+                        if points.len() >= 1024 {
+                            return Err(self.error("world point limit"));
+                        }
+                        points.push(*self.triple()?);
+                    }
+                    self.expect("]")?;
+                    return Ok(Expr {
+                        span: start..self.offset(),
+                        kind: ExprKind::WorldPoints(points),
+                    });
+                }
+            }
+        }
+        self.rest = mark;
+        if (self.take("grid")
+            || self.take("row")
+            || self.take("ring")
+            || self.take("mirrored")
+            || self.take("plot"))
+            && self.take("(")
+        {
             self.rest = mark;
             let p = self.placements()?;
             return Ok(Expr {
@@ -113,6 +231,16 @@ impl<'a> Reader<'a> {
         }
         self.rest = mark;
         if !self.take("formula") {
+            if self.take("[") && self.take("[") {
+                self.rest = mark;
+                if let Ok(pts) = self.points() {
+                    return Ok(Expr {
+                        span: start..self.offset(),
+                        kind: ExprKind::Points(pts),
+                    });
+                }
+            }
+            self.rest = mark;
             return self.expr();
         }
         self.expect("(")?;
@@ -127,6 +255,47 @@ impl<'a> Reader<'a> {
         }
         self.expect(":")?;
         self.skip();
+        // Scalar formula bodies share ordinary expression parsing. Leave
+        // profile calls and literal points to the existing profile grammar.
+        let start_body = self.rest;
+        let head = self.ident().ok();
+        self.rest = start_body;
+        if !self.rest.starts_with('[')
+            && !matches!(
+                head,
+                Some(
+                    "circle"
+                        | "rect"
+                        | "ellipse"
+                        | "polygon"
+                        | "ngon"
+                        | "gear"
+                        | "round"
+                        | "path"
+                        | "stroke"
+                        | "slot"
+                        | "move"
+                        | "turn"
+                        | "rotate"
+                        | "mirror"
+                        | "repeat"
+                        | "spin"
+                        | "plot"
+                        | "offset"
+                        | "spline"
+                        | "group"
+                )
+            )
+            && !head.is_some_and(|k| self.formulas.contains_key(k))
+            && let Ok(expr) = self.expr()
+            && self.take(")")
+        {
+            return Ok(Expr {
+                span: start..self.offset(),
+                kind: ExprKind::Function(args, std::sync::Arc::new(expr)),
+            });
+        }
+        self.rest = start_body;
         let body = if self.take("plot") {
             self.expect("(")?;
             let var = self.ident()?.to_string();
@@ -147,7 +316,7 @@ impl<'a> Reader<'a> {
                 point,
             }
         } else if self.rest.starts_with('[') {
-            Profile::Point(self.coord()?)
+            Profile::Point((*self.coord()?).map(std::sync::Arc::new))
         } else {
             self.shape(0, 0)?
         };
@@ -283,7 +452,12 @@ impl<'a> Reader<'a> {
             n += 1 + places;
         }
         let (value, tail) = self.rest.split_at(n);
-        if tail.starts_with(ident_char) {
+        if tail.starts_with(ident_char)
+            && !["deg", "rad", "mm", "cm", "m"].iter().any(|unit| {
+                tail.strip_prefix(unit)
+                    .is_some_and(|t| !t.starts_with(ident_char))
+            })
+        {
             return Err(self.error("unexpected numeric suffix"));
         }
         let v = value
@@ -336,6 +510,10 @@ impl<'a> Reader<'a> {
                         })
                         .collect(),
                 )
+            } else if values.len() > 3 {
+                ExprKind::List(values)
+            } else if values.len() == 3 {
+                ExprKind::Triple(Box::new(values.try_into().unwrap()))
             } else {
                 ExprKind::Pair(Box::new(
                     values
@@ -365,12 +543,16 @@ impl<'a> Reader<'a> {
             let id = self.ident()?;
             let rest = self.rest;
             if self.take("(") {
-                let mut args = vec![self.binary(0, depth + 1)?];
-                while self.take(",") {
-                    args.push(self.binary(0, depth + 1)?);
+                if self.take(")") {
+                    ExprKind::Call(id.into(), vec![])
+                } else {
+                    let mut args = vec![self.binary(0, depth + 1)?];
+                    while self.take(",") {
+                        args.push(self.binary(0, depth + 1)?);
+                    }
+                    self.expect(")")?;
+                    ExprKind::Call(id.into(), args)
                 }
-                self.expect(")")?;
-                ExprKind::Call(id.into(), args)
             } else if self.take("[") {
                 let index = self.number()?;
                 if index.fract() != 0. || index > 1023. {
@@ -384,14 +566,16 @@ impl<'a> Reader<'a> {
                 } else {
                     (id.to_owned(), index)
                 };
-                let axis = if axis == 0. {
-                    "x"
-                } else if axis == 1. {
-                    "y"
-                } else {
-                    return Err(self.error("pair index out of bounds"));
+                if axis.fract() != 0. || axis > 1023. {
+                    return Err(self.error("invalid coordinate index"));
+                }
+                let field = match axis as usize {
+                    0 => "x".into(),
+                    1 => "y".into(),
+                    2 => "z".into(),
+                    _ => axis.to_string(),
                 };
-                ExprKind::Reference(format!("{prefix}.{axis}"))
+                ExprKind::Reference(format!("{prefix}.{field}"))
             } else {
                 self.rest = rest;
                 if self.rest.starts_with('.') && !self.rest.starts_with("..") {
@@ -437,11 +621,55 @@ fn ident_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 struct Header {
-    imports: Vec<(String, String)>,
+    imports: Vec<Import>,
     name: String,
     metadata: Metadata,
     bindings: Vec<Binding>,
     frames: Vec<FrameDecl>,
+}
+fn binding(r: &mut Reader, param: bool) -> Result<Binding, String> {
+    let id = r.ident()?.to_owned();
+    let ty = if param {
+        r.expect(":")?;
+        Some(match r.ident()? {
+            "length" => ParameterType::Length,
+            "angle" => ParameterType::Angle,
+            "count" => ParameterType::Count,
+            "ratio" => ParameterType::Ratio,
+            _ => return Err(r.error("unsupported parameter type")),
+        })
+    } else {
+        None
+    };
+    r.expect("=")?;
+    let value = if param {
+        r.expr()?
+    } else {
+        r.binding_value(&id)?
+    };
+    let kind = if let Some(kind) = ty {
+        let range = if r.take("in") {
+            let low = r.expr()?;
+            r.expect("..")?;
+            Some([Box::new(low), Box::new(r.expr()?)])
+        } else {
+            None
+        };
+        r.skip();
+        let label = if r.rest.starts_with('"') {
+            r.string()?
+        } else {
+            id.clone()
+        };
+        BindingKind::Parameter { kind, range, label }
+    } else {
+        BindingKind::Let
+    };
+    Ok(Binding {
+        name: id,
+        value,
+        kind,
+    })
 }
 fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>), String> {
     let mut r = Reader {
@@ -473,59 +701,29 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>),
             r.expect("part")?;
             r.expect("(")?;
             let path = r.string()?;
+            let mut arguments = vec![];
+            while r.take(",") {
+                let name = r.ident()?.to_owned();
+                r.expect(":")?;
+                arguments.push((name, r.expr()?));
+            }
             r.expect(")")?;
-            if imports.iter().any(|(id, _)| *id == key) {
+            if imports.iter().any(|i: &Import| i.alias == key) {
                 return Err(r.error("duplicate import alias"));
             }
-            imports.push((key, path));
+            imports.push(Import {
+                alias: key,
+                file: path,
+                arguments,
+                preceding: bindings.len(),
+            });
             continue;
         }
         let param = r.take("param");
         if !param && !r.take("let") {
             break;
         }
-        let id = r.ident()?.to_owned();
-        let ty = if param {
-            r.expect(":")?;
-            Some(match r.ident()? {
-                "length" => ParameterType::Length,
-                "angle" => ParameterType::Angle,
-                "count" => ParameterType::Count,
-                "ratio" => ParameterType::Ratio,
-                _ => return Err(r.error("unsupported parameter type")),
-            })
-        } else {
-            None
-        };
-        r.expect("=")?;
-        let value = if param {
-            r.expr()?
-        } else {
-            r.binding_value(&id)?
-        };
-        let kind = if let Some(kind) = ty {
-            let range = if r.take("in") {
-                let low = r.expr()?;
-                r.expect("..")?;
-                Some([Box::new(low), Box::new(r.expr()?)])
-            } else {
-                None
-            };
-            r.skip();
-            let label = if r.rest.starts_with('"') {
-                r.string()?
-            } else {
-                id.clone()
-            };
-            BindingKind::Parameter { kind, range, label }
-        } else {
-            BindingKind::Let
-        };
-        bindings.push(Binding {
-            name: id,
-            value,
-            kind,
-        });
+        bindings.push(binding(&mut r, param)?);
     }
     // The first operation may also be a free-standing round sweep.
     let before = r.rest;
@@ -572,6 +770,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
     let mut history = vec![];
     let mut hole: Option<Hole> = None;
     let mut requirements = vec![];
+    let mut size_limits = vec![];
     while !r.take("}") {
         if r.take("frame") {
             frames.push(r.frame()?);
@@ -591,6 +790,17 @@ pub fn parse(source: &str) -> Result<Part, String> {
             history.push(Statement::Tool(id, file, params));
         } else if r.metadata(&mut metadata)? {
             continue;
+        } else if r.take("check") {
+            r.expect("size")?;
+            r.expect(".")?;
+            let axis = match r.ident()? {
+                "x" => 0,
+                "y" => 1,
+                "z" => 2,
+                _ => return Err(r.error("expected size axis")),
+            };
+            r.expect("<=")?;
+            size_limits.push((axis, r.expr()?));
         } else if r.take("datum") {
             requirements.push(r.requirement(true)?);
         } else if r.take("tolerance") {
@@ -601,6 +811,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
             // Only a terminal single hole needs the dedicated PMI representation.
             // Emit an earlier one in order, then revisit the unconsumed statement.
             history.push(Statement::Drill {
+                station: None,
                 name: pending.name,
                 support: pending.support,
                 at: Box::new(Transform::Repeat(vec![Box::new(pending.at)])),
@@ -609,6 +820,8 @@ pub fn parse(source: &str) -> Result<Part, String> {
                 sink: None,
                 bore: None,
             });
+        } else if r.take("param") {
+            history.push(Statement::Parameter(Box::new(binding(&mut r, true)?)));
         } else if r.take("let") {
             let id = r.ident()?.to_owned();
             r.expect("=")?;
@@ -913,7 +1126,13 @@ pub fn parse(source: &str) -> Result<Part, String> {
                 "shell" => {
                     r.expect("open")?;
                     r.expect(":")?;
-                    let open = r.face_ref()?;
+                    let mut open = vec![r.face_ref()?];
+                    while r.take("+") {
+                        if open.len() >= 64 {
+                            return Err(r.error("shell opening limit"));
+                        }
+                        open.push(r.face_ref()?);
+                    }
                     for t in [",", "wall", ":"] {
                         r.expect(t)?;
                     }
@@ -921,7 +1140,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
                     r.expect(")")?;
                     history.push(Statement::Shell { name, open, wall });
                 }
-                "spin" | "mirror" => {
+                "spin" | "repeat" | "mirror" => {
                     let mut inputs = vec![];
                     loop {
                         inputs.push(r.ident()?.to_owned());
@@ -929,27 +1148,49 @@ pub fn parse(source: &str) -> Result<Part, String> {
                             break;
                         }
                     }
-                    if op == "spin" {
+                    if op != "mirror" {
                         for t in [",", "count", ":"] {
                             r.expect(t)?;
                         }
                         let count = r.expr()?;
-                        for t in [",", "about", ":"] {
-                            r.expect(t)?;
+                        if op == "repeat" {
+                            for t in [",", "by", ":"] {
+                                r.expect(t)?;
+                            }
+                            let by = r.triple()?;
+                            history.push(Statement::Repeat {
+                                name,
+                                inputs,
+                                count,
+                                by,
+                            });
+                        } else {
+                            let (mut axis, mut step) = (None, None);
+                            while r.take(",") {
+                                let key = r.ident()?;
+                                r.expect(":")?;
+                                match key {
+                                    "step" if step.is_none() => step = Some(r.expr()?),
+                                    "about" if axis.is_none() => {
+                                        axis = Some(match r.ident()? {
+                                            "x" => 0,
+                                            "y" => 1,
+                                            "z" => 2,
+                                            _ => return Err(r.error("expected principal axis")),
+                                        })
+                                    }
+                                    _ => return Err(r.error("invalid spin option")),
+                                }
+                            }
+                            history.push(Statement::Spin {
+                                name,
+                                inputs,
+                                count,
+                                axis: axis.ok_or("missing spin axis")?,
+                                step,
+                            });
                         }
-                        let axis = match r.ident()? {
-                            "x" => 0,
-                            "y" => 1,
-                            "z" => 2,
-                            _ => return Err(r.error("expected principal axis")),
-                        };
                         r.expect(")")?;
-                        history.push(Statement::Spin {
-                            name,
-                            inputs,
-                            count,
-                            axis,
-                        });
                     } else {
                         for t in [",", "across", ":"] {
                             r.expect(t)?;
@@ -1000,18 +1241,60 @@ pub fn parse(source: &str) -> Result<Part, String> {
                     };
                     r.expect("along")?;
                     r.expect(":")?;
-                    r.expect("[")?;
-                    let mut points = vec![];
-                    loop {
-                        points.push(*r.triple()?);
-                        if points.len() > 256 {
-                            return Err(r.error("tube path limit"));
+                    let coil = if sketch.is_none() && r.take("helix") {
+                        for t in ["(", "d", ":"] {
+                            r.expect(t)?;
                         }
-                        if !r.take(",") {
-                            break;
+                        let diameter = r.expr()?;
+                        for t in [",", "pitch", ":"] {
+                            r.expect(t)?;
+                        }
+                        let pitch = r.expr()?;
+                        for t in [",", "turns", ":"] {
+                            r.expect(t)?;
+                        }
+                        let turns = r.expr()?;
+                        let axis = if r.take(",") {
+                            for t in ["about", ":", "place", "(", "origin"] {
+                                r.expect(t)?;
+                            }
+                            let p = r.explicit_place()?;
+                            r.expect(")")?;
+                            Some(p)
+                        } else {
+                            None
+                        };
+                        r.expect(")")?;
+                        Some(Box::new(Coil {
+                            diameter,
+                            pitch,
+                            turns,
+                            axis,
+                        }))
+                    } else {
+                        None
+                    };
+                    let spline = sketch.is_none() && coil.is_none() && r.take("spline");
+                    let mut points = vec![];
+                    if coil.is_none() {
+                        if spline {
+                            r.expect("(")?;
+                        }
+                        r.expect("[")?;
+                        loop {
+                            points.push(*r.triple()?);
+                            if points.len() > 256 {
+                                return Err(r.error("tube path limit"));
+                            }
+                            if !r.take(",") {
+                                break;
+                            }
+                        }
+                        r.expect("]")?;
+                        if spline {
+                            r.expect(")")?;
                         }
                     }
-                    r.expect("]")?;
                     let diameter = if sketch.is_none() {
                         for t in [",", "d", ":"] {
                             r.expect(t)?;
@@ -1020,13 +1303,16 @@ pub fn parse(source: &str) -> Result<Part, String> {
                     } else {
                         None
                     };
-                    let bend = if r.take(",") {
-                        r.expect("bend")?;
+                    let (mut bend, mut wall) = (None, None);
+                    while r.take(",") {
+                        let field = match r.ident()? {
+                            "bend" if bend.is_none() => &mut bend,
+                            "wall" if sketch.is_none() && wall.is_none() => &mut wall,
+                            _ => return Err(r.error("invalid tube option")),
+                        };
                         r.expect(":")?;
-                        Some(r.expr()?)
-                    } else {
-                        None
-                    };
+                        *field = Some(r.expr()?);
+                    }
                     r.expect(")")?;
                     if let Some(sketch) = sketch {
                         history.push(Statement::PathSweep {
@@ -1037,6 +1323,9 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         });
                     } else {
                         history.push(Statement::Tube {
+                            coil,
+                            spline,
+                            wall,
                             name,
                             points,
                             diameter: diameter.unwrap(),
@@ -1142,7 +1431,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
                             continue;
                         }
                     }
-                    if let Some(first) = r.edge_set(&feature)? {
+                    if let Some(first) = r.edge_set(false, &feature)? {
                         let mut edges = vec![first];
                         r.expect(")")?;
                         while r.take("+") {
@@ -1153,7 +1442,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
                             r.expect("(")?;
                             let key = r.ident()?;
                             edges
-                                .push(r.edge_set(key)?.ok_or_else(|| {
+                                .push(r.edge_set(true, key)?.ok_or_else(|| {
                                     r.error("unsupported combined edge selector")
                                 })?);
                             r.expect(")")?;
@@ -1201,6 +1490,11 @@ pub fn parse(source: &str) -> Result<Part, String> {
                                 let k = r.ident()?.to_string();
                                 r.expect(".")?;
                                 let c = r.ident()?;
+                                let c = match c {
+                                    "top" => "end",
+                                    "bottom" => "start",
+                                    other => other,
+                                };
                                 if !matches!(c, "start" | "end") {
                                     return Err(r.error("expected start or end"));
                                 }
@@ -1276,7 +1570,14 @@ pub fn parse(source: &str) -> Result<Part, String> {
                 }
                 "hole" => {
                     let feature = r.ident()?.to_string();
-                    let role = if r.take(".") {
+                    let station = if matches!(feature.as_str(), "xy" | "xz" | "yz") && r.take("(") {
+                        let w = r.expr()?;
+                        r.expect(")")?;
+                        Some(w)
+                    } else {
+                        None
+                    };
+                    let role = if station.is_none() && r.take(".") {
                         r.ident()?.to_string()
                     } else {
                         String::new()
@@ -1287,10 +1588,22 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         r.expect(t)?;
                     }
                     let start = r.rest;
-                    let simple = r.take("[") && !r.take("[");
+                    let mut simple = r.take("[") && !r.take("[") && {
+                        let mark = r.rest;
+                        let is_formula =
+                            r.ident().is_ok_and(|id| r.formulas.contains_key(id)) && r.take("(");
+                        r.rest = mark;
+                        !is_formula
+                    };
                     let mut at = if simple {
                         r.rest = start;
-                        Transform::Repeat(vec![r.coord()?])
+                        if let Ok(c) = r.coord() {
+                            Transform::Repeat(vec![c])
+                        } else {
+                            simple = false;
+                            r.rest = start;
+                            Transform::World(vec![*r.triple()?])
+                        }
                     } else {
                         r.rest = before;
                         r.pattern()?
@@ -1335,6 +1648,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         });
                     } else {
                         history.push(Statement::Drill {
+                            station,
                             name,
                             support,
                             at: Box::new(at),
@@ -1385,6 +1699,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
         history,
         hole,
         requirements,
+        size_limits,
     })
 }
 
@@ -1448,6 +1763,7 @@ use crate::ir::Boolean;
 fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl, String> {
     let sketch = r.ident()?.to_owned();
     let mut result = SweepDecl {
+        draft: None,
         wrap: None,
         helix: None,
         name,
@@ -1466,6 +1782,10 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl, String> 
     };
     if kind == "extrude" {
         r.expect(",")?;
+        let mark = r.rest;
+        if !(r.take("height") && r.take(":")) {
+            r.rest = mark;
+        }
         result.height = Some(r.expr()?);
     }
     let mut seen = std::collections::BTreeSet::new();
@@ -1476,6 +1796,7 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl, String> 
         }
         r.expect(":")?;
         match key {
+            "draft" if kind == "extrude" => result.draft = Some(r.expr()?),
             "wrap" if kind == "extrude" => {
                 result.wrap = Some(r.ident()?.to_string());
                 r.expect(".")?;
@@ -1508,8 +1829,20 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl, String> 
                     r.expect(t)?;
                 }
                 let about = r.ident()?.to_owned();
+                let left = if r.take(",") {
+                    r.expect("hand")?;
+                    r.expect(":")?;
+                    if r.take("left") {
+                        true
+                    } else {
+                        r.expect("right")?;
+                        false
+                    }
+                } else {
+                    false
+                };
                 r.expect(")")?;
-                result.helix = Some((pitch, turns, about));
+                result.helix = Some((pitch, turns, about, left));
             }
             "from" if kind != "revolve" => result.from = Some(r.expr()?),
             "depth" if kind == "cut" => result.height = Some(r.expr()?),
@@ -1553,7 +1886,7 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl, String> 
     Ok(result)
 }
 
-type Declarations = (Vec<(String, String)>, Vec<Binding>);
+type Declarations = (Vec<Import>, Vec<Binding>);
 pub(crate) fn declarations_of(source: &str) -> Result<Declarations, String> {
     let (h, mut r) = header(source, true)?;
     let opening = r.rest;

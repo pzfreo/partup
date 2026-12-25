@@ -7,11 +7,59 @@ const LENGTH: Dimension = [1, 0];
 const ANGLE: Dimension = [0, 1];
 const SCALAR: Dimension = [0, 0];
 #[derive(Clone, Copy)]
-pub(super) struct Value {
+pub(crate) struct Value {
     n: f64,
     dim: Option<Dimension>,
 }
-pub(super) type Env = BTreeMap<String, Value>;
+#[derive(Default, Clone)]
+pub(crate) struct Env {
+    pub(super) arguments: BTreeMap<String, BTreeMap<String, f64>>,
+    pub(super) values: BTreeMap<String, Value>,
+    functions: BTreeMap<String, std::rc::Rc<Function>>,
+    calls: std::rc::Rc<std::cell::Cell<usize>>,
+    depth: usize,
+}
+struct Function {
+    params: Vec<String>,
+    body: std::sync::Arc<Expr>,
+    captured: Env,
+}
+impl Env {
+    pub(super) fn insert(&mut self, key: String, v: Value) -> Option<Value> {
+        self.values.insert(key, v)
+    }
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+    pub(super) fn defined(&self, name: &str) -> bool {
+        self.functions.contains_key(name)
+    }
+    pub(super) fn define(&mut self, name: &str, params: &[String], body: &std::sync::Arc<Expr>) {
+        let f = Function {
+            params: params.to_owned(),
+            body: body.clone(),
+            captured: self.clone(),
+        };
+        self.functions.insert(name.into(), std::rc::Rc::new(f));
+    }
+    pub(crate) fn number(&self, e: &Expr) -> Result<f64, String> {
+        Ok(eval(e, self)?.n)
+    }
+    pub(crate) fn typed(&self, e: &Expr, k: ParameterType) -> Result<f64, String> {
+        typed(e, self, k)
+    }
+}
+impl std::ops::Deref for Env {
+    type Target = BTreeMap<String, Value>;
+    fn deref(&self) -> &Self::Target {
+        &self.values
+    }
+}
+impl std::ops::DerefMut for Env {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.values
+    }
+}
 fn compatible(x: Value, y: Value) -> Result<Option<Dimension>, String> {
     if matches!((x.dim,y.dim),(Some(a),Some(b)) if a!=b) {
         return Err("incompatible dimensions".into());
@@ -47,6 +95,18 @@ fn product(x: Value, y: Value, divide: bool) -> Result<Value, String> {
     })
 }
 fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value, String> {
+    if let Some(f) = env.functions.get(name) {
+        if f.params.len() != args.len() || env.depth >= 24 || env.calls.get() >= 65536 {
+            return Err("invalid scalar formula arity or expansion limit".into());
+        }
+        env.calls.set(env.calls.get() + 1);
+        let mut local = f.captured.clone();
+        local.depth = env.depth + 1;
+        for (k, arg) in f.params.iter().zip(args) {
+            local.insert(k.clone(), eval(arg, env)?);
+        }
+        return eval(&f.body, &local);
+    }
     match (name, args) {
         ("sin" | "cos" | "tan", [a]) => {
             let deg = typed(a, env, ParameterType::Angle)?;
@@ -60,6 +120,17 @@ fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value, String> {
             Ok(Value {
                 n,
                 dim: Some(SCALAR),
+            })
+        }
+        ("atan2", [a, b]) => {
+            let (y, x) = (eval(a, env)?, eval(b, env)?);
+            compatible(y, x)?;
+            if y.n == 0. && x.n == 0. {
+                return Err("undefined atan2".into());
+            }
+            Ok(Value {
+                n: y.n.atan2(x.n).to_degrees(),
+                dim: Some(ANGLE),
             })
         }
         ("asin" | "acos" | "atan", [a]) => {
@@ -117,7 +188,12 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value, String> {
             Value { n, dim: Some(d) }
         }
         ExprKind::Call(name, args) => call(name, args, env).map_err(|s| err(&s))?,
-        ExprKind::Grid(_)
+        ExprKind::PointComponent(id, args) => call(id, args, env)?,
+        ExprKind::List(_)
+        | ExprKind::Triple(_)
+        | ExprKind::Function(..)
+        | ExprKind::WorldPoints(_)
+        | ExprKind::Grid(_)
         | ExprKind::Pattern(_)
         | ExprKind::Points(_)
         | ExprKind::Formula(..)
@@ -139,6 +215,10 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value, String> {
             }
             selected
         }
+        ExprKind::Reference(id) if id == "pi" && !env.contains_key(id) => Value {
+            n: std::f64::consts::PI,
+            dim: None,
+        },
         ExprKind::Reference(id) => *env
             .get(id)
             .ok_or_else(|| err(&format!("unknown binding {id}")))?,

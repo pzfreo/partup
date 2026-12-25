@@ -1,0 +1,290 @@
+use std::{collections::BTreeMap, f64::consts::PI, path::Path};
+use uppart::{Model, evaluate, parse};
+
+fn model(body: &str) -> Model {
+    let part = parse(&format!("partdown 2 part \"Probe\" {{ {body} }}")).unwrap();
+    evaluate(&part, &Default::default()).unwrap()
+}
+fn close(a: f64, b: f64) {
+    assert!((a - b).abs() < 1e-7, "{a} vs {b}");
+}
+
+fn verify_step(model: &Model, solids: usize, volume: f64) {
+    let step = uppart::export_step(model).unwrap();
+    let read = springrep::step::read(step.as_bytes(), "probe").unwrap();
+    assert!(read.rejected.is_empty());
+    assert_eq!(read.brep.solid_ids().count(), solids);
+    assert!(springrep::check::check(&read.brep).is_empty());
+    close(springrep::measure::volume(&read.brep), volume);
+}
+#[test]
+fn late_parameter_and_scalar_formula() {
+    let part = parse(
+        r#"partdown 2 part "Spindle" {
+        let extra = 1mm
+        let grow = formula(n, is: n + extra)
+        sketch p on xy { disk = offset(circle(r: 4), -1) }
+        param h: length = 3 in 2..6
+        rod = extrude(p, height: grow(h))
+    }"#,
+    )
+    .unwrap();
+    let run = |h| evaluate(&part, &BTreeMap::from([("h".into(), h)]));
+    close(run(4.).unwrap().measurements().volume, 45. * PI);
+    assert!(run(7.).is_err());
+}
+#[test]
+fn blind_cut_and_boss_on_back_floor() {
+    let m = model(
+        "sketch p on xy { a = rect(20,16) } stock = extrude(p,10)
+        sketch q on stock.back { b = rect(4,4,center:[0,5]) }
+        pocket = cut(q,depth:3)
+        sketch s on pocket.floor { c = circle(r:1,center:[0,5]) }
+        boss = extrude(s,2)",
+    );
+    let v = 3200. - 48. + 2. * PI;
+    close(m.measurements().volume, v);
+    verify_step(&m, 1, v);
+    close(
+        m.measurements().centroid[1],
+        (-48. * 6.5 + 2. * PI * 6.) / v,
+    );
+    assert_eq!(m.measurements().solids, 1);
+}
+#[test]
+fn oblique_through_cut_spans_mixed_sign_extrema() {
+    let m = model(
+        "sketch p on xy { a = rect(20,20) } stock = extrude(p,4)
+        sketch q on place(origin:[0,0,2],z:[-0.6,0,0.8],x:[0,1,0]) { b = circle(r:1) }
+        bore = cut(q)",
+    );
+    close(m.measurements().volume, 1600. - PI * 4. / 0.8);
+    verify_step(&m, 1, 1600. - PI * 4. / 0.8);
+}
+#[test]
+fn patterns_repeat_the_tool_and_preserve_cut_polarity() {
+    let m = model(
+        "sketch p on xy { a = rect(24,24) } stock = extrude(p,5)
+        sketch q on stock.top { b = circle(r:1,center:[6,0]) }
+        hole1 = cut(q,depth:2)
+        row = repeat(hole1,count:3,by:[0,3,0])
+        other = mirror(hole1 + row,across:yz)",
+    );
+    close(m.measurements().volume, 2880. - 12. * PI);
+    close(m.measurements().centroid[0], 0.);
+    let m = model(
+        "sketch p on xy { a = circle(r:1,center:[5,0]) }
+        rod = extrude(p,3) more = spin(rod,count:3,step:90 deg,about:z)",
+    );
+    close(m.measurements().centroid[1], 5. / 3.);
+    close(m.measurements().volume, 9. * PI);
+}
+#[test]
+fn tube_volume_and_wire_length() {
+    let m = model("pipe = tube(along:[[1,2,0],[1,2,7]],d:6,wall:1)");
+    close(m.measurements().volume, 7. * PI * (9. - 4.));
+    let m = model(
+        "wire = tube(along:helix(d:10,pitch:4,turns:2,about:place(origin:[1,2,3],z:[1,0,0],x:[0,1,0])),d:1)",
+    );
+    let length = 2. * (10. * PI).hypot(4.);
+    close(m.measurements().volume, PI * length / 4.);
+}
+#[test]
+fn directed_side_chamfer() {
+    let m = model(
+        "sketch p on xy { a = rect(12,8) } stock = extrude(p,6)
+        bevel = chamfer(edges(stock.right,stock.sides),1)",
+    );
+    close(m.measurements().volume, 576. - 2. * 6. / 2.);
+}
+#[test]
+fn assembly_parameters_propagate() {
+    let a = uppart::compile_assembly_with(
+        r#"partdown 2 assembly "Pair" {
+        param width: length = 4 in 3..10
+        let half = width/2
+        use base = part("link.part",span:width)
+        use arm = part("link.part",span:half,mirror:yz)
+        joint hinge = revolute(base.tip,arm.pivot,same_way:true,at:90 deg)
+    }"#,
+        Path::new("examples/pair.asm"),
+        &BTreeMap::from([("width".into(), 8.)]),
+    )
+    .unwrap();
+    close(a.measurements.volume, 24.);
+    assert_eq!(a.parameters[0].value, 8.);
+}
+#[test]
+fn tapered_pull_starts_at_sketch_in_either_direction() {
+    for down in [false, true] {
+        let m = model(&format!(
+            "sketch p on xy {{ a = circle(r:6) }} cone = extrude(p,3,down:{down},draft:45 deg)"
+        ));
+        close(m.measurements().volume, PI * (36. + 18. + 9.));
+        verify_step(&m, 1, PI * (36. + 18. + 9.));
+        close(
+            m.measurements().centroid[2],
+            if down {
+                -1.1785714285714286
+            } else {
+                1.1785714285714286
+            },
+        );
+    }
+}
+#[test]
+fn spun_frames_and_local_joint_offset() {
+    let m = model(
+        "sketch p on xy { a = circle(r:6) } disk = extrude(p,1)
+        frame seats = spin(place(origin:[2,0,1],z:[0,0,1],x:[1,0,0]),count:4,about:z)",
+    );
+    let s = &m.frame_sets["seats"];
+    assert_eq!(s.len(), 4);
+    close(s[1].origin[1], 2.);
+    close(s[1].x[1], 1.);
+    let a = uppart::compile_assembly(
+        r#"partdown 2 assembly "Offset" {
+        use arm = part("link.part")
+        frame mount = place(origin:[5,6,7],z:[0,0,1],x:[0,1,0])
+        joint seat = fixed(mount,arm.pivot,same_way:true,offset_a:place(origin:[3,0,1],z:[0,0,1]))
+    }"#,
+        Path::new("examples/pair.asm"),
+    )
+    .unwrap();
+    assert_eq!(a.frames["arm.pivot"].origin, [5., 9., 8.]);
+}
+#[test]
+fn plotted_stroke_and_metadata() {
+    let m = model(
+        r#"mass 2 kg com [0,1,2]
+        made by print(supports:true) as "Mock", material "Resin" (density: 1.2 g/cm3)
+        let pts=plot(i,from:0,to:1,count:2,at:[i*8,0])
+        sketch p on xy { a=stroke(pts,width:2) }
+        bar=extrude(p,3)"#,
+    );
+    close(m.measurements().volume, (16. + PI) * 3.);
+    assert_eq!(m.metadata.center_of_mass_mm, Some([0., 1., 2.]));
+    let route = &m.metadata.routes[0];
+    assert_eq!(route.steps[0].supports, Some(true));
+    close(
+        route.material.as_ref().unwrap().density_g_mm3.unwrap(),
+        0.0012,
+    );
+}
+#[test]
+fn paired_coordinates_and_size_constraints() {
+    let text = r#"partdown 2 part "Board" {
+        let end = formula(n, is: [n*2,0])
+        let pts = [[-4,0],end(2)]
+        let anchor = [1,2,3]
+        sketch p on xy { a=rect(14,8) }
+        slab=extrude(p,3)
+        holes=hole(slab.top,at:pts,d:2)
+        frame exits=axis(holes,at:slab.bottom)
+        frame origin=place(origin:anchor,z:[0,0,1])
+        check size.x <= 14
+    }"#;
+    let run = |s| evaluate(&parse(s).unwrap(), &Default::default());
+    let m = run(text).unwrap();
+    close(m.measurements().volume, (112. - 2. * PI) * 3.);
+    assert_eq!(m.frame_sets["exits"][1].origin, [4., 0., 0.]);
+    assert_eq!(m.frame_sets["exits"][1].z, [0., 0., -1.]);
+    assert!(run(&text.replace("<= 14", "<= 13")).is_err());
+}
+#[test]
+fn follower_and_disabled_component() {
+    let a = uppart::compile_assembly(
+        r#"partdown 2 assembly "Slider" {
+        use a = part("link.part")
+        use b = part("link.part")
+        use c = part("link.part",copies:0)
+        joint turn = revolute(world,a.pivot,same_way:true,at:90 deg)
+        joint slide = prismatic(a.tip,b.pivot,same_way:true,follows:turn,per_turn:12)
+        joint parked = fixed(world,c.pivot)
+    }"#,
+        Path::new("examples/pair.asm"),
+    )
+    .unwrap();
+    close(a.frames["b.pivot"].origin[2], 3.);
+    close(a.frames["b.pivot"].origin[1], 4.);
+    close(a.measurements.volume, 16.);
+}
+#[test]
+fn frame_counterbore_annulus() {
+    let m = model(
+        "frame upper=place(origin:[0,0,6],z:[0,0,1])
+        sketch p on xy { a=rect(12,12) } block=extrude(p,6)
+        bore=hole(upper,at:[0,0],d:2,counterbore_d:4,counterbore_depth:2)",
+    );
+    close(m.measurements().volume, 864. - PI * (6. + 2. * 3.));
+}
+#[test]
+fn rotated_ellipses_and_separated_copies() {
+    let m = model(
+        "sketch p on xy { a=repeat(turn(ellipse(6,2),30 deg),at:[[-6,0],[6,0]]) }
+        pair=extrude(p,4)",
+    );
+    close(m.measurements().volume, 24. * PI);
+    verify_step(&m, 2, 24. * PI);
+    close(m.measurements().centroid[0], 0.);
+    assert_eq!(m.measurements().solids, 2);
+}
+#[test]
+fn vertical_edges_and_multiple_shell_openings() {
+    let m = model(
+        "sketch p on xy { a=rect(12,8) } stock=extrude(p,6)
+        trim=chamfer(edges(stock,vertical),1)",
+    );
+    close(m.measurements().volume, 576. - 4. * 3.);
+    let m = model(
+        "sketch p on xy { a=rect(12,8) } stock=extrude(p,6)
+        skin=shell(open:stock.top+stock.left,wall:1)",
+    );
+    close(m.measurements().volume, 576. - 11. * 6. * 5.);
+}
+#[test]
+fn overridden_import_matches_its_declarations() {
+    let p = parse(
+        r#"partdown 2 part "Test" {
+        param n: length = 4 in 2..8
+        use sample = part("link.part",span:n)
+        let lengths = [1,2,3,sample.span]
+        body = import(sample)
+        check size.x <= lengths[3]
+    }"#,
+    )
+    .unwrap();
+    let m = uppart::evaluate_at(
+        &p,
+        &BTreeMap::from([("n".into(), 6.)]),
+        Path::new("examples/blank.part"),
+    )
+    .unwrap();
+    close(m.measurements().volume, 12.);
+}
+
+#[test]
+fn invalid_extensions_still_fail_closed() {
+    let box_stock = "sketch p on xy { a=rect(12,8) } stock=extrude(p,6)";
+    let reject = |body: &str, reason: &str| {
+        let part = parse(&format!("partdown 2 part \"Invalid\" {{ {body} }}")).unwrap();
+        let error = evaluate(&part, &Default::default()).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+    };
+    reject(
+        "pipe=tube(along:[[0,0,0],[0,0,5]],d:4,wall:2)",
+        "invalid tube wall",
+    );
+    reject(
+        &format!("{box_stock} a=shell(open:stock.top+stock.top,wall:1)"),
+        "duplicate shell",
+    );
+    reject(
+        "sketch p on xy { a=gear(17,module:1) } stock=extrude(p,2)",
+        "undercut",
+    );
+    reject(
+        "sketch p on xy { a=repeat(circle(d:1),at:[row(from:[0,0],to:[5,0],count:2),row(from:[0,0],to:[4,0],count:2)][2]) } stock=extrude(p,2)",
+        "invalid pattern index",
+    );
+}

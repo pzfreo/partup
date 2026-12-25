@@ -2,6 +2,10 @@
 //! positioned parent frame. Solids are never fused at a joint.
 use super::Reader;
 use crate::ir::{Frame, Measurements};
+use crate::{
+    eval::Env,
+    ir::{Parameter, ParameterType, Plane},
+};
 use springrep::{geom::Surface, math::Vec3, measure, topo::Brep};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -14,6 +18,7 @@ type Frames = BTreeMap<String, Frame>;
 type Params = BTreeMap<String, f64>;
 pub struct Assembly {
     pub name: String,
+    pub parameters: Vec<Parameter>,
     pub frames: Frames,
     pub measurements: Measurements,
     pub uses_facets: bool,
@@ -43,15 +48,18 @@ pub fn is_assembly(s: &str) -> bool {
     let mut r = reader(s);
     r.take("partdown") && r.take("2") && r.take("assembly")
 }
+#[derive(Clone)]
 struct Use {
     id: String,
     file: String,
     nested: bool,
     copies: usize,
     params: Params,
-    mirror: bool,
+    mirror: Option<Plane>,
 }
 struct Joint {
+    offset_a: Option<Frame>,
+    offset_b: Option<Frame>,
     parent: String,
     child: String,
     same: bool,
@@ -59,6 +67,7 @@ struct Joint {
     travel: f64,
 }
 struct Plan {
+    parameters: Vec<Parameter>,
     name: String,
     uses: Vec<Use>,
     frames: Frames,
@@ -67,30 +76,41 @@ struct Plan {
 impl Reader<'_> {
     fn endpoint(&mut self) -> Result<String> {
         let mut s = self.ident()?.to_owned();
-        while self.take(".") {
+        loop {
+            if self.take("[") {
+                let i = self.number()?;
+                if i.fract() != 0. || i > 1023. {
+                    return Err(self.error("invalid frame index"));
+                }
+                self.expect("]")?;
+                s.push_str(&format!("[{i}]"));
+            }
+            if !self.take(".") {
+                break;
+            }
             s.push('.');
             s.push_str(self.ident()?);
         }
         Ok(s)
     }
-    fn signed(&mut self) -> Result<f64> {
-        Ok(if self.take("-") {
-            -self.number()?
-        } else {
-            self.number()?
-        })
-    }
     fn joint(
         &mut self,
         id: &str,
+        env: &Env,
+        positions: &mut BTreeMap<String, f64>,
+        linear: &mut BTreeSet<String>,
         ranges: &mut BTreeMap<String, std::ops::RangeInclusive<f64>>,
     ) -> Result<Joint> {
         let axial = self.take("cylindrical");
+        let slide = !axial && self.take("prismatic");
+        let (mut offset_a, mut offset_b) = (None, None);
+        let (mut follows, mut ratio, mut per_turn) = (None, None, None);
+        let mut pitch = None;
         let mut travel = 0.;
         let mut axial_limit = None;
         let turn = if axial {
             true
-        } else if self.take("fixed") {
+        } else if slide || self.take("fixed") {
             false
         } else {
             self.expect("revolute")?;
@@ -111,40 +131,93 @@ impl Reader<'_> {
             }
             self.expect(":")?;
             match key {
+                "offset_a" | "offset_b" => {
+                    for t in ["place", "(", "origin"] {
+                        self.expect(t)?;
+                    }
+                    let f = crate::eval::assembly_frame(&self.explicit_place()?, env)?;
+                    self.expect(")")?;
+                    if key == "offset_a" {
+                        offset_a = Some(f);
+                    } else {
+                        offset_b = Some(f);
+                    }
+                }
                 "same_way" => {
                     same = self.take("true");
                     if !same {
                         self.expect("false")?;
                     }
                 }
-                "limit_z" if axial => {
-                    let a = self.signed()?;
-                    self.expect("..")?;
-                    axial_limit = Some(a..=self.signed()?);
+                "free" if turn || slide => {
+                    if !self.take("true") {
+                        self.expect("false")?;
+                    }
                 }
-                "at_z" if axial => travel = self.signed()?,
+                "follows" if slide || turn => follows = Some(self.endpoint()?),
+                "ratio" if slide || turn => {
+                    ratio = Some(env.typed(&self.expr()?, ParameterType::Ratio)?)
+                }
+                "per_turn" if slide || turn => {
+                    per_turn = Some(env.typed(&self.expr()?, ParameterType::Length)?)
+                }
+                "pitch" if axial => {
+                    pitch = Some(env.typed(&self.expr()?, ParameterType::Length)?);
+                }
+                "limit_z" | "limit" if (axial && key == "limit_z") || (slide && key == "limit") => {
+                    let a = env.typed(&self.expr()?, ParameterType::Length)?;
+                    self.expect("..")?;
+                    axial_limit = Some(a..=env.typed(&self.expr()?, ParameterType::Length)?);
+                }
+                "at_z" | "at" if (axial && key == "at_z") || (slide && key == "at") => {
+                    travel = env.typed(&self.expr()?, ParameterType::Length)?
+                }
                 "limit" if turn => {
-                    let a = self.signed()?;
-                    self.take("deg");
+                    let a = env.typed(&self.expr()?, ParameterType::Angle)?;
                     self.expect("..")?;
-                    let b = self.signed()?;
-                    self.expect("deg")?;
-                    limit = Some(a..=b);
+                    limit = Some(a..=env.typed(&self.expr()?, ParameterType::Angle)?);
                 }
-                "at" if turn => {
-                    angle = self.signed()?;
-                    self.expect("deg")?;
-                }
+                "at" if turn => angle = env.typed(&self.expr()?, ParameterType::Angle)?,
                 _ => return Err(self.error("unsupported joint option")),
             }
         }
         self.expect(")")?;
+        if let Some(driver) = follows {
+            let value = positions
+                .get(&driver)
+                .ok_or("expected earlier driver joint")?;
+            let driven = match (ratio, per_turn, linear.contains(&driver)) {
+                (Some(r), None, is_slide) if slide == is_slide => value * r,
+                (None, Some(p), true) if turn && p != 0. => value / p * 360.,
+                (None, Some(p), false) if slide && p != 0. => value / 360. * p,
+                _ => return Err(self.error("invalid follower conversion")),
+            };
+            let at = if slide { &mut travel } else { &mut angle };
+            if !driven.is_finite() || (fields.contains("at") && *at != driven) {
+                return Err(self.error("inconsistent follower position"));
+            }
+            *at = driven;
+        } else if ratio.is_some() || per_turn.is_some() {
+            return Err(self.error("missing driver joint"));
+        }
         let free = || f64::NEG_INFINITY..=f64::INFINITY;
         if turn {
+            positions.insert(id.into(), angle);
             ranges.insert(id.into(), limit.clone().unwrap_or_else(free));
         }
-        if axial {
-            ranges.insert(format!("{id}.z"), axial_limit.clone().unwrap_or_else(free));
+        if let Some(p) = pitch {
+            if fields.contains("at_z") || p == 0. {
+                return Err(self.error("invalid screw travel"));
+            }
+            travel = angle * p / 360.;
+            if !travel.is_finite() {
+                return Err(self.error("invalid screw travel"));
+            }
+        } else if axial || slide {
+            let key = if axial { format!("{id}.z") } else { id.into() };
+            positions.insert(key.clone(), travel);
+            linear.insert(key.clone());
+            ranges.insert(key, axial_limit.clone().unwrap_or_else(free));
         }
         if axial_limit.is_some_and(|r| !r.contains(&travel))
             || limit.is_some_and(|range| !range.contains(&angle))
@@ -152,6 +225,8 @@ impl Reader<'_> {
             return Err(self.error("joint outside limits"));
         }
         Ok(Joint {
+            offset_a,
+            offset_b,
             parent,
             child,
             same,
@@ -160,7 +235,7 @@ impl Reader<'_> {
         })
     }
 }
-fn parse(s: &str) -> Result<Plan> {
+fn parse(s: &str, overrides: &Params) -> Result<Plan> {
     let mut r = reader(s);
     for k in ["partdown", "2", "assembly"] {
         r.expect(k)?;
@@ -177,13 +252,26 @@ fn parse(s: &str) -> Result<Plan> {
     )]);
     let mut uses = vec![];
     let mut joints = vec![];
+    let mut positions = BTreeMap::new();
     let mut ranges = BTreeMap::new();
+    let mut linear = BTreeSet::new();
+    let mut env = Env::default();
+    let mut parameters = vec![];
     let mut names = BTreeSet::from(["world".to_owned()]);
     while !r.take("}") {
         let kind = r.ident()?;
-        let id = if kind == "frame" {
+        let id = if matches!(kind, "param" | "let") {
+            let b = super::binding(&mut r, kind == "param")?;
+            if let Some(p) = crate::eval::assembly_binding(&mut env, &b, overrides)? {
+                parameters.push(p)
+            }
+            b.name
+        } else if kind == "frame" {
             let f = r.frame()?;
-            frames.insert(f.name.clone(), crate::eval::assembly_frame(&f.definition)?);
+            frames.insert(
+                f.name.clone(),
+                crate::eval::assembly_frame(&f.definition, &env)?,
+            );
             f.name
         } else {
             let id = r.ident()?.to_owned();
@@ -197,23 +285,27 @@ fn parse(s: &str) -> Result<Plan> {
                     r.expect("(")?;
                     let file = r.string()?;
                     let mut params = Params::new();
-                    let mut mirror = false;
+                    let mut mirror = None;
                     let mut copies = None;
-                    while !nested && r.take(",") {
+                    while r.take(",") {
                         let key = r.ident()?;
                         r.expect(":")?;
                         if key == "copies" && copies.is_none() {
-                            let count = r.number()?;
-                            if count.fract() != 0. || !(1. ..=128.).contains(&count) {
+                            let count = env.typed(&r.expr()?, ParameterType::Count)?;
+                            if count.fract() != 0. || !(0. ..=128.).contains(&count) {
                                 return Err(r.error("invalid copies"));
                             }
                             copies = Some(count as usize);
-                        } else if key == "mirror" && !mirror {
-                            r.expect("xy")?;
-                            mirror = true;
+                        } else if key == "mirror" && mirror.is_none() {
+                            mirror = Some(match r.ident()? {
+                                "xy" => Plane::Xy,
+                                "xz" => Plane::Xz,
+                                "yz" => Plane::Yz,
+                                _ => return Err(r.error("expected mirror plane")),
+                            });
                         } else if key == "mirror"
                             || key == "copies"
-                            || params.insert(key.into(), r.signed()?).is_some()
+                            || params.insert(key.into(), env.number(&r.expr()?)?).is_some()
                         {
                             return Err(r.error("unsupported or duplicate instance option"));
                         }
@@ -228,17 +320,23 @@ fn parse(s: &str) -> Result<Plan> {
                         mirror,
                     });
                 }
-                "joint" => joints.push(r.joint(&id, &mut ranges)?),
+                "joint" => {
+                    joints.push(r.joint(&id, &env, &mut positions, &mut linear, &mut ranges)?)
+                }
                 "pose" => {
                     r.expect("[")?;
                     let mut axes = BTreeSet::new();
                     loop {
                         let axis = r.endpoint()?;
                         r.expect(":")?;
-                        let n = r.signed()?;
-                        if !axis.ends_with(".z") {
-                            r.expect("deg")?;
-                        }
+                        let n = env.typed(
+                            &r.expr()?,
+                            if linear.contains(&axis) {
+                                ParameterType::Length
+                            } else {
+                                ParameterType::Angle
+                            },
+                        )?;
                         if !ranges.get(&axis).is_some_and(|s| s.contains(&n)) || !axes.insert(axis)
                         {
                             return Err(r.error("invalid pose coordinate"));
@@ -258,10 +356,17 @@ fn parse(s: &str) -> Result<Plan> {
         }
     }
     r.skip();
-    if !r.rest.is_empty() || uses.is_empty() {
+    if !r.rest.is_empty() || uses.iter().all(|u| u.copies == 0) {
         return Err(r.error("expected nonempty complete assembly"));
     }
+    if overrides
+        .keys()
+        .any(|key| !parameters.iter().any(|p| p.name == *key))
+    {
+        return Err("unknown assembly parameter".into());
+    }
     Ok(Plan {
+        parameters,
         name,
         uses,
         frames,
@@ -281,8 +386,22 @@ struct Instance {
     solid: Brep,
     frames: Frames,
 }
+fn compose(base: &Frame, offset: Option<&Frame>) -> Frame {
+    let Some(f) = offset else { return base.clone() };
+    let x = v(base.x);
+    let z = v(base.z);
+    let y = z.cross(x);
+    let rotate = |p: [f64; 3]| x * p[0] + y * p[1] + z * p[2];
+    Frame {
+        origin: arr(v(base.origin) + rotate(f.origin)),
+        x: arr(rotate(f.x)),
+        z: arr(rotate(f.z)),
+    }
+}
 impl Instance {
-    fn place(&mut self, source: &Frame, target: &Frame, j: &Joint, mirror: bool) -> Result<()> {
+    fn place(&mut self, source: &Frame, target: &Frame, j: &Joint) -> Result<()> {
+        let source = compose(source, j.offset_b.as_ref());
+        let target = compose(target, j.offset_a.as_ref());
         let x = v(source.x);
         let z = v(source.z);
         let y = z.cross(x);
@@ -291,7 +410,7 @@ impl Instance {
         let (sin, cos) = j.angle.to_radians().sin_cos();
         let a = tx * cos + tz.cross(tx) * sin;
         let c = if j.same { tz } else { -tz };
-        let b = c.cross(a) * if mirror { -1. } else { 1. };
+        let b = c.cross(a);
         let rotate = |p: Vec3| a * p.dot(x) + b * p.dot(y) + c * p.dot(z);
         let delta = v(target.origin) + tz * j.travel - rotate(v(source.origin));
         let matrix = std::array::from_fn(|i| {
@@ -348,8 +467,8 @@ impl Loader<'_> {
             return Err("invalid or cyclic component".into());
         }
         let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        let result = if u.nested {
-            self.solve(parse(&text)?)?
+        let mut result = if u.nested {
+            self.solve(parse(&text, &u.params)?)?
         } else {
             let m = crate::evaluate_at(&crate::parse(&text)?, &u.params, &path)?;
             if !m.pmi.is_empty() {
@@ -362,6 +481,35 @@ impl Loader<'_> {
                 sets: m.frame_sets,
             }
         };
+        if let Some(plane) = u.mirror {
+            let n = v(plane.world([0., 0.], 1.));
+            let reflect = |p: [f64; 3]| arr(v(p) - n * (2. * v(p).dot(n)));
+            result
+                .solid
+                .transform_similar(
+                    [
+                        reflect([1., 0., 0.]),
+                        reflect([0., 1., 0.]),
+                        reflect([0., 0., 1.]),
+                    ],
+                    Vec3::ZERO,
+                )
+                .map_err(|e| e.to_string())?;
+            for f in result
+                .frames
+                .values_mut()
+                .chain(result.sets.values_mut().flatten())
+            {
+                f.origin = reflect(f.origin);
+                f.x = reflect(f.x);
+                f.z = reflect(f.z);
+            }
+        }
+        for (key, group) in &result.sets {
+            for (i, f) in group.iter().enumerate() {
+                result.frames.insert(format!("{key}[{i}]"), f.clone());
+            }
+        }
         self.stack.remove(&path);
         Ok(result)
     }
@@ -376,7 +524,26 @@ impl Loader<'_> {
                 return Err("multiple joints drive a component".into());
             }
         }
-        let mut pending = plan.uses;
+        let mut pending = vec![];
+        for u in plan.uses {
+            if u.copies == 0 {
+                joints.remove(&u.id);
+                continue;
+            }
+            if (0..u.copies).any(|i| joints.contains_key(&format!("{}[{i}]", u.id))) {
+                for i in 0..u.copies {
+                    let mut item = u.clone();
+                    item.id = format!("{}[{i}]", u.id);
+                    item.copies = 1;
+                    if !joints.contains_key(&item.id) {
+                        return Err("missing indexed joint".into());
+                    }
+                    pending.push(item);
+                }
+            } else {
+                pending.push(u)
+            }
+        }
         let mut grounded = false;
         let mut uses_facets = false;
         // A tree without a world joint is anchored at its first declared component.
@@ -402,9 +569,12 @@ impl Loader<'_> {
                     if targets.len() != u.copies {
                         return Err("wrong number of copies for joint".into());
                     }
-                    for target in targets {
+                    for (i, target) in targets.iter().enumerate() {
                         let mut copy = instance.clone();
-                        copy.place(&source, target, &j, u.mirror)?;
+                        copy.place(&source, target, &j)?;
+                        for (key, f) in copy.frames {
+                            frames.insert(format!("{}[{i}].{key}", u.id), f);
+                        }
                         solid.append(&copy.solid);
                     }
                     continue;
@@ -412,9 +582,9 @@ impl Loader<'_> {
                 if u.copies != 1 {
                     return Err("copies require a frame set".into());
                 }
-                instance.place(&source, &frames[&j.parent], &j, u.mirror)?;
-            } else if u.mirror || u.copies != 1 {
-                return Err("mirror requires a parent joint".into());
+                instance.place(&source, &frames[&j.parent], &j)?;
+            } else if u.copies != 1 {
+                return Err("copies require a parent joint".into());
             }
             grounded = true;
             for (k, f) in instance.frames {
@@ -437,7 +607,11 @@ impl Loader<'_> {
     }
 }
 pub fn compile_assembly(source: &str, path: &Path) -> Result<Assembly> {
-    let plan = parse(source)?;
+    compile_assembly_with(source, path, &Params::new())
+}
+pub fn compile_assembly_with(source: &str, path: &Path, overrides: &Params) -> Result<Assembly> {
+    let plan = parse(source, overrides)?;
+    let parameters = plan.parameters.clone();
     let path = path.canonicalize().map_err(|e| e.to_string())?;
     let root = path.parent().ok_or("missing assembly directory")?;
     let name = plan.name.clone();
@@ -475,6 +649,7 @@ pub fn compile_assembly(source: &str, path: &Path) -> Result<Assembly> {
     }
     let faces = solid.face_ids().count();
     Ok(Assembly {
+        parameters,
         uses_facets,
         name,
         frames,

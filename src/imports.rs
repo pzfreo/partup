@@ -25,7 +25,12 @@ pub fn evaluate_at(
         stack: BTreeSet::from([src.clone()]),
         remaining: 64,
     };
-    resolve(part, overrides, loader.imports(&part.imports)?, Some(root))
+    resolve(
+        part,
+        overrides,
+        loader.imports(&part.imports, &part.bindings, overrides)?,
+        Some(root),
+    )
 }
 pub(super) fn sibling(root: &Path, file: &str) -> Result<std::path::PathBuf, String> {
     if file.contains(['/', '\\', ':']) || !file.ends_with(".part") {
@@ -50,9 +55,32 @@ struct Loader<'a> {
     remaining: usize,
 }
 impl Loader<'_> {
-    fn imports(&mut self, list: &[(String, String)]) -> Result<Env, String> {
+    fn imports(
+        &mut self,
+        list: &[Import],
+        parent: &[Binding],
+        overrides: &BTreeMap<String, f64>,
+    ) -> Result<Env, String> {
         let mut env = Env::new();
-        for (id, file) in list {
+        for import in list {
+            let (id, file) = (&import.alias, &import.file);
+            let mut args = BTreeMap::new();
+            if !import.arguments.is_empty() {
+                let prefix = parent
+                    .get(..import.preceding)
+                    .ok_or("invalid argument scope")?;
+                let supplied = overrides
+                    .iter()
+                    .filter(|(k, _)| prefix.iter().any(|b| &b.name == *k))
+                    .map(|(k, v)| (k.clone(), *v))
+                    .collect();
+                let (scope, ..) = bindings(prefix, &supplied, env.clone())?;
+                for (k, e) in &import.arguments {
+                    if args.insert(k.clone(), scope.number(e)?).is_some() {
+                        return Err("duplicate import argument".into());
+                    }
+                }
+            }
             if self.stack.len() > 16 || self.remaining == 0 {
                 return Err("part dependency limit".into());
             }
@@ -64,10 +92,11 @@ impl Loader<'_> {
             let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
             let (children, items) =
                 crate::parser::declarations_of(&text).map_err(|e| format!("{file}: {e}"))?;
-            let inherited = self.imports(&children)?;
-            let (values, _, _) = bindings(&items, &Default::default(), inherited)
-                .map_err(|e| format!("{file}: {e}"))?;
-            for (name, value) in values {
+            let inherited = self.imports(&children, &items, &args)?;
+            let (values, _, _) =
+                bindings(&items, &args, inherited).map_err(|e| format!("{file}: {e}"))?;
+            env.arguments.insert(id.clone(), args);
+            for (name, value) in values.values {
                 if !name.contains('.')
                     || name
                         .split_once('.')

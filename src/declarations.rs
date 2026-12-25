@@ -29,12 +29,23 @@ impl Reader<'_> {
                 let value = self.positive()?;
                 match key {
                     "density" => {
-                        self.expect("g/mm3")?;
+                        let value = if self.take("kg/m3") {
+                            value / 1e6
+                        } else if self.take("g/cm3") {
+                            value / 1e3
+                        } else {
+                            self.expect("g/mm3")?;
+                            value
+                        };
                         self.set(&mut m.density_g_mm3, value)?;
                     }
                     "modulus" => {
                         self.expect("MPa")?;
                         self.set(&mut m.modulus_mpa, value)?;
+                    }
+                    "yield" => {
+                        self.expect("MPa")?;
+                        self.set(&mut m.yield_mpa, value)?;
                     }
                     "ultimate" => {
                         self.expect("MPa")?;
@@ -87,6 +98,20 @@ impl Reader<'_> {
                             }
                             self.set(&mut step.infill_percent, n)?;
                         }
+                        "multicolor" | "supports" => {
+                            let value = self.take("true");
+                            if !value {
+                                self.expect("false")?;
+                            }
+                            self.set(
+                                if k == "supports" {
+                                    &mut step.supports
+                                } else {
+                                    &mut step.multicolor
+                                },
+                                value,
+                            )?;
+                        }
                         "process" => {
                             let value = self.string()?;
                             self.set(&mut step.process, value)?
@@ -99,10 +124,16 @@ impl Reader<'_> {
                 }
                 self.expect(")")?;
             }
+            if step.name == "cut" && self.take("from") {
+                step.stock = Some(self.ident()?.into());
+            }
             route.steps.push(step);
             if !self.take("then") {
                 break;
             }
+        }
+        if self.take("as") {
+            route.label = Some(self.string()?);
         }
         while self.take(",") {
             if self.take("material") {
@@ -119,7 +150,8 @@ impl Reader<'_> {
             }
         }
         if self.take("as") {
-            route.label = Some(self.string()?);
+            let label = self.string()?;
+            self.set(&mut route.label, label)?;
         }
         Ok(route)
     }
@@ -129,6 +161,13 @@ impl Reader<'_> {
                 let value = self.material()?;
                 self.set(&mut m.material, value)?
             };
+        } else if self.take("com") {
+            let values = self.triple()?;
+            let mut p = [0.; 3];
+            for (i, e) in values.iter().enumerate() {
+                p[i] = crate::eval::Env::default().typed(e, crate::ir::ParameterType::Length)?;
+            }
+            self.set(&mut m.center_of_mass_mm, p)?;
         } else if self.take("mass") {
             let n = self.positive()?;
             let g = if self.take("kg") {
@@ -184,10 +223,17 @@ impl Reader<'_> {
             if !alternative && !self.take("made") {
                 return Ok(false);
             }
+            if alternative && self.take("bought") {
+                if m.bought || m.alternative_bought || m.routes.is_empty() {
+                    return Err(self.error("invalid procurement alternative"));
+                }
+                m.alternative_bought = true;
+                return Ok(true);
+            }
             if alternative {
                 self.expect("made")?;
             }
-            if m.bought || alternative == m.routes.is_empty() {
+            if alternative != (m.bought || !m.routes.is_empty()) {
                 return Err(
                     self.error("expected one primary manufacturing route before alternatives")
                 );
@@ -208,6 +254,15 @@ impl Reader<'_> {
         Ok(entries)
     }
     pub(super) fn triple(&mut self) -> Result<Box<[Expr; 3]>, String> {
+        self.skip();
+        if !self.rest.starts_with('[') {
+            let start = self.offset();
+            let id = self.ident()?;
+            return Ok(Box::new(["x", "y", "z"].map(|axis| Expr {
+                span: start..self.offset(),
+                kind: ExprKind::Reference(format!("{id}.{axis}")),
+            })));
+        }
         self.vector()?
             .try_into()
             .map(Box::new)
@@ -232,7 +287,26 @@ impl Reader<'_> {
     pub(super) fn frame(&mut self) -> Result<FrameDecl, String> {
         let name = self.ident()?.into();
         self.expect("=")?;
-        let definition = if self.take("axis") {
+        let definition = if self.take("spin") {
+            for t in ["(", "place", "(", "origin"] {
+                self.expect(t)?;
+            }
+            let seed = Box::new(self.explicit_place()?);
+            for t in [")", ",", "count", ":"] {
+                self.expect(t)?;
+            }
+            let count = self.expr()?;
+            for t in [",", "about", ":"] {
+                self.expect(t)?;
+            }
+            let axis = match self.ident()? {
+                "x" => 0,
+                "y" => 1,
+                "z" => 2,
+                _ => return Err(self.error("expected spin axis")),
+            };
+            Placement::Spin { seed, count, axis }
+        } else if self.take("axis") {
             self.expect("(")?;
             let hole = self.ident()?.into();
             for token in [",", "at", ":"] {
@@ -255,6 +329,13 @@ impl Reader<'_> {
                 Placement::Face {
                     support,
                     at: self.vector()?,
+                    x: if self.take(",") {
+                        self.expect("x")?;
+                        self.expect(":")?;
+                        Some(self.triple()?)
+                    } else {
+                        None
+                    },
                 }
             }
         };
