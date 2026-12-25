@@ -1,4 +1,4 @@
-//! Independent, deliberately narrow Partdown 2 front end.
+//! Independent Partdown front end with per-file language selection.
 
 pub use ir::{Model, Parameter, Requirements, Section};
 pub use partup_ir as ir;
@@ -17,7 +17,9 @@ mod eval;
 mod parser;
 mod step;
 pub use eval::{evaluate, evaluate_at};
-pub use parser::{check_preamble, parse};
+pub use parser::{
+    DocumentHeader, DocumentKind, LanguageVersion, check_preamble, document_header, parse,
+};
 pub use step::{UuidPolicy, export_ap242, export_ap242_with_uuids, export_step};
 #[cfg(feature = "ap242")]
 mod ap242;

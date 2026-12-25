@@ -15,6 +15,10 @@ If your file starts with `partdown 2`, [build your first part](partdown-2/index.
 | Import another part or connect two components | [Files and assemblies](partdown-2/files.md) |
 | Add a tolerance or diagnose a build | [Export and limits](partdown-2/export.md) |
 
+## Partdown 3 preview
+
+[Try a Partdown 3 part and a mixed-version project](partdown-3/index.md). Development builds after 0.2.3 read each file's header independently. Keep existing Partdown 2 files on version 2.
+
 ## Try PartUp
 
 Follow the [installation instructions](https://github.com/pzfreo/partup#try-it-locally), then generate a small drilling jig from the bundled examples.

@@ -2,7 +2,7 @@ use partup::ir::{Measurements, Parameter};
 use serde_json::json;
 use std::{collections::BTreeMap, env, fs, io::Write, path::PathBuf, process::ExitCode};
 
-const USAGE: &str = "PartUp  |  Partdown 2 to STEP
+const USAGE: &str = "PartUp  |  Partdown 2 and Partdown 3 preview to STEP
 
 Usage: partup <command> [options]
 
@@ -166,6 +166,7 @@ fn options() -> Result<Option<Options>, String> {
     Ok(Some(o))
 }
 fn info(
+    version: partup::LanguageVersion,
     name: &str,
     g: &Measurements,
     faces: usize,
@@ -177,7 +178,7 @@ fn info(
         let parameters=parameters.iter().map(|p|json!({"name":p.name,"label":p.label,"kind":format!("{:?}",p.kind),"default":p.default,"value":p.value,"range":p.bounded.then_some(p.range)})).collect::<Vec<_>>();
         println!(
             "{}",
-            json!({"name":name,"dimensions_mm":g.dimensions,"volume_mm3":g.volume,"centroid_mm":g.centroid,"solids":g.solids,"faces":faces,"parameters":parameters,"has_pmi":pmi})
+            json!({"partdown_version":version as u8,"name":name,"dimensions_mm":g.dimensions,"volume_mm3":g.volume,"centroid_mm":g.centroid,"solids":g.solids,"faces":faces,"parameters":parameters,"has_pmi":pmi})
         );
         return;
     }
@@ -204,7 +205,8 @@ fn info(
 fn run(o: Options) -> Result<(), Box<dyn std::error::Error>> {
     let source = fs::read_to_string(&o.input).map_err(|e| format!("{}: {e}", o.input.display()))?;
     let ap242 = o.ap242 || matches!(o.uuids, partup::UuidPolicy::Namespace(_));
-    if partup::is_assembly(&source) {
+    let doc = partup::document_header(&source).map_err(|e| format!("{}:{e}", o.input.display()))?;
+    if doc.kind == partup::DocumentKind::Assembly {
         if ap242 {
             return Err("assembly export supports the declared pose and AP214 only".into());
         }
@@ -214,6 +216,7 @@ fn run(o: Options) -> Result<(), Box<dyn std::error::Error>> {
         }
         if o.cmd == "info" {
             info(
+                doc.version,
                 &a.name,
                 &a.measurements,
                 a.faces,
@@ -240,6 +243,7 @@ fn run(o: Options) -> Result<(), Box<dyn std::error::Error>> {
     }
     if o.cmd == "info" {
         info(
+            doc.version,
             &model.name,
             &model.measurements(),
             model.topology.face_count,

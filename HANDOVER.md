@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## File language selection
+
+See [the preview](docs/guide/partdown-3/index.md) and `tests/versions.rs`. Add supported versions and their distinct rules to `src/version.rs`. Parse each dependency with its own header. Normalize declarations to typed bindings before evaluation. If a future version changes the meaning of an operation, preserve that distinction explicitly in the AST. Do not rewrite headers or retry another grammar after an error.
+
 ## Partdown 3 source survey, December 25
 
 See [the six licensed source observations](PROVENANCE.md#partdown-3-source-observations). Keep version handling separate. These files provide syntax evidence only.

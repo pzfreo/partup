@@ -36,17 +36,8 @@ impl Assembly {
         .map_err(|e| e.to_string())
     }
 }
-fn reader(s: &str) -> Reader<'_> {
-    Reader {
-        source: s,
-        rest: s,
-        nodes: 0,
-        formulas: Default::default(),
-    }
-}
 pub fn is_assembly(s: &str) -> bool {
-    let mut r = reader(s);
-    r.take("partdown") && r.take("2") && r.take("assembly")
+    super::document_header(s).is_ok_and(|h| h.kind == super::DocumentKind::Assembly)
 }
 #[derive(Clone)]
 struct Use {
@@ -236,9 +227,9 @@ impl Reader<'_> {
     }
 }
 fn parse(s: &str, overrides: &Params) -> Result<Plan> {
-    let mut r = reader(s);
-    for k in ["partdown", "2", "assembly"] {
-        r.expect(k)?;
+    let (doc, mut r) = super::version::document(s)?;
+    if doc.kind != super::DocumentKind::Assembly {
+        return Err(r.error("expected assembly, found part"));
     }
     let name = r.string()?;
     r.expect("{")?;
@@ -261,7 +252,7 @@ fn parse(s: &str, overrides: &Params) -> Result<Plan> {
     while !r.take("}") {
         let kind = r.ident()?;
         let id = if matches!(kind, "param" | "let") {
-            let b = super::binding(&mut r, kind == "param")?;
+            let b = super::binding(&mut r, doc.version, kind == "param")?;
             if let Some(p) = crate::eval::assembly_binding(&mut env, &b, overrides)? {
                 parameters.push(p)
             }
@@ -468,9 +459,10 @@ impl Loader<'_> {
         }
         let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
         let mut result = if u.nested {
-            self.solve(parse(&text, &u.params)?)?
+            self.solve(parse(&text, &u.params).map_err(|e| format!("{}: {e}", u.file))?)?
         } else {
-            let m = crate::evaluate_at(&crate::parse(&text)?, &u.params, &path)?;
+            let part = crate::parse(&text).map_err(|e| format!("{}: {e}", u.file))?;
+            let m = crate::evaluate_at(&part, &u.params, &path)?;
             if !m.pmi.is_empty() {
                 return Err("cannot flatten component PMI".into());
             }

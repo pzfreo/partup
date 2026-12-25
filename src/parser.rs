@@ -1,3 +1,6 @@
+#[path = "version.rs"]
+mod version;
+pub use version::{DocumentHeader, DocumentKind, LanguageVersion, document_header};
 #[path = "declarations.rs"]
 mod declarations;
 #[cfg(feature = "experimental")]
@@ -15,6 +18,15 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    fn new(source: &'a str) -> Self {
+        Self {
+            source,
+            rest: source,
+            nodes: 0,
+            formulas: Default::default(),
+        }
+    }
+
     fn face_group(&mut self, id: &str) -> Result<crate::ir::FaceGroup, String> {
         let mut id = id.to_owned();
         let mut group = vec![];
@@ -649,15 +661,17 @@ fn ident_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 struct Header {
+    version: LanguageVersion,
     imports: Vec<Import>,
     name: String,
     metadata: Metadata,
     bindings: Vec<Binding>,
     frames: Vec<FrameDecl>,
 }
-fn binding(r: &mut Reader, param: bool) -> Result<Binding, String> {
+fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> Result<Binding, String> {
     let id = r.ident()?.to_owned();
-    let ty = if param {
+    r.skip();
+    let ty = if param && (version.requires_parameter_type() || !r.rest.starts_with('=')) {
         r.expect(":")?;
         Some(match r.ident()? {
             "length" => ParameterType::Length,
@@ -675,7 +689,12 @@ fn binding(r: &mut Reader, param: bool) -> Result<Binding, String> {
     } else {
         r.binding_value(&id)?
     };
-    let kind = if let Some(kind) = ty {
+    let kind = if param {
+        let kind = ty
+            .or_else(|| version.inferred_parameter(&value))
+            .ok_or_else(|| {
+                r.error("cannot infer parameter type: use an explicit type or a literal in mm")
+            })?;
         let range = if r.take("in") {
             let low = r.expr()?;
             r.expect("..")?;
@@ -700,15 +719,11 @@ fn binding(r: &mut Reader, param: bool) -> Result<Binding, String> {
     })
 }
 fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>), String> {
-    let mut r = Reader {
-        source,
-        rest: source,
-        nodes: 0,
-        formulas: Default::default(),
-    };
-    r.expect("partdown")?;
-    r.expect("2")?;
-    r.expect("part")?;
+    let (doc, mut r) = version::document(source)?;
+    if doc.kind != DocumentKind::Part {
+        return Err(r.error("expected part, found assembly"));
+    }
+    let version = doc.version;
     let name = r.string()?;
     r.expect("{")?;
     let mut bindings = vec![];
@@ -751,7 +766,7 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>),
         if !param && !r.take("let") {
             break;
         }
-        bindings.push(binding(&mut r, param)?);
+        bindings.push(binding(&mut r, version, param)?);
     }
     // The first operation may also be a free-standing round sweep.
     let before = r.rest;
@@ -768,6 +783,7 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>),
     r.rest = before;
     Ok((
         Header {
+            version,
             imports,
             name,
             metadata,
@@ -787,6 +803,7 @@ pub fn check_preamble(source: &str) -> Result<(), String> {
 pub fn parse(source: &str) -> Result<Part, String> {
     let (
         Header {
+            version,
             imports,
             name,
             mut metadata,
@@ -859,7 +876,9 @@ pub fn parse(source: &str) -> Result<Part, String> {
                 bore: None,
             });
         } else if r.take("param") {
-            history.push(Statement::Parameter(Box::new(binding(&mut r, true)?)));
+            history.push(Statement::Parameter(Box::new(binding(
+                &mut r, version, true,
+            )?)));
         } else if r.take("let") {
             let id = r.ident()?.to_owned();
             r.expect("=")?;
@@ -1941,12 +1960,7 @@ pub(crate) fn declarations_of(source: &str) -> Result<Declarations, String> {
     // Capture self-contained point literals declared between features.
     let mut bindings = h.bindings;
     for line in opening.lines() {
-        let mut q = Reader {
-            source: line,
-            rest: line,
-            nodes: 0,
-            formulas: Default::default(),
-        };
+        let mut q = Reader::new(line);
         if q.take("let")
             && let Ok(key) = q.ident()
             && q.take("=")

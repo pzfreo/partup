@@ -26,6 +26,7 @@ nav:
           - Sibling files and mesh stock: partdown-2/reference/imports.md
           - Assemblies and joint coordinates: partdown-2/reference/assemblies.md
           - Materials, manufacturing and tolerances: partdown-2/reference/materials.md
+  - Partdown 3 preview: partdown-3/index.md
 theme:
   name: material
   font: false

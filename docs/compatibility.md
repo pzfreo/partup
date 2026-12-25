@@ -1,4 +1,10 @@
-# Partdown 2 subset
+# Language versions
+
+`document_header` returns the file's language version and document kind before geometry evaluation. The CLI, part reader, assembly reader and sibling loaders use the same header grammar. An unsupported version fails at its token. The root language appears as a number in `partup info --json`. It does not identify the versions of dependencies.
+
+The [Partdown 3 preview](guide/partdown-3/index.md) uses the shared operations below. It additionally lowers an untyped parameter with a literal millimetre default to a length binding, including bounds and overrides. This is deliberately narrow. An untyped bare number could mean a count or ratio. PartUp refuses to guess. Version 2 still requires explicit types. Mixed-version imports and assemblies are a PartUp compatibility choice.
+
+## Partdown 2 subset
 
 Experimental rules for PartUp. No claim of complete Partdown compatibility.
 
