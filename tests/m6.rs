@@ -415,3 +415,42 @@ fn enclosing_cut_must_stay_empty_after_a_change_of_units() {
     );
     assert!(model(&body).unwrap_err().contains("removed all material"));
 }
+
+#[test]
+fn empty_named_boolean_operands() {
+    let start = "sketch left on xy {a=rect(4,3,center:[-8,1])} l=extrude(left,2)
+        sketch right on xy {b=rect(4,3,center:[8,1])} r=extrude(right,2)
+        empty=intersection(l,r)";
+    assert!(
+        model(start)
+            .unwrap_err()
+            .contains("empty: boolean removed all material")
+    );
+    let add = "sketch last on xy(4) {c=circle(r:3,center:[2,1])} top=extrude(last,2)";
+    for chain in [
+        "ans=union(empty,top)",
+        "ans=union(top,empty)",
+        "ans=difference(top,empty)",
+        "gone=difference(empty,top) ans=union(gone,top)",
+        "gone=intersection(top,empty) ans=union(top,gone)",
+        "gone=union(empty,empty) ans=union(top,gone)",
+    ] {
+        let m = model(&format!("{start} {add} {chain}")).unwrap();
+        verify(&m, 18. * PI);
+        let b =
+            springrep::step::read_part(export_step(&m).unwrap().as_bytes(), "cylinder").unwrap();
+        assert_eq!(b.solid_ids().count(), 1);
+        assert!(springrep::check::check(&b).is_empty());
+        near(springrep::measure::area(&b), 30. * PI);
+        let c = springrep::measure::mass_properties(&b).centre;
+        near(c.x, 2.);
+        near(c.y, 1.);
+        near(c.z, 5.);
+    }
+    verify(&model(&format!("{start} ans=union(empty,r)")).unwrap(), 24.);
+    assert!(
+        model(&format!("{start} broken=difference(empty,r)"))
+            .unwrap_err()
+            .contains("broken: boolean removed all material")
+    );
+}

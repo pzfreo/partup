@@ -642,6 +642,12 @@ fn boolean_result(a: &Brep, b: &Brep, op: Boolean) -> Result6<Brep> {
             Boolean::Cut | Boolean::Intersect => a.clone(),
         });
     }
+    if b.solid_ids().next().is_none() {
+        return Ok(match op {
+            Boolean::Add | Boolean::Cut => a.clone(),
+            Boolean::Intersect => b.clone(),
+        });
+    }
     let result = match op {
         Boolean::Add => {
             return boolean::union(a, b)
@@ -1026,6 +1032,22 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
         named.insert(&m.feature, solid.clone());
     }
     for (op_index, op) in m.following.iter().enumerate() {
+        // A named expression supplies both operands. An independent sweep
+        // can also follow an empty set. Never export it or use it as support.
+        let can_continue_empty = match m.following.get(op_index + 1) {
+            Some(Operation::Combine { .. }) => true,
+            Some(Operation::Sweep(next)) => {
+                next.support.is_none()
+                    && !matches!(
+                        next.motion,
+                        Motion::Through
+                            | Motion::PlacedThrough(_)
+                            | Motion::PlacedBore(_)
+                            | Motion::Wrap(_)
+                    )
+            }
+            _ => false,
+        };
         solid = match op {
             Operation::SewCut { name, rails } => {
                 let cutter = sewn_tool(rails, name)?;
@@ -1627,11 +1649,6 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 }
                 let tool =
                     sweep(f, None, Some(&solid)).map_err(|e| format!("{}: {e}", f.feature))?;
-                // A support, through cut or wrap needs existing topology. Never
-                // pass an empty body into a stock-dependent operation or export.
-                let can_continue_empty = matches!(m.following.get(op_index + 1),
-                    Some(Operation::Sweep(next)) if next.support.is_none()
-                        && !matches!(next.motion, Motion::Through | Motion::PlacedThrough(_) | Motion::PlacedBore(_) | Motion::Wrap(_)));
                 let result = boolean_result(&solid, &tool, f.op)
                     .or_else(|err| {
                         if op_index == 0 {
@@ -1663,7 +1680,10 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
             } => {
                 let a = named.get(left).ok_or("missing left operand")?;
                 let b = named.get(right).ok_or("missing right operand")?;
-                let result = combine(a, b, *op)?;
+                let result = boolean_result(a, b, *op).map_err(|e| format!("{name}: {e}"))?;
+                if result.solid_ids().next().is_none() && !can_continue_empty {
+                    return Err(format!("{name}: boolean removed all material").into());
+                }
                 if needed.contains(name) {
                     named.insert(name, result.clone());
                 }
