@@ -115,11 +115,12 @@ fn bounded_long_history() {
     };
     let source = |n| format!(r#"partdown 2 part "History" {{ {} }}"#, declarations(n));
     assert!(parse(&source(401)).is_ok());
+    assert!(parse(&source(512)).is_ok());
     assert!(
         parse(&source(513))
             .unwrap_err()
             .to_string()
-            .contains("feature history limit")
+            .contains("feature history limit exceeded (1025 entries, maximum 1024)")
     );
 }
 

@@ -468,3 +468,25 @@ and separated end caps can use the existing inset loft at the start.
 This requires a single base profile without a bore, later parallel sweeps
 clear of the bevel, and remote caps more than two setbacks from the start.
 Mixed or filtered selections do not use this fallback.
+
+### File dependencies and resource limits
+
+- Nested solid imports and imported cutting tools resolve beside the original
+  file. Each child receives its own argument overrides and declarations.
+  The loader checks canonical paths, rejects cycles and permits 16 dependency
+  levels and 64 sibling reads per evaluation. Declaration and geometry reads
+  both use this budget. A missing `.part` can resolve to a sibling `.part.txt`.
+- A part can have 1,024 history entries. Each sketch and each extrusion
+  uses one, so 512 sketch/extrusion pairs fit. The 513th sketch is entry
+  1,025. Other operations, late bindings and late tool declarations also
+  consume entries. A finish expanded into multiple operations counts once
+  per operation. Header declarations, frames, metadata and size checks do
+  not consume entries. Profile elements inside a sketch are separate from
+  the history count.
+- For a sketch swept or cut along a helix, pitch must be positive and turns
+  must be greater than zero and at most 100. Fractional turns are allowed.
+  These bounds are UpPart resource limits, not claims about Partdown syntax.
+
+A failed first cut on a full revolution with a revolution surface and no
+secondary hole can retry with the stock seam rotated by 90 degrees.
+Partial turns and already edited stock are excluded.

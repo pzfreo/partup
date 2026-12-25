@@ -766,3 +766,20 @@ in tools/dependencies.tsv selects both axial ends in one chamfer. The
 general selector path lost the earlier base construction. The regression
 forces the fallback on a square pedestal with an independently calculable
 frustum at each end. Both selector orders must give the same volume.
+
+### Sibling geometry, resource bounds and rotary cuts
+
+Original self-contained UpPart issue fixtures reviewed 2026-12-25.
+No external designs or reference files were used for this work.
+
+- #46 and #61 test composition of sibling declarations and geometry.
+  Regressions use a rectangular pad and a second tool whose edge recess
+  overlaps only half its width. Nested tool semantics are inferred from
+  ordinary set subtraction.
+- #56 uses axial symmetry. For a new quadratic meridian with radius
+  4(z/3)² inside radius 4 over −3 ≤ z ≤ 3, a diametral cut retains volume
+  192π/5 and centroid distance 40/(7π) from the dividing plane.
+- #59 already works after adfc2b4. A new three-port regression subtracts
+  three disjoint cylinders of radius 0.5 and height 2 from 14 × 14 × 2.
+- #57 and #60 document implementation limits from the evaluator and parser.
+  The limits are independent of geometric validity.

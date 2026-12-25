@@ -297,3 +297,15 @@ one cause. General edge unions bypassed the start bevel loft. Restore
 the loft for separated cap chamfers while retaining the remaining end
 selections. See src/step.rs for a square frustum volume check.
 The original compatibility manifest, checks and tolerances are unchanged.
+
+### Nested geometry and rotary cuts
+
+Resolved sibling declarations and geometry through one bounded loader
+(#46, #61). A failed first cut of full rotary stock can move the seam
+without moving the cutter (#56). Added a named loft-cut pattern test
+for existing support (#59). Documented the unchanged history and helical
+sweep limits and made the diagnostics specific (#57, #60).
+
+All 141 locked default-feature workspace tests passed, plus formatting
+and workspace Clippy with warnings denied. The issue examples for nested
+geometry, loft-cut spin and the quadratic cut each exported a closed shell.

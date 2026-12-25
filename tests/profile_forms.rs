@@ -137,3 +137,20 @@ fn rigid_helical_cut() {
         near(springrep::measure::volume(&read.brep), v);
     }
 }
+
+#[test]
+fn transverse_helix_limit() {
+    let coil = "frame axis=place(origin:[0,0,0],z:[0,0,1])
+        sketch disk on xy { p=circle(d:1,center:[2,0]) }
+        wire=sweep(disk,along:helix(pitch:2,turns:101,about:axis))";
+    assert!(
+        model(coil)
+            .unwrap_err()
+            .contains("turn count 101 must be positive and at most 100")
+    );
+    assert!(
+        model(&coil.replace("pitch:2", "pitch:0"))
+            .unwrap_err()
+            .contains("pitch must be positive")
+    );
+}

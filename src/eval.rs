@@ -300,9 +300,11 @@ fn history<'a>(
     mut special: Special<'a>,
     overrides: &BTreeMap<String, f64>,
     parameters: &mut Vec<Parameter>,
-    root: Option<&std::path::Path>,
+    loader: Option<&mut imports::Loader<'_>>,
     reversed: &mut BTreeSet<String>,
 ) -> Result<(SweepFeature, Vec<Operation>), String> {
+    let mut loader = loader;
+    let root = loader.as_ref().map(|l| l.root);
     let mut tools = BTreeMap::new();
     for import in &part.imports {
         tools.insert(
@@ -570,12 +572,10 @@ fn history<'a>(
                     .find(|i| &i.alias == id)
                     .ok_or("unknown part")?
                     .file;
-                let path = imports::sibling(root.ok_or("import requires a path")?, file)?;
-                let source = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-                let model = evaluate(
-                    &crate::parse(&source)?,
-                    &tools.get(id).ok_or("unknown part")?.1,
-                )?;
+                let model = loader
+                    .as_deref_mut()
+                    .ok_or("import requires a path")?
+                    .geometry(file, &tools.get(id).ok_or("unknown part")?.1)?;
                 if !model.pmi.is_empty() {
                     return Err("cannot flatten imported PMI".into());
                 }
@@ -629,9 +629,10 @@ fn history<'a>(
                     return Err("invalid imported cut".into());
                 }
                 let (file, overrides) = tools.get(id).ok_or("unknown tool")?;
-                let path = imports::sibling(root.ok_or("tool requires source path")?, file)?;
-                let source = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-                let tool = evaluate(&crate::parse(&source)?, overrides)?;
+                let tool = loader
+                    .as_deref_mut()
+                    .ok_or("tool requires source path")?
+                    .geometry(file, overrides)?;
                 following.push(Operation::CutTool {
                     name: name.clone(),
                     tool: Box::new(tool),
@@ -1360,8 +1361,13 @@ fn history<'a>(
                     };
                     let pitch = length(pitch, env)?;
                     let turns = scalar(turns, env)?;
-                    if pitch <= 0. || !(0.0..=100.).contains(&turns) || turns == 0. {
-                        return Err("invalid helix pitch or turn count".into());
+                    if pitch <= 0. {
+                        return Err("helix pitch must be positive".into());
+                    }
+                    if !(turns > 0. && turns <= 100.) {
+                        return Err(format!(
+                            "helix turn count {turns} must be positive and at most 100"
+                        ));
                     }
                     (
                         *offset,
@@ -1529,7 +1535,7 @@ fn resolve(
     part: &Part,
     overrides: &BTreeMap<String, f64>,
     env: Env,
-    root: Option<&std::path::Path>,
+    loader: Option<&mut imports::Loader<'_>>,
 ) -> Result<Model, String> {
     let early = overrides
         .iter()
@@ -1549,7 +1555,7 @@ fn resolve(
         special,
         overrides,
         &mut parameters,
-        root,
+        loader,
         &mut reversed,
     )?;
     let section = &first.section;

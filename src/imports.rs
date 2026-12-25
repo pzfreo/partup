@@ -25,12 +25,7 @@ pub fn evaluate_at(
         stack: BTreeSet::from([src.clone()]),
         remaining: 64,
     };
-    resolve(
-        part,
-        overrides,
-        loader.imports(&part.imports, &part.bindings, overrides)?,
-        Some(root),
-    )
+    loader.model(part, overrides)
 }
 pub(super) fn sibling(root: &Path, file: &str) -> Result<std::path::PathBuf, String> {
     if file.contains(['/', '\\', ':']) || !file.ends_with(".part") {
@@ -49,12 +44,42 @@ pub(super) fn sibling(root: &Path, file: &str) -> Result<std::path::PathBuf, Str
     }
     Ok(path)
 }
-struct Loader<'a> {
-    root: &'a Path,
+pub(super) struct Loader<'a> {
+    pub(super) root: &'a Path,
     stack: BTreeSet<std::path::PathBuf>,
     remaining: usize,
 }
 impl Loader<'_> {
+    fn open(&mut self, file: &str) -> Result<(std::path::PathBuf, String), String> {
+        if self.stack.len() > 16 || self.remaining == 0 {
+            return Err("part dependency limit".into());
+        }
+        self.remaining -= 1;
+        let path = sibling(self.root, file)?;
+        if !self.stack.insert(path.clone()) {
+            return Err(format!("cyclic dependency {file}"));
+        }
+        let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        Ok((path, text))
+    }
+
+    fn model(&mut self, part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model, String> {
+        let env = self.imports(&part.imports, &part.bindings, overrides)?;
+        resolve(part, overrides, env, Some(self))
+    }
+
+    pub(super) fn geometry(
+        &mut self,
+        file: &str,
+        overrides: &BTreeMap<String, f64>,
+    ) -> Result<Model, String> {
+        let (path, text) = self.open(file)?;
+        let part = crate::parse(&text).map_err(|e| format!("{file}: {e}"))?;
+        let result = self.model(&part, overrides);
+        self.stack.remove(&path);
+        result.map_err(|e| format!("{file}: {e}"))
+    }
+
     fn imports(
         &mut self,
         list: &[Import],
@@ -81,15 +106,7 @@ impl Loader<'_> {
                     }
                 }
             }
-            if self.stack.len() > 16 || self.remaining == 0 {
-                return Err("part dependency limit".into());
-            }
-            self.remaining -= 1;
-            let path = sibling(self.root, file)?;
-            if !self.stack.insert(path.clone()) {
-                return Err(format!("cyclic dependency {file}"));
-            }
-            let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            let (path, text) = self.open(file)?;
             let (children, items) =
                 crate::parser::declarations_of(&text).map_err(|e| format!("{file}: {e}"))?;
             let inherited = self.imports(&children, &items, &args)?;

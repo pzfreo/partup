@@ -791,7 +791,17 @@ pub fn parse(source: &str) -> Result<Part, String> {
     let mut hole: Option<Hole> = None;
     let mut requirements = vec![];
     let mut size_limits = vec![];
-    while !r.take("}") {
+    const HISTORY_LIMIT: usize = 1024;
+    loop {
+        if history.len() > HISTORY_LIMIT {
+            return Err(r.error(&format!(
+                "feature history limit exceeded ({} entries, maximum {HISTORY_LIMIT})",
+                history.len()
+            )));
+        }
+        if r.take("}") {
+            break;
+        }
         if r.take("frame") {
             frames.push(r.frame()?);
         } else if r.take("use") {
@@ -1470,9 +1480,6 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         r.expect(",")?;
                         let radius = r.expr()?;
                         r.expect(")")?;
-                        if history.len() >= 1024 {
-                            return Err(r.error("feature history limit"));
-                        }
                         history.push(Statement::EdgeFinish {
                             name,
                             edges,
@@ -1701,9 +1708,6 @@ pub fn parse(source: &str) -> Result<Part, String> {
                 }
                 _ => return Err(r.error(&format!("unsupported solid operation {op}"))),
             }
-        }
-        if history.len() > 1024 {
-            return Err(r.error("feature history limit"));
         }
     }
     r.skip();

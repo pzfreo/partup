@@ -521,6 +521,30 @@ fn sweep(
     }
     Ok(solid)
 }
+// Before the first boolean, a complete turn without a secondary bore
+// is invariant under rotation about its axis. Move its parametric seam
+// away from a coincident cutting plane, leaving the tool in world space.
+fn retry_revolution_cut(m: &Model, stock: &Brep, tool: &Brep, op: Boolean) -> Option<Brep> {
+    use std::f64::consts::{FRAC_PI_2, TAU};
+    if op != Boolean::Cut
+        || m.hole.is_some()
+        || !matches!(m.motion, Motion::Revolve { radians, .. } if radians.abs() == TAU)
+    {
+        return None;
+    }
+    let (origin, axis) = stock
+        .face_ids()
+        .find_map(|id| match &stock.face(id).surface {
+            Surface::Revolution(r) => Some((r.origin, r.axis)),
+            _ => None,
+        })?;
+    let mut rotated = stock.clone();
+    rotated.transform(&springrep::math::Transform::rotation(
+        origin, axis, FRAC_PI_2,
+    ));
+    combine(&rotated, tool, op).ok()
+}
+
 fn combine(a: &Brep, b: &Brep, op: Boolean) -> Result6<Brep> {
     let result = boolean_result(a, b, op)?;
     if result.solid_ids().next().is_none() {
@@ -1223,7 +1247,9 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 let result = boolean_result(&solid, &tool, f.op)
                     .or_else(|err| {
                         if op_index == 0 {
-                            horn::sector(m, &solid, &tool, f).ok_or(err)
+                            horn::sector(m, &solid, &tool, f)
+                                .or_else(|| retry_revolution_cut(m, &solid, &tool, f.op))
+                                .ok_or(err)
                         } else {
                             Err(err)
                         }

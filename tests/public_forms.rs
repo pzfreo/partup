@@ -288,3 +288,96 @@ fn invalid_extensions_still_fail_closed() {
         "invalid pattern index",
     );
 }
+
+#[test]
+fn nested_sibling_geometry() {
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("uppart-nested-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let write = |file: &str, body: &str| {
+        let text = format!(r#"partdown 2 part "Sample" {{ {body} }}"#);
+        fs::write(dir.join(file), &text).unwrap();
+        text
+    };
+    let load = |file: &str, body: &str| {
+        let part = parse(&write(file, body)).unwrap();
+        uppart::evaluate_at(&part, &BTreeMap::new(), &dir.join(file))
+    };
+    write(
+        "size.part.txt",
+        "param h:length=2 sketch p on xy { r=rect(1,1) } a=extrude(p,h)",
+    );
+    write(
+        "pad.part",
+        r#"use dim=part("size.part") param width:length=4
+        sketch p on xy { r=rect(width,6) } pad=extrude(p,dim.h)"#,
+    );
+    let pad = load(
+        "unit.part",
+        r#"use item=part("pad.part",width:7) stock=import(item)"#,
+    )
+    .unwrap();
+    verify_step(&pad, 1, 7. * 6. * 2.);
+
+    let plate = |side: u32, tool: &str| {
+        format!(
+            r#"sketch p on xy {{ r=rect({side},{side}) }} stock=extrude(p,2)
+        use tool=part("{tool}") opening=cut(import:tool,origin:place(origin:[0,0,0],z:[0,0,1],x:[1,0,0]))"#
+        )
+    };
+    write(
+        "bite.part",
+        "sketch p on xy { r=rect(4,2,center:[4,0]) } pad=extrude(p,2)",
+    );
+    write("mask.part", &plate(8, "bite.part"));
+    let frame = load("rim.part", &plate(12, "mask.part")).unwrap();
+    // Only the inner two millimetres of the bite meet the mask.
+    verify_step(&frame, 1, (144. - 64. + 2. * 2.) * 2.);
+    write("mask.part", &plate(8, "rim.part"));
+    assert!(
+        load("rim.part", &plate(12, "mask.part"))
+            .unwrap_err()
+            .contains("cyclic dependency")
+    );
+    write("mask.part", &plate(8, "../bite.part"));
+    assert!(
+        load("rim.part", &plate(12, "mask.part"))
+            .unwrap_err()
+            .contains("expected sibling")
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn spin_named_loft_cut() {
+    let plate = model(
+        "sketch p on xy { r=rect(14,14) } base=extrude(p,2)
+        sketch a on xy(-1) { c=circle(d:1,center:[3,0]) }
+        sketch b on xy(3) { c=circle(d:1,center:[3,0]) }
+        bore=cut(loft:[a,b]) bolts=spin(bore,count:3,about:z)",
+    );
+    verify_step(&plate, 1, 392. - 3. * PI * 0.25 * 2.);
+    close(plate.measurements().centroid[0], 0.);
+    close(plate.measurements().centroid[1], 0.);
+}
+
+#[test]
+fn diametral_cut_of_quadratic_revolution() {
+    // For -3 <= z <= 3 the radii are 4(z/3)^2 and 4.
+    // Integrate half-annulus area and its first moment 2(R^3-r^3)/3.
+    let half = 4. * PI * 16. * 3. / 5.;
+    let center = 40. / (7. * PI);
+    for (mask, axis) in [
+        ("rect(12,6,center:[0,-3])", 1),
+        ("rect(6,12,center:[-3,0])", 0),
+    ] {
+        let m = model(&format!(
+            "sketch p on xz {{ r=path([4,3],spline([[0,0],[4,-3]])) }}
+            bowl=revolve(p,axis:y,at:0)
+            sketch q on xy {{ r={mask} }} trim=cut(q,from:-5,depth:10)"
+        ));
+        verify_step(&m, 1, half);
+        close(m.measurements().centroid[axis], center);
+        close(m.measurements().centroid[1 - axis], 0.);
+    }
+}

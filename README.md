@@ -196,3 +196,10 @@ For library use, start with [`parse`, `evaluate`, `export_step` and `export_ap24
 A useful compatibility report includes a small original design, the command you ran and the geometry you expected. Please keep [the implementation independent](AGENTS.md) and distinguish observed syntax from proposed semantics.
 
 UpPart is an independent project, unaffiliated with Anthropic. [Apache-2.0](LICENSE).
+
+### Nested part files and limits
+
+Imported solids and cutters may use sibling part files themselves.
+Keep their dependencies together in the design directory.
+See [file dependencies and resource limits](docs/compatibility.md#file-dependencies-and-resource-limits)
+for history counting, helix turns and import bounds.
