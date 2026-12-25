@@ -42,7 +42,7 @@ The positive controls compare a drilled plate in AP214 and AP242 and a six-face 
 
 ## Initial PartUp audit
 
-The [M10 compiler](https://github.com/pzfreo/uppart/commit/07e8a6187ec5e691bbd82ce50ffbcb4c675b3d75) produced the following results at default parameters. Each design is counted independently, including solids appearing again in assemblies.
+The [M10 compiler](https://github.com/pzfreo/partup/commit/07e8a6187ec5e691bbd82ce50ffbcb4c675b3d75) produced the following results at default parameters. Each design is counted independently, including solids appearing again in assemblies.
 
 | Inputs | Passed audit | Solids | Faces |
 |---|---:|---:|---:|

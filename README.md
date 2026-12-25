@@ -1,5 +1,7 @@
 # PartUp
 
+[PartUp documentation](https://pzfreo.github.io/partup/) · [Language guide](docs/guide/partdown-2/index.md) · [Printable PDF](docs/guide/partdown-2/partdown-2.pdf)
+
 **An independent, clean-room Rust compiler for Partdown 2.** Turn a text description of a mechanical part into a STEP solid on your own machine. No Claude account, ShapeKit installation or cloud service is required.
 
 [![Rust CI](https://github.com/pzfreo/partup/actions/workflows/ci.yml/badge.svg)](https://github.com/pzfreo/partup/actions/workflows/ci.yml)
@@ -38,14 +40,9 @@ part "Drilling jig" {
 }
 ```
 
-## Moving from UpPart
+## Upgrading
 
-The project is now **PartUp**. Use `partup` in place of `uppart` for new
-builds. The command options and the AP242 UUID namespace are unchanged.
-Previously installed UpPart wheels still provide their original commands.
-The STEP wrapper checks `PARTUP` first and accepts `UPPART` for older installs.
-
-The GitHub repository currently uses its original name. The commands below install the renamed CLI.
+The CLI is `partup`. Existing installations keep their original executable until upgraded. The STEP wrapper reads `PARTUP` first and still accepts the legacy environment variable. The AP242 UUID namespace is unchanged.
 
 ## Try it locally
 

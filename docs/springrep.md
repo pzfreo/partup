@@ -62,7 +62,7 @@ To reproduce the four families alone, use the paths above and run
 
 ## PartUp file results
 
-The [per-file results](springrep-readback.tsv) include SHA-256 hashes of the STEP exports and elapsed case times from two complete local runs with [this compiler revision](https://github.com/pzfreo/uppart/commit/02e372bab6acf4cdf042fc74f41b182b8ba78a50). Both used one worker and identical files.
+The [per-file results](springrep-readback.tsv) include SHA-256 hashes of the STEP exports and elapsed case times from two complete local runs with [this compiler revision](https://github.com/pzfreo/partup/commit/02e372bab6acf4cdf042fc74f41b182b8ba78a50). Both used one worker and identical files.
 
 | Limit per call | Passed | Timeout | Total elapsed |
 |---|---:|---:|---:|

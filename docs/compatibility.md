@@ -453,14 +453,14 @@ The [public audit](public-audit.md) describes the pre-fix compiler at adfc2b4.
   The same phase applies in local coordinates on all sketch planes.
   The phase for other side counts remains inferred. Existing designs
   that compensated for the old default should review their explicit turn.
-  See [#31](https://github.com/pzfreo/uppart/issues/31).
+  See [#31](https://github.com/pzfreo/partup/issues/31).
 - **Partial turns**. The outside corner STEP confirms negative world Y for
   a positive quarter-turn of a positive-X profile on XZ about local y.
   PartUp uses that sign for partial turns and cuts on this basis, including
   an equivalent explicit frame. Reversing the signed angle reverses the sweep.
   This extrapolation preserves the observed quadrant and the distinction
   between the two directions. Other bases and full turns are unchanged.
-  See [#36](https://github.com/pzfreo/uppart/issues/36).
+  See [#36](https://github.com/pzfreo/partup/issues/36).
 
 ### Separated cap bevels
 

@@ -1,4 +1,4 @@
-# UpPart and partdown-conformance handover
+# PartUp and partdown-conformance handover
 
 ## Public design review, December 25
 
@@ -98,9 +98,9 @@ Read [AGENTS.md](AGENTS.md) first. Use the new source record for the next eviden
 
 ## Resume here
 
-The [combined recording](https://github.com/pzfreo/partdown-conformance/tree/main/results/combined) with UpPart ec626ea reached 3011/5217 (2999 strict, 12 permitted refusals). All 2793 prior passes held. The previous native compiler reached 3003 with the combined translations, including all 180 distinct pilot wins and 30 other strict passes. Strict containment recovered three empty box cuts and separating tangent cuts recovered five refusals. All 32899 files passed the evidence validator and parsed with default features. The independent replay of suite commit 1ed126c4 matched all 5217 outcomes and tiers. Only two moved plate refusal messages differ in wording. See results/combined in partdown-conformance for both raw reports. Replay with suite/run.py and compare using suite/verify.py.
+The [combined recording](https://github.com/pzfreo/partdown-conformance/tree/main/results/combined) with PartUp ec626ea reached 3011/5217 (2999 strict, 12 permitted refusals). All 2793 prior passes held. The previous native compiler reached 3003 with the combined translations, including all 180 distinct pilot wins and 30 other strict passes. Strict containment recovered three empty box cuts and separating tangent cuts recovered five refusals. All 32899 files passed the evidence validator and parsed with default features. The independent replay of suite commit 1ed126c4 matched all 5217 outcomes and tiers. Only two moved plate refusal messages differ in wording. See results/combined in partdown-conformance for both raw reports. Replay with suite/run.py and compare using suite/verify.py.
 
-Keep 35 failures, 14 uncredited refusals, 1729 unsupported and 428 excluded visible. Investigate the ten tight chains with four Q11 creases, eight moved plate refusals and B15 offset ambiguity documented in the report. Leave answers and tolerances untouched. Use only independent public evidence and default native Rust. The new UpPart docs/dec24-designs.tsv registers 38 more public files, 13 using additive loft lists. R085a covers named sections only. Keep general curved interpolation inferred.
+Keep 35 failures, 14 uncredited refusals, 1729 unsupported and 428 excluded visible. Investigate the ten tight chains with four Q11 creases, eight moved plate refusals and B15 offset ambiguity documented in the report. Leave answers and tolerances untouched. Use only independent public evidence and default native Rust. The new PartUp docs/dec24-designs.tsv registers 38 more public files, 13 using additive loft lists. R085a covers named sections only. Keep general curved interpolation inferred.
 
 The [sections trial](https://github.com/pzfreo/partdown-conformance/tree/main/observed/families/sections) passed one of three per group. No expansion or credit in the combined run. Next try the frozen triples for face deletion and healing (78), height fields (65) and path sweeps (57). The largest remaining gaps are spline boundaries (204), joined solid edges (171) and cut or nested solid edges (138). Seek public spline control semantics and split edge cases by contact geometry. Older counts and plans below are historical.
 
@@ -124,7 +124,7 @@ Four families passed all three samples. The pilot then passed 105 of their other
 
 Next isolate ambiguous STEP classification for offset-past-holes-e6f7afc6cf60f80f and the moved refusal for fillet-plate-all-edges-at-half-thickness-013968220f283b30. Review two unscored invalid inputs that built. For broader coverage, prioritise spline boundaries (204), joined solid edges (182) and cut or nested solid edges (154). Use the existing samples first. Run the full original suite before promoting pilot gains. See observed/families/README.md for the full list and commands.
 
-Default UpPart 62762f6 with the observed adapter passed **2793/5217 (53.54%)** original Springcraft 3.1.1 seed-1 IDs. There were 2781 strict 1e-7 passes and 12 permitted limit refusals. Keep 26 failures, 11 refusals, 1959 unsupported and 428 exclusions visible. The 249 rejection policies and 179 STEP cases have no credited pass. The 326 public texts matched their registered hashes. This is independent public design evidence, with no claim of official Anthropic verification. No experimental syntax or Open CASCADE was used.
+Default PartUp 62762f6 with the observed adapter passed **2793/5217 (53.54%)** original Springcraft 3.1.1 seed-1 IDs. There were 2781 strict 1e-7 passes and 12 permitted limit refusals. Keep 26 failures, 11 refusals, 1959 unsupported and 428 exclusions visible. The 249 rejection policies and 179 STEP cases have no credited pass. The 326 public texts matched their registered hashes. This is independent public design evidence, with no claim of official Anthropic verification. No experimental syntax or Open CASCADE was used.
 
 Use partdown-conformance/observed/README.md to reproduce the full run and audit the reports. The original judge saw 4789 IDs. Archive and CSV integrity checks cover all 31245 distinct programs and 5217 verdict rows. Of the original 3150 gaps, 938 passed. The 387 shared examples overlap the frozen set and 386 passed the full test. The reversed operand check for case-0345 failed topology validation. Reproduced the refusal with the default CLI on the archived reverse-intersection file. Preserve all answers and tolerances.
 
@@ -140,7 +140,7 @@ The 3150 previously unmapped cases include 1830 unsupported, 369 excluded, 9 fai
 
 ### Default language boundary
 
-Keep UpPart's `experimental` Cargo feature off for Partdown conformance. The four opt-in proposals are `edges(at:…)`, `directEdit`, `precisionSweep` and `readStep`. Keep them available for feedback to Anthropic. Do not count these trials toward Partdown coverage. The goal is compatibility with independently evidenced syntax, even if some Springcraft requests cannot be expressed.
+Keep PartUp's `experimental` Cargo feature off for Partdown conformance. The four opt-in proposals are `edges(at:…)`, `directEdit`, `precisionSweep` and `readStep`. Keep them available for feedback to Anthropic. Do not count these trials toward Partdown coverage. The goal is compatibility with independently evidenced syntax, even if some Springcraft requests cannot be expressed.
 
 In partdown-conformance, `examples/` is the byte-for-byte OBSERVED shared suite including its manifest. Keep `cases/` unchanged for historical comparisons. The former supplement now lives in `experimental/` with its own examples, archive and reports. The live adapter still uses the separate `supplement` Cargo feature. Run the default compiler on the main examples and use an explicitly enabled compiler for the experimental suite. Next investigate existing syntax for gaps with public design evidence before adding to the standard set.
 
@@ -152,13 +152,13 @@ Count original seed-1 IDs separately. The frozen 5452 programs map to 2067 of 52
 
 The new supplement maps 3150 previously empty IDs to 5482 additional programs. The join audit against the original expanded archive finds exactly 5217 distinct IDs. Of the 3150, 2475 request modelling operations, 299 supply query operands and query metadata, 190 require rejection, 185 read or sew STEP, and one checks validation. The 33 NIST dependencies are external. Only 408 of these 3150 use exclusively the basic translator, including 292 query inputs. That is a syntax inventory, not public confirmation. Do not add these counts to the evidence scores.
 
-The original Springcraft judge passed **3,078 of 3,150 additional IDs (97.71%)** using native UpPart 0fb61a7 and the experimental adapter. It recorded 68 failures and 4 refusals from compiler timeouts. Of the failures, 39 report ambiguous STEP points. No requests were unsupported and none crashed. The passes include 2,883 at 1e-7, 190 required rejections and 5 permitted refusals.
+The original Springcraft judge passed **3,078 of 3,150 additional IDs (97.71%)** using native PartUp 0fb61a7 and the experimental adapter. It recorded 68 failures and 4 refusals from compiler timeouts. Of the failures, 39 report ambiguous STEP points. No requests were unsupported and none crashed. The passes include 2,883 at 1e-7, 190 required rejections and 5 permitted refusals.
 
-All 5482 files parsed. A complete standalone build at 600 seconds per file recorded 5156 exports, 117 empty Boolean diagnostics and 209 other diagnostics including all 190 negative cases. The 33 locally restored NIST inputs matched their hashes. See experimental/README.md in partdown-conformance for reproduction. Check experimental/reports/issues.csv for unresolved IDs and the compressed JSON for individual checks. The adapter now preserves grouped tools after edits and uses affine_join for a union with a transformed copy of the same source. This resolved 20 unsupported mirror joins. UpPart passed 92 default and 88 no-default Rust tests and strict Clippy.
+All 5482 files parsed. A complete standalone build at 600 seconds per file recorded 5156 exports, 117 empty Boolean diagnostics and 209 other diagnostics including all 190 negative cases. The 33 locally restored NIST inputs matched their hashes. See experimental/README.md in partdown-conformance for reproduction. Check experimental/reports/issues.csv for unresolved IDs and the compressed JSON for individual checks. The adapter now preserves grouped tools after edits and uses affine_join for a union with a transformed copy of the same source. This resolved 20 unsupported mirror joins. PartUp passed 92 default and 88 no-default Rust tests and strict Clippy.
 
 Next isolate ambiguous STEP classifications using independent analytic controls, starting with thin annular walls, spline chamfers and fillets. Check the eight stretch failures against the affine transform, then investigate spheroid mass and classification, the sewn ball, and spline build cost under the unchanged live time limit. Temporary face splitting did not fix the thin-wall or spheroid probes. Do not infer a cause from a failing measurement alone. Recheck whole cohorts after changes. Run the other 2067 original IDs through the same adapter before reporting any combined live score.
 
-Engineering decisions include checking edge witnesses against trimmed physical edges, retaining signed sphere radii and real hole loops, periodic controls for single B-spline loops, separate full affine and rigid operations and restricted sibling STEP paths. Imported STEP and new editing syntax are experimental. Known limits include empty intersections, some blends at their limits, complex spline operations and STEP readback. Run the four original controls in UpPart tests/extensions.rs and the complete Rust checks before publishing changes. Keep the frozen manifests, expected answers, original judge and tolerances unchanged.
+Engineering decisions include checking edge witnesses against trimmed physical edges, retaining signed sphere radii and real hole loops, periodic controls for single B-spline loops, separate full affine and rigid operations and restricted sibling STEP paths. Imported STEP and new editing syntax are experimental. Known limits include empty intersections, some blends at their limits, complex spline operations and STEP readback. Run the four original controls in PartUp tests/extensions.rs and the complete Rust checks before publishing changes. Keep the frozen manifests, expected answers, original judge and tolerances unchanged.
 
 ### Native periodic STEP export complete
 
@@ -170,21 +170,21 @@ Next work is independent evidence for the 59 rejection rules, three partial turn
 
 ### Verified scores and Windows build
 
-[Conformance ef8fd53](https://github.com/pzfreo/partdown-conformance/tree/ef8fd532ae019a76be88bf5d418174fb8751ad4e/evidence) records both complete runs on UpPart 5d1954b. Native passed 5442/5452. The optional exporter passed **5452/5452** (5387 observed and 65 inferred). Both passed 387/387 shared. The two suites overlap. All expected answers, tolerances and programs remain frozen. Conformance CI passed exact regeneration and all 15 evidence tests. Rust CI passed including 100 public designs and optional exporter controls.
+[Conformance ef8fd53](https://github.com/pzfreo/partdown-conformance/tree/ef8fd532ae019a76be88bf5d418174fb8751ad4e/evidence) records both complete runs on PartUp 5d1954b. Native passed 5442/5452. The optional exporter passed **5452/5452** (5387 observed and 65 inferred). Both passed 387/387 shared. The two suites overlap. All expected answers, tolerances and programs remain frozen. Conformance CI passed exact regeneration and all 15 evidence tests. Rust CI passed including 100 public designs and optional exporter controls.
 
 The additional cross-platform wheel run 51469696138 failed while rustc compiled step-io 0.4.0 on Windows with STATUS_STACK_OVERFLOW. Linux and macOS passed. The Windows wheel job now sets a 32 MiB compiler worker stack. This is a CI environment change only. See GitHub Actions for the latest checks. Next pursue native periodic partitions and independent evidence for the remaining inferred rules.
 
 ### STEP interoperability investigation
 
-Starting revisions are 57b937d (UpPart) and 8f5177d (conformance). The native writer now represents the blind cylindrical cavity tangent to planar stock as an oriented void. Both readers return 1000 − 24π mm³. The original 12 × 10 × 8 mm test exercises an enclosed, tangent and open cut. This fixes the slit in the file, with no change to the subtraction or its coordinates.
+Starting revisions are 57b937d (PartUp) and 8f5177d (conformance). The native writer now represents the blind cylindrical cavity tangent to planar stock as an oriented void. Both readers return 1000 − 24π mm³. The original 12 × 10 × 8 mm test exercises an enclosed, tangent and open cut. This fixes the slit in the file, with no change to the subtraction or its coordinates.
 
 All ten other files failed again without optional parameter curves. An ordinary Open Cascade round trip cleared four mass refusals but left six point failures. Splitting closed faces cleared all ten in a trial. The complete native rescore passed **5377/5387 OBSERVED, 65/65 INFERRED, 5442/5452 expanded and 387/387 shared**. The optional exporter recovered the ten in a focused check. Two additional tiny caps failed topology validation after splitting. The exporter now warns and retains the original STEP when validation fails. The native and split-face reports belong separately in the conformance repository. No evidence track or Partdown rule changes.
 
-Run cargo build --release --locked, set UPPART to that binary and follow docs/compatibility.md and the sibling evidence/README.md for the split-face rescore. See the latest conformance evidence report for full results and reproduction. Next investigate a native periodic face partitioner to remove the Open Cascade dependency for these trims. Keep the native unresolved cases visible until direct output passes. Local checks passed formatting, strict Clippy, 86 Rust tests and three exporter controls.
+Run cargo build --release --locked, set PARTUP to that binary and follow docs/compatibility.md and the sibling evidence/README.md for the split-face rescore. See the latest conformance evidence report for full results and reproduction. Next investigate a native periodic face partitioner to remove the Open Cascade dependency for these trims. Keep the native unresolved cases visible until direct output passes. Local checks passed formatting, strict Clippy, 86 Rust tests and three exporter controls.
 
 ### Previous finishing review
 
-UpPart evidence 10d21c8 and conformance 3630bd1 complete the finishing and profile review. See docs/finishing.md and evidence/README.md. Expanded passes are **5376/5387 OBSERVED, 65/65 INFERRED, 5441/5452 total**. Shared remains 387/387. All 101 newly translated cases passed. Every other result was reused only after checking source bytes and manifest entries. No score status, expected answer or tolerance changed. Stable Rust formatting, strict Clippy, 85 tests, 14 evidence tests and all checksums passed.
+PartUp evidence 10d21c8 and conformance 3630bd1 complete the finishing and profile review. See docs/finishing.md and evidence/README.md. Expanded passes are **5376/5387 OBSERVED, 65/65 INFERRED, 5441/5452 total**. Shared remains 387/387. All 101 newly translated cases passed. Every other result was reused only after checking source bytes and manifest entries. No score status, expected answer or tolerance changed. Stable Rust formatting, strict Clippy, 85 tests, 14 evidence tests and all checksums passed.
 
 The remaining 65 are 59 rejection contracts, 3 placed partial turns and 3 perforated shells. Seek publicly authored negative examples or a public specification for rejections. For shells look for a pre-existing hole with independently dimensioned wall and floor. For turns seek a placed asymmetric sector with independent endpoints. The same six point and five read failures remain. Keep all diagnostics separate from scoring.
 
@@ -194,7 +194,7 @@ Conformance run 51461336837 failed during expanded regeneration on Ubuntu 26.04.
 
 ## Previous rotary milestone
 
-UpPart evidence commit 4d78599 and [conformance 1ef1d03](https://github.com/pzfreo/partdown-conformance/tree/1ef1d03b0e9cc7d1761c907ae8c74938047ae162/evidence) complete the full-turn review. The compiler code is unchanged from 22bf393. Expanded passes are **5275/5286 OBSERVED, 166/166 INFERRED, 5441/5452 total**. Shared remains 387/387 separately. 1007 of the targeted 1010 moved to OBSERVED. All 1189 promotions were rebuilt and scored. Unchanged program bytes and reference entries were checked before reusing the remaining results. Both full manifests match byte for byte. All 11 translation tests, archive regeneration and checksums passed.
+PartUp evidence commit 4d78599 and [conformance 1ef1d03](https://github.com/pzfreo/partdown-conformance/tree/1ef1d03b0e9cc7d1761c907ae8c74938047ae162/evidence) complete the full-turn review. The compiler code is unchanged from 22bf393. Expanded passes are **5275/5286 OBSERVED, 166/166 INFERRED, 5441/5452 total**. Shared remains 387/387 separately. 1007 of the targeted 1010 moved to OBSERVED. All 1189 promotions were rebuilt and scored. Unchanged program bytes and reference entries were checked before reusing the remaining results. Both full manifests match byte for byte. All 11 translation tests, archive regeneration and checksums passed.
 
 Only random-chains-0e59080274b93a96--intersection changed status. Three repeat runs on each version confirmed eight point misses on the original and none on the translation. The cause is undetermined. All 11 remaining failures are OBSERVED.
 
@@ -222,7 +222,7 @@ The split now gives 5286 OBSERVED and 166 INFERRED before scoring. Of the 1189 p
 
 ## Verified compiler milestone
 
-See docs/rotary.md, new public source IDs 314–319 and the updated rule register (54 observed, 80 inferred). UpPart 22bf393 already implements the supported full turns. The original tilted boss test passes, including both STEP readers. Stable cargo fmt --check, cargo clippy --locked --all-targets -- -D warnings and cargo test --locked passed (83 tests). Quarter-collar export confirms positive world Y at 90 degrees on XZ, opposite the two related floor layouts. No sign change made.
+See docs/rotary.md, new public source IDs 314–319 and the updated rule register (54 observed, 80 inferred). PartUp 22bf393 already implements the supported full turns. The original tilted boss test passes, including both STEP readers. Stable cargo fmt --check, cargo clippy --locked --all-targets -- -D warnings and cargo test --locked passed (83 tests). Quarter-collar export confirms positive world Y at 90 degrees on XZ, opposite the two related floor layouts. No sign change made.
 
 ## Independent STEP diagnostic
 
@@ -242,7 +242,7 @@ Nine further shell and angle candidates brought the new search to 186 public fil
 
 ## Verified CI and follow-up search
 
-[Conformance 8f5177d](https://github.com/pzfreo/partdown-conformance/actions/runs/51463539399) passed on Ubuntu 24.04 with exact corpus and evidence comparisons. [Rust](https://github.com/pzfreo/uppart/actions/runs/51463531707) and [wheels](https://github.com/pzfreo/uppart/actions/runs/51463531881) passed on b78eddf. The runner pin resolved the recurring failure. No expected result or tolerance changed.
+[Conformance 8f5177d](https://github.com/pzfreo/partdown-conformance/actions/runs/51463539399) passed on Ubuntu 24.04 with exact corpus and evidence comparisons. [Rust](https://github.com/pzfreo/partup/actions/runs/51463531707) and [wheels](https://github.com/pzfreo/partup/actions/runs/51463531881) passed on b78eddf. The runner pin resolved the recurring failure. No expected result or tolerance changed.
 
 The [additional search](docs/remaining-evidence.md) screened 1728 new design URLs in 38 repositories. Two related shells establish opening syntax but neither starts with a bore. No placed angular example or required rejection was identified. Counts remain 5376/5387 OBSERVED and 65/65 INFERRED. Use docs/remaining-sources.tsv to avoid rescreening the same revisions. Seek new public negative specifications or designs with dimensioned sleeves and asymmetric swept endpoints.
 
@@ -327,7 +327,7 @@ Patch release of the two verified fixes on main since 0.2.1. Only package versio
 ### PartUp
 
 New builds use partup, partup-ir and partup-verify. The STEP wrapper
-uses PARTUP and still accepts UPPART. Keep the existing AP242 namespace
+uses PARTUP and accepts the legacy variable. Keep the existing AP242 namespace
 so previously issued feature identifiers remain stable. Earlier tagged
 builds and frozen wheels retain their historical names.
 
@@ -348,3 +348,12 @@ The GitHub repository is now pzfreo/partup. Stock and cutting tools
 accept sibling filenames directly. PartRef distinguishes literals from
 aliases. Use tests/public_forms.rs nested_sibling_geometry to check
 defaults, placement, path confinement, cycles and STL dispatch.
+
+### Versioned language documentation
+
+Edit docs/guide and mkdocs.yml. Keep the root as the language index.
+Give each major language version a sibling directory and navigation
+section. Keep links inside each edition relative. The Partdown 2 PDF
+is rebuilt with python3 tools/guide_pdf.py (ReportLab 4.4.9 and DejaVu
+fonts on Linux). Install docs/requirements.txt in a venv, then run
+mkdocs build --strict. The Documentation workflow deploys main to Pages.

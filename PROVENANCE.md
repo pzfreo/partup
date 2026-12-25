@@ -69,7 +69,7 @@ The independent verifier consumes STEP files without linking the compiler. Origi
 
 ## Springcraft conformance
 
-The upstream [suite](https://github.com/springcraft-ai/brep-conformance/tree/a3d86dc4fd5d0bc3cbc825b92bcbac8c15006269) and its [registered SpringRep adapter](https://github.com/springcraft-ai/brep-conformance-springrep/tree/85cb562bb85ca872ea63cfc8dfcd6ce261533275) are external test tools. The adapter reads a STEP assembly as a single part by unioning its bodies. That exposed near-coincident faces where the separately generated sweeps and radiator mounting frames of design 91 meet. Its public inputs round polygon stations and direction cosines. Recovering regular polygon tangents and small integer pitches consistent with those rounded values is an UpPart interpretation. The octagon and radial-frame tests are original. The faceted assembly in design 63 also exposed reader memory pressure. SpringRep's writer offers a compact encoding which omits optional surface parameter curves.
+The upstream [suite](https://github.com/springcraft-ai/brep-conformance/tree/a3d86dc4fd5d0bc3cbc825b92bcbac8c15006269) and its [registered SpringRep adapter](https://github.com/springcraft-ai/brep-conformance-springrep/tree/85cb562bb85ca872ea63cfc8dfcd6ce261533275) are external test tools. The adapter reads a STEP assembly as a single part by unioning its bodies. That exposed near-coincident faces where the separately generated sweeps and radiator mounting frames of design 91 meet. Its public inputs round polygon stations and direction cosines. Recovering regular polygon tangents and small integer pitches consistent with those rounded values is an PartUp interpretation. The octagon and radial-frame tests are original. The faceted assembly in design 63 also exposed reader memory pressure. SpringRep's writer offers a compact encoding which omits optional surface parameter curves.
 
 ### Revolving a placed sketch
 
@@ -81,9 +81,9 @@ The independent benchmark also exposed an unnecessary planar-wall restriction in
 
 ### World-space edge selector
 
-Springcraft's kernel-neutral conformance protocol describes some edge selections by points on the current solid. We independently designed `edges(at:[[x,y,z], ...])` to express those requests when the existing name selectors are insufficient. This syntax is an UpPart extension. We have no evidence that another Partdown implementation accepts it. Tests use an original rectangular block and drilled hole. The backend projects each point onto bounded SpringRep curves and requires a unique physical edge before applying a blend. The Partdown conformance repository reports this extension separately.
+Springcraft's kernel-neutral conformance protocol describes some edge selections by points on the current solid. We independently designed `edges(at:[[x,y,z], ...])` to express those requests when the existing name selectors are insufficient. This syntax is an PartUp extension. We have no evidence that another Partdown implementation accepts it. Tests use an original rectangular block and drilled hole. The backend projects each point onto bounded SpringRep curves and requires a unique physical edge before applying a blend. The Partdown conformance repository reports this extension separately.
 
-The Springcraft edge-named-twice case exposed that two different points can refer to the same edge. A selection is a set. UpPart validates each point and applies the operation once per resolved edge. An original block regression checks the removed volume.
+The Springcraft edge-named-twice case exposed that two different points can refer to the same edge. A selection is a set. PartUp validates each point and applies the operation once per resolved edge. An original block regression checks the removed volume.
 
 ### Intermediate stock and adjoining profiles
 
@@ -91,13 +91,13 @@ The independent [Partdown benchmark](https://github.com/pzfreo/partdown-conforma
 
 ## 2026-12-23 · Public-design language audit
 
-The [initial rule register](https://github.com/pzfreo/uppart/blob/8dcc6f85b442f94259e3f164e58e74790df70ebe/docs/language-audit.md) audits the accepted constructs against [UpPart 798bbeef](https://github.com/pzfreo/uppart/tree/798bbeef5cd384e81a19dcfa2c3d38d961540f5e) and records the changes below. Its 129 entries group related rules. Each of the 48 OBSERVED entries includes a line permalink and a distinguishing observation. The other 81 are INFERRED, including local validation choices.
+The [initial rule register](https://github.com/pzfreo/partup/blob/8dcc6f85b442f94259e3f164e58e74790df70ebe/docs/language-audit.md) audits the accepted constructs against [PartUp 798bbeef](https://github.com/pzfreo/partup/tree/798bbeef5cd384e81a19dcfa2c3d38d961540f5e) and records the changes below. Its 129 entries group related rules. Each of the 48 OBSERVED entries includes a line permalink and a distinguishing observation. The other 81 are INFERRED, including local validation choices.
 
 ### Sources and method
 
 We checked the hashes of the existing 100 design inputs and 30 dependencies. We searched GitHub for public Partdown 2 part and assembly text, using feature terms and excluding the project owner's repositories. We sampled another 161 files across features and repositories. The [source register](docs/language-sources.tsv) pins all 291 URLs and byte digests. The [search log](docs/language-search.tsv) gives each rule's query and candidate locations. These are 22 repositories with related and repeated files, not 291 independent specifications. No designs were added to the repository.
 
-We separated source research from implementation. Design syntax establishes a spelling. To establish its meaning we looked for distinguishing quantities, nearby geometry, comments and mating parts. No published STEP was used. No other compiler, its documentation, generated benchmark expectations or conformance results were used as language evidence. Existing UpPart notes and code identify what needs checking. The new tests are original and test decisions after the evidence review.
+We separated source research from implementation. Design syntax establishes a spelling. To establish its meaning we looked for distinguishing quantities, nearby geometry, comments and mating parts. No published STEP was used. No other compiler, its documentation, generated benchmark expectations or conformance results were used as language evidence. Existing PartUp notes and code identify what needs checking. The new tests are original and test decisions after the evidence review.
 
 ### Changes
 
@@ -128,7 +128,7 @@ Three [original tests](tests/m6.rs) failed before the correction and passed afte
 
 These are geometry implementation changes. No Partdown direction, sign, default or option rule changed. Original [tests](tests/m6.rs) use a translated rectangular cutter, perpendicular cylinders with a known small-overlap asymptote, exact contacts and a tangent circular bore with analytic prism and revolution volumes. The planar adapter separates a complete clockwise inner circle from a simple perimeter before sweeping.
 
-[SpringRep 2.6.1 tolerance definitions](https://github.com/springcraft-ai/springrep/blob/e6c56247c3deb25573f95692828003b9c137a2e9/src/tol.rs#L1-L12) explain the absolute working tolerance. A direct original experiment with a 2 × 2 × 2 key in its own pocket gave zero volume through a shift of 1e-6 mm and 8e-6 mm³ at 2e-6 mm. The [working-scale retry](docs/compatibility.md#very-thin-boolean-results) is an UpPart engineering choice. Its factors are empirical, with no language significance. The independent benchmark checks geometry only and supplies no language evidence.
+[SpringRep 2.6.1 tolerance definitions](https://github.com/springcraft-ai/springrep/blob/e6c56247c3deb25573f95692828003b9c137a2e9/src/tol.rs#L1-L12) explain the absolute working tolerance. A direct original experiment with a 2 × 2 × 2 key in its own pocket gave zero volume through a shift of 1e-6 mm and 8e-6 mm³ at 2e-6 mm. The [working-scale retry](docs/compatibility.md#very-thin-boolean-results) is an PartUp engineering choice. Its factors are empirical, with no language significance. The independent benchmark checks geometry only and supplies no language evidence.
 
 ## Explicit frames in finite sweeps
 
@@ -152,15 +152,15 @@ The [additional search](docs/remaining-evidence.md) records pinned source digest
 
 Two original controls separate a tangent cylindrical pocket from an open slot and a fully enclosed bore. The volume of the tangent subtraction follows directly from the disjoint interiors of the removed cylinder and the remaining material. SpringRep 2.6.1 writes an oriented inner shell for an ordinary void. We use that STEP convention for the tangent case. The writer adapter depends on SpringRep's generated record layout.
 
-The optional exporter uses Open Cascade's [ShapeUpgrade_ShapeDivideClosed](https://dev.opencascade.org/doc/refman/html/class_shape_upgrade___shape_divide_closed.html) locally through cadquery-ocp 7.8.1.1.post1. The clipped ring and spindle in tools/test_uppart_split.py are original. These are file-transfer decisions. The independent tests and reader diagnostics supply no Partdown semantics.
+The optional exporter uses Open Cascade's [ShapeUpgrade_ShapeDivideClosed](https://dev.opencascade.org/doc/refman/html/class_shape_upgrade___shape_divide_closed.html) locally through cadquery-ocp 7.8.1.1.post1. The clipped ring and spindle in tools/test_partup_split.py are original. These are file-transfer decisions. The independent tests and reader diagnostics supply no Partdown semantics.
 
 ## 2026-12-23 · Owner's private ShapeKit comparison
 
 On 23 December 2026 the project owner used Claude to run ShapeKit privately on the partdown-conformance programs. The runs continued into 24 December. Claude had access to ShapeKit's command-line tool and its language reference.
 
-Before the public-design language audit, the owner learned from this comparison that ShapeKit and UpPart differed on two aspects of how cuts behave. The details are kept out of this repository so that they do not influence development.
+Before the public-design language audit, the owner learned from this comparison that ShapeKit and PartUp differed on two aspects of how cuts behave. The details are kept out of this repository so that they do not influence development.
 
-Claude suggested the prompts that led to the language audit, the split between observed and inferred rules, and the rewriting of programs to use observed rules only. The owner passed these to Codex as written. The audit prompt named ShapeKit only to say that it must not be consulted. It also warned that the benchmark's expected answers share UpPart's assumptions. The prompts did not mention ShapeKit's results or say which behaviour to expect.
+Claude suggested the prompts that led to the language audit, the split between observed and inferred rules, and the rewriting of programs to use observed rules only. The owner passed these to Codex as written. The audit prompt named ShapeKit only to say that it must not be consulted. It also warned that the benchmark's expected answers share PartUp's assumptions. The prompts did not mention ShapeKit's results or say which behaviour to expect.
 
 The first audit left the direction of cuts open. The owner then asked Codex to check cuts once more and gave it no other information. The owner already knew that ShapeKit differed, which may have influenced that request.
 
@@ -170,7 +170,7 @@ The ShapeKit results have not been published. Claude drafted this section at the
 
 ## Native periodic STEP partition
 
-SpringRep 2.6.1 supplies the plane split, contact imprint, bounded surface pieces, sewing, topological checks, measurements and STEP serialization. See the kernel's [plane split](https://docs.rs/springrep/2.6.1/springrep/boolean/fn.split.html), [contact contract](https://docs.rs/springrep/2.6.1/springrep/boolean/fn.imprint.html) and [sewing API](https://docs.rs/springrep/2.6.1/springrep/sew/fn.sew.html). The partition planes, eligibility checks and preservation checks are UpPart engineering decisions. The earlier optional export experiment established that face subdivision could help STEP readers. No Open Cascade code, files from another compiler, external modelling service or reference answers are used to construct the native solids.
+SpringRep 2.6.1 supplies the plane split, contact imprint, bounded surface pieces, sewing, topological checks, measurements and STEP serialization. See the kernel's [plane split](https://docs.rs/springrep/2.6.1/springrep/boolean/fn.split.html), [contact contract](https://docs.rs/springrep/2.6.1/springrep/boolean/fn.imprint.html) and [sewing API](https://docs.rs/springrep/2.6.1/springrep/sew/fn.sew.html). The partition planes, eligibility checks and preservation checks are PartUp engineering decisions. The earlier optional export experiment established that face subdivision could help STEP readers. No Open Cascade code, files from another compiler, external modelling service or reference answers are used to construct the native solids.
 
 The original clipped ring and spindle controls now include a disconnected pad, analytic point classifications, direct integration of the circular meridian and a short cap. These tests concern exchange geometry only. They establish no new Partdown rules.
 
@@ -178,7 +178,7 @@ The original clipped ring and spindle controls now include a disconnected pad, a
 
 The Cargo feature `experimental` isolates all three proposals below and the earlier point selector (R112). All four are disabled by default. Successful experimental trials cannot promote a rule to OBSERVED.
 
-The syntax for precisionSweep, directEdit and readStep is new to UpPart. This work uses the public geometry contracts of SpringRep 2.6.1 and the public [Springcraft benchmark protocol](https://github.com/springcraft-ai/brep-conformance/tree/a3d86dc4fd5d0bc3cbc825b92bcbac8c15006269/protocol). It adds no observations about independently authored Partdown. The examples and tests were written for this project. Geometry inputs, reader fixtures, queries and judge results remain in the separate conformance project. No code from any other Partdown compiler was used.
+The syntax for precisionSweep, directEdit and readStep is new to PartUp. This work uses the public geometry contracts of SpringRep 2.6.1 and the public [Springcraft benchmark protocol](https://github.com/springcraft-ai/brep-conformance/tree/a3d86dc4fd5d0bc3cbc825b92bcbac8c15006269/protocol). It adds no observations about independently authored Partdown. The examples and tests were written for this project. Geometry inputs, reader fixtures, queries and judge results remain in the separate conformance project. No code from any other Partdown compiler was used.
 
 ## Observed-only live adapter review
 
@@ -186,7 +186,7 @@ For this review we rechecked all 326 local design texts against the SHA-256 entr
 
 ## December 24 follow-up
 
-The [38 additional designs](docs/loft-evidence.md) support the additive loft list form. UpPart already accepts that syntax. Ruled interpolation between curved profiles remains an implementation choice. No third-party design files were copied into this repository.
+The [38 additional designs](docs/loft-evidence.md) support the additive loft list form. PartUp already accepts that syntax. Ruled interpolation between curved profiles remains an implementation choice. No third-party design files were copied into this repository.
 
 An independent rotated-box control reproduced an empty cut that regained stock during the scaled retry for thin material. A conservative half-space check now skips recovery only when a planar cutter with six quadrilateral faces strictly encloses a polyhedral stock. The roundoff margin makes containment harder to certify. It does not change tolerances for any measured geometry or judge check. The existing thin overlap and contact controls still apply.
 
@@ -208,7 +208,7 @@ measure both axial trim positions after STEP readback.
 
 ## Short flats at a shared interface
 
-[UpPart #4](https://github.com/pzfreo/uppart/issues/4) provides an original
+[PartUp #4](https://github.com/pzfreo/partup/issues/4) provides an original
 two-extrusion construction. The [placement](docs/place.md) and
 [mixed-path](docs/finishing.md) evidence gives perpendicular sweeps with
 quarter circles of radius 4. For flat length e, the smaller section has
@@ -223,11 +223,11 @@ check the trimmed lines directly as well as both measures after STEP readback.
 
 ## Additive helices, ellipses and inline lists
 
-Reviewed the original fixtures and evidence summaries in UpPart issues
-[#5](https://github.com/pzfreo/uppart/issues/5),
-[#6](https://github.com/pzfreo/uppart/issues/6) and
-[#7](https://github.com/pzfreo/uppart/issues/7) on 2026-12-25.
-The observations below rely on those reports and the existing UpPart
+Reviewed the original fixtures and evidence summaries in PartUp issues
+[#5](https://github.com/pzfreo/partup/issues/5),
+[#6](https://github.com/pzfreo/partup/issues/6) and
+[#7](https://github.com/pzfreo/partup/issues/7) on 2026-12-25.
+The observations below rely on those reports and the existing PartUp
 conventions. No external design files or STEP exports were accessed.
 
 - The spring and ridge syntax in #5 supports a helix as the path of an
@@ -244,48 +244,48 @@ conventions. No external design files or STEP exports were accessed.
   and position of the bounds.
 - The list syntax in #7 is consistent with substituting a literal for the
   existing named list. The current point begins the run and the last
-  supplied point ends it. Bessel interpolation is UpPart's existing choice.
+  supplied point ends it. Bessel interpolation is PartUp's existing choice.
   Collinear equally spaced points give a straight side under either cubic
   interpolation or cubic Bézier evaluation, so this control cannot identify
   a general basis. A curved example checks equivalence to the named form.
 
 ## Edge sets and meridian cuts
 
-Reviewed the independent reports in UpPart issues #8–13 on 2026-12-25.
+Reviewed the independent reports in PartUp issues #8–13 on 2026-12-25.
 The syntax evidence below comes from those reports. No linked external
 designs or STEP exports were opened. The [regressions](tests/edge_sets.rs)
 use elementary solids and analytic volumes.
 
-- [#8](https://github.com/pzfreo/uppart/issues/8) and
-  [#12](https://github.com/pzfreo/uppart/issues/12) support feature pairs,
+- [#8](https://github.com/pzfreo/partup/issues/8) and
+  [#12](https://github.com/pzfreo/partup/issues/12) support feature pairs,
   named lateral faces and curvature filters. Select adjacent faces in
   either order. A round post on a plate has one reentrant root. A slot
   through a plate side has two convex lips. Rounding each lip removes
   the extrusion length times the area of a unit square less a quarter disk.
-- [#9](https://github.com/pzfreo/uppart/issues/9) distinguishes a blind
+- [#9](https://github.com/pzfreo/partup/issues/9) distinguishes a blind
   cut's terminal cap from its mouth. At a unit fillet, integrate the
   missing corner height 1 − √(1 − u²) over 0 ≤ u ≤ 1, weighted by
   2π(4 + u) for the pocket and 2π(5 − u) for the post. Both add material.
-- [#10](https://github.com/pzfreo/uppart/issues/10) supports a single
-  feature name. UpPart interprets it as edges whose two faces both
+- [#10](https://github.com/pzfreo/partup/issues/10) supports a single
+  feature name. PartUp interprets it as edges whose two faces both
   belong to that feature. For an isolated box all twelve qualify.
   The volume follows by dilating the inset core with a ball. This
   interpretation for later shared boundaries remains a local choice.
-- [#11](https://github.com/pzfreo/uppart/issues/11) supports a unique
+- [#11](https://github.com/pzfreo/partup/issues/11) supports a unique
   point on a trimmed edge. The examples do not establish off-edge
   snapping or tie breaking. A midpoint on the upper front edge removes
   one corner strip and shifts the centroid back and down.
-- [#13](https://github.com/pzfreo/uppart/issues/13) combines the existing
+- [#13](https://github.com/pzfreo/partup/issues/13) combines the existing
   full-turn and finite-cut rules. A horn of minor and major radius R has
   meridian disk area πR² and centroid radius R. Integrating over π radians
   gives π²R³. The radial second moment divided by the first is 5R/4,
   giving a centroid distance 5R/(2π) from the split plane. The axis contact
   has zero volume and must be retained.
 
-## Ellipse subtraction and rectangular intersection ([#14](https://github.com/pzfreo/uppart/issues/14))
+## Ellipse subtraction and rectangular intersection ([#14](https://github.com/pzfreo/partup/issues/14))
 
-Reviewed on 2026-12-25. The UpPart issue supplies an original washer and reports both operators in
-the ear trim design (ded4b3b256f0c9aa8d3e42b1b83c536eac3c0391, no root licence reported). Only the issue description and UpPart
+Reviewed on 2026-12-25. The PartUp issue supplies an original washer and reports both operators in
+the ear trim design (ded4b3b256f0c9aa8d3e42b1b83c536eac3c0391, no root licence reported). Only the issue description and PartUp
 materials were used. The clipping algorithm follows directly from
 `(x,y) = (cx + a cos t, cy + b sin t)`. Split at quadrants and rectangle
 crossings, classify each interval by its midpoint and reverse inner arcs.
@@ -299,12 +299,12 @@ divide a band into separate solids.
 
 ## Persistent AP242 identifiers
 
-[UpPart #2](https://github.com/pzfreo/uppart/issues/2) defines stability
+[PartUp #2](https://github.com/pzfreo/partup/issues/2) defines stability
 under parameter changes and local renames. The proposal in
 [Quiddity #468](https://github.com/pzfreo/quiddity/issues/468) motivates
 UUIDv5 from distinct feature and face names and avoiding order-based IDs.
-The project owner chose a fixed UpPart root, a part-name namespace with
-an optional direct override, and opt-out AP242 emission. These are UpPart
+The project owner chose a fixed PartUp root, a part-name namespace with
+an optional direct override, and opt-out AP242 emission. These are PartUp
 export choices. They do not change Partdown syntax or depend on a final
 Quiddity design. The root was generated once with Python uuid.uuid4().
 The reference values in tests/uuids.rs use Python uuid.uuid5() independently
@@ -313,36 +313,36 @@ structure with the locked Haecceity dependency.
 
 ## Placed operations, selection unions and planar grids
 
-Reviewed the original reports in UpPart on 2026-12-25. Only the reports
-and the existing UpPart materials were used. No linked designs or external
+Reviewed the original reports in PartUp on 2026-12-25. Only the reports
+and the existing PartUp materials were used. No linked designs or external
 STEP files were opened.
 
-- [#15](https://github.com/pzfreo/uppart/issues/15) extends the #13
+- [#15](https://github.com/pzfreo/partup/issues/15) extends the #13
   meridian argument. For a horn of radius R, integrating the radial
   coordinate over the tangent disk gives πR³ per radian. The weighted
   mean radius is 5R/4. Integrating (cos θ, sin θ) over the retained arc
   checks both the sweep sign and the quadrant. A placed frame determines
   the same supporting plane by its normal.
-- [#16](https://github.com/pzfreo/uppart/issues/16) reports addition of
+- [#16](https://github.com/pzfreo/partup/issues/16) reports addition of
   point selectors in both finishes. Interpret addition as set union on
   the stock. Each independent unit corner removes area 1 − π/4 for a
   fillet or 1/2 for a chamfer. Duplicate selection is idempotent.
-- [#17](https://github.com/pzfreo/uppart/issues/17) establishes row grids
+- [#17](https://github.com/pzfreo/partup/issues/17) establishes row grids
   of triples and a total thickness. On a uniform affine rectangular net
   both uniform linear interpolation and Bernstein evaluation reproduce
   the same rectangle. Volume is width times depth times thickness.
-  Symmetric thickening is an UpPart choice. Curved interpolation and
+  Symmetric thickening is an PartUp choice. Curved interpolation and
   one-sided offset semantics remain undetermined.
-- [#18](https://github.com/pzfreo/uppart/issues/18) combines existing
+- [#18](https://github.com/pzfreo/partup/issues/18) combines existing
   placements and screw motion. Rigidly transforming both spindle and
   radial section preserves the Jacobian r. One turn of a disk of radius
   1/2 centred at radius 3 removes 2π × 3 × π/4. The translated and tilted
   control also checks the centre of mass in world coordinates.
 
-## Equal-setback transition ([#19](https://github.com/pzfreo/uppart/issues/19))
+## Equal-setback transition ([#19](https://github.com/pzfreo/partup/issues/19))
 
-The original UpPart geometry report supplies the equal-distance
-construction. No linked design was opened. This is an UpPart modelling
+The original PartUp geometry report supplies the equal-distance
+construction. No linked design was opened. This is an PartUp modelling
 choice for an existing selector. In each section perpendicular to the
 seam, use the planar direction x and the normal z. At slope m the right
 unit ruling is (x + mz)/√(1 + m²). Write m = 2t/(1 − t²). Both the seam
@@ -704,7 +704,7 @@ was established. The two issue supplements use the licence observations in
 Source-only rows establish usage. The STEP register distinguishes candidates
 from examined geometry, assembly snapshots and excluded product mismatches.
 The report describes the hypotheses tested, pairing checks and limits.
-Parser messages, build status and readback of UpPart output are implementation
+Parser messages, build status and readback of PartUp output are implementation
 observations only. They cannot establish language rules.
 
 Additional revision links from open issues were read on the same date.
@@ -769,7 +769,7 @@ frustum at each end. Both selector orders must give the same volume.
 
 ### Sibling geometry, resource bounds and rotary cuts
 
-Original self-contained UpPart issue fixtures reviewed 2026-12-25.
+Original self-contained PartUp issue fixtures reviewed 2026-12-25.
 No external designs or reference files were used for this work.
 
 - #46 and #61 test composition of sibling declarations and geometry.
@@ -786,7 +786,7 @@ No external designs or reference files were used for this work.
 
 ### Imported cutter patterns and placed drafts
 
-The original standalone reports in UpPart #62 and #63 were reproduced
+The original standalone reports in PartUp #62 and #63 were reproduced
 on 6b049ca on 2026-12-25. No external files were used. The assumptions
 are composition of existing operations and invariance under rigid placement.
 

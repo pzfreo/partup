@@ -1,0 +1,36 @@
+site_name: PartUp
+site_description: Write Partdown parts and assemblies and export STEP with PartUp.
+site_url: https://pzfreo.github.io/partup/
+repo_url: https://github.com/pzfreo/partup
+repo_name: pzfreo/partup
+docs_dir: docs/guide
+strict: true
+nav:
+  - Language versions: index.md
+  - Partdown 2:
+      - Start here: partdown-2/index.md
+      - Values and sketches: partdown-2/sketches.md
+      - Solids and placement: partdown-2/solids.md
+      - Files and assemblies: partdown-2/files.md
+      - Export and limits: partdown-2/export.md
+theme:
+  name: material
+  font: false
+  icon:
+    logo: material/cube-outline
+  palette:
+    primary: blue grey
+    accent: teal
+  features:
+    - content.code.copy
+    - navigation.footer
+    - navigation.expand
+    - navigation.top
+    - search.highlight
+plugins:
+  - search
+markdown_extensions:
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - toc:
+      permalink: true
