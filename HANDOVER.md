@@ -367,3 +367,10 @@ to check STEP exports and refresh the download. Without --archive the
 checker compares all archived sources with the Markdown before building.
 Regenerate the PDF after editing either the guide or reference. Update
 the versioned index and navigation when adding a chapter.
+
+### Pinned input downloads
+
+Rust run 51804026665 exhausted its downloads with HTTP 503 from the
+raw-content backend. Two fetch workers now back off independently on
+transient errors. Four geometry workers, the pinned hashes and all STEP
+checks remain unchanged. Run python3 -B tools/test_downloads.py offline.

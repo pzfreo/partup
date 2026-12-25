@@ -4,11 +4,14 @@ import concurrent.futures
 import hashlib
 import os
 from pathlib import Path
+import random
 import re
 import shutil
 import subprocess
 import tempfile
+import sys
 import time
+import urllib.error
 import urllib.request
 
 STAGES = ["input", "preamble", "parsed", "evaluated", "exported", "verified"]
@@ -23,14 +26,28 @@ PIN = re.compile(
 def fetch(url):
     repo, ref, path = PIN.fullmatch(url).groups()
     raw = f"https://raw.githubusercontent.com/{repo}/{ref}/{path}"
-    for delay in (1, 3, None):
+    # A congested raw-content backend can stay busy beyond a few seconds.
+    # Stagger retries across workers and independent workflow runs.
+    for delay in (1, 2, 4, 8, 16, 32, None):
         try:
             with urllib.request.urlopen(raw, timeout=20) as response:
                 return response.read(5_242_881)
-        except OSError:
+        except OSError as error:
+            retry_after = ""
+            if isinstance(error, urllib.error.HTTPError):
+                error.close()
+                if error.code not in {408, 429, 500, 502, 503, 504}:
+                    raise
+                retry_after = (error.headers or {}).get("Retry-After", "")
             if delay is None:
                 raise
-            time.sleep(delay)
+            wait = delay + random.uniform(0, delay / 2)
+            if retry_after.isdecimal():
+                if int(retry_after) > 120:
+                    raise
+                wait = max(wait, int(retry_after))
+            print(f"{url}: {error}. Retrying in {wait:.1f}s", file=sys.stderr)
+            time.sleep(wait)
 
 
 def probe(source, step):
@@ -103,9 +120,10 @@ def main():
         for name in ("blank", "coupon", "mount", "flange", "roller", "hub", "elbow", "bushing", "jig", "rail", "fin"):
             if probe(Path("examples") / f"{name}.part", root / f"{name}.step")[0] != "verified":
                 raise RuntimeError(f"failed positive control: {name}")
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             sources = list(pool.map(lambda item: stage_input(item, root, args.offline), enumerate(all_rows)))
             stage_input((len(all_rows), asset), root, args.offline)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             all_results = list(pool.map(run_case, zip(sources, all_rows)))
             results, extra = all_results[:len(rows)], all_results[len(rows):]
         if args.keep_steps:

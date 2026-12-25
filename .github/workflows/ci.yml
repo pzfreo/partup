@@ -23,6 +23,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Check pinned download retry and integrity handling
+        run: python -B tools/test_downloads.py
       - name: Build Partdown 2 reference examples and verify the download
         run: python tools/check_reference.py target/debug/partup
       - name: Check native periodic export and wrapper pass-through
