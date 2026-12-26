@@ -244,3 +244,89 @@ fn standalone_spline_region() {
         );
     }
 }
+
+#[test]
+fn periodic_plot_spline_loft_sections() {
+    // 36-point polar frustum (bottom R=10, top R=6, height=15): periodic centripetal
+    // cubic matches the exact frustum volume 980*pi tightly, with both inline
+    // spline(plot(...)) and let-bound plot(...) sections.
+    let src = r#"
+        let top_pts = plot(a, from: 0, to: 350, count: 36, at: [6 * cos(a * 1 deg), 6 * sin(a * 1 deg)])
+        sketch bot on xy {
+            p = spline(plot(a, from: 0, to: 350, count: 36, at: [10 * cos(a * 1 deg), 10 * sin(a * 1 deg)]))
+        }
+        sketch top on xy(15) {
+            p = spline(top_pts)
+        }
+        cone = loft([bot, top])
+    "#;
+    let m = model(src).unwrap();
+    let expected_vol = std::f64::consts::PI * 15. * (100. + 60. + 36.) / 3.;
+    let vol = m.measurements().volume;
+    assert!(
+        (vol - expected_vol).abs() / expected_vol < 1e-4,
+        "expected frustum volume ~{expected_vol}, got {vol}"
+    );
+    let step_data = export_step(&m).unwrap();
+    let read = springrep::step::read(step_data.as_bytes(), "periodic_loft").unwrap();
+    assert!(read.rejected.is_empty());
+    assert_eq!(read.brep.solid_ids().count(), 1);
+    assert!(springrep::check::check(&read.brep).is_empty());
+    assert!((springrep::measure::volume(&read.brep) - vol).abs() < 1e-4);
+
+    // Non-circular lobed loft passes STEP roundtrip with two B-spline edges per cap.
+    let lobed = r#"
+        sketch bot on xy {
+            p = spline(plot(a, from: 0, to: 345, count: 24, at: [(10 + 1.5 * cos(3 * a * 1 deg)) * cos(a * 1 deg), (10 + 1.5 * cos(3 * a * 1 deg)) * sin(a * 1 deg)]))
+        }
+        sketch top on xy(12) {
+            p = spline(plot(a, from: 0, to: 345, count: 24, at: [(8 + 1.0 * cos(3 * a * 1 deg)) * cos(a * 1 deg), (8 + 1.0 * cos(3 * a * 1 deg)) * sin(a * 1 deg)]))
+        }
+        shade = loft([bot, top])
+    "#;
+    let shade = model(lobed).unwrap();
+    let shade_step = export_step(&shade).unwrap();
+    let read_shade = springrep::step::read(shade_step.as_bytes(), "lobed").unwrap();
+    assert!(read_shade.rejected.is_empty());
+    assert_eq!(read_shade.brep.solid_ids().count(), 1);
+    assert!(springrep::check::check(&read_shade.brep).is_empty());
+
+    // Repeated first point (0..360 inclusive) remains an explicit error.
+    let repeated = r#"
+        sketch bot on xy {
+            p = spline(plot(a, from: 0, to: 360, count: 13, at: [10 * cos(a * 1 deg), 10 * sin(a * 1 deg)]))
+        }
+        body = extrude(bot, 5)
+    "#;
+    assert!(
+        model(repeated)
+            .unwrap_err()
+            .to_string()
+            .contains("must not repeat its first point")
+    );
+
+    // Planar boolean on a periodic spline outline remains an explicit error.
+    let bool_err = r#"
+        sketch bot on xy {
+            p = spline(plot(a, from: 0, to: 330, count: 12, at: [10 * cos(a * 1 deg), 10 * sin(a * 1 deg)])) - circle(r: 3)
+        }
+        body = extrude(bot, 5)
+    "#;
+    assert!(
+        model(bool_err)
+            .unwrap_err()
+            .to_string()
+            .contains("spline region requires a standalone outline")
+    );
+
+    // A variable literally named `plot` still resolves as a named point list.
+    let named_plot = r#"
+        let plot = [[0, 0], [8, 2], [12, 0]]
+        sketch s on xy {
+            p = spline(plot)
+        }
+        body = extrude(s, 4)
+    "#;
+    let m_named = model(named_plot).unwrap();
+    assert!(m_named.measurements().volume > 0.);
+}

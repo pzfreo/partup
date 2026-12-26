@@ -369,6 +369,23 @@ fn profiles_for(section: &Section) -> StepResult<Vec<Profile>> {
             }
             vec![Profile::outline(edges).normalized()?]
         }
+        Section::PeriodicSpline(points) => {
+            let [first, second] = smooth::periodic_centripetal(points)?;
+            let edges = [first, second]
+                .into_iter()
+                .enumerate()
+                .map(|(i, curve)| {
+                    NamedSegment::new(
+                        springrep::profile::Segment::Spline {
+                            curve,
+                            reversed: false,
+                        },
+                        format!("curve_{i}"),
+                    )
+                })
+                .collect();
+            vec![Profile::outline(edges).normalized()?]
+        }
         Section::Rectangle { width, depth, bore } => {
             let mut p = Profile::rect(Vec2::ZERO, *width, *depth);
             if let Some(d) = bore {
@@ -728,6 +745,17 @@ fn combine(a: &Brep, b: &Brep, op: Boolean) -> StepResult<Brep> {
     Ok(result)
 }
 
+fn each_solid_valid(body: &Brep) -> bool {
+    let mut count = 0;
+    for id in body.solid_ids() {
+        count += 1;
+        if !springrep::check::check(&boolean::solids_of(body, &[id])).is_empty() {
+            return false;
+        }
+    }
+    count > 0
+}
+
 // Empty is a valid intermediate set for independent sweep operations.
 fn boolean_result(a: &Brep, b: &Brep, op: Boolean) -> StepResult<Brep> {
     if a.solid_ids().next().is_none() {
@@ -744,8 +772,34 @@ fn boolean_result(a: &Brep, b: &Brep, op: Boolean) -> StepResult<Brep> {
     }
     let result = match op {
         Boolean::Add => {
-            return boolean::union(a, b)
-                .or_else(|err| recover_touching_union(a, b).ok_or_else(|| err.into()));
+            let out =
+                boolean::union(a, b).or_else(|err| recover_touching_union(a, b).ok_or(err))?;
+            // Two solids touching externally along a zero-area line or point can cause
+            // `boolean::union` to emit a retraced planar slit inner wire. Preserve both
+            // valid closed shells directly when overlap and area prove pure external contact.
+            if cavity::has_slit(&out)
+                && !cavity::has_slit(a)
+                && !cavity::has_slit(b)
+                && matches!(
+                    springrep::overlap::between(a, b),
+                    Ok(springrep::overlap::Meeting::Touching)
+                )
+            {
+                let (aa, va) = measure::area_and_volume(a);
+                let (ab, vb) = measure::area_and_volume(b);
+                let (ao, vo) = measure::area_and_volume(&out);
+                let diag = measure::bbox(a).diagonal() + measure::bbox(b).diagonal();
+                if (vo - (va + vb)).abs() <= springrep::tol::LINEAR * (aa + ab)
+                    && (ao - (aa + ab)).abs() <= springrep::tol::LINEAR * diag
+                    && each_solid_valid(a)
+                    && each_solid_valid(b)
+                {
+                    let mut joined = a.clone();
+                    joined.append(b);
+                    return Ok(joined);
+                }
+            }
+            return Ok(out);
         }
         Boolean::Cut => difference(a, b)?,
         Boolean::Intersect => boolean::intersection(a, b)?,

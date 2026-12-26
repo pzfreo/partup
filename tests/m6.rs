@@ -576,3 +576,104 @@ fn multiple_tangent_generators() {
         near(centre.z, (stock * 5. - removed * 4.) / (stock - removed));
     }
 }
+
+#[test]
+fn exterior_line_contact_union_avoids_retraced_planar_wire() {
+    // Cylinder resting tangentially along x in [-3, 3], y = 0, z = 2 on top of an 8x6x2 plate.
+    let resting = model(
+        "sketch base on xy { plate = rect(8, 6) }
+         block = extrude(base, 2)
+         roller = tube(along: [[-3, 0, 3], [3, 0, 3]], d: 2)
+         joined = union(block, roller)",
+    )
+    .unwrap();
+    let expected_vol = 96. + 6. * PI;
+    let expected_area = 152. + 14. * PI;
+    near(resting.measurements().volume, expected_vol);
+    let data = export_step(&resting).unwrap();
+    // Two tangent closed shells touch along a generator line, so SpringRep's cross-shell
+    // self-intersection check flags the contact (just like `verify_tangent_cavity`), while
+    // each solid is individually valid with zero retraced planar inner wires.
+    let read = springrep::step::read(data.as_bytes(), "resting").unwrap();
+    assert!(read.rejected.is_empty());
+    assert_eq!(read.brep.solid_ids().count(), 2);
+    near(springrep::measure::volume(&read.brep), expected_vol);
+    near(springrep::measure::area(&read.brep), expected_area);
+    #[cfg(feature = "ap242")]
+    {
+        let part = haecceity::step::read_step(data.as_bytes()).unwrap();
+        assert_eq!(part.solids.len(), 2);
+        let v: f64 = (0..part.solids.len())
+            .map(|i| part.solid_inertia(i).unwrap().volume)
+            .sum();
+        near(v, expected_vol);
+    }
+    for id in read.brep.face_ids() {
+        let f = read.brep.face(id);
+        if matches!(f.surface, springrep::geom::Surface::Plane(_)) {
+            assert_eq!(
+                f.loops.len(),
+                1,
+                "planar face must have no retraced inner wire"
+            );
+        }
+    }
+
+    // Reversed operand order `union(roller, block)` is symmetric.
+    let reversed = model(
+        "sketch base on xy { plate = rect(8, 6) }
+         block = extrude(base, 2)
+         roller = tube(along: [[-3, 0, 3], [3, 0, 3]], d: 2)
+         joined = union(roller, block)",
+    )
+    .unwrap();
+    near(reversed.measurements().volume, expected_vol);
+    let rev_step = export_step(&reversed).unwrap();
+    let rev_read = springrep::step::read(rev_step.as_bytes(), "reversed").unwrap();
+    assert!(rev_read.rejected.is_empty());
+    assert_eq!(rev_read.brep.solid_ids().count(), 2);
+    near(springrep::measure::volume(&rev_read.brep), expected_vol);
+    near(springrep::measure::area(&rev_read.brep), expected_area);
+
+    // Chained exterior line-contact unions (two tangent rollers on one plate) and a
+    // follow-on cut touching only the plate stay valid with zero retraced inner wires.
+    let chained = model(
+        "sketch base on xy { plate = rect(12, 8) }
+         block = extrude(base, 2)
+         r1 = tube(along: [[-4, -2, 3], [4, -2, 3]], d: 2)
+         r2 = tube(along: [[-4, 2, 3], [4, 2, 3]], d: 2)
+         j1 = union(block, r1)
+         j2 = union(j1, r2)
+         sketch cut_s on xy { pocket = rect(2, 2, center: [5, 0]) }
+         cutter = extrude(cut_s, 1)
+         final_part = difference(j2, cutter)",
+    )
+    .unwrap();
+    let chained_vol = 192. + 16. * PI - 4.;
+    near(chained.measurements().volume, chained_vol);
+    let chained_step = export_step(&chained).unwrap();
+    let chained_read = springrep::step::read(chained_step.as_bytes(), "chained").unwrap();
+    assert!(chained_read.rejected.is_empty());
+    assert_eq!(chained_read.brep.solid_ids().count(), 3);
+    near(springrep::measure::volume(&chained_read.brep), chained_vol);
+    for id in chained_read.brep.face_ids() {
+        let f = chained_read.brep.face(id);
+        if matches!(f.surface, springrep::geom::Surface::Plane(_)) {
+            assert_eq!(f.loops.len(), 1);
+        }
+    }
+
+    // Slightly overlapping cylinder (z = 2.9) fuses into one valid solid.
+    let fused = model(
+        "sketch base on xy { plate = rect(8, 6) }
+         block = extrude(base, 2)
+         roller = tube(along: [[-3, 0, 2.9], [3, 0, 2.9]], d: 2)
+         joined = union(block, roller)",
+    )
+    .unwrap();
+    let fused_step = export_step(&fused).unwrap();
+    let fused_read = springrep::step::read(fused_step.as_bytes(), "fused").unwrap();
+    assert!(fused_read.rejected.is_empty());
+    assert!(springrep::check::check(&fused_read.brep).is_empty());
+    assert_eq!(fused_read.brep.solid_ids().count(), 1);
+}

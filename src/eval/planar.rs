@@ -1347,6 +1347,11 @@ pub(super) fn supported_section(
                 }
             }
             Profile::SplineRegion(samples) => {
+                let is_plot = match samples.as_ref() {
+                    Transform::Plot(..) => true,
+                    Transform::Named(id) => env.plotted.contains(id),
+                    _ => false,
+                };
                 let points = ctx.positions(samples)?;
                 if points.len() < 3 || points.windows(2).any(|w| w[0].dist(w[1]) < 1e-9) {
                     return Err(Error::model(
@@ -1356,7 +1361,16 @@ pub(super) fn supported_section(
                 let first = points[0];
                 let last = points[points.len() - 1];
                 if first.dist(last) <= 1e-9 {
-                    return Err(Error::model("single-spline loop requires a periodic curve"));
+                    return Err(Error::model(if is_plot {
+                        "periodic spline plot must not repeat its first point"
+                    } else {
+                        "single-spline loop requires a periodic curve"
+                    }));
+                }
+                if is_plot {
+                    return Ok(Section::PeriodicSpline(
+                        points.into_iter().map(array).collect(),
+                    ));
                 }
                 let run = |points| crate::ir::PathRun {
                     points,

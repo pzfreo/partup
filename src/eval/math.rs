@@ -52,6 +52,7 @@ impl Value {
 pub(crate) struct Env {
     pub(super) arguments: BTreeMap<String, Overrides>,
     pub(super) values: BTreeMap<String, Value>,
+    pub(super) plotted: std::collections::BTreeSet<String>,
     functions: BTreeMap<String, std::sync::Arc<Function>>,
     calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     depth: usize,

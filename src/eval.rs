@@ -130,6 +130,9 @@ fn bind_special<'a>(
                     );
                 }
             }
+            if matches!(t.as_ref(), Transform::Plot(..)) {
+                env.plotted.insert(name.into());
+            }
         }
         ExprKind::Points(pts) => {
             for (i, p) in pts.iter().enumerate() {

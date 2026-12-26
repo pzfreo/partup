@@ -135,6 +135,8 @@ pub enum Section {
     },
     /// A closed boundary. Two points denote a line, longer runs interpolate a cubic.
     SplinePath(Vec<PathRun>),
+    /// A closed periodic centripetal (`α = 0.5`) C² cubic spline through cyclic stations.
+    PeriodicSpline(Vec<Point>),
     Ellipse {
         center: Point,
         radii: Point,
@@ -632,6 +634,7 @@ impl Model {
             Section::InsetEllipse(..)
             | Section::OrientedEllipses(_)
             | Section::SplinePath(_)
+            | Section::PeriodicSpline(_)
             | Section::NotchedRect(..)
             | Section::RectUnion(..)
             | Section::EllipticRegion { .. } => {

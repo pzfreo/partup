@@ -132,6 +132,12 @@ impl Reader<'_> {
         if self.rest.starts_with('[') {
             Ok(Transform::Repeat(self.points()?))
         } else {
+            let mark = self.snapshot();
+            if self.take("plot") && self.take("(") {
+                self.restore(mark);
+                return self.placements();
+            }
+            self.restore(mark);
             Ok(Transform::Named(self.ident()?.to_owned()))
         }
     }
