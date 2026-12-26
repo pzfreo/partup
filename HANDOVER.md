@@ -1,5 +1,11 @@
 # PartUp and partdown-conformance handover
 
+## Partdown 3 open path splines, C² multi-span spline joins, and side-offset mask diagnostics (#173, #175, #176)
+
+- **Partdown 3 centripetal not-a-knot open splines (`#175`)**: Added `centripetal: bool` to `ir::PathRun` (populated from `Env.version == LanguageVersion::V3`, initialized at the start of `resolve()` before top-level formula capture) so unconstrained Partdown 3 open path splines with `>= 4` stations use centripetal not-a-knot interpolation (`src/step/smooth.rs`), including across mixed-version imports, while preserving Partdown 2 longer Bessel splines, closed `spline(plot(...))`, spatial `tube(spline(...))`, and `smooth:`-constrained runs. Updated `docs/guide/partdown-3/index.md` and `PROVENANCE.md`.
+- **Exact C² multi-span cubic spline joining (`#173`)**: Extended `smooth::outline` (`src/step/smooth.rs`) on top of `9e2ed07`'s `parent()` recovery with `merge_c2_cubic_splines` using convex-hull-certified cubic knot removal (`s = 3 -> 2 -> 1`, keeping simple interior knots where third derivatives jump and all merged `curve_j` aliases in `Aliases`, including cyclic wrap-around) without collapsing closed all-spline loops below two edges.
+- **Side-offset mask-miss diagnostics (`#176`)**: Updated `Operation::FaceOffset` and `bounded_pad` (`src/step.rs`) to report `<name>: offset mask misses the added|removed layer` instead of `"boolean removed all material"` when the `within:` mask has empty intersection with the proposed offset layer, and documented the required `within:` mask in `docs/guide/partdown-2/reference/drilling.md`.
+
 ## PartUp 0.2.9
 
 Patch release from main through 7dfdcdf. See CHANGELOG.md for `partup heal`, extended `partup audit`/`build --verify`, unlimited STEP imports with `springrep@2bf1498`, `partup survey` and ranked `diff`, `check min_wall`, incremental prefix caching, preview mesh reuse and conformance fixes. The 0.3.0 milestone remains separate.

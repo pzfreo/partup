@@ -181,7 +181,7 @@ part "Side detail" {
 }
 ```
 
-The tab adds 4 × 3 × 1 mm. The mask must cross the side layer. Every intersection in that direction participates, including the far side of a continuous revolved face. Use a single path or polygon outline and a coordinate plane for the mask. Ambiguous selections and unsupported face offsets fail.
+The tab adds 4 × 3 × 1 mm. In the supported Partdown 2 subset, `offset(...)` always requires a `within:` mask whose projected volume intersects the proposed added (for positive `by`) or removed (for negative `by`) side layer; there is no unmasked full-side form, so offsetting an entire side requires an auxiliary mask covering the displaced layer. A mask that only touches or misses the layer fails with an explicit offset-mask diagnostic. Every intersection in the mask's projection direction participates, including the far side of a continuous revolved face. Use a single path or polygon outline and a coordinate plane for the mask. Ambiguous selections and unsupported face offsets fail.
 
 For a plain blind hole on a recessed frame, measure depth inward from the frame. The tool clears material outward to the exterior, including intervening walls across air gaps.
 

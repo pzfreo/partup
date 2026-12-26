@@ -347,6 +347,7 @@ fn history<'a, 'c>(
     loader: Option<&mut imports::Loader<'_>>,
     incremental: Option<&'c mut crate::cache::IncrementalCache>,
 ) -> Result<HistoryResult<'c>> {
+    env.version = part.version;
     let mut reversed = BTreeSet::new();
     let mut cache = crate::step::SupportCache::with_incremental(part.version, incremental);
     let mut loader = loader;
@@ -2260,11 +2261,12 @@ pub(crate) use imports::{
 fn resolve(
     part: &Part,
     overrides: &Overrides,
-    env: Env,
+    mut env: Env,
     loader: Option<&mut imports::Loader<'_>>,
     enforce_checks: bool,
     mut incremental: Option<&mut crate::cache::IncrementalCache>,
 ) -> Result<crate::Compiled> {
+    env.version = part.version;
     let early = overrides
         .iter()
         .filter(|(id, _)| {

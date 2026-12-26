@@ -139,11 +139,97 @@ fn planar_pad_clears_or_meets_an_existing_foot() {
     let paired = evaluate(&parse(&two).unwrap(), &Default::default()).unwrap();
     assert!((paired.measurements().volume - 996.).abs() < 1e-7);
     let missed = two.replace("center:[3,5]", "center:[8,5]");
-    assert!(evaluate(&parse(&missed).unwrap(), &Default::default()).is_err());
+    let missed_err = evaluate(&parse(&missed).unwrap(), &Default::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        missed_err.contains("pad") && missed_err.contains("misses the added layer"),
+        "expected named bounded_pad mask-miss diagnostic, got: {missed_err}"
+    );
     assert!(
         run("[4,5]")
             .unwrap_err()
             .to_string()
             .contains("overhanging")
+    );
+}
+
+#[test]
+fn side_offset_mask_miss_reports_offset_name_and_layer_direction() {
+    // Positive side offset whose mask ends on the face (x = 10) touches the added layer
+    // (10 <= x <= 13) with zero shared volume (#176). Must identify the offset and report
+    // that the mask misses the added layer rather than claiming all material was removed.
+    let miss_add = r#"partdown 2
+part "wall stock" {
+  sketch plan on xy {
+    border = path([0,0], line([10,0]), line([10,6]), line([0,6]))
+  }
+  body = extrude(plan, 4)
+  edit = offset(body.side(border.seg[1]).near([10,3,2]), by: 3, within: plan)
+}
+"#;
+    let err_add = evaluate(&parse(miss_add).unwrap(), &Default::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err_add.contains("edit") && err_add.contains("misses the added layer"),
+        "expected named added-layer mask diagnostic, got: {err_add}"
+    );
+    assert!(
+        !err_add.contains("removed all material"),
+        "must not report removed all material for positive offset: {err_add}"
+    );
+
+    // Negative side offset whose mask lies wholly outside the removed layer (7 <= x <= 10).
+    let miss_cut = r#"partdown 2
+part "wall recess" {
+  sketch plan on xy {
+    border = path([0,0], line([10,0]), line([10,6]), line([0,6]))
+  }
+  body = extrude(plan, 4)
+  sketch outside on xy { patch = rect(4, 6, center: [14, 3]) }
+  recess = offset(body.side(border.seg[1]).near([10,3,2]), by: -3, within: outside)
+}
+"#;
+    let err_cut = evaluate(&parse(miss_cut).unwrap(), &Default::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err_cut.contains("recess") && err_cut.contains("misses the removed layer"),
+        "expected named removed-layer mask diagnostic, got: {err_cut}"
+    );
+
+    // Positive control: mask covering the added layer builds 13 * 6 * 4 = 312 mm³.
+    let cover = r#"partdown 2
+part "wall full" {
+  sketch plan on xy {
+    border = path([0,0], line([10,0]), line([10,6]), line([0,6]))
+  }
+  body = extrude(plan, 4)
+  sketch zone on xy { patch = rect(30, 20, center: [5, 3]) }
+  edit = offset(body.side(border.seg[1]).near([10,3,2]), by: 3, within: zone)
+}
+"#;
+    let ok = evaluate(&parse(cover).unwrap(), &Default::default()).unwrap();
+    assert!((ok.measurements().volume - 312.).abs() < 1e-6);
+
+    // Negative offset whose mask covers the entire stock (by: -10 on a 10 mm block)
+    // genuinely removes all material and must keep the "boolean removed all material" diagnostic.
+    let remove_all = r#"partdown 2
+part "wall gone" {
+  sketch plan on xy {
+    border = path([0,0], line([10,0]), line([10,6]), line([0,6]))
+  }
+  body = extrude(plan, 4)
+  sketch zone on xy { patch = rect(30, 20, center: [5, 3]) }
+  gone = offset(body.side(border.seg[1]).near([10,3,2]), by: -10, within: zone)
+}
+"#;
+    let err_gone = evaluate(&parse(remove_all).unwrap(), &Default::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err_gone.contains("gone") && err_gone.contains("boolean removed all material"),
+        "expected full-removal diagnostic when negative offset removes entire stock, got: {err_gone}"
     );
 }

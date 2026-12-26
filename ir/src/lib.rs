@@ -119,6 +119,9 @@ pub struct PathRun {
     pub points: Vec<Point>,
     pub smooth_start: bool,
     pub smooth_end: bool,
+    /// Use centripetal not-a-knot cubic interpolation for unconstrained open splines
+    /// (established for Partdown 3 multi-station path splines).
+    pub centripetal: bool,
 }
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]

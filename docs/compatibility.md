@@ -8,6 +8,12 @@ Source arguments keep their dimensions through sibling imports, imported tools a
 
 Rust callers can read `ast::Part::version` and `Assembly::version`. Code constructing a `Part` using a struct literal must now provide its language version.
 
+## Partdown 3 open path splines, C² multi-span joins and offset mask diagnostics (#173, #175, #176)
+
+- In Partdown 3, unconstrained open `spline(...)` path runs with four or more stations use centripetal (`α = 0.5`) not-a-knot cubic interpolation (`BSpline::interpolate_at`). This rule travels with each evaluated `PathRun` so mixed-version sibling imports preserve the child document's language rule. Partdown 2 keeps centripetal not-a-knot for four-station runs (`#160`) and chord-length Bessel for five or more stations; closed `spline(plot(...))`, spatial `tube(spline(...))` and `smooth:`-constrained runs remain separate.
+- Extending `#170`/`#172`, linear extrusions, placed extrusions and revolutions also join consecutive clamped cubic spline runs meeting with `C²` continuity within `tol::LINEAR` via exact cubic knot removal (`s = 3 -> 2 -> 1`, retaining a simple interior knot when third derivatives differ), preserving all merged curve aliases and never collapsing a closed all-spline loop below two edges.
+- In the supported Partdown 2 subset, `offset(side, by: ..., within: mask)` always requires a `within:` mask whose projected volume intersects the proposed offset layer; when the mask misses or only touches the layer, PartUp reports `<name>: offset mask misses the added|removed layer`.
+
 ## Split cubic profiles (#170, #172)
 
 For linear extrusions and revolutions, PartUp can join a pair of adjacent four-station splines with unconstrained endpoints when subdivision of one cubic reproduces both control polygons to roundoff. Both curve names identify the resulting wall. This allows a fillet or chamfer to cross a redundant join and keeps the full wall within the spline domain after union. Matching tangents alone do not qualify.

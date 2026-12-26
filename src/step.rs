@@ -799,10 +799,12 @@ fn sweep(
         for id in solid.face_ids().collect::<Vec<_>>() {
             let mut names = solid.face(id).names.clone();
             for name in &solid.face(id).names {
-                if let Some(second) = aliases.get(&name.face) {
-                    let mut alias = name.clone();
-                    alias.face = second.clone();
-                    names.insert(alias);
+                if let Some(extras) = aliases.get(&name.face) {
+                    for second in extras {
+                        let mut alias = name.clone();
+                        alias.face = second.clone();
+                        names.insert(alias);
+                    }
                 }
             }
             solid.set_face_names(id, names);
@@ -1114,8 +1116,8 @@ fn bounded_pad(
     mask: &SweepFeature,
     down: bool,
     by: f64,
-    feature: &str,
-    side: &str,
+    (feature, side): (&str, &str),
+    name: &str,
 ) -> StepResult<Brep> {
     let face = solid.face(id);
     let Surface::Plane(p) = &face.surface else {
@@ -1144,7 +1146,10 @@ fn bounded_pad(
     }
     let prism = offset_prism(solid, mask, down, by / cosine)?;
     let check = |tool: &Brep| -> StepResult<()> {
-        let trimmed = combine(solid, tool, Boolean::Intersect)?;
+        let trimmed = boolean_result(solid, tool, Boolean::Intersect)?;
+        if trimmed.solid_ids().next().is_none() {
+            return Err(format!("{name}: offset mask misses the added layer").into());
+        }
         if selected(&trimmed) != 1 {
             return Err("expected one selected face per pad".into());
         }
@@ -1172,8 +1177,11 @@ fn bounded_pad(
         by,
         &mask.feature,
     )?;
-    let patch = combine(&slab, &prism, Boolean::Intersect)?;
-    let result = combine(solid, &patch, Boolean::Add)?;
+    let patch = boolean_result(&slab, &prism, Boolean::Intersect)?;
+    if patch.solid_ids().next().is_none() {
+        return Err(format!("{name}: offset mask misses the added layer").into());
+    }
+    let result = combine(solid, &patch, Boolean::Add).map_err(|e| e.context(name))?;
     if result.face_ids().any(|f| {
         result
             .face(f)
@@ -1861,17 +1869,25 @@ pub(crate) fn build_located_with_cache(
                     match springrep::edit::thicken(&solid, &[id], *by) {
                         Ok(layer) => {
                             let prism = offset_prism(&layer, mask, *down, 0.)?;
-                            let patch = combine(&layer, &prism, Boolean::Intersect)?;
+                            let patch = boolean_result(&layer, &prism, Boolean::Intersect)?;
+                            if patch.solid_ids().next().is_none() {
+                                let layer_kind = if *by > 0. { "added" } else { "removed" };
+                                return Err(format!(
+                                    "{name}: offset mask misses the {layer_kind} layer"
+                                )
+                                .into());
+                            }
                             combine(
                                 &solid,
                                 &patch,
                                 if *by > 0. { Boolean::Add } else { Boolean::Cut },
-                            )?
+                            )
+                            .map_err(|e| e.context(name))?
                         }
                         Err(
                             springrep::Error::Unsupported(_) | springrep::Error::InvalidInput(_),
                         ) if *by > 0. && matches!(solid.face(id).surface, Surface::Plane(_)) => {
-                            bounded_pad(&solid, id, mask, *down, *by, feature, &side)?
+                            bounded_pad(&solid, id, mask, *down, *by, (feature, &side), name)?
                         }
                         Err(err) => return Err(err.into()),
                     }

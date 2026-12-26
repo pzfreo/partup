@@ -44,43 +44,87 @@ fn parent(a: &BSpline, b: &BSpline) -> Option<BSpline> {
     BSpline::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.], vec![p, h, k, q]).ok()
 }
 
-pub(super) type Aliases = std::collections::BTreeMap<String, String>;
+pub(super) type Aliases = std::collections::BTreeMap<String, Vec<String>>;
 
-pub(super) fn outline(runs: &[PathRun], mut aliases: Option<&mut Aliases>) -> StepResult<Profile> {
-    let mut edges = vec![];
-    let mut i = 0;
-    while i < runs.len() {
-        let run = &runs[i];
+pub(super) fn outline(runs: &[PathRun], aliases: Option<&mut Aliases>) -> StepResult<Profile> {
+    enum RawSeg {
+        Line(Vec2, Vec2, String),
+        Spline(BSpline, String),
+    }
+    let mut raw = Vec::with_capacity(runs.len());
+    for (i, run) in runs.iter().enumerate() {
         let label = format!("curve_{i}");
         if let [a, b] = run.points.as_slice() {
-            edges.push(NamedSegment::line(
+            raw.push(RawSeg::Line(
                 Vec2::new(a[0], a[1]),
                 Vec2::new(b[0], b[1]),
-                &label,
+                label,
             ));
         } else {
-            let mut curve = interpolate(runs, i)?;
-            let cubic =
-                |run: &PathRun| run.points.len() == 4 && !run.smooth_start && !run.smooth_end;
-            if let Some(names) = aliases.as_deref_mut()
-                && cubic(run)
-                && runs.get(i + 1).is_some_and(cubic)
-                && let Some(full) = parent(&curve, &interpolate(runs, i + 1)?)
+            raw.push(RawSeg::Spline(interpolate(runs, i)?, label));
+        }
+    }
+    let merge_pair = |a: &BSpline, b: &BSpline| -> Option<BSpline> {
+        parent(a, b).or_else(|| merge_c2_cubic_splines(a, b))
+    };
+    let final_segs = if let Some(names) = aliases {
+        // Merge consecutive C²/C³-continuous cubic splines (recovering a single parent
+        // cubic on exact C³ subdivision, or a simple-knot C² multi-span spline when
+        // third derivatives jump) while retaining all merged curve aliases and never
+        // collapsing a closed all-spline loop below two edges.
+        let mut merged: Vec<RawSeg> = Vec::with_capacity(raw.len());
+        let mut remaining = raw.len();
+        for seg in raw {
+            remaining -= 1;
+            if let RawSeg::Spline(next, next_label) = &seg
+                && merged.len() + 1 + remaining > 2
+                && let Some(RawSeg::Spline(prev, prev_label)) = merged.last_mut()
+                && let Some(combined) = merge_pair(prev, next)
             {
-                i += 1;
-                names.insert(label.clone(), format!("curve_{i}"));
-                curve = full;
+                *prev = combined;
+                names
+                    .entry(prev_label.clone())
+                    .or_default()
+                    .push(next_label.clone());
+                continue;
             }
-            edges.push(NamedSegment::new(
+            merged.push(seg);
+        }
+        if merged.len() > 2
+            && let (
+                Some(RawSeg::Spline(last, last_label)),
+                Some(RawSeg::Spline(first, first_label)),
+            ) = (merged.last(), merged.first())
+            && let Some(combined) = merge_pair(last, first)
+        {
+            let absorbed_label = last_label.clone();
+            let kept_label = first_label.clone();
+            let extra = names.remove(&absorbed_label).unwrap_or_default();
+            let entry = names.entry(kept_label).or_default();
+            entry.push(absorbed_label);
+            entry.extend(extra);
+            if let Some(RawSeg::Spline(first_mut, _)) = merged.first_mut() {
+                *first_mut = combined;
+            }
+            merged.pop();
+        }
+        merged
+    } else {
+        raw
+    };
+    let edges = final_segs
+        .into_iter()
+        .map(|seg| match seg {
+            RawSeg::Line(a, b, label) => NamedSegment::line(a, b, &label),
+            RawSeg::Spline(curve, label) => NamedSegment::new(
                 springrep::profile::Segment::Spline {
                     curve,
                     reversed: false,
                 },
                 label,
-            ));
-        }
-        i += 1;
-    }
+            ),
+        })
+        .collect();
     Ok(Profile::outline(edges).normalized()?)
 }
 
@@ -91,8 +135,11 @@ pub(super) fn interpolate(runs: &[PathRun], i: usize) -> StepResult<BSpline> {
         .iter()
         .map(|p| Vec3::new(p[0], p[1], 0.))
         .collect::<Vec<_>>();
-    if !run.smooth_start && !run.smooth_end && pts.len() == 4 {
-        let mut params = Vec::with_capacity(4);
+    if !run.smooth_start
+        && !run.smooth_end
+        && (pts.len() == 4 || (run.centripetal && pts.len() >= 4))
+    {
+        let mut params = Vec::with_capacity(pts.len());
         params.push(0.);
         for pair in pts.windows(2) {
             let d = pair[0].dist(pair[1]);
@@ -325,6 +372,216 @@ pub(super) fn periodic_centripetal(points: &[[f64; 2]]) -> StepResult<[BSpline; 
     Ok([build_half(0, mid)?, build_half(mid, n - mid)?])
 }
 
+/// Remove one copy of interior knot `knots[r]` (current multiplicity `mult` in `1..=3`)
+/// from a clamped cubic (`degree == 3`) B-spline if the resulting curve stays within `tol`
+/// (verified via the exact convex-hull pole reinsertion bound).
+fn remove_cubic_knot(
+    knots: &mut Vec<f64>,
+    poles: &mut Vec<Vec3>,
+    r: usize,
+    mult: usize,
+    tol: f64,
+) -> bool {
+    const P: usize = 3;
+    if !(1..=3).contains(&mult)
+        || knots.len() != poles.len() + P + 1
+        || r < P + 1
+        || r + P + 1 >= knots.len()
+    {
+        return false;
+    }
+    let u = knots[r];
+    match mult {
+        3 => {
+            let denom = knots[r + 1] - knots[r - 3];
+            if denom <= 0. || !denom.is_finite() {
+                return false;
+            }
+            let alpha = (u - knots[r - 3]) / denom;
+            if !(alpha > 0. && alpha < 1.) {
+                return false;
+            }
+            let expected = poles[r - 4] * (1. - alpha) + poles[r - 2] * alpha;
+            if expected.dist(poles[r - 3]) > tol {
+                return false;
+            }
+            knots.remove(r);
+            poles.remove(r - 3);
+            true
+        }
+        2 => {
+            let d0 = knots[r + 1] - knots[r - 3];
+            let d1 = knots[r + 2] - knots[r - 2];
+            if d0 <= 0. || d1 <= 0. || !d0.is_finite() || !d1.is_finite() {
+                return false;
+            }
+            let a0 = (u - knots[r - 3]) / d0;
+            let a1 = (u - knots[r - 2]) / d1;
+            if !(a0 > 1e-9 && a0 < 1. && a1 > 0. && 1. - a1 > 1e-9) {
+                return false;
+            }
+            let q_left = (poles[r - 3] - poles[r - 4] * (1. - a0)) / a0;
+            let q_right = (poles[r - 2] - poles[r - 1] * a1) / (1. - a1);
+            let q_mid = if a0 >= 1. - a1 { q_left } else { q_right };
+            if !q_mid.x.is_finite() || !q_mid.y.is_finite() || !q_mid.z.is_finite() {
+                return false;
+            }
+            let p0_chk = poles[r - 4] * (1. - a0) + q_mid * a0;
+            let p1_chk = q_mid * (1. - a1) + poles[r - 1] * a1;
+            if p0_chk.dist(poles[r - 3]) > tol || p1_chk.dist(poles[r - 2]) > tol {
+                return false;
+            }
+            knots.remove(r);
+            poles[r - 3] = q_mid;
+            poles.remove(r - 2);
+            true
+        }
+        1 => {
+            let d0 = knots[r + 1] - knots[r - 3];
+            let d1 = knots[r + 2] - knots[r - 2];
+            let d2 = knots[r + 3] - knots[r - 1];
+            if d0 <= 0.
+                || d1 <= 0.
+                || d2 <= 0.
+                || !d0.is_finite()
+                || !d1.is_finite()
+                || !d2.is_finite()
+            {
+                return false;
+            }
+            let a0 = (u - knots[r - 3]) / d0;
+            let a1 = (u - knots[r - 2]) / d1;
+            let a2 = (u - knots[r - 1]) / d2;
+            if !(a0 > 1e-6 && a0 < 1. && a1 > 0. && a1 < 1. && a2 > 0. && 1. - a2 > 1e-6) {
+                return false;
+            }
+            let q0 = (poles[r - 3] - poles[r - 4] * (1. - a0)) / a0;
+            let q1 = (poles[r - 1] - poles[r] * a2) / (1. - a2);
+            if !q0.x.is_finite()
+                || !q0.y.is_finite()
+                || !q0.z.is_finite()
+                || !q1.x.is_finite()
+                || !q1.y.is_finite()
+                || !q1.z.is_finite()
+            {
+                return false;
+            }
+            let p1_chk = q0 * (1. - a1) + q1 * a1;
+            if p1_chk.dist(poles[r - 2]) > tol {
+                return false;
+            }
+            knots.remove(r);
+            poles[r - 3] = q0;
+            poles[r - 2] = q1;
+            poles.remove(r - 1);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Merge two consecutive clamped cubic B-splines when they meet with exact `C²`
+/// continuity (up to affine knot rescaling). If the join is `C³` (same underlying
+/// cubic polynomial), the redundant interior knot is also removed completely.
+pub(super) fn merge_c2_cubic_splines(a: &BSpline, b: &BSpline) -> Option<BSpline> {
+    if a.degree() != 3 || b.degree() != 3 {
+        return None;
+    }
+    let ka = a.knots();
+    let kb = b.knots();
+    let pa = a.control_points();
+    let pb = b.control_points();
+    if pa.len() < 4 || pb.len() < 4 || ka.len() != pa.len() + 4 || kb.len() != pb.len() + 4 {
+        return None;
+    }
+    let (u0, u1) = a.domain();
+    let (v0, v1) = b.domain();
+    if !(u1 > u0 && v1 > v0) {
+        return None;
+    }
+    // Require clamped endpoints on both splines.
+    if ka[..4].iter().any(|&k| (k - u0).abs() > 1e-12)
+        || ka[ka.len() - 4..].iter().any(|&k| (k - u1).abs() > 1e-12)
+        || kb[..4].iter().any(|&k| (k - v0).abs() > 1e-12)
+        || kb[kb.len() - 4..].iter().any(|&k| (k - v1).abs() > 1e-12)
+    {
+        return None;
+    }
+
+    let da = a.eval_ders(u1, 1);
+    let db = b.eval_ders(v0, 1);
+    let tol = springrep::tol::LINEAR;
+    if da[0].dist(db[0]) > tol {
+        return None;
+    }
+    let na = da[1].norm();
+    let nb = db[1].norm();
+    if !na.is_finite() || !nb.is_finite() || na <= 1e-12 || nb <= 1e-12 {
+        return None;
+    }
+    // Require tight unit-tangent alignment before attempting C² knot removal.
+    let cos = (da[1] / na).dot(db[1] / nb);
+    if !cos.is_finite() || cos < 1. - 1e-10 {
+        return None;
+    }
+    let scale = na / nb;
+    if !scale.is_finite() || scale <= 1e-9 || scale >= 1e9 {
+        return None;
+    }
+
+    // Build C⁰ concatenation with knot `u1` at multiplicity 3 (last index `r`).
+    let mut knots = Vec::with_capacity(ka.len() + kb.len() - 5);
+    knots.extend_from_slice(&ka[..ka.len() - 1]);
+    let r = knots.len() - 1;
+    for &v in &kb[4..] {
+        knots.push(u1 + (v - v0) / scale);
+    }
+    let mut poles = Vec::with_capacity(pa.len() + pb.len() - 1);
+    poles.extend_from_slice(pa);
+    poles.extend_from_slice(&pb[1..]);
+
+    // Must achieve at least C² (multiplicity 3 -> 2 -> 1) within LINEAR tolerance.
+    if !remove_cubic_knot(&mut knots, &mut poles, r, 3, tol) {
+        return None;
+    }
+    if !remove_cubic_knot(&mut knots, &mut poles, r - 1, 2, tol) {
+        return None;
+    }
+    let verify_merged = |candidate: &BSpline| -> bool {
+        let (m0, m1) = candidate.domain();
+        let check_span = |orig: &BSpline, kslice: &[f64], map_u: &dyn Fn(f64) -> f64| -> bool {
+            for pair in kslice.windows(2) {
+                if pair[1] <= pair[0] + 1e-12 {
+                    continue;
+                }
+                for step in 0..=4 {
+                    let t = pair[0] + (pair[1] - pair[0]) * (step as f64 / 4.);
+                    let mu = map_u(t).clamp(m0, m1);
+                    let dist = candidate.eval(mu).dist(orig.eval(t));
+                    if !dist.is_finite() || dist > tol {
+                        return false;
+                    }
+                }
+            }
+            true
+        };
+        check_span(a, ka, &|t| t) && check_span(b, kb, &|v| u1 + (v - v0) / scale)
+    };
+    let c2 = BSpline::new(3, knots.clone(), poles.clone()).ok()?;
+    if !verify_merged(&c2) {
+        return None;
+    }
+    // Opportunistically collapse C³ redundant joins (identical polynomial) to 0 multiplicity,
+    // retaining the verified C² merge if removing the last knot exceeds tolerance.
+    if remove_cubic_knot(&mut knots, &mut poles, r - 2, 1, tol)
+        && let Ok(c3) = BSpline::new(3, knots, poles)
+        && verify_merged(&c3)
+    {
+        return Some(c3);
+    }
+    Some(c2)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -430,11 +687,13 @@ mod tests {
                 points: pts.to_vec(),
                 smooth_start: false,
                 smooth_end: false,
+                centripetal: false,
             },
             PathRun {
                 points: vec![[7., 10.], [0., 0.]],
                 smooth_start: false,
                 smooth_end: false,
+                centripetal: false,
             },
         ];
         let curve = interpolate(&runs, 0).unwrap();
@@ -479,6 +738,7 @@ mod tests {
             points: vec![[0., 0.], [3., 1.], [3., 1.], [7., 10.]],
             smooth_start: false,
             smooth_end: false,
+            centripetal: false,
         }];
         assert!(interpolate(&bad, 0).is_err());
 
@@ -488,16 +748,19 @@ mod tests {
                 points: vec![[-4., 0.], [0., 0.]],
                 smooth_start: false,
                 smooth_end: false,
+                centripetal: false,
             },
             PathRun {
                 points: pts.to_vec(),
                 smooth_start: true,
                 smooth_end: false,
+                centripetal: false,
             },
             PathRun {
                 points: vec![[7., 10.], [-4., 0.]],
                 smooth_start: false,
                 smooth_end: false,
+                centripetal: false,
             },
         ];
         let smooth_curve = interpolate(&smooth_runs, 1).unwrap();
@@ -505,6 +768,220 @@ mod tests {
         assert!(
             d0.y.abs() < 1e-12 * d0.x.abs() && d0.x > 0.,
             "smooth:start must align tangent with +X line, got {d0:?}"
+        );
+    }
+
+    #[test]
+    fn v3_open_spline_uses_centripetal_not_a_knot_while_v2_keeps_bessel() {
+        let pts = vec![
+            [24., 3.],
+            [22., 6.],
+            [17., 7.],
+            [14., 9.],
+            [11., 10.],
+            [8., 8.],
+            [5., 7.],
+            [1., 6.],
+            [0., 4.],
+        ];
+        let v3_runs = vec![
+            PathRun {
+                points: pts.clone(),
+                smooth_start: false,
+                smooth_end: false,
+                centripetal: true,
+            },
+            PathRun {
+                points: vec![[0., 4.], [24., 3.]],
+                smooth_start: false,
+                smooth_end: false,
+                centripetal: true,
+            },
+        ];
+        let v2_runs = vec![
+            PathRun {
+                points: pts.clone(),
+                smooth_start: false,
+                smooth_end: false,
+                centripetal: false,
+            },
+            PathRun {
+                points: vec![[0., 4.], [24., 3.]],
+                smooth_start: false,
+                smooth_end: false,
+                centripetal: false,
+            },
+        ];
+        let c3 = interpolate(&v3_runs, 0).unwrap();
+        let c2 = interpolate(&v2_runs, 0).unwrap();
+        assert_eq!(c3.degree(), 3);
+
+        // Centripetal cumulative parameters u_k = Σ sqrt(|P_{k+1} - P_k|).
+        let mut u = vec![0.];
+        for pair in pts.windows(2) {
+            let d = (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]);
+            u.push(u.last().unwrap() + d.sqrt());
+        }
+        // Not-a-knot omits u[1] and u[n-2] as interior knots, so distinct knots are
+        // [u[0], u[2], u[3], ..., u[n-3], u[n-1]].
+        let knots = c3.knots();
+        let distinct: Vec<f64> = knots[3..knots.len() - 3].to_vec();
+        let expected_knots: Vec<f64> = std::iter::once(u[0])
+            .chain(u[2..u.len() - 2].iter().copied())
+            .chain(std::iter::once(*u.last().unwrap()))
+            .collect();
+        assert_eq!(distinct.len(), expected_knots.len());
+        for (got, exp) in distinct.iter().zip(&expected_knots) {
+            assert!((got - exp).abs() < 1e-11, "knot mismatch: {got} vs {exp}");
+        }
+        // Every station is interpolated exactly.
+        for (&tk, &[x, y]) in u.iter().zip(&pts) {
+            assert!(
+                c3.eval(tk).dist(Vec3::new(x, y, 0.)) < 1e-11,
+                "missed station at {tk}"
+            );
+        }
+        // Partdown 2 longer open splines remain distinct (chord-length Bessel).
+        assert!(
+            (c2.domain().1 - c3.domain().1).abs() > 1.,
+            "expected V2 Bessel domain to differ from V3 centripetal domain"
+        );
+    }
+
+    #[test]
+    fn merge_c2_cubic_splines_handles_c3_collapse_c2_jerk_and_creases() {
+        // Two spans of the same quadratic y = 4 - x²/8 split at x = 0 (C³ join).
+        let poly = |x: f64| Vec3::new(x, 4. - x * x / 8., 0.);
+        let dpoly = |x: f64| Vec3::new(1., -x / 4., 0.);
+        let cubic_from = |a: f64, b: f64| {
+            let h = (b - a) / 3.;
+            BSpline::new(
+                3,
+                vec![0., 0., 0., 0., 1., 1., 1., 1.],
+                vec![
+                    poly(a),
+                    poly(a) + dpoly(a) * h,
+                    poly(b) - dpoly(b) * h,
+                    poly(b),
+                ],
+            )
+            .unwrap()
+        };
+        let left = cubic_from(-4., 0.);
+        let right = cubic_from(0., 0.5);
+        let collapsed = merge_c2_cubic_splines(&left, &right).expect("C³ spans should merge");
+        assert_eq!(
+            collapsed.knots().len(),
+            8,
+            "redundant C³ join should collapse to a single Bezier span"
+        );
+        assert_eq!(collapsed.control_points().len(), 4);
+
+        // Two C² spans with a nonzero third-derivative jump at x = 0:
+        // left: y = 4 - x²/8, right: y = 4 - x²/8 - 0.2 x³.
+        let right_jerk = {
+            let b = 1.0;
+            let p0 = Vec3::new(0., 4., 0.);
+            let v0 = Vec3::new(1., 0., 0.);
+            let p1 = Vec3::new(b, 4. - b * b / 8. - 0.2 * b * b * b, 0.);
+            let v1 = Vec3::new(1., -b / 4. - 0.6 * b * b, 0.);
+            let h = b / 3.;
+            BSpline::new(
+                3,
+                vec![0., 0., 0., 0., 1., 1., 1., 1.],
+                vec![p0, p0 + v0 * h, p1 - v1 * h, p1],
+            )
+            .unwrap()
+        };
+        let joined = merge_c2_cubic_splines(&left, &right_jerk).expect("C² spans should merge");
+        assert_eq!(
+            joined.knots().len(),
+            9,
+            "C² join with jerk jump must retain one simple interior knot"
+        );
+        assert_eq!(joined.control_points().len(), 5);
+        let (t0, t1) = joined.domain();
+        for i in 0..=20 {
+            let t = t0 + (t1 - t0) * (i as f64 / 20.);
+            let p = joined.eval(t);
+            let y_exp = 4. - p.x * p.x / 8. - if p.x > 0. { 0.2 * p.x.powi(3) } else { 0. };
+            assert!(
+                (p.y - y_exp).abs() < 1e-11,
+                "x={}: {} vs {}",
+                p.x,
+                p.y,
+                y_exp
+            );
+        }
+
+        // Sharp C⁰ crease must not merge.
+        let sharp = BSpline::new(
+            3,
+            vec![0., 0., 0., 0., 1., 1., 1., 1.],
+            vec![
+                Vec3::new(0., 4., 0.),
+                Vec3::new(0.2, 4.5, 0.),
+                Vec3::new(0.4, 4.8, 0.),
+                Vec3::new(0.6, 5.0, 0.),
+            ],
+        )
+        .unwrap();
+        assert!(merge_c2_cubic_splines(&left, &sharp).is_none());
+
+        // C¹ but non-C² curvature jump must not merge.
+        let c1_only = BSpline::new(
+            3,
+            vec![0., 0., 0., 0., 1., 1., 1., 1.],
+            vec![
+                Vec3::new(0., 4., 0.),
+                Vec3::new(1. / 3., 4., 0.),
+                Vec3::new(2. / 3., 3.5, 0.),
+                Vec3::new(1., 2.5, 0.),
+            ],
+        )
+        .unwrap();
+        assert!(merge_c2_cubic_splines(&left, &c1_only).is_none());
+    }
+
+    #[test]
+    fn outline_preserves_at_least_two_edges_on_smooth_closed_spline_loop() {
+        // Construct a 3-span closed loop where every join is C²-continuous:
+        // upper parabola split into two C³ spans + one closing lower parabola (with sharp tips)
+        // AND a 3-span symmetric oval where consecutive spans meet smoothly.
+        let run = |points: Vec<[f64; 2]>| PathRun {
+            points,
+            smooth_start: false,
+            smooth_end: false,
+            centripetal: false,
+        };
+        // 3 spans: two C³ halves of y = 2.5 - x²/10 from (5,0) to (-5,0) plus one lower span
+        // from (-5,0) back to (5,0). Merging the upper two leaves 2 edges (never collapses to 1).
+        let runs = vec![
+            run(vec![
+                [5., 0.],
+                [4.289068727800332, 0.6603889448205238],
+                [3.624811567321541, 1.1860741101411953],
+                [3., 1.6],
+            ]),
+            run(vec![
+                [3., 1.6],
+                [0.43103051622107147, 2.4814212694086195],
+                [-2.0297496812726243, 2.088011623137368],
+                [-5., 0.],
+            ]),
+            run(vec![[-5., 0.], [0., -2.5], [5., 0.]]),
+        ];
+        let mut aliases = Aliases::new();
+        let prof = outline(&runs, Some(&mut aliases)).unwrap();
+        assert_eq!(prof.loops.len(), 1);
+        assert_eq!(
+            prof.loops[0].segments.len(),
+            2,
+            "3-span loop with one C³ join should merge to 2 edges, never 1"
+        );
+        assert_eq!(
+            aliases.get("curve_0").map(Vec::as_slice),
+            Some(&["curve_1".to_string()][..])
         );
     }
 }

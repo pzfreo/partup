@@ -1372,10 +1372,12 @@ pub(super) fn supported_section(
                         points.into_iter().map(array).collect(),
                     ));
                 }
+                let centripetal = env.version == crate::LanguageVersion::V3;
                 let run = |points| crate::ir::PathRun {
                     points,
                     smooth_start: false,
                     smooth_end: false,
+                    centripetal,
                 };
                 return Ok(Section::SplinePath(vec![
                     run(points.into_iter().map(array).collect()),
@@ -1385,6 +1387,7 @@ pub(super) fn supported_section(
             Profile::Path(start, steps, None)
                 if steps.iter().any(|s| matches!(s, Step::Spline(..))) =>
             {
+                let centripetal = env.version == crate::LanguageVersion::V3;
                 let first = ctx.p(start)?;
                 let mut p = first;
                 let mut runs = vec![];
@@ -1409,6 +1412,7 @@ pub(super) fn supported_section(
                         points: pts.into_iter().map(array).collect(),
                         smooth_start: matches!(step, Step::Spline(_, true, _)),
                         smooth_end: matches!(step, Step::Spline(_, _, true)),
+                        centripetal,
                     });
                 }
                 if p.dist(first) > 1e-9 {
@@ -1416,6 +1420,7 @@ pub(super) fn supported_section(
                         points: vec![array(p), array(first)],
                         smooth_start: false,
                         smooth_end: false,
+                        centripetal,
                     });
                 } else if runs.len() == 1 {
                     return Err(Error::model(

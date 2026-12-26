@@ -48,14 +48,28 @@ impl Value {
     }
 }
 
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub(crate) struct Env {
+    pub(super) version: crate::LanguageVersion,
     pub(super) arguments: BTreeMap<String, Overrides>,
     pub(super) values: BTreeMap<String, Value>,
     pub(super) plotted: std::collections::BTreeSet<String>,
     functions: BTreeMap<String, std::sync::Arc<Function>>,
     calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     depth: usize,
+}
+impl Default for Env {
+    fn default() -> Self {
+        Self {
+            version: crate::LanguageVersion::V2,
+            arguments: BTreeMap::new(),
+            values: BTreeMap::new(),
+            plotted: std::collections::BTreeSet::new(),
+            functions: BTreeMap::new(),
+            calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            depth: 0,
+        }
+    }
 }
 struct Function {
     params: Vec<String>,
