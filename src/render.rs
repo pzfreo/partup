@@ -930,10 +930,10 @@ struct CutCap {
     e2: Vec3,
     /// Oriented 2D boundary segments `(a, b)` in `(e1, e2)` coordinates from the
     /// original closed mesh, CCW when viewed from `+plane.normal()`.
-    segments: Vec<Segment2>,
-    /// 2D bounding box `[min_u, min_v, max_u, max_v]` of `segments` for fast reject.
+    bands: Vec<Vec<Segment2>>,
+    /// Boundary box `[min_u, min_v, max_u, max_v]` for winding queries.
     uv_bounds: [f64; 4],
-    /// 3D endpoints of `segments` from the original mesh used to bound screen scan.
+    /// Original 3D endpoints used to bound the screen scan.
     points_3d: Vec<Vec3>,
 }
 
@@ -1041,11 +1041,12 @@ fn clip_mesh(
                 uv_bounds[2] = uv_bounds[2].max(a[0]).max(b[0]);
                 uv_bounds[3] = uv_bounds[3].max(a[1]).max(b[1]);
             }
+            let bands = segment_bands(segments, uv_bounds);
             caps.push(CutCap {
                 plane,
                 e1,
                 e2,
-                segments,
+                bands,
                 uv_bounds,
                 points_3d,
             });
@@ -1135,6 +1136,35 @@ fn clip_triangle_against_plane(tri: [Vec3; 3], plane: ClipPlane, out: &mut Vec<[
     }
 }
 
+fn segment_bands(segments: Vec<Segment2>, bounds: [f64; 4]) -> Vec<Vec<Segment2>> {
+    // A winding crossing can only involve segments spanning the sample's
+    // v coordinate. Both endpoints are included to keep tie handling exact.
+    // Bound the index to three segment copies per input on average.
+    let mut count = 64;
+    while count > 1
+        && segments
+            .iter()
+            .map(|&(a, b)| band(a[1], bounds, count).abs_diff(band(b[1], bounds, count)) + 1)
+            .sum::<usize>()
+            > segments.len() * 3
+    {
+        count /= 2;
+    }
+    let mut bands = vec![Vec::new(); count];
+    for (a, b) in segments {
+        let lo = band(a[1].min(b[1]), bounds, count);
+        let hi = band(a[1].max(b[1]), bounds, count);
+        for row in &mut bands[lo..=hi] {
+            row.push((a, b));
+        }
+    }
+    bands
+}
+
+fn band(v: f64, bounds: [f64; 4], count: usize) -> usize {
+    (((v - bounds[1]) / (bounds[3] - bounds[1]) * count as f64) as usize).min(count - 1)
+}
+
 fn winding_nonzero(segments: &[Segment2], uv_bounds: [f64; 4], u: f64, v: f64) -> bool {
     if u < uv_bounds[0] || u > uv_bounds[2] || v < uv_bounds[1] || v > uv_bounds[3] {
         return false;
@@ -1150,6 +1180,32 @@ fn winding_nonzero(segments: &[Segment2], uv_bounds: [f64; 4], u: f64, v: f64) -
         }
     }
     winding != 0
+}
+
+// Intersect the row with the triangle's three inward half-planes.
+// These bounds only prune candidates. The original barycentric test below
+// still decides coverage, including shared edges and the depth tie order.
+fn row_span(
+    mut span: std::ops::Range<usize>,
+    edges: &[(Vec3, Vec3); 3],
+    y: f64,
+    margin: f64,
+) -> std::ops::Range<usize> {
+    for &(p, d) in edges {
+        // Horizontal edges cannot narrow the row. Skip almost horizontal
+        // ones too, to avoid amplifying roundoff.
+        if d.y.abs() < 1e-6 {
+            continue;
+        }
+        // cross(d, sample - p) >= -margin, with sample.x = i + 0.5.
+        let boundary = p.x + ((y - p.y) * d.x + margin) / d.y;
+        if d.y > 0. {
+            span.end = span.end.min(boundary.ceil() as usize);
+        } else {
+            span.start = span.start.max(boundary as usize);
+        }
+    }
+    span
 }
 
 fn rasterize_panel(
@@ -1216,8 +1272,18 @@ fn rasterize_panel(
         let range = |x: f64, y: f64, z: f64| {
             x.min(y).min(z) as usize..(x.max(y).max(z).ceil() as usize).min(n)
         };
+        let columns = range(a.x, b.x, c.x);
+        let sign = normal.z.signum();
+        let edges = [(a, u * sign), (b, (c - b) * sign), (c, (a - c) * sign)];
+        // Convert the barycentric slack to twice-area units, plus a
+        // roundoff allowance for projected coordinates bounded by n.
+        let margin = 1e-10 * normal.z.abs() + 64. * f64::EPSILON * (n * n) as f64;
         for j in range(a.y, b.y, c.y) {
-            for i in range(a.x, b.x, c.x) {
+            let mut span = columns.clone();
+            if span.len() > 16 {
+                span = row_span(span, &edges, j as f64 + 0.5, margin);
+            }
+            for i in span {
                 let dx = i as f64 + 0.5 - a.x;
                 let dy = j as f64 + 0.5 - a.y;
                 let s = (dx * v.y - dy * v.x) / normal.z;
@@ -1293,7 +1359,9 @@ fn rasterize_panel(
                 {
                     continue;
                 }
-                if winding_nonzero(&cap.segments, cap.uv_bounds, p.dot(cap.e1), p.dot(cap.e2)) {
+                let v = p.dot(cap.e2);
+                let row = band(v, cap.uv_bounds, cap.bands.len());
+                if winding_nonzero(&cap.bands[row], cap.uv_bounds, p.dot(cap.e1), v) {
                     depth[k] = z_buf;
                     colors[k] = cap_color;
                 }
@@ -1449,6 +1517,79 @@ mod tests {
     };
     use crate::{evaluate, parse};
     use std::{collections::BTreeMap, io::Read};
+
+    #[test]
+    fn indexed_winding_matches_full_scan() {
+        use super::{band, segment_bands, winding_nonzero};
+        // Outer square with a clockwise hole and horizontal boundaries.
+        let bounds = [0., 0., 8., 8.];
+        let mut segments = vec![];
+        for corners in [
+            [[0., 0.], [8., 0.], [8., 8.], [0., 8.]],
+            [[2., 2.], [2., 6.], [6., 6.], [6., 2.]],
+        ] {
+            for i in 0..4 {
+                segments.push((corners[i], corners[(i + 1) % 4]));
+            }
+        }
+        let rows = segment_bands(segments.clone(), bounds);
+        assert!(rows.len() > 1);
+        assert!(rows.iter().map(Vec::len).sum::<usize>() <= 3 * segments.len());
+        for i in -1..=65 {
+            let v = f64::from(i) / 8.;
+            let row = &rows[band(v, bounds, rows.len())];
+            for u in [-1., 0., 1., 2., 4., 6., 7., 8., 9.] {
+                assert_eq!(
+                    winding_nonzero(row, bounds, u, v),
+                    winding_nonzero(&segments, bounds, u, v)
+                );
+            }
+        }
+        let flat = [0., 1., 8., 1.];
+        let rows = segment_bands(vec![([0., 1.], [8., 1.])], flat);
+        assert!(!winding_nonzero(
+            &rows[band(1., flat, rows.len())],
+            flat,
+            4.,
+            1.
+        ));
+    }
+
+    #[test]
+    fn row_bounds_retain_all_covered_samples() {
+        use super::{Vec3, row_span};
+        let p = |x, y| Vec3::new(x, y, 0.);
+        for [a, b, c] in [
+            [p(1.5, 1.5), p(63.5, 1.5), p(1.5, 63.5)],
+            [p(0., 0.), p(62., 62.), p(61., 61.0000001)],
+            [p(58., 3.5), p(2., 3.50000001), p(36., 60.)],
+            [p(31., 1.), p(31., 63.), p(62., 32.)],
+        ] {
+            for (b, c) in [(b, c), (c, b)] {
+                let (u, v) = (b - a, c - a);
+                let det = u.cross(v).z;
+                let sign = det.signum();
+                let edges = [(a, u * sign), (b, (c - b) * sign), (c, (a - c) * sign)];
+                for j in 0..64 {
+                    let y = f64::from(j) + 0.5;
+                    let span = row_span(
+                        0..64,
+                        &edges,
+                        y,
+                        1e-10 * det.abs() + 64. * f64::EPSILON * 4096.,
+                    );
+                    for i in 0..64 {
+                        let delta = p(i as f64 + 0.5, y) - a;
+                        let s = delta.cross(v).z / det;
+                        let t = u.cross(delta).z / det;
+                        if s.min(t) >= -1e-10 && s + t <= 1. + 1e-10 {
+                            assert!(span.contains(&i), "{i}, {j} missing from {span:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     fn decode_rgb_png(png: &[u8]) -> (usize, usize, Vec<[u8; 3]>) {
         assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");

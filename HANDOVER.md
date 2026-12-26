@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Preview rendering performance
+
+The preview renderer indexes cut segments by vertical interval and narrows raster rows conservatively (#152 and #153). The winding and barycentric tests still determine coverage. See the renderer tests for full-scan controls.
+
 ## PartUp 0.2.7
 
 Patch release from main through 489d6c8. See CHANGELOG.md for CLI, diagnostics, rendering and performance changes. The 0.3.0 milestone remains separate.
