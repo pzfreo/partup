@@ -164,7 +164,7 @@ pub(super) fn retry_meridians(m: &Model) -> Fallback {
 // two-point tool. Re-cut the original named stock and resolve witnesses anew.
 pub(super) fn reseamed_drill(
     prior: &[Operation],
-    named: &BTreeMap<&String, Brep>,
+    named: &BTreeMap<String, Brep>,
     edges: &[crate::ir::EdgeSet<[f64; 3]>],
     radius: f64,
     name: &str,
@@ -311,7 +311,7 @@ fn cylinder_spec(s: &SweepFeature) -> Option<CylinderSpec<'_>> {
 pub(super) fn reseamed_cylinder_union(
     m: &Model,
     op_index: usize,
-    named: &BTreeMap<&String, Brep>,
+    named: &BTreeMap<String, Brep>,
 ) -> Fallback {
     let mut union_idx = op_index;
     while union_idx > 0

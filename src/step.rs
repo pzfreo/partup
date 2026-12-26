@@ -1209,6 +1209,15 @@ pub(crate) fn build(m: &Model) -> crate::Result<Brep> {
 }
 
 pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
+    build_located_with_cache(m, crate::LanguageVersion::V2, None).map(|(b, _, _, _)| b)
+}
+
+pub(crate) fn build_located_with_cache(
+    m: &Model,
+    version: crate::LanguageVersion,
+    mut incremental: Option<&mut crate::cache::IncrementalCache>,
+) -> Result<(Brep, Option<Topology>, usize, crate::cache::CheckpointScope), BuildError> {
+    use crate::cache::CheckpointScope;
     let first_err = |e: StepError| BuildError {
         op_index: None,
         error: e.into_error(),
@@ -1216,30 +1225,114 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
     if matches!(m.first.motion, Motion::Limbs(..))
         || (matches!(m.first.motion, Motion::Mesh(_)) && sweep(&m.first, None, None).is_err())
     {
-        return sculpt::sample(m).map_err(first_err);
+        if let Some(inc) = incremental.as_deref_mut() {
+            inc.record_fallback_fresh();
+            inc.record_executed(1 + m.following.len());
+        }
+        return sculpt::sample(m)
+            .map(|b| (b, None, 0, CheckpointScope::Any))
+            .map_err(first_err);
     }
     if matches!(m.first.motion, Motion::Sculpt { .. }) {
-        return sculpt::build(m).map_err(first_err);
+        if let Some(inc) = incremental.as_deref_mut() {
+            inc.record_fallback_fresh();
+            inc.record_executed(1 + m.following.len());
+        }
+        return sculpt::build(m)
+            .map(|b| (b, None, 0, CheckpointScope::Any))
+            .map_err(first_err);
     }
-    let mut solid = sweep(&m.first, m.hole.as_ref(), None).map_err(first_err)?;
+    let cacheable_stock = !matches!(m.first.motion, Motion::Mesh(_));
+    let hashes = if cacheable_stock && incremental.is_some() {
+        crate::cache::prefix_hashes(version, &m.first, &m.hole, &m.following)
+    } else {
+        Vec::new()
+    };
     // Only retain operands explicitly referenced by subsequent solid expressions.
-    let needed: BTreeSet<_> = m
+    let needed: BTreeSet<&str> = m
         .following
         .iter()
         .flat_map(|op| match op {
             Operation::Pattern { inputs, .. } | Operation::Mirror { inputs, .. } => {
-                inputs.iter().collect()
+                inputs.iter().map(String::as_str).collect()
             }
-            Operation::Combine { left, right, .. } => vec![left, right],
+            Operation::Combine { left, right, .. } => vec![left.as_str(), right.as_str()],
             _ => vec![],
         })
         .collect();
-    let mut named = BTreeMap::new();
-    let mut feature_kinds = BTreeMap::new();
-    if needed.contains(&m.first.feature) {
-        named.insert(&m.first.feature, solid.clone());
-    }
-    for (op_index, op) in m.following.iter().enumerate() {
+
+    let (
+        mut solid,
+        mut named,
+        mut feature_kinds,
+        start_index,
+        cached_topo,
+        reused_steps,
+        mut last_scope,
+    ) = if cacheable_stock
+        && let Some(inc) = incremental.as_deref_mut()
+        && let Some(hit) = inc.lookup_longest(m, version, &hashes, &needed)
+    {
+        let topo = if hit.prefix_len == m.following.len() {
+            hit.topology
+        } else {
+            None
+        };
+        let reused = if hit.from_prior_compile {
+            1 + hit.prefix_len
+        } else {
+            0
+        };
+        (
+            hit.solid,
+            hit.named,
+            hit.feature_kinds,
+            hit.prefix_len,
+            topo,
+            reused,
+            hit.scope,
+        )
+    } else {
+        if !cacheable_stock && let Some(inc) = incremental.as_deref_mut() {
+            inc.record_fallback_fresh();
+        }
+        if let Some(inc) = incremental.as_deref_mut() {
+            inc.record_executed(1);
+        }
+        let solid = sweep(&m.first, m.hole.as_ref(), None).map_err(first_err)?;
+        let mut named: BTreeMap<String, Brep> = BTreeMap::new();
+        let feature_kinds: BTreeMap<String, Boolean> = BTreeMap::new();
+        if needed.contains(m.first.feature.as_str()) {
+            named.insert(m.first.feature.clone(), solid.clone());
+        }
+        if cacheable_stock && let Some(inc) = incremental.as_deref_mut() {
+            inc.store(
+                version,
+                m,
+                0,
+                hashes[0],
+                &solid,
+                &named,
+                &feature_kinds,
+                None,
+                CheckpointScope::Any,
+            );
+        }
+        (
+            solid,
+            named,
+            feature_kinds,
+            0,
+            None,
+            0,
+            CheckpointScope::Any,
+        )
+    };
+
+    for (op_index, op) in m.following.iter().enumerate().skip(start_index) {
+        if let Some(inc) = incremental.as_deref_mut() {
+            inc.record_executed(1);
+        }
         // A named expression supplies both operands. An independent sweep
         // can also follow an empty set. Never export it or use it as support.
         let can_continue_empty = match m.following.get(op_index + 1) {
@@ -1256,6 +1349,8 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
             }
             _ => false,
         };
+        let mut scope = CheckpointScope::Any;
+        let is_non_terminal = op_index + 1 < m.following.len();
         solid = (|| -> StepResult<Brep> {
             let next = match op {
             Operation::DraftCaps {
@@ -1298,16 +1393,16 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                 {
                     return Err("invalid drafted solid".into());
                 }
-                if needed.contains(name) {
-                    named.insert(name, out.clone());
+                if needed.contains(name.as_str()) {
+                    named.insert(name.clone(), out.clone());
                 }
                 out
             }
             Operation::SewCut { name, rails } => {
                 let cutter = sewn_tool(rails, name)?;
                 let out = combine(&solid, &cutter, Boolean::Cut)?;
-                if needed.contains(name) {
-                    named.insert(name, cutter);
+                if needed.contains(name.as_str()) {
+                    named.insert(name.clone(), cutter);
                 }
                 out
             }
@@ -1333,8 +1428,8 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                     name,
                 )?;
                 let result = combine(&solid, &tool, Boolean::Intersect)?;
-                if needed.contains(name) {
-                    named.insert(name, result.clone());
+                if needed.contains(name.as_str()) {
+                    named.insert(name.clone(), result.clone());
                 }
                 result
             }
@@ -1350,8 +1445,8 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                 values,
             } => {
                 let out = edit::apply(&solid, name, action, points, values)?;
-                if needed.contains(name) {
-                    named.insert(name, out.clone());
+                if needed.contains(name.as_str()) {
+                    named.insert(name.clone(), out.clone());
                 }
                 out
             }
@@ -1377,8 +1472,8 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                 } else {
                     springrep::blend::chamfer_edges(&solid, &selected, *radius, name)
                 }?;
-                if needed.contains(name) {
-                    named.insert(name, out.clone());
+                if needed.contains(name.as_str()) {
+                    named.insert(name.clone(), out.clone());
                 }
                 out
             }
@@ -1449,20 +1544,48 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                                 .or_else(|| {
                                     ridge::finish(m, op_index, &solid, &selected, *radius, name)
                                 })
-                                .or_else(|| lens::finish(m, &solid, &selected, *radius, name))
-                                .or_else(|| prism::finish(&solid, edges, *radius, name, true))
-                                .or_else(|| reseamed_fillet(m, edges, *radius, name))
                                 .or_else(|| {
-                                    reseamed_drill(
+                                    let fb = lens::finish(m, &solid, &selected, *radius, name);
+                                    if matches!(fb, Fallback::Applied(_)) {
+                                        scope = CheckpointScope::TerminalOnly;
+                                    }
+                                    fb
+                                })
+                                .or_else(|| prism::finish(&solid, edges, *radius, name, true))
+                                .or_else(|| {
+                                    let fb = reseamed_fillet(m, edges, *radius, name);
+                                    if matches!(fb, Fallback::Applied(_)) {
+                                        scope = CheckpointScope::TerminalOnly;
+                                    }
+                                    fb
+                                })
+                                .or_else(|| {
+                                    let fb = reseamed_drill(
                                         &m.following[..op_index],
                                         &named,
                                         edges,
                                         *radius,
                                         name,
-                                    )
+                                    );
+                                    if is_non_terminal && matches!(fb, Fallback::Applied(_)) {
+                                        scope = CheckpointScope::NonTerminalOnly;
+                                    }
+                                    fb
                                 })
-                                .or_else(|| reseamed_cylinder_union(m, op_index, &named))
-                                .or_else(|| retry_meridians(m))
+                                .or_else(|| {
+                                    let fb = reseamed_cylinder_union(m, op_index, &named);
+                                    if is_non_terminal && matches!(fb, Fallback::Applied(_)) {
+                                        scope = CheckpointScope::NonTerminalOnly;
+                                    }
+                                    fb
+                                })
+                                .or_else(|| {
+                                    let fb = retry_meridians(m);
+                                    if matches!(fb, Fallback::Applied(_)) {
+                                        scope = CheckpointScope::TerminalOnly;
+                                    }
+                                    fb
+                                })
                                 .finish(err)
                         },
                     )?
@@ -1472,17 +1595,32 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                             transition::chamfer(&solid, &selected, *radius, name)
                                 .or_else(|| prism::finish(&solid, edges, *radius, name, false))
                                 .or_else(|| match bevel_base(m, op_index, *radius) {
-                                    Ok(body) => Fallback::applied(body),
+                                    Ok(body) => {
+                                        scope = CheckpointScope::TerminalOnly;
+                                        Fallback::applied(body)
+                                    }
                                     Err(_) => Fallback::NotApplicable,
                                 })
-                                .or_else(|| reseamed_cylinder_union(m, op_index, &named))
-                                .or_else(|| retry_meridians(m))
+                                .or_else(|| {
+                                    let fb = reseamed_cylinder_union(m, op_index, &named);
+                                    if is_non_terminal && matches!(fb, Fallback::Applied(_)) {
+                                        scope = CheckpointScope::NonTerminalOnly;
+                                    }
+                                    fb
+                                })
+                                .or_else(|| {
+                                    let fb = retry_meridians(m);
+                                    if matches!(fb, Fallback::Applied(_)) {
+                                        scope = CheckpointScope::TerminalOnly;
+                                    }
+                                    fb
+                                })
                                 .finish(err)
                         },
                     )?
                 };
-                if needed.contains(name) {
-                    named.insert(name, out.clone());
+                if needed.contains(name.as_str()) {
+                    named.insert(name.clone(), out.clone());
                 }
                 out
             }
@@ -1519,8 +1657,8 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                 } else {
                     springrep::blend::chamfer_edges(&solid, &edges, *radius, name)
                 }?;
-                if needed.contains(name) {
-                    named.insert(name, out.clone());
+                if needed.contains(name.as_str()) {
+                    named.insert(name.clone(), out.clone());
                 }
                 out
             }
@@ -1547,10 +1685,10 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                 {
                     return Err(format!("{name}: tool misses stock").into());
                 }
-                if needed.contains(name) {
-                    feature_kinds.insert(name.clone(), *op);
+                feature_kinds.insert(name.clone(), *op);
+                if needed.contains(name.as_str()) {
                     named.insert(
-                        name,
+                        name.clone(),
                         if *op == Boolean::Intersect {
                             out.clone()
                         } else {
@@ -1614,12 +1752,12 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                         [k]
                     });
                     result = combine(&result, &copy, action)?;
-                    if needed.contains(name) {
+                    if needed.contains(name.as_str()) {
                         pattern = combine(&pattern, &copy, Boolean::Add)?;
                     }
                 }
-                if needed.contains(name) {
-                    named.insert(name, pattern);
+                if needed.contains(name.as_str()) {
+                    named.insert(name.clone(), pattern);
                 }
                 result
             }
@@ -1680,12 +1818,12 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                         return Err(format!("{}: hole misses stock", p.name).into());
                     }
                     result = next;
-                    if needed.contains(&p.name) {
+                    if needed.contains(p.name.as_str()) {
                         tools.append(&tool);
                     }
                 }
-                if needed.contains(&p.name) {
-                    named.insert(&p.name, tools);
+                if needed.contains(p.name.as_str()) {
+                    named.insert(p.name.clone(), tools);
                 }
                 result
             }
@@ -1735,8 +1873,8 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                         Err(err) => return Err(err.into()),
                     }
                 };
-                if needed.contains(name) {
-                    named.insert(name, result.clone());
+                if needed.contains(name.as_str()) {
+                    named.insert(name.clone(), result.clone());
                 }
                 result
             }
@@ -1757,8 +1895,8 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                     && matches!(m.first.motion, Motion::Loft { .. })
                 {
                     let shelled = loft_shell(&solid, &m.first, cap, *wall, name)?;
-                    if needed.contains(name) {
-                        named.insert(name, shelled.clone());
+                    if needed.contains(name.as_str()) {
+                        named.insert(name.clone(), shelled.clone());
                     }
                     return Ok(shelled);
                 }
@@ -1870,8 +2008,8 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                 if !changes.is_empty() {
                     result = springrep::edit::offset_faces(&result, &changes)?;
                 }
-                if needed.contains(name) {
-                    named.insert(name, result.clone());
+                if needed.contains(name.as_str()) {
+                    named.insert(name.clone(), result.clone());
                 }
                 result
             }
@@ -1908,8 +2046,8 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                 let op = kind.ok_or("missing mirror kind")?;
                 feature_kinds.insert(name.clone(), op);
                 let result = combine(&solid, &tool, op)?;
-                if needed.contains(name) {
-                    named.insert(name, tool);
+                if needed.contains(name.as_str()) {
+                    named.insert(name.clone(), tool);
                 }
                 result
             }
@@ -1963,6 +2101,7 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                                 && feature == &m.first.feature
                                 && caps == &["end"] =>
                         {
+                            scope = CheckpointScope::TerminalOnly;
                             scallop::bevel(m, *radius, name).map_err(|_| e)?
                         }
                         Err(e)
@@ -1970,13 +2109,14 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                                 && feature == &m.first.feature
                                 && caps == &["start"] =>
                         {
+                            scope = CheckpointScope::TerminalOnly;
                             bevel_base(m, op_index, *radius).map_err(|_| e)?
                         }
                         Err(e) => return Err(e.into()),
                     }
                 };
-                if needed.contains(name) {
-                    named.insert(name, result.clone());
+                if needed.contains(name.as_str()) {
+                    named.insert(name.clone(), result.clone());
                 }
                 result
             }
@@ -2032,9 +2172,9 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                 {
                     return Err(format!("{}: boolean removed all material", f.feature).into());
                 }
-                if needed.contains(&f.feature) {
+                if needed.contains(f.feature.as_str()) {
                     named.insert(
-                        original_feature,
+                        original_feature.clone(),
                         if f.op == Boolean::Intersect {
                             result.clone()
                         } else {
@@ -2056,8 +2196,8 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                 if result.solid_ids().next().is_none() && !can_continue_empty {
                     return Err(format!("{name}: boolean removed all material").into());
                 }
-                if needed.contains(name) {
-                    named.insert(name, result.clone());
+                if needed.contains(name.as_str()) {
+                    named.insert(name.clone(), result.clone());
                 }
                 result
             }
@@ -2069,8 +2209,22 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
             op_index: Some(op_index),
             error: e.into_error(),
         })?;
+        last_scope = scope;
+        if cacheable_stock && let Some(inc) = incremental.as_deref_mut() {
+            inc.store(
+                version,
+                m,
+                op_index + 1,
+                hashes[op_index + 1],
+                &solid,
+                &named,
+                &feature_kinds,
+                None,
+                scope,
+            );
+        }
     }
-    Ok(solid)
+    Ok((solid, cached_topo, reused_steps, last_scope))
 }
 fn spring_step_from(m: &Model, body: &Brep) -> crate::Result<String> {
     if let Some(text) =

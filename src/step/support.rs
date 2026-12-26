@@ -90,27 +90,64 @@ fn support_model(first: &SweepFeature, following: &[Operation]) -> Model {
 /// Caches the intermediate B-rep (and lazily its topology) at a given
 /// `following.len()` so consecutive support queries (transverse sketches,
 /// drills, ribs) and the final inspection avoid rebuilding the same prefix
-/// from scratch.
-#[derive(Default)]
-pub(crate) struct SupportCache {
-    cached: Option<(usize, Brep, Option<Topology>)>,
+/// from scratch. Optionally delegates to an [`IncrementalCache`] for
+/// cross-compilation prefix reuse.
+pub(crate) struct SupportCache<'a> {
+    cached: Option<(usize, Brep, Option<Topology>, crate::cache::CheckpointScope)>,
+    version: crate::LanguageVersion,
+    incremental: Option<&'a mut crate::cache::IncrementalCache>,
     #[cfg(test)]
     builds: usize,
     #[cfg(test)]
     topo_builds: usize,
 }
 
-impl SupportCache {
+impl Default for SupportCache<'_> {
+    fn default() -> Self {
+        Self {
+            cached: None,
+            version: crate::LanguageVersion::V2,
+            incremental: None,
+            #[cfg(test)]
+            builds: 0,
+            #[cfg(test)]
+            topo_builds: 0,
+        }
+    }
+}
+
+impl<'a> SupportCache<'a> {
+    pub(crate) fn with_incremental(
+        version: crate::LanguageVersion,
+        incremental: Option<&'a mut crate::cache::IncrementalCache>,
+    ) -> Self {
+        Self {
+            cached: None,
+            version,
+            incremental,
+            #[cfg(test)]
+            builds: 0,
+            #[cfg(test)]
+            topo_builds: 0,
+        }
+    }
+
     fn ensure_solid(
         &mut self,
         first: &SweepFeature,
         following: &[Operation],
     ) -> crate::Result<&Brep> {
         let len = following.len();
-        if self.cached.as_ref().is_none_or(|(n, _, _)| *n != len) {
+        if self.cached.as_ref().is_none_or(|(n, _, _, _)| *n != len) {
             let m = support_model(first, following);
-            let solid = build(&m)?;
-            self.cached = Some((len, solid, None));
+            let total = 1 + len;
+            let (solid, cached_topo, reused, scope) =
+                build_located_with_cache(&m, self.version, self.incremental.as_deref_mut())
+                    .map_err(|e| e.error)?;
+            if let Some(inc) = self.incremental.as_deref_mut() {
+                inc.record_support_query(reused == total);
+            }
+            self.cached = Some((len, solid, cached_topo, scope));
             #[cfg(test)]
             {
                 self.builds += 1;
@@ -125,10 +162,14 @@ impl SupportCache {
         following: &[Operation],
     ) -> crate::Result<(&Brep, &Topology)> {
         self.ensure_solid(first, following)?;
-        let (_, solid, topo) = self.cached.as_mut().unwrap();
+        let (len, solid, topo, scope) = self.cached.as_mut().unwrap();
         if topo.is_none() {
             let m = support_model(first, following);
-            *topo = Some(topology(solid, &m));
+            let computed = topology(solid, &m);
+            if let Some(inc) = self.incremental.as_deref_mut() {
+                inc.attach_topology(self.version, &m, *len, *scope, &computed);
+            }
+            *topo = Some(computed);
             #[cfg(test)]
             {
                 self.topo_builds += 1;
@@ -411,18 +452,43 @@ pub(super) fn topology(b: &Brep, m: &Model) -> Topology {
     }
     t
 }
-pub(crate) fn inspect(m: &mut Model, cache: SupportCache) -> Result<Brep, BuildError> {
-    let (b, topo) = match cache.cached {
-        Some((len, solid, cached_topo)) if len == m.following.len() && m.hole.is_none() => {
-            let topo = cached_topo.unwrap_or_else(|| topology(&solid, m));
+pub(crate) fn inspect(m: &mut Model, mut cache: SupportCache<'_>) -> Result<Brep, BuildError> {
+    let total_steps = 1 + m.following.len();
+    let (b, topo) = match cache.cached.take() {
+        Some((len, solid, cached_topo, scope)) if len == m.following.len() && m.hole.is_none() => {
+            let topo = cached_topo.unwrap_or_else(|| {
+                let t = topology(&solid, m);
+                if let Some(inc) = cache.incremental.as_deref_mut() {
+                    inc.attach_topology(cache.version, m, len, scope, &t);
+                }
+                t
+            });
             (solid, topo)
         }
         _ => {
-            let b = build_located(m)?;
-            let topo = topology(&b, m);
+            let res = build_located_with_cache(m, cache.version, cache.incremental.as_deref_mut());
+            let (b, cached_topo, _reused, scope) = match res {
+                Ok(ok) => ok,
+                Err(err) => {
+                    if let Some(inc) = cache.incremental.as_deref_mut() {
+                        inc.finish_compile(total_steps);
+                    }
+                    return Err(err);
+                }
+            };
+            let topo = cached_topo.unwrap_or_else(|| {
+                let t = topology(&b, m);
+                if let Some(inc) = cache.incremental.as_deref_mut() {
+                    inc.attach_topology(cache.version, m, m.following.len(), scope, &t);
+                }
+                t
+            });
             (b, topo)
         }
     };
+    if let Some(inc) = cache.incremental.as_deref_mut() {
+        inc.finish_compile(total_steps);
+    }
     m.topology = topo;
     if !m.following.is_empty()
         || m.first.motion != Motion::Linear

@@ -108,6 +108,19 @@ fn views(part: &partup::Compiled) -> partup::Result<Vec<partup::RenderOutput>> {
 
 Each preview owns a snapshot of one mesh. Prepare a new preview after editing the design. Dropping the old preview frees its mesh. Separate CLI invocations do not share previews.
 
+### Incremental prefix caching in Rust
+
+In long-lived workflows (editors, agents, servers), reuse an `IncrementalCache` across edits so unchanged feature prefixes are not rebuilt:
+
+```rust
+let mut cache = partup::IncrementalCache::new();
+let v1 = cache.compile_at(&part_v1, &overrides, path)?;
+let v2 = cache.compile_at(&part_v2, &overrides, path)?;
+let stats = cache.last_stats();
+```
+
+`IncrementalCache` is caller-owned (no global state), bounded by entry count (`64` by default) and approximate heap bytes (`64 MiB` by default, configurable via `IncrementalCache::with_limits`), verifies exact resolved IR equality (language version, parameters, sibling imports, placements, feature names, and fallback scopes), and falls back to a fresh build whenever validity is uncertain.
+
 ### Verify before export
 
 This Python example uses only the standard library and the installed CLI. It runs in a fresh temporary directory, checks the requested variant and prints the retained output path.

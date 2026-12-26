@@ -1,5 +1,17 @@
 # PartUp and partdown-conformance handover
 
+## Incremental prefix compilation (#156)
+
+- Added caller-owned bounded `partup::IncrementalCache` and `partup::BuildStats` (`src/cache.rs`, wired into `src/step.rs`, `src/step/support.rs`, `src/eval.rs`, `src/eval/imports.rs`, `tests/incremental.rs`).
+- Reuses unchanged feature prefixes `(LanguageVersion, first, hole, following[..k])` across edits and shares cached checkpoints with `SupportCache` while verifying exact resolved IR equality, `named` operand completeness, merged `feature_kinds`, non-empty solid state, and `CheckpointScope::{Any, TerminalOnly, NonTerminalOnly}` fallback isolation. Falls back to fresh build on `Limbs`/`Sculpt`/`Mesh` stock and stays `wasm32`-clean with zero global state.
+- Release-mode measurement (`cargo test --release --locked --test incremental benchmark_incremental_scenarios -- --ignored --nocapture`, 5-step mount with sibling cut, recess, bores, and fillet):
+  - Fresh build avg (15×): `5.79 ms` (5 ops + support prefix rebuild)
+  - Cold incremental build: `2.67 ms` | `ops=5/5`, `reused=0`, `entries=5`, `retained_bytes=149,056`
+  - Edit finish only avg (15×): `0.78 ms` (**7.4× faster**) | `ops=1/5`, `reused=4`, `support_hits=1`, `retained_bytes=773,904`
+  - Revert edit avg (15×): `0.15 ms` (**38.6× faster**) | `ops=0/5`, `reused=5`, `support_hits=1`, `retained_bytes=818,536`
+  - Stock dimension edit: `2.79 ms` | `ops=5/5`, `reused=0`, `retained_bytes=967,592`
+  - Imported sibling edit: `3.61 ms` | `ops=4/5`, `reused=1`, `retained_bytes=1,110,808`
+
 ## Partdown 2 cut examples (#142, #143, #150)
 
 The Partdown 2 guide now demonstrates an inclined loft cutter with a world apex, a major swept cut and a spun bore across two separate frames. tests/cut_guide.rs reads the named examples directly. The downloadable archive and printable guide cover 124 runnable examples.
