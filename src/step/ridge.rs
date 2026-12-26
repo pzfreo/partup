@@ -43,7 +43,7 @@ pub(super) fn finish(
     ids: &[EdgeId],
     r: f64,
     name: &str,
-) -> Result6<Brep> {
+) -> Fallback {
     let [
         Operation::Finish {
             fillet: false,
@@ -52,23 +52,19 @@ pub(super) fn finish(
         },
     ] = &m.following[..index]
     else {
-        return Err("expected first bevel".into());
+        return Fallback::NotApplicable;
     };
     if ids.is_empty() || caps.len() != 1 || m.motion != Motion::Linear || b.solid_ids().count() != 1
     {
-        return Err("expected beveled prism".into());
+        return Fallback::NotApplicable;
     }
-    let normal = |f| -> Result6<Vec3> {
+    let normal = |f| -> Option<Vec3> {
         let face = b.face(f);
         let Surface::Plane(p) = &face.surface else {
-            return Err("nonplanar support".into());
+            return None;
         };
-        Ok(if face.reversed { -p.frame.z } else { p.frame.z })
+        Some(if face.reversed { -p.frame.z } else { p.frame.z })
     };
-    let mut points = BTreeMap::new();
-    let mut arcs = BTreeMap::new();
-    let mut pieces = vec![];
-    let mut contacts = BTreeMap::new();
     let mut used = BTreeSet::new();
     let mut incident = BTreeMap::new();
     for id in b.edge_ids() {
@@ -77,13 +73,17 @@ pub(super) fn finish(
             incident.entry(v).or_insert_with(Vec::new).push(id);
         }
     }
+    let mut matched = Vec::with_capacity(ids.len());
     for &id in ids {
         let edge = b.edge(id);
         let [ca, cb] = b.edge_uses(id) else {
-            return Err("unpaired ridge".into());
+            return Fallback::NotApplicable;
         };
         let faces = [b.coedge_face(*ca), b.coedge_face(*cb)];
-        let ns = [normal(faces[0])?, normal(faces[1])?];
+        let (Some(n0), Some(n1)) = (normal(faces[0]), normal(faces[1])) else {
+            return Fallback::NotApplicable;
+        };
+        let ns = [n0, n1];
         let (mut a, mut z) = (edge.start, edge.end);
         if incident[&a].len() == 4 {
             std::mem::swap(&mut a, &mut z)
@@ -94,37 +94,48 @@ pub(super) fn finish(
             || !used.insert(z)
             || !matches!(edge.curve, Some(Curve::Line(_)))
         {
-            return Err("expected isolated 3-4 ridge".into());
+            return Fallback::NotApplicable;
         }
         let pa = b.vertex(a).point;
         let pz = b.vertex(z).point;
-        let k = (pz - pa).unit().ok_or("short ridge")?;
-        let adjacent = |v, f| -> Result6<_> {
+        let Some(k) = (pz - pa).unit() else {
+            return Fallback::NotApplicable;
+        };
+        let adjacent = |v, f| -> Option<_> {
             let es = incident[&v]
                 .iter()
                 .copied()
                 .filter(|&e| e != id && b.edge_uses(e).iter().any(|&c| b.coedge_face(c) == f))
                 .collect::<Vec<_>>();
             let [e] = es.as_slice() else {
-                return Err("ambiguous ridge".into());
+                return None;
             };
             let other = b
                 .edge_uses(*e)
                 .iter()
                 .map(|&c| b.coedge_face(c))
-                .find(|&x| x != f)
-                .ok_or("no neighbour")?;
-            Ok((*e, other))
+                .find(|&x| x != f)?;
+            Some((*e, other))
         };
-        let [(u, cap), (v, cap2)] = [adjacent(a, faces[0])?, adjacent(a, faces[1])?];
-        let [(s, w), (t, h)] = [adjacent(z, faces[0])?, adjacent(z, faces[1])?];
-        let wall = incident[&z]
+        let (Some((u, cap)), Some((v, cap2)), Some((s, w)), Some((t, h))) = (
+            adjacent(a, faces[0]),
+            adjacent(a, faces[1]),
+            adjacent(z, faces[0]),
+            adjacent(z, faces[1]),
+        ) else {
+            return Fallback::NotApplicable;
+        };
+        let Some(wall) = incident[&z]
             .iter()
             .copied()
             .find(|e| ![id, s, t].contains(e))
-            .ok_or("missing wall")?;
-        let nc = normal(cap)?;
-        let nw = [normal(w)?, normal(h)?];
+        else {
+            return Fallback::NotApplicable;
+        };
+        let (Some(nc), Some(nw0), Some(nw1)) = (normal(cap), normal(w), normal(h)) else {
+            return Fallback::NotApplicable;
+        };
+        let nw = [nw0, nw1];
         if cap != cap2
             || w == h
             || nc.dot(k) >= -ANGULAR
@@ -133,7 +144,7 @@ pub(super) fn finish(
                     || (ns[i] - (nw[i] + nc) * FRAC_1_SQRT_2).norm() > ANGULAR
             })
         {
-            return Err("not a 45 degree bevel".into());
+            return Fallback::NotApplicable;
         }
         let far = |e, v| {
             let e = b.edge(e);
@@ -147,116 +158,158 @@ pub(super) fn finish(
             || sign * (far(v, a) - pa).dot(ns[0]) <= LINEAR
             || nw.iter().any(|n| n.dot(k).abs() <= ANGULAR)
         {
-            return Err("ambiguous ridge direction".into());
+            return Fallback::NotApplicable;
         }
-        // The axis translation has signed distance ±r to both supports.
-        // Project each contact generator along k onto its trimming plane.
         let sum = ns[0] + ns[1];
+        let Some(bisector) = sum.unit() else {
+            return Fallback::NotApplicable;
+        };
         let shift = sum * (sign * r / (1. + ns[0].dot(ns[1])));
-        let bisector = sum.unit().ok_or("opposite faces")?;
         let offset = |n: Vec3, plane: Vec3| {
             let q = shift - n * (sign * r);
             q - k * (q.dot(plane) / k.dot(plane))
         };
         let join = pz + offset(bisector, nw[0]);
         if (join - pz).dot(nw[1]).abs() > LINEAR {
-            return Err("wall trims do not meet".into());
+            return Fallback::NotApplicable;
         }
-        points.insert((wall, z), join);
-        let mut start = [pa; 2];
-        let mut end = [pz; 2];
-        for i in 0..2 {
-            start[i] = pa + offset(ns[i], nc);
-            end[i] = pz + offset(ns[i], nw[i]);
-            if (end[i] - start[i]).dot(k) <= LINEAR {
-                return Err("spent ridge".into());
-            }
-            points.insert(([u, v][i], a), start[i]);
-            points.insert(([s, t][i], z), end[i]);
-            contacts.insert((faces[i], id), (a, start[i], end[i]));
-        }
-        let o = pa + shift;
-        let lip = trim(o, k, r, nc, start[0], start[1])?;
-        let left = trim(o, k, r, nw[0], end[0], join)?;
-        let right = trim(o, k, r, nw[1], join, end[1])?;
-        pieces.push(Piece::bounded(
-            Surface::Cylinder(Cylinder {
-                frame: Frame::new(o, k, bisector)?,
-                radius: r,
-            }),
-            vec![vec![
-                lip.clone(),
-                Span::line(start[1], end[1])?,
-                reverse(&right),
-                reverse(&left),
-                Span::line(end[0], start[0])?,
-            ]],
-            "round",
+        matched.push((
+            id, faces, ns, a, z, pa, pz, k, u, v, s, t, cap, w, h, wall, nc, nw, sign, shift,
+            bisector, join,
         ));
-        arcs.insert((cap, a), lip);
-        arcs.insert((w, z), left);
-        arcs.insert((h, z), right);
     }
-    let mut labels = BTreeMap::new();
-    for f in b.face_ids() {
-        let face = b.face(f);
-        let mut loops = vec![];
-        for &l in &face.loops {
-            let mut spans = vec![];
-            for &c in &b.lp(l).coedges {
-                let co = b.coedge(c);
-                let id = co.edge;
-                let e = b.edge(id);
-                let a = b.coedge_start(c);
-                let z = b.coedge_end(c);
-                let mut p = points.get(&(id, a)).copied().unwrap_or(b.vertex(a).point);
-                let mut q = points.get(&(id, z)).copied().unwrap_or(b.vertex(z).point);
-                if let Some(&(first, x, y)) = contacts.get(&(f, id)) {
-                    (p, q) = if a == first { (x, y) } else { (y, x) };
+
+    let build = || -> Result6<Brep> {
+        let mut points = BTreeMap::new();
+        let mut arcs = BTreeMap::new();
+        let mut pieces = vec![];
+        let mut contacts = BTreeMap::new();
+        for (
+            id,
+            faces,
+            ns,
+            a,
+            z,
+            pa,
+            pz,
+            k,
+            u,
+            v,
+            s,
+            t,
+            cap,
+            w,
+            h,
+            wall,
+            nc,
+            nw,
+            sign,
+            shift,
+            bisector,
+            join,
+        ) in matched
+        {
+            let offset = |n: Vec3, plane: Vec3| {
+                let q = shift - n * (sign * r);
+                q - k * (q.dot(plane) / k.dot(plane))
+            };
+            points.insert((wall, z), join);
+            let mut start = [pa; 2];
+            let mut end = [pz; 2];
+            for i in 0..2 {
+                start[i] = pa + offset(ns[i], nc);
+                end[i] = pz + offset(ns[i], nw[i]);
+                if (end[i] - start[i]).dot(k) <= LINEAR {
+                    return Err("spent ridge".into());
                 }
-                if let Some(s) = arcs.get(&(f, a)) {
-                    spans.push(if s.curve.eval(s.t1).dist(p) <= LINEAR {
-                        s.clone()
-                    } else {
-                        reverse(s)
-                    })
-                }
-                if contacts.contains_key(&(f, id))
-                    || points.contains_key(&(id, a))
-                    || points.contains_key(&(id, z))
-                {
-                    let d = b.vertex(z).point - b.vertex(a).point;
-                    if !matches!(e.curve, Some(Curve::Line(_)))
-                        || (q - p).dot(d) <= LINEAR * d.norm()
-                        || d.cross(q - p).norm() > LINEAR * d.norm()
-                    {
-                        return Err("invalid contact trim".into());
-                    }
-                    spans.push(Span::line(p, q)?)
-                } else {
-                    let s = Span::new(
-                        e.curve.clone().ok_or("degenerate trim")?,
-                        e.range.0,
-                        e.range.1,
-                    );
-                    spans.push(if co.reversed { reverse(&s) } else { s })
-                }
+                points.insert(([u, v][i], a), start[i]);
+                points.insert(([s, t][i], z), end[i]);
+                contacts.insert((faces[i], id), (a, start[i], end[i]));
             }
-            loops.push(spans);
+            let o = pa + shift;
+            let lip = trim(o, k, r, nc, start[0], start[1])?;
+            let left = trim(o, k, r, nw[0], end[0], join)?;
+            let right = trim(o, k, r, nw[1], join, end[1])?;
+            pieces.push(Piece::bounded(
+                Surface::Cylinder(Cylinder {
+                    frame: Frame::new(o, k, bisector)?,
+                    radius: r,
+                }),
+                vec![vec![
+                    lip.clone(),
+                    Span::line(start[1], end[1])?,
+                    reverse(&right),
+                    reverse(&left),
+                    Span::line(end[0], start[0])?,
+                ]],
+                "round",
+            ));
+            arcs.insert((cap, a), lip);
+            arcs.insert((w, z), left);
+            arcs.insert((h, z), right);
         }
-        let label = labels.len().to_string();
-        labels.insert(label.clone(), face.names.clone());
-        pieces.push(Piece::bounded(face.surface.clone(), loops, &label));
-    }
-    let mut out = sew(&pieces, LINEAR, name)?;
-    if out.solid_ids().count() != 1 || !springrep::check::check(&out).is_empty() {
-        return Err("invalid ridge".into());
-    }
-    out.rename_faces(|f| {
-        labels
-            .get(&f.face)
-            .cloned()
-            .unwrap_or_else(|| BTreeSet::from([f.clone()]))
-    });
-    Ok(out)
+        let mut labels = BTreeMap::new();
+        for f in b.face_ids() {
+            let face = b.face(f);
+            let mut loops = vec![];
+            for &l in &face.loops {
+                let mut spans = vec![];
+                for &c in &b.lp(l).coedges {
+                    let co = b.coedge(c);
+                    let id = co.edge;
+                    let e = b.edge(id);
+                    let a = b.coedge_start(c);
+                    let z = b.coedge_end(c);
+                    let mut p = points.get(&(id, a)).copied().unwrap_or(b.vertex(a).point);
+                    let mut q = points.get(&(id, z)).copied().unwrap_or(b.vertex(z).point);
+                    if let Some(&(first, x, y)) = contacts.get(&(f, id)) {
+                        (p, q) = if a == first { (x, y) } else { (y, x) };
+                    }
+                    if let Some(s) = arcs.get(&(f, a)) {
+                        spans.push(if s.curve.eval(s.t1).dist(p) <= LINEAR {
+                            s.clone()
+                        } else {
+                            reverse(s)
+                        })
+                    }
+                    if contacts.contains_key(&(f, id))
+                        || points.contains_key(&(id, a))
+                        || points.contains_key(&(id, z))
+                    {
+                        let d = b.vertex(z).point - b.vertex(a).point;
+                        if !matches!(e.curve, Some(Curve::Line(_)))
+                            || (q - p).dot(d) <= LINEAR * d.norm()
+                            || d.cross(q - p).norm() > LINEAR * d.norm()
+                        {
+                            return Err("invalid contact trim".into());
+                        }
+                        spans.push(Span::line(p, q)?)
+                    } else {
+                        let s = Span::new(
+                            e.curve.clone().ok_or("degenerate trim")?,
+                            e.range.0,
+                            e.range.1,
+                        );
+                        spans.push(if co.reversed { reverse(&s) } else { s })
+                    }
+                }
+                loops.push(spans);
+            }
+            let label = labels.len().to_string();
+            labels.insert(label.clone(), face.names.clone());
+            pieces.push(Piece::bounded(face.surface.clone(), loops, &label));
+        }
+        let mut out = sew(&pieces, LINEAR, name)?;
+        if out.solid_ids().count() != 1 || !springrep::check::check(&out).is_empty() {
+            return Err("invalid ridge".into());
+        }
+        out.rename_faces(|f| {
+            labels
+                .get(&f.face)
+                .cloned()
+                .unwrap_or_else(|| BTreeSet::from([f.clone()]))
+        });
+        Ok(out)
+    };
+    Fallback::from_result(build())
 }

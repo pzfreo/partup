@@ -170,7 +170,13 @@ fn rounded_bevel_rims() {
             assert_eq!(rounds, if both { 8 } else { 4 });
         }
         // Two setbacks of 4*tan(pi/8) cannot fit on the bevel.
-        assert!(body(&format!("{stock} f=fillet(edges(bevel,stock),4)")).is_err());
+        let err = body(&format!("{stock} f=fillet(edges(bevel,stock),4)"))
+            .err()
+            .unwrap();
+        assert!(
+            err.contains("overlapping tangencies"),
+            "expected domain rejection from bevel::finish, got: {err}"
+        );
     }
 }
 
@@ -271,7 +277,13 @@ fn bevel_ridge_terminates_on_two_walls() {
                 );
             }
         }
-        assert!(body(&format!("{stock} f=fillet(edges(bevel),16)")).is_err());
+        let err = body(&format!("{stock} f=fillet(edges(bevel),16)"))
+            .err()
+            .unwrap();
+        assert!(
+            err.contains("invalid contact trim") || err.contains("spent ridge"),
+            "expected domain rejection from ridge::finish, got: {err}"
+        );
     }
 }
 
@@ -316,4 +328,120 @@ fn transverse_drill_preserves_open_rim_at_the_foot() {
             2
         );
     }
+}
+
+#[test]
+fn crowned_bar_rounds_independent_of_hub_parametrization() {
+    let base_bar = "
+        sketch section on place(origin: [0, 0, 0], z: [1, 0, 0], x: [0, 1, 0]) {
+            outline = path([-1.5, 0], line([1.5, 0]), line([1.5, 5.098076211353316]), arc([-1.5, 5.098076211353316], through: [0, 5.5]))
+        }
+        bar = extrude(section, 16)
+    ";
+    let rounds = "
+        body = union(bar, hub)
+        endRound = fillet(edges(near: [16, 0, 5.5]), 0.8)
+        sides = fillet(edges(near: [8, 1.5, 5.098076211353316]) + edges(near: [8, -1.5, 5.098076211353316]), 0.8)
+    ";
+    let reference = body(&format!(
+        "{base_bar}
+         sketch disk on xy(0) {{ profile = circle(r: 4, center: [0, 0]) }}
+         hub = extrude(disk, 3)
+         {rounds}"
+    ))
+    .unwrap();
+    let ref_vol = measure::volume(&reference);
+    let ref_area = measure::area(&reference);
+    let ref_faces = reference.face_ids().count();
+
+    for (label, hub_def) in [
+        ("tube", "hub = tube(along: [[0, 0, 0], [0, 0, 3]], d: 8)"),
+        (
+            "extrude_y_seam",
+            "sketch disk on place(origin: [0, 0, 0], z: [0, 0, 1], x: [0, 1, 0]) { profile = circle(r: 4, center: [0, 0]) } hub = extrude(disk, 3)",
+        ),
+        (
+            "extrude_negx_seam",
+            "sketch disk on place(origin: [0, 0, 0], z: [0, 0, 1], x: [-1, 0, 0]) { profile = circle(r: 4, center: [0, 0]) } hub = extrude(disk, 3)",
+        ),
+    ] {
+        let actual = body(&format!("{base_bar} {hub_def} {rounds}")).expect(label);
+        assert_eq!(actual.face_ids().count(), ref_faces, "{label}");
+        assert!((measure::volume(&actual) - ref_vol).abs() < 1e-6, "{label}");
+        assert!((measure::area(&actual) - ref_area).abs() < 1e-6, "{label}");
+    }
+
+    // With an intervening junction round between bar and hub, tube and extruded
+    // disk must also produce identical valid solids.
+    let with_junction = |hub_def: &str| {
+        body(&format!(
+            "{base_bar} {hub_def}
+             body = union(bar, hub)
+             junc = fillet(edges(near: [3.7080992435478315, 1.5, 1.5]) + edges(near: [3.7080992435478315, -1.5, 1.5]), 0.5)
+             endRound = fillet(edges(near: [16, 0, 5.5]), 0.8)
+             sides = fillet(edges(near: [8, 1.5, 5.098076211353316]) + edges(near: [8, -1.5, 5.098076211353316]), 0.8)"
+        ))
+        .unwrap()
+    };
+    let junc_extrude = with_junction(
+        "sketch disk on xy(0) { profile = circle(r: 4, center: [0, 0]) } hub = extrude(disk, 3)",
+    );
+    let junc_tube = with_junction("hub = tube(along: [[0, 0, 0], [0, 0, 3]], d: 8)");
+    assert!((measure::volume(&junc_tube) - measure::volume(&junc_extrude)).abs() < 1e-6);
+
+    // Bar oriented along +Y (90 deg rotated) with xy extruded hub (exposed +X seam).
+    let y_bar = body(
+        "sketch section on place(origin: [0, 0, 0], z: [0, 1, 0], x: [-1, 0, 0]) {
+            outline = path([-1.5, 0], line([1.5, 0]), line([1.5, 5.098076211353316]), arc([-1.5, 5.098076211353316], through: [0, 5.5]))
+         }
+         bar = extrude(section, 16)
+         sketch disk on xy(0) { profile = circle(r: 4, center: [0, 0]) }
+         hub = extrude(disk, 3)
+         body = union(bar, hub)
+         endRound = fillet(edges(near: [0, 16, 5.5]), 0.8)
+         sides = fillet(edges(near: [-1.5, 8, 5.098076211353316]) + edges(near: [1.5, 8, 5.098076211353316]), 0.8)",
+    )
+    .unwrap();
+    assert!((measure::volume(&y_bar) - ref_vol).abs() < 1e-6);
+
+    // Reversed union operand order (`union(hub, bar)`) exercises left_is_cyl == true.
+    let reversed_union = body(&format!(
+        "{base_bar}
+         hub = tube(along: [[0, 0, 0], [0, 0, 3]], d: 8)
+         body = union(hub, bar)
+         endRound = fillet(edges(near: [16, 0, 5.5]), 0.8)
+         sides = fillet(edges(near: [8, 1.5, 5.098076211353316]) + edges(near: [8, -1.5, 5.098076211353316]), 0.8)"
+    ))
+    .unwrap();
+    assert!((measure::volume(&reversed_union) - ref_vol).abs() < 1e-6);
+
+    // Implicit additive sweep (`union_idx == 0` without explicit `union()`) and
+    // off-center rotated circle extrusion.
+    let implicit_add = body(&format!(
+        "{base_bar}
+         hub = tube(along: [[0, 0, 0], [0, 0, 3]], d: 8)
+         endRound = fillet(edges(near: [16, 0, 5.5]), 0.8)
+         sides = fillet(edges(near: [8, 1.5, 5.098076211353316]) + edges(near: [8, -1.5, 5.098076211353316]), 0.8)"
+    ))
+    .unwrap();
+    assert!((measure::volume(&implicit_add) - ref_vol).abs() < 1e-6);
+
+    // Off-center rotated circle extrusion on Motion::Placed verifies frame origin projection.
+    let off_center = body(&format!(
+        "{base_bar}
+         sketch disk on place(origin: [0, -1, 0], z: [0, 0, 1], x: [0, 1, 0]) {{ profile = circle(r: 4, center: [1, 0]) }}
+         hub = extrude(disk, 3)
+         {rounds}"
+    ))
+    .unwrap();
+    assert!((measure::volume(&off_center) - ref_vol).abs() < 1e-6);
+
+    // Genuinely impossible radius on the same topology still fails explicitly.
+    assert!(
+        body(&format!(
+            "{base_bar} hub = tube(along: [[0, 0, 0], [0, 0, 3]], d: 8) {}",
+            rounds.replace("0.8)", "5)")
+        ))
+        .is_err()
+    );
 }
