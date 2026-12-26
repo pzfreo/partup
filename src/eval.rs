@@ -310,6 +310,7 @@ fn support_position(
     following: &[Operation],
     reversed: &BTreeSet<String>,
     drills: Option<&[[f64; 2]]>,
+    witness: Option<[f64; 3]>,
     cache: &mut crate::step::SupportCache,
 ) -> Result<(String, Plane, f64, bool)> {
     let first = first.ok_or_else(|| Error::model("missing stock for support"))?;
@@ -318,7 +319,7 @@ fn support_position(
     } else {
         format!("{}.{}", face.feature, face.role)
     };
-    let f = cache.plane(first, following, &key, drills)?;
+    let f = cache.plane(first, following, &key, drills, witness)?;
     for plane in [Plane::Xy, Plane::Xz, Plane::Yz] {
         let [x, y, z] = plane.local(f.z);
         if x.hypot(y) < 1e-10 {
@@ -934,6 +935,7 @@ fn history<'a>(
                     } else {
                         None
                     };
+                    let witness_pt = witness.as_ref().map(|p| xyz(p, env)).transpose()?;
                     let (key, plane, start, top, placement) = if support.role.is_empty() {
                         let frame = if let Some(w) = station {
                             let plane = match support.feature.as_str() {
@@ -996,6 +998,7 @@ fn history<'a>(
                             &following,
                             &reversed,
                             floor_points.as_deref(),
+                            witness_pt,
                             &mut cache,
                         )?;
                         (key, plane, w, top, None)
@@ -1051,7 +1054,7 @@ fn history<'a>(
                         }
                     }
                     following.push(Operation::Drill(DrillPattern {
-                        witness: witness.as_ref().map(|p| xyz(p, env)).transpose()?,
+                        witness: witness_pt,
                         name: name.clone(),
                         support: key,
                         plane,
@@ -1087,6 +1090,7 @@ fn history<'a>(
                                 first.as_ref(),
                                 &following,
                                 &reversed,
+                                None,
                                 None,
                                 &mut cache,
                             )?;

@@ -1749,8 +1749,17 @@ pub fn parse(source: &str) -> Result<Part> {
                         } else {
                             String::new()
                         };
-                        let witness = if matches!(role.as_str(), "top" | "bottom" | "start" | "end")
-                            && r.take(".")
+                        let witness = if matches!(
+                            role.as_str(),
+                            "top"
+                                | "bottom"
+                                | "start"
+                                | "end"
+                                | "right"
+                                | "left"
+                                | "front"
+                                | "back"
+                        ) && r.take(".")
                         {
                             r.expect("near")?;
                             r.expect("(")?;

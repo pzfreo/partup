@@ -186,7 +186,7 @@ AP242 includes stable identifiers by default. Use `--no-uuids` to omit them. Sup
 - Assemblies export a flat AP214 snapshot. Joint motion and hierarchy are omitted. Component volumes include overlaps.
 - [Assembly relationships](docs/compatibility.md#assembly-relationships) retain threaded fit intent and verify pin travel in a straight through slot at the active pose.
 - Preserve a revolute motor reference, planned material and route-specific colour as metadata. These leave explicit pose and mass unchanged.
-- [Clip a sketch to a cap](docs/compatibility.md#supported-outlines-and-drilling-witnesses) with `outline()` or select a drilling fragment with `base.top.near([x,y,z])`.
+- [Clip a sketch to a cap](docs/compatibility.md#supported-outlines-and-drilling-witnesses) with `outline()` or select a drilling fragment with `base.top.near([x,y,z])` (and `bottom`, `start`, `end`, `right`, `left`, `front`, `back`).
 - [Add a straight rib](docs/compatibility.md#straight-ribs) across a right-angle corner on an offset principal plane.
 - For a positive quarter-turn about local Y, a positive X radius turns toward the sketch normal. Recheck partial turns and cuts that compensated for the old sign outside XZ.
 - Check the active assembly pose in Partdown 2 and 3 with `check no_collisions()` and `check clearance(a,b) >= 2 mm`. See [static checks](docs/guide/partdown-2/reference/assemblies.md#static-assembly-checks).

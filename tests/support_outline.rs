@@ -91,3 +91,112 @@ fn named_cap_fragment_before_drilling() {
     assert!(build(&text.replace("[-6,-3]", "[6,-3]")).is_err());
     assert!(build(&text.replace("[[-6,3],[-6,-3]]", "[6,0]")).is_err());
 }
+
+#[test]
+fn point_qualified_directional_hole_targets() {
+    // Issue #146: Partdown 2 hole on a point-qualified right cap of a symmetric YZ extrusion.
+    // Witness [5, 2, 4] selects the cap at x = 5 while `at: [0, 0]` drills along the X axis.
+    let right_src = r#"partdown 2
+part "Side drilling block-2" {
+  sketch section on yz { outline = rect(16, 12) }
+  boss = extrude(section, 10, both: true)
+  bore = hole(boss.right.near([5, 2, 4]), at: [0, 0], d: 2)
+}"#;
+    let m = build(right_src).unwrap();
+    let b = step::read_part(export_step(&m).unwrap().as_bytes(), "right_bore").unwrap();
+    assert_eq!(b.solid_ids().count(), 1);
+    assert!(check::check(&b).is_empty());
+    let expected_vol = 1920. - 10. * std::f64::consts::PI;
+    let expected_area = 944. + 18. * std::f64::consts::PI;
+    assert!(
+        (measure::volume(&b) - expected_vol).abs() < 1e-6,
+        "vol {}",
+        measure::volume(&b)
+    );
+    assert!(
+        (measure::area(&b) - expected_area).abs() < 1e-6,
+        "area {}",
+        measure::area(&b)
+    );
+    let c = measure::mass_properties(&b).centre;
+    assert!(c.x.abs() < 1e-6 && c.y.abs() < 1e-6 && c.z.abs() < 1e-6);
+
+    // Opposite face `left.near([-5, 2, 4])` and XZ `front.near` / `back.near` also work.
+    let left_src = right_src.replace("boss.right.near([5, 2, 4])", "boss.left.near([-5, 2, 4])");
+    let m_left = build(&left_src).unwrap();
+    assert!((m_left.measurements().volume - expected_vol).abs() < 1e-6);
+
+    // Non-zero `at:` coordinates on `left.near` keep the exact same face-local frame as `left`.
+    let left_offset_plain = r#"partdown 2
+part "Left offset plain" {
+  sketch section on yz { outline = rect(16, 12) }
+  boss = extrude(section, 10, both: true)
+  bore = hole(boss.left, at: [2, 3], d: 2)
+}"#;
+    let left_offset_near = left_offset_plain.replace("boss.left,", "boss.left.near([-5, 0, 0]),");
+    let m_lo_plain = build(left_offset_plain).unwrap();
+    let m_lo_near = build(&left_offset_near).unwrap();
+    for i in 0..3 {
+        assert!(
+            (m_lo_plain.measurements().centroid[i] - m_lo_near.measurements().centroid[i]).abs()
+                < 1e-9
+        );
+    }
+
+    let front_src = r#"partdown 2
+part "Front drilling" {
+  sketch section on xz { outline = rect(16, 12) }
+  boss = extrude(section, 10, both: true)
+  bore = hole(boss.front.near([3, -5, 2]), at: [0, 0], d: 2)
+}"#;
+    let m_front = build(front_src).unwrap();
+    assert!((m_front.measurements().volume - expected_vol).abs() < 1e-6);
+
+    let back_src = front_src.replace("boss.front.near([3, -5, 2])", "boss.back.near([3, 5, 2])");
+    let m_back = build(&back_src).unwrap();
+    assert!((m_back.measurements().volume - expected_vol).abs() < 1e-6);
+
+    // Non-cap lateral face of an XY extrusion (`plate.right.near(...)`).
+    let xy_side = r#"partdown 2
+part "Lateral right bore" {
+  sketch s on xy { p = rect(10, 16) }
+  plate = extrude(s, 12)
+  bore = hole(plate.right.near([5, 2, 6]), at: [0, 6], d: 2)
+}"#;
+    let m_xy_side = build(xy_side).unwrap();
+    assert!((m_xy_side.measurements().volume - expected_vol).abs() < 1e-6);
+
+    // Split `right` cap (grooved into two fragments) selects the witnessed fragment cleanly.
+    let split_right = r#"partdown 2
+part "Split right cap" {
+  sketch section on yz { outline = rect(20, 14) }
+  boss = extrude(section, 10, both: true)
+  sketch groove on boss.right { slot = rect(4, 16) }
+  cut_slot = cut(groove, depth: 2)
+  bore = hole(boss.right.near([5, 6, 0]), at: [6, 0], d: 2)
+}"#;
+    let m_split = build(split_right).unwrap();
+    let expected_split = 20. * 14. * 10. - 4. * 14. * 2. - 10. * std::f64::consts::PI;
+    assert!((m_split.measurements().volume - expected_split).abs() < 1e-5);
+
+    // Witness on wrong face (`left` when `right` is named) or off the cap fails explicitly.
+    assert!(
+        build(&right_src.replace("[5, 2, 4]", "[-5, 2, 4]")).is_err(),
+        "witness on opposite face must fail"
+    );
+    assert!(
+        build(&right_src.replace("[5, 2, 4]", "[5.5, 2, 4]")).is_err(),
+        "witness off cap must fail"
+    );
+    assert!(
+        build(&split_right.replace("at: [6, 0]", "at: [-6, 0]")).is_err(),
+        "drill centre on other fragment must fail"
+    );
+    let bad_split_witness = build(&split_right.replace("[5, 6, 0]", "[-5, 6, 0]"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        bad_split_witness.contains("witness"),
+        "expected witness error on split cap, got: {bad_split_witness}"
+    );
+}
