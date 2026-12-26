@@ -5,7 +5,7 @@ use super::Reader;
 mod pin_slot;
 use crate::ir::{Frame, Measurements};
 use crate::{
-    eval::{Env, Overrides, evaluate_component, numeric_overrides},
+    eval::{Env, Overrides, compile_component, numeric_overrides},
     ir::{Parameter, ParameterType, Plane},
 };
 use springrep::{geom::Surface, math::Vec3, measure, topo::Brep};
@@ -670,14 +670,15 @@ impl Loader<'_> {
             self.solve(parse(&text, &u.params)?)?
         } else {
             let part = crate::parse(&text)?;
-            let m = evaluate_component(&part, &u.params, &path)?;
-            if !m.pmi.is_empty() {
+            let compiled = compile_component(&part, &u.params, &path)?;
+            if !compiled.model().pmi.is_empty() {
                 return Err("cannot flatten component PMI".into());
             }
+            let (m, solid) = compiled.into_parts();
             Instance {
                 relationships: Relationships::new(),
                 uses_facets: m.uses_facets(),
-                solid: crate::step::build(&m).map_err(|e| e.to_string())?,
+                solid,
                 frames: m.frames,
                 sets: m.frame_sets,
             }

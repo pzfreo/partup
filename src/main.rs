@@ -280,7 +280,8 @@ fn run(o: &Options) -> Result<(), Failure> {
         if o.cmd != "info" && !o.overrides.is_empty() {
             diagnostics::check_names(&part, o)?;
         }
-        let model = partup::evaluate_at(&part, &o.overrides, &o.input).map_err(geometry)?;
+        let compiled = partup::compile_at(&part, &o.overrides, &o.input).map_err(geometry)?;
+        let model = compiled.model();
         if model.uses_facets() {
             warn(facets)
         }
@@ -298,7 +299,7 @@ fn run(o: &Options) -> Result<(), Failure> {
         }
         if let Some(out) = output {
             if o.cmd == "render" {
-                out.publish(&partup::render_png(&model).map_err(render)?)?
+                out.publish(&compiled.render_png().map_err(render)?)?
             } else {
                 if model.metadata != Default::default()
                     || !model.frames.is_empty()
@@ -309,16 +310,16 @@ fn run(o: &Options) -> Result<(), Failure> {
                     );
                 }
                 let data = if ap242 || !model.pmi.is_empty() {
-                    partup::export_ap242_with_uuids(&model, &o.uuids)
+                    compiled.export_ap242_with_uuids(&o.uuids)
                 } else {
-                    partup::export_step(&model)
+                    compiled.export_step()
                 }
                 .map_err(|e| export(e.to_string()))?;
                 out.publish(data.as_bytes())?
             }
         }
         let g = model.measurements();
-        (model.name, g, part.version)
+        (model.name.clone(), g, part.version)
     };
     if o.json {
         println!(

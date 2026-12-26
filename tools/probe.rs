@@ -1,6 +1,6 @@
 //! One process per untrusted input. Output is a stage name and optional
 //! analytic reference measurements for the independent verifier.
-use partup::{check_preamble, evaluate_at, export_step, parse};
+use partup::{check_preamble, compile_at, parse};
 use std::{env, fs};
 
 fn main() {
@@ -47,8 +47,8 @@ fn main() {
             return;
         }
     };
-    let model = match evaluate_at(&ast, &Default::default(), &path) {
-        Ok(m) => m,
+    let compiled = match compile_at(&ast, &Default::default(), &path) {
+        Ok(c) => c,
         Err(e) => {
             eprintln!("{e}");
             println!(
@@ -62,7 +62,7 @@ fn main() {
             return;
         }
     };
-    let data = match export_step(&model) {
+    let data = match compiled.export_step() {
         Ok(data) => data,
         Err(e) => {
             eprintln!("{e}");
@@ -70,6 +70,7 @@ fn main() {
             return;
         }
     };
+    let model = compiled.into_model();
     fs::write(output, data).unwrap();
     let m = model.measurements();
     let [w, d, h] = m.dimensions;
