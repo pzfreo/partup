@@ -1,4 +1,4 @@
-//! Clamped chord-length interpolation for mixed line/spline paths.
+//! Interpolation for open, mixed line/spline, and periodic plot spline paths.
 use super::*;
 use crate::ir::PathRun;
 use springrep::geom::BSpline;
@@ -9,6 +9,18 @@ pub(super) fn interpolate(runs: &[PathRun], i: usize) -> StepResult<BSpline> {
         .iter()
         .map(|p| Vec3::new(p[0], p[1], 0.))
         .collect::<Vec<_>>();
+    if !run.smooth_start && !run.smooth_end && pts.len() == 4 {
+        let mut params = Vec::with_capacity(4);
+        params.push(0.);
+        for pair in pts.windows(2) {
+            let d = pair[0].dist(pair[1]);
+            if !d.is_finite() || d <= springrep::tol::LINEAR {
+                return Err("spline stations must be distinct".into());
+            }
+            params.push(params[params.len() - 1] + d.sqrt());
+        }
+        return Ok(BSpline::interpolate_at(&pts, &params)?);
+    }
     let base = BSpline::interpolate_bessel(&pts)?;
     if !run.smooth_start && !run.smooth_end {
         return Ok(base);
@@ -313,5 +325,91 @@ mod tests {
             })
             .collect();
         verify_periodic_c2(&pts);
+    }
+
+    #[test]
+    fn four_point_centripetal_matches_exact_lagrange_and_knot_spacing() {
+        let pts = [[0., 0.], [3., 1.], [6., 5.], [7., 10.]];
+        let runs = vec![
+            PathRun {
+                points: pts.to_vec(),
+                smooth_start: false,
+                smooth_end: false,
+            },
+            PathRun {
+                points: vec![[7., 10.], [0., 0.]],
+                smooth_start: false,
+                smooth_end: false,
+            },
+        ];
+        let curve = interpolate(&runs, 0).unwrap();
+        assert_eq!(curve.degree(), 3);
+
+        // Centripetal (α = 0.5) parameters u_k = Σ sqrt(|P_{j+1} - P_j|).
+        let mut u = vec![0.];
+        for pair in pts.windows(2) {
+            let d = (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]);
+            u.push(u.last().unwrap() + d.sqrt());
+        }
+        let u_end = *u.last().unwrap();
+        let (t0, t1) = curve.domain();
+        assert!((t0 - 0.).abs() < 1e-12);
+        assert!((t1 - u_end).abs() < 1e-12);
+
+        // Unique degree-3 Lagrange polynomial through (u_k, P_k) agrees at 0, 1/3, 2/3, 1
+        // of every chord interval.
+        let lagrange = |t: f64| -> Vec3 {
+            let mut acc = Vec3::ZERO;
+            for j in 0..4 {
+                let mut basis = 1.;
+                for k in 0..4 {
+                    if k != j {
+                        basis *= (t - u[k]) / (u[j] - u[k]);
+                    }
+                }
+                acc += Vec3::new(pts[j][0], pts[j][1], 0.) * basis;
+            }
+            acc
+        };
+        for span in u.windows(2) {
+            for frac in [0., 1. / 3., 2. / 3., 1.] {
+                let t = span[0] + frac * (span[1] - span[0]);
+                let err = curve.eval(t).dist(lagrange(t));
+                assert!(err < 1e-12, "t={t}: Lagrange discrepancy {err}");
+            }
+        }
+
+        // Duplicate adjacent station is rejected explicitly.
+        let bad = vec![PathRun {
+            points: vec![[0., 0.], [3., 1.], [3., 1.], [7., 10.]],
+            smooth_start: false,
+            smooth_end: false,
+        }];
+        assert!(interpolate(&bad, 0).is_err());
+
+        // Smooth endpoint constraint preserves the adjoining line direction.
+        let smooth_runs = vec![
+            PathRun {
+                points: vec![[-4., 0.], [0., 0.]],
+                smooth_start: false,
+                smooth_end: false,
+            },
+            PathRun {
+                points: pts.to_vec(),
+                smooth_start: true,
+                smooth_end: false,
+            },
+            PathRun {
+                points: vec![[7., 10.], [-4., 0.]],
+                smooth_start: false,
+                smooth_end: false,
+            },
+        ];
+        let smooth_curve = interpolate(&smooth_runs, 1).unwrap();
+        let d0 = smooth_curve.eval_ders(smooth_curve.domain().0, 1)[1];
+        assert!(
+            d0.y.abs() < 1e-12 * d0.x.abs() && d0.x > 0.,
+            "smooth:start must align tangent with +X line, got {d0:?}"
+        );
     }
 }

@@ -440,6 +440,110 @@ fn attach(solid: &mut Brep, f: &crate::ir::Frame) -> StepResult<()> {
     )?;
     Ok(())
 }
+fn frames_parallel(a: &Frame, b: &Frame) -> bool {
+    a.x.dot(b.x) > 1. - 1e-12 && a.z.dot(b.z) > 1. - 1e-12
+}
+
+/// Build a ruled loft. When all sections are identical and translated monotonically
+/// along their shared normal, lower directly to an exact analytic extrusion so curved
+/// corners stay exact cylinders rather than rational ruled NURBS patches that Boolean
+/// sewing can merge onto a shorter patch (#149). For other multi-section ruled lofts,
+/// drop strictly redundant collinear identical interior sections.
+fn build_loft(items: &[(Frame, &Section)], feature: &str) -> StepResult<Brep> {
+    if items.len() >= 2 {
+        let (f0, s0) = &items[0];
+        let all_equal_parallel = items
+            .iter()
+            .skip(1)
+            .all(|(f, s)| *s == *s0 && frames_parallel(f0, f));
+        if all_equal_parallel {
+            let mut heights = Vec::with_capacity(items.len());
+            let mut coaxial = true;
+            for (f, _) in items {
+                let delta = f.origin - f0.origin;
+                let h = delta.dot(f0.z);
+                if (delta - f0.z * h).norm() > springrep::tol::LINEAR {
+                    coaxial = false;
+                    break;
+                }
+                heights.push(h);
+            }
+            if coaxial {
+                let inc = heights
+                    .windows(2)
+                    .all(|w| w[1] > w[0] + springrep::tol::LINEAR);
+                let dec = heights
+                    .windows(2)
+                    .all(|w| w[1] < w[0] - springrep::tol::LINEAR);
+                if inc || dec {
+                    let mut shapes = profiles_for(s0)?;
+                    if shapes.len() != 1 {
+                        return Err("loft requires one island per section".into());
+                    }
+                    let profile = shapes.remove(0);
+                    let total = heights[heights.len() - 1];
+                    let mut solid = extrude(&profile, f0, total, feature)?;
+                    // Match `springrep::loft::loft` face naming: `start`/`end` on the
+                    // first/last sections and `side` (plus any segment name) on walls.
+                    solid.rename_faces(|n| {
+                        if n.feature != feature {
+                            return vec![n.clone()];
+                        }
+                        if n.face == "start" || n.face == "end" || n.face == "side" {
+                            vec![n.clone()]
+                        } else {
+                            vec![springrep::topo::FaceName::new(feature, "side"), n.clone()]
+                        }
+                    });
+                    return Ok(solid);
+                }
+            }
+        }
+    }
+
+    // Collapse redundant collinear identical interior sections on multi-section ruled lofts,
+    // preserving explicit rejection when either adjacent axial gap falls within linear tolerance.
+    let mut keep = Vec::with_capacity(items.len());
+    for i in 0..items.len() {
+        if i > 0 && i + 1 < items.len() {
+            let prev = *keep.last().unwrap();
+            let (fp, sp) = &items[prev];
+            let (fc, sc) = &items[i];
+            let (fnx, snx) = &items[i + 1];
+            if *sc == *sp && *sc == *snx && frames_parallel(fp, fc) && frames_parallel(fp, fnx) {
+                let span = fnx.origin - fp.origin;
+                let len2 = span.norm2();
+                if len2 > springrep::tol::LINEAR * springrep::tol::LINEAR {
+                    let t = (fc.origin - fp.origin).dot(span) / len2;
+                    let on_seg =
+                        (fc.origin - (fp.origin + span * t)).norm() <= springrep::tol::LINEAR;
+                    let dz_prev = (fc.origin - fp.origin).dot(fp.z);
+                    let dz_next = (fnx.origin - fc.origin).dot(fp.z);
+                    if on_seg
+                        && dz_prev.abs() > springrep::tol::LINEAR
+                        && dz_next.abs() > springrep::tol::LINEAR
+                        && dz_prev.signum() == dz_next.signum()
+                    {
+                        continue;
+                    }
+                }
+            }
+        }
+        keep.push(i);
+    }
+
+    let mut levels = Vec::with_capacity(keep.len());
+    for idx in keep {
+        let (basis, s) = &items[idx];
+        let mut shapes = profiles_for(s)?;
+        if shapes.len() != 1 {
+            return Err("loft requires one island per section".into());
+        }
+        levels.push(springrep::loft::Section::new(shapes.remove(0), *basis));
+    }
+    Ok(springrep::loft::loft(&levels, true, feature)?)
+}
+
 fn sweep(
     model: &SweepFeature,
     hole: Option<&crate::ir::ThroughHole>,
@@ -524,27 +628,19 @@ fn sweep(
     };
     let base = frame(start)?;
     if let Motion::PlacedLoft { sections } = &model.motion {
-        let mut levels = Vec::new();
+        let mut items = Vec::with_capacity(sections.len());
         for (f, s) in sections {
-            let mut shapes = profiles_for(s)?;
-            if shapes.len() != 1 {
-                return Err("loft requires one island per section".into());
-            }
             let basis = Frame::new(vector(f.origin), vector(f.z), vector(f.x))?;
-            levels.push(springrep::loft::Section::new(shapes.remove(0), basis));
+            items.push((basis, s));
         }
-        return Ok(springrep::loft::loft(&levels, true, &model.feature)?);
+        return build_loft(&items, &model.feature);
     }
     if let Motion::Loft { sections } = &model.motion {
-        let mut levels = vec![];
+        let mut items = Vec::with_capacity(sections.len());
         for (w, s) in sections {
-            let mut shapes = profiles_for(s)?;
-            if shapes.len() != 1 {
-                return Err("loft requires one island per section".into());
-            }
-            levels.push(springrep::loft::Section::new(shapes.remove(0), frame(*w)?));
+            items.push((frame(*w)?, s));
         }
-        return Ok(springrep::loft::loft(&levels, true, &model.feature)?);
+        return build_loft(&items, &model.feature);
     }
     if let Motion::Draft { angle, down, .. } = model.motion
         && let Section::Ellipse { center, radii } = model.section

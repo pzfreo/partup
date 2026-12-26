@@ -155,8 +155,12 @@ impl SupportCache {
         following: &[Operation],
         key: &str,
         drills: Option<&[[f64; 2]]>,
+        witness: Option<[f64; 3]>,
     ) -> crate::Result<crate::ir::Frame> {
         let (solid, t) = self.ensure_with_topology(first, following)?;
+        if let Some(pt) = witness {
+            return witnessed_plane(solid, key, pt);
+        }
         if let Some(points) = drills
             && let Some(&count) = t.faces.get(key)
             && count > 1
@@ -170,6 +174,59 @@ impl SupportCache {
             .cloned()
             .ok_or_else(|| Error::model(format!("expected planar face {key}")))
     }
+}
+
+fn face_matches_role(
+    face: &springrep::topo::Face,
+    p: &springrep::geom::Plane,
+    feature: &str,
+    role: &str,
+    alias: Option<&str>,
+) -> bool {
+    let normal = array(util::plane_normal(face, p));
+    let dir_role = direction(normal);
+    let is_directional = matches!(role, "right" | "left" | "front" | "back");
+    face.names.iter().any(|n| {
+        if n.feature != feature {
+            return false;
+        }
+        if is_directional {
+            dir_role == Some(role)
+        } else {
+            n.face == role || alias.is_some_and(|a| n.face == a)
+        }
+    })
+}
+
+fn witnessed_plane(solid: &Brep, key: &str, point: [f64; 3]) -> crate::Result<crate::ir::Frame> {
+    let (feature, role) = key
+        .rsplit_once('.')
+        .ok_or_else(|| Error::model("expected a named face"))?;
+    let p_vec = vector(point);
+    let (id, d) = measure::face_at(solid, p_vec)
+        .ok_or_else(|| Error::model("expected an interior cap witness"))?;
+    if d > springrep::tol::LINEAR
+        || measure::edge_at(solid, p_vec).is_some_and(|(_, gap)| gap <= springrep::tol::LINEAR)
+    {
+        return Err(Error::model("expected an interior cap witness"));
+    }
+    let face = solid.face(id);
+    let Surface::Plane(p) = &face.surface else {
+        return Err(Error::model("witness is outside the named cap"));
+    };
+    let alias = match role {
+        "top" => Some("end"),
+        "bottom" => Some("start"),
+        _ => None,
+    };
+    if !face_matches_role(face, p, feature, role, alias) {
+        return Err(Error::model("witness is outside the named cap"));
+    }
+    Ok(crate::ir::Frame {
+        origin: array(p.frame.origin),
+        x: array(p.frame.x),
+        z: array(util::plane_normal(face, p)),
+    })
 }
 
 pub(super) fn direction([x, y, _]: [f64; 3]) -> Option<&'static str> {
@@ -202,14 +259,16 @@ pub(super) fn verify_drill_cap(
         .support
         .rsplit_once('.')
         .ok_or("expected a cap support")?;
-    let alias = if drill.top { "end" } else { "start" };
+    let alias = matches!(role, "top" | "bottom" | "start" | "end").then_some(if drill.top {
+        "end"
+    } else {
+        "start"
+    });
     let face = b.face(selected);
-    if !matches!(face.surface, Surface::Plane(_))
-        || !face
-            .names
-            .iter()
-            .any(|n| n.feature == feature && (n.face == role || n.face == alias))
-    {
+    let Surface::Plane(p) = &face.surface else {
+        return Err("witness is outside the named cap".into());
+    };
+    if !face_matches_role(face, p, feature, role, alias) {
         return Err("witness is outside the named cap".into());
     }
     for &center in &drill.centers {
@@ -443,11 +502,13 @@ mod support_cache_tests {
         let mut cache = SupportCache::default();
 
         let right = cache
-            .plane(&first, &following, "stock.right", None)
+            .plane(&first, &following, "stock.right", None, None)
             .unwrap();
-        let left = cache.plane(&first, &following, "stock.left", None).unwrap();
+        let left = cache
+            .plane(&first, &following, "stock.left", None, None)
+            .unwrap();
         let front = cache
-            .plane(&first, &following, "stock.front", None)
+            .plane(&first, &following, "stock.front", None, None)
             .unwrap();
         assert_eq!(cache.builds, 1);
         assert!((right.origin[0] - 10.).abs() < 1e-9);
@@ -455,8 +516,12 @@ mod support_cache_tests {
         assert!((front.origin[1] + 5.).abs() < 1e-9);
 
         following.push(boss_on_top());
-        let boss_right = cache.plane(&first, &following, "boss.right", None).unwrap();
-        let boss_back = cache.plane(&first, &following, "boss.back", None).unwrap();
+        let boss_right = cache
+            .plane(&first, &following, "boss.right", None, None)
+            .unwrap();
+        let boss_back = cache
+            .plane(&first, &following, "boss.back", None, None)
+            .unwrap();
         assert_eq!(cache.builds, 2);
         assert!((boss_right.origin[0] - 3.).abs() < 1e-9);
         assert!((boss_back.origin[1] - 3.).abs() < 1e-9);
@@ -472,7 +537,7 @@ mod support_cache_tests {
     fn inspect_bypasses_cache_when_hole_present() {
         let first = box_stock();
         let mut cache = SupportCache::default();
-        cache.plane(&first, &[], "stock.right", None).unwrap();
+        cache.plane(&first, &[], "stock.right", None, None).unwrap();
         assert_eq!(cache.builds, 1);
 
         let mut model = support_model(&first, &[]);
@@ -499,7 +564,7 @@ mod support_cache_tests {
 
         // A subsequent plane query at the same prefix reuses the cached B-rep
         // and computes topology lazily once.
-        let right = cache.plane(&first, &[], "stock.right", None).unwrap();
+        let right = cache.plane(&first, &[], "stock.right", None, None).unwrap();
         assert_eq!(cache.builds, 1);
         assert_eq!(cache.topo_builds, 1);
         assert!((right.origin[0] - 10.).abs() < 1e-9);
@@ -509,7 +574,7 @@ mod support_cache_tests {
     fn inspect_bypasses_stale_cache_when_following_grows() {
         let first = box_stock();
         let mut cache = SupportCache::default();
-        cache.plane(&first, &[], "stock.right", None).unwrap();
+        cache.plane(&first, &[], "stock.right", None, None).unwrap();
         assert_eq!(cache.builds, 1);
 
         let following = vec![boss_on_top()];

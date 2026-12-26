@@ -330,3 +330,207 @@ fn periodic_plot_spline_loft_sections() {
     let m_named = model(named_plot).unwrap();
     assert!(m_named.measurements().volume > 0.);
 }
+
+#[test]
+fn four_point_open_path_spline_uses_centripetal_cubic() {
+    // 1. Asymmetric parabolic section Q(t) = (8t, 8t²) at centripetal-spaced parameters
+    //    t = 0, 0.2475105807249709, 0.5556726269088509, 1 (#160, #157).
+    //    Exact area = ∫₀⁸ (8 - x²/8) dx = 128/3 mm²; extruded by 3 => exact volume 128 mm³
+    //    and horizontal tangent (dy/dx = 0) at (0, 0).
+    let planar = r#"
+        sketch plan on xy {
+            outline = path(
+                [0, 0],
+                spline([[1.9800846457997672, 0.49009190056649865], [4.445381015270807, 2.470176546366264], [8, 8]]),
+                line([0, 8])
+            )
+        }
+        stock = extrude(plan, 3)
+    "#;
+    let m = model(planar).unwrap();
+    let vol = m.measurements().volume;
+    assert!(
+        (vol - 128.).abs() < 1e-6,
+        "expected exact parabolic volume 128.0 mm³, got {vol}"
+    );
+    let step_data = export_step(&m).unwrap();
+    let read = springrep::step::read(step_data.as_bytes(), "parabola").unwrap();
+    assert!(read.rejected.is_empty());
+    assert!(springrep::check::check(&read.brep).is_empty());
+    assert!((springrep::measure::volume(&read.brep) - 128.).abs() < 1e-6);
+    // Confirm the spline edge starting at (0, 0, 0) has horizontal tangent (dy/dx = 0).
+    let mut checked_tangent = false;
+    for eid in read.brep.edge_ids() {
+        let e = read.brep.edge(eid);
+        let Some(c @ (springrep::geom::Curve::BSpline(_) | springrep::geom::Curve::Nurbs(_))) =
+            &e.curve
+        else {
+            continue;
+        };
+        let (p0, d0) = c.d1(e.range.0);
+        let (p1, d1) = c.d1(e.range.1);
+        for (p, d) in [(p0, d0), (p1, d1)] {
+            if p.dist(springrep::math::Vec3::ZERO) < 1e-6 {
+                assert!(
+                    d.y.abs() < 1e-6 * d.x.abs(),
+                    "expected horizontal start tangent at origin, got {d:?}"
+                );
+                checked_tangent = true;
+            }
+        }
+    }
+    assert!(checked_tangent, "missing spline edge at origin");
+
+    // 2. Full revolution of the same parabolic meridian around Y gives exact paraboloid
+    //    volume ∫₀⁸ π r² dy = ∫₀⁸ 8π y dy = 256π mm³.
+    let revolved = r#"
+        sketch plan on xy {
+            outline = path(
+                [0, 0],
+                spline([[1.9800846457997672, 0.49009190056649865], [4.445381015270807, 2.470176546366264], [8, 8]]),
+                line([0, 8])
+            )
+        }
+        tip = revolve(plan, axis: y)
+    "#;
+    let tip = model(revolved).unwrap();
+    let expected_rev = 256. * PI;
+    let got_rev = tip.measurements().volume;
+    assert!(
+        (got_rev - expected_rev).abs() < 1e-4,
+        "expected paraboloid volume {expected_rev}, got {got_rev}"
+    );
+}
+
+#[test]
+fn equal_section_loft_union_preserves_exact_area_across_step_roundtrip() {
+    // 3-section equal rounded-rectangle loft (w=20, d=14, r=3, h=8) unioned with a crossing
+    // box that hides the lower half (z in [0, 4]) of the +X rounded corners (#149).
+    let src = r#"
+        sketch s0 on xy { p = rect(20, 14, corner: 3) }
+        sketch s1 on xy(4) { p = rect(20, 14, corner: 3) }
+        sketch s2 on xy(8) { p = rect(20, 14, corner: 3) }
+        prism = loft([s0, s1, s2])
+        sketch b on xy { q = rect(10, 20, center: [10, 0]) }
+        wing = extrude(b, 4)
+        joined = union(prism, wing)
+    "#;
+    let m = model(src).unwrap();
+    let step_data = export_step(&m).unwrap();
+    let read = springrep::step::read(step_data.as_bytes(), "loft_union").unwrap();
+    assert!(read.rejected.is_empty());
+    assert!(springrep::check::check(&read.brep).is_empty());
+    let area_before = springrep::measure::area(&read.brep);
+    let vol_before = springrep::measure::volume(&read.brep);
+
+    // Re-importing the exported STEP must preserve surface area and volume identically.
+    let re_step = springrep::step::write(&read.brep, "reexport").unwrap();
+    let reread = springrep::step::read(re_step.as_bytes(), "reread").unwrap();
+    assert!(reread.rejected.is_empty());
+    assert!(springrep::check::check(&reread.brep).is_empty());
+    let area_after = springrep::measure::area(&reread.brep);
+    let vol_after = springrep::measure::volume(&reread.brep);
+    assert!(
+        (area_after - area_before).abs() < 1e-6,
+        "STEP roundtrip area drift: {area_before} -> {area_after}"
+    );
+    assert!(
+        (vol_after - vol_before).abs() < 1e-6,
+        "STEP roundtrip volume drift: {vol_before} -> {vol_after}"
+    );
+    #[cfg(feature = "ap242")]
+    {
+        let h_before = haecceity::step::read_step(step_data.as_bytes()).unwrap();
+        let h_after = haecceity::step::read_step(re_step.as_bytes()).unwrap();
+        let hb_area = h_before.solid_mass(0).unwrap().1;
+        let ha_area = h_after.solid_mass(0).unwrap().1;
+        assert!(
+            (hb_area - area_before).abs() < 1e-5,
+            "haecceity vs springrep area mismatch: {hb_area} vs {area_before}"
+        );
+        assert!(
+            (ha_area - hb_area).abs() < 1e-6,
+            "haecceity STEP roundtrip area drift: {hb_area} -> {ha_area}"
+        );
+    }
+
+    // Descending 3-section equal loft also builds exact geometry with preserved cap & wall names.
+    let desc = r#"
+        sketch s0 on xy(8) { p = rect(20, 14, corner: 3) }
+        sketch s1 on xy(4) { p = rect(20, 14, corner: 3) }
+        sketch s2 on xy(0) { p = rect(20, 14, corner: 3) }
+        prism = loft([s0, s1, s2])
+        sketch b on xy { q = rect(10, 20, center: [10, 0]) }
+        wing = extrude(b, 4)
+        joined = union(prism, wing)
+    "#;
+    let m_desc = model(desc).unwrap();
+    assert!((m_desc.measurements().volume - vol_before).abs() < 1e-5);
+
+    // Ascending and descending equal-section lofts preserve `top`/`bottom`/`sides` face names.
+    let named_wall = r#"
+        sketch s0 on xy { p = rect(20, 14, corner: 3) }
+        sketch s1 on xy(4) { p = rect(20, 14, corner: 3) }
+        sketch s2 on xy(8) { p = rect(20, 14, corner: 3) }
+        prism = loft([s0, s1, s2])
+        rim = fillet(edges(prism.top, prism.sides), 0.5)
+    "#;
+    let m_wall = model(named_wall).unwrap();
+    assert!(m_wall.measurements().volume < 8. * (20. * 14. - 36. + 9. * PI));
+
+    let named_wall_desc = r#"
+        sketch s0 on xy(8) { p = rect(20, 14, corner: 3) }
+        sketch s1 on xy(4) { p = rect(20, 14, corner: 3) }
+        sketch s2 on xy(0) { p = rect(20, 14, corner: 3) }
+        prism = loft([s0, s1, s2])
+        rim = fillet(edges(prism.bottom, prism.sides), 0.5)
+    "#;
+    let m_wall_desc = model(named_wall_desc).unwrap();
+    assert!((m_wall_desc.measurements().volume - m_wall.measurements().volume).abs() < 1e-5);
+
+    // Oblique 3-section equal loft (via placed frames) collapses collinear interior sections
+    // and roundtrips cleanly without area drift.
+    let oblique = r#"
+        frame f0 = place(origin: [0, 0, 0], z: [0, 0, 1])
+        frame f1 = place(origin: [2, 0, 4], z: [0, 0, 1])
+        frame f2 = place(origin: [4, 0, 8], z: [0, 0, 1])
+        sketch s0 on f0 { p = rect(20, 14, corner: 3) }
+        sketch s1 on f1 { p = rect(20, 14, corner: 3) }
+        sketch s2 on f2 { p = rect(20, 14, corner: 3) }
+        prism = loft([s0, s1, s2])
+        sketch b on xy { q = rect(10, 20, center: [10, 0]) }
+        wing = extrude(b, 4)
+        joined = union(prism, wing)
+    "#;
+    let m_obl = model(oblique).unwrap();
+    let obl_step = export_step(&m_obl).unwrap();
+    let obl_read = springrep::step::read(obl_step.as_bytes(), "obl").unwrap();
+    assert!(obl_read.rejected.is_empty());
+    assert!(springrep::check::check(&obl_read.brep).is_empty());
+    let obl_re = springrep::step::write(&obl_read.brep, "obl_re").unwrap();
+    let obl_reread = springrep::step::read(obl_re.as_bytes(), "obl_reread").unwrap();
+    assert!(
+        (springrep::measure::area(&obl_reread.brep) - springrep::measure::area(&obl_read.brep))
+            .abs()
+            < 1e-5
+    );
+    #[cfg(feature = "ap242")]
+    {
+        let h_obl_a = haecceity::step::read_step(obl_step.as_bytes()).unwrap();
+        let h_obl_b = haecceity::step::read_step(obl_re.as_bytes()).unwrap();
+        assert!((h_obl_a.solid_mass(0).unwrap().1 - h_obl_b.solid_mass(0).unwrap().1).abs() < 1e-5);
+    }
+
+    // Near-coincident interior sections (axial gap <= LINEAR) must still fail explicitly
+    // rather than being silently dropped by the collinear collapse pass.
+    let degenerate_loft = r#"
+        sketch s0 on xy { p = rect(20, 14, corner: 3) }
+        sketch s1 on xy(0.00000002) { p = rect(20, 14, corner: 3) }
+        sketch s2 on xy(10) { p = rect(20, 14, corner: 3) }
+        prism = loft([s0, s1, s2])
+    "#;
+    assert!(
+        model(degenerate_loft).is_err(),
+        "near-coincident equal loft section must remain rejected"
+    );
+}

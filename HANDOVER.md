@@ -1,5 +1,11 @@
 # PartUp and partdown-conformance handover
 
+## Conformance Fixes: 4-Point Centripetal Splines, Point-Qualified Side Holes, and Equal-Section Lofts (post-0.2.8)
+
+- **4-point open path splines (`#160`, `#157`)**: `step::smooth::interpolate` now uses centripetal (`α = 0.5`) not-a-knot cubic interpolation (`BSpline::interpolate_at`) for unconstrained 4-station open spline runs (`!smooth_start && !smooth_end && pts.len() == 4`, covering both `path(..., spline(...))` and 4-point standalone `spline([[...]])` outlines), fixing parabolic extrusion volume (`128 mm³`), start tangent, and paraboloid revolution volume (`256π mm³`) while leaving longer lists and `smooth:`-constrained runs on Bessel interpolation. See `src/step/smooth.rs` and `tests/profile_forms.rs`.
+- **Point-qualified directional hole targets (`#146`)**: Extended `hole(...)` `.near([x, y, z])` witness support in `src/parser.rs`, `src/eval.rs`, and `src/step/support.rs` (`witnessed_plane`, `verify_drill_cap`) to `right`, `left`, `front`, and `back` faces (including split fragments), keeping witness selection separate from `at:` drilling coordinates. See `tests/support_outline.rs`.
+- **Equal-section ruled lofts (`#149`)**: `step::build_loft` lowers strictly monotone coaxial equal-section lofts directly to exact analytic extrusions (preserving `start`/`end`/`side` face names) and collapses strictly collinear identical interior sections on multi-section ruled lofts, preventing Boolean `uv_affine` sewing from merging two rational NURBS bands onto a shorter patch and preserving exact surface area across STEP round-trips. See `tests/profile_forms.rs`.
+
 ## Feature Survey, Ranked Diff, and `quiddity 0.7.4` (post-0.2.8)
 
 - Upgraded `haecceity` and `quiddity` to `=0.7.4` across `partup` (optional default feature `survey = ["dep:quiddity", "dep:haecceity"]`) and `verify/`.
