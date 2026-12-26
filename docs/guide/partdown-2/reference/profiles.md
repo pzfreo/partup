@@ -145,6 +145,41 @@ part "Parallel offsets" {
 }
 ```
 
+### Convex arcs and inward corners
+
+A positive offset moves a surviving convex circular arc outwards, keeping its centre. Here both semicircles grow from radius 3 to 4 mm. Their centres remain (0, 0) and (10, 0).
+
+**`round_ends.part`**
+
+```text
+partdown 2
+part "Round ends" {
+  sketch plan on xy(2) {
+    track = path([0,-3],line([10,-3]),arc([10,3],through:[13,0]),
+                 line([0,3]),arc([0,-3],through:[-3,0]))
+    outer = offset(track,1)
+  }
+  pad = extrude(plan,5)
+}
+```
+
+A negative offset moves the boundary into the material. At the sharp reentrant corner of this L, the inset follows a quarter circle of radius 1 mm centred at the original corner (6, 6). It joins (6, 5) to (5, 6) tangentially.
+
+**`inside_elbow.part`**
+
+```text
+partdown 2
+part "Inside elbow" {
+  sketch plan on xy(2) {
+    angle = polygon([[0,0],[14,0],[14,6],[6,6],[6,12],[0,12]])
+    inset = offset(angle,-1)
+  }
+  pad = extrude(plan,5)
+}
+```
+
+Both sketches start at Z = 2 mm and both extrusions finish at Z = 7 mm. The signed distance changes only the planar boundary. These examples keep every edge. Larger offsets can change which edges survive.
+
 ## Gear outlines
 
 `gear(teeth,module:value)` uses a length for module. Backlash changes tooth clearance, pressure angle controls the flank and turn sets orientation. Use a pressure angle strictly between 0 and 90 degrees and nonnegative backlash. Use at most 128 teeth and satisfy n × sin²(pressure angle) ≥ 2. The default 20 degree angle requires at least 18 teeth. Inspect the geometry before using a gear pair.

@@ -1,5 +1,11 @@
 # PartUp and partdown-conformance handover
 
+## Partdown 2 profile examples (#157, #158)
+
+The guide examples in tests/profile_guide.rs check an unconstrained four-station open spline and two signed sketch offsets. The runtime already supports these cases.
+
+During triage, #164 exposed benchmark-specific details. Leave that topic for a fresh, isolated contributor without inherited issue context. No related changes were made.
+
 ## Conformance Fixes: 4-Point Centripetal Splines, Point-Qualified Side Holes, and Equal-Section Lofts (post-0.2.8)
 
 - **4-point open path splines (`#160`, `#157`)**: `step::smooth::interpolate` now uses centripetal (`α = 0.5`) not-a-knot cubic interpolation (`BSpline::interpolate_at`) for unconstrained 4-station open spline runs (`!smooth_start && !smooth_end && pts.len() == 4`, covering both `path(..., spline(...))` and 4-point standalone `spline([[...]])` outlines), fixing parabolic extrusion volume (`128 mm³`), start tangent, and paraboloid revolution volume (`256π mm³`) while leaving longer lists and `smooth:`-constrained runs on Bessel interpolation. See `src/step/smooth.rs` and `tests/profile_forms.rs`.

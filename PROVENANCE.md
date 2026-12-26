@@ -13,6 +13,10 @@ Evidence for this milestone, linked by revision:
 
 These larger source files are outside the current subset. Only their structural observations inform this milestone. Future entries should identify the source revision, observed rule, local assumptions and independent test.
 
+## Partdown 2 profile examples (#157, #158)
+
+PartUp #157 and #158 request guide coverage. The rules here follow the existing open interpolation and planar offset implementations. Independent examples use no outside designs or paired files. For the arch, chord lengths 5, 11.25 and 5 give centripetal intervals proportional to 2, 3 and 2. With the parameter centred at zero, symmetry and the four station values give x = 9.625 + 3.975u − 0.1u³ and y = 3.675 − 0.3u². The integral of (2 + y) dx checks area. For the offsets, a stadium adds two semicircles to a rectangle, and the inset elbow retains a unit square less a quarter disk beside its two rectangular arms.
+
 ## Point-qualified Partdown 3 drilling (#145)
 
 An original asymmetric pair of blind holes tests the named entry side independently of its world-space selection point. Subtract two cylinders from the block and use their first moments to distinguish local Y reversal from entry depth. The control uses only locally generated solids.

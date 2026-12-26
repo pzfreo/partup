@@ -8,6 +8,10 @@ Source arguments keep their dimensions through sibling imports, imported tools a
 
 Rust callers can read `ast::Part::version` and `Assembly::version`. Code constructing a `Part` using a struct literal must now provide its language version.
 
+## Partdown 2 profile examples (#157, #158)
+
+The [four-station path](guide/partdown-2/reference/paths.md#four-stations-between-lines) uses the preceding endpoint and three supplied pairs. The [signed offsets](guide/partdown-2/reference/profiles.md#convex-arcs-and-inward-corners) illustrate surviving convex arcs and an inset at a sharp reentrant corner. These examples cover planar regions without vanishing edges. They do not establish rules for smoothing constraints or general solid offsets.
+
 ## Reusing preview meshes
 
 Rust callers can prepare one preview per solid with `prepare_preview()` and change cameras or clipping planes on each render. Geometry changes require a fresh preview. Tessellation settings are fixed at preparation time. No mesh is stored globally or shared between CLI processes.

@@ -88,6 +88,25 @@ part "Interpolating splines" {
 }
 ```
 
+### Four stations between lines
+
+Count the endpoint of the preceding line as the first station. For an open run with exactly four stations and no `smooth` option, PartUp fits one cubic through all four. It uses centripetal spacing. Each parameter interval is proportional to the square root of the distance between successive stations.
+
+**`arch.part`**
+
+```text
+partdown 2
+part "Arch" {
+  sketch plan on xy {
+    outline = path([0,-2],line([0,0]),spline([[4,3],[15.25,3],[19.25,0]]),
+                   line([19.25,-2]))
+  }
+  pad = extrude(plan,3)
+}
+```
+
+The first line ends at (0, 0). The three chords have lengths 5, 11.25 and 5 mm, so their parameter intervals are in the ratio 2 to 3 to 2. Using parameters 0, 2, 5 and 7, the curve peaks at (9.625, 3.675) when the parameter is 3.5. It rises above the two inner stations even though both have Y = 3 mm. The neighbouring lines do not impose tangents. This four-point rule does not describe longer lists, explicit smoothing or closed periodic plots.
+
 ## Move, mirror and turn
 
 `move` adds a local displacement. `mirror` reflects across one local axis. `turn` and `rotate` rotate about the origin, positive counterclockwise. Nested calls apply from inside out.
