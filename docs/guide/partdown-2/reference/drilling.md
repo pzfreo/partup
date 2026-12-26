@@ -83,7 +83,7 @@ part "Plane-supported drilling" {
 
 ## Open shells
 
-`shell(open:faces,wall:thickness)` removes openings and leaves an inward wall. Combine named openings and world-space points with `+`. A point must lie inside one planar face bounded by lines, circular arcs or circles. Boundaries, holes and duplicates fail.
+`shell(open:faces,wall:thickness)` removes openings and leaves an inward wall. Combine named openings and world-space points with `+`. A point must lie inside one planar face bounded by lines, circular arcs or circles. For a tray with rounded edges, use the immediately preceding finish name in `rounded.near([0,0,6])` if the point lies inside the surviving cap. A bore elsewhere on the cap is fine. Points inside holes, on boundaries or selecting duplicate openings fail.
 
 **`cup.part`**
 

@@ -61,7 +61,7 @@ part "Hollow tube" {
 
 ## Bend radius
 
-`bend` rounds a change of path direction. The adjacent straight segments must be long enough for the tangent points.
+`bend` rounds a change of path direction. The adjacent straight segments must reach the tangent points. An endpoint can coincide with a tangent point. For a right angle with a 5 mm bend radius, a 5 mm final segment ends exactly on the arc.
 
 **`bend.part`**
 

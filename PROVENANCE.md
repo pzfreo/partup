@@ -1032,3 +1032,9 @@ The original wedge in tests/named_sides.rs has side plane 4x + 3z = 40. A normal
 ### Closed Partdown 3 walls (2026-12-26)
 
 [PartUp #100](https://github.com/pzfreo/partup/issues/100) supplies the wall-only call and an original revolved sphere. Used only the issue report. The inward direction follows PartUp’s open shell convention. No external design or STEP was used. Independent tests subtract concentric ball volumes and nested box volumes, sum both surface areas and check both shells. A through bore in the box removes two short cylinders and connects the two boundaries.
+
+### Finished caps and tangent endpoints (2026-12-26)
+
+[PartUp #101](https://github.com/pzfreo/partup/issues/101) and [#102](https://github.com/pzfreo/partup/issues/102) supply independent reproductions. No external files were used. The bored plate already works with the circular trim correction. For the immediately preceding edge finish, the witness refers to the finished body, including inherited planar caps. The independent tests use a bored plate and a rounded plate with different dimensions and wall thickness.
+
+For a polyline turn through angle θ, the tangent setback is R sin θ / (1 + cos θ). At a right angle it equals R. For the separate 3/5 sine and 4/5 cosine control it is R/3. A circular section centred on the rail sweeps its area times the sum of the retained straight and circular lengths. Exact tangency needs no residual extrusion.

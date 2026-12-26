@@ -167,3 +167,54 @@ fn shell_witness_on_curved_trims() {
             .contains("missing planar shell opening")
     );
 }
+
+#[test]
+fn shell_witness_on_bored_and_finished_caps() {
+    let bored = "sketch p on xy { area=rect(24,18)-circle(r:3) }
+        blank=extrude(p,8) tray=shell(open:blank.near([7,0,8]),wall:2)";
+    check(
+        bored,
+        8. * (24. * 18. - 9. * PI) - 6. * (20. * 14. - 25. * PI),
+    );
+    for pt in ["0,0,8", "3,0,8", "12,0,8"] {
+        assert!(model(&bored.replace("7,0,8", pt)).is_err());
+    }
+    let rounded = "sketch p on xy { area=rect(24,18) }
+        blank=extrude(p,8) corners=fillet(edges(blank,vertical),3)
+        tray=shell(open:corners.near([0,0,8]),wall:2)";
+    check(
+        rounded,
+        8. * (24. * 18. - 9. * (4. - PI)) - 6. * (20. * 14. - (4. - PI)),
+    );
+    for pt in ["12,9,8", "12,6,8", "0,0,7"] {
+        assert!(model(&rounded.replace("0,0,8", pt)).is_err());
+    }
+}
+
+#[test]
+fn exact_tangent_sweeps_omit_zero_length_legs() {
+    let path = |start: f64, x: f64, dz: f64, r: f64| {
+        format!(
+            "sketch p on xy {{ disk=circle(r:0.75) }}
+        tube1=sweep(p,along:[[0,0,0],[0,0,{start}],[{x},0,{}]],bend:{r})",
+            start + dz
+        )
+    };
+    // Outgoing direction (3,0,4)/5 has tan(theta/2) = 1/3.
+    let arc = 15. * 3_f64.atan2(4.);
+    for (body, length) in [
+        (path(12., 3., 4., 15.), 7. + arc),
+        (path(12., 6., 8., 15.), 12. + arc),
+        (path(5., 3., 4., 15.), arc),
+        (path(7., 7., 0., 7.), 7. * PI / 2.),
+    ] {
+        check(&body, PI * 0.75 * 0.75 * length);
+    }
+    for bad in [
+        path(12., 3., 4., 15.001),
+        path(4.99, 3., 4., 15.),
+        path(7., 6.99, 0., 7.),
+    ] {
+        assert!(model(&bad).is_err());
+    }
+}

@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Tray openings and tangent endpoints (#101, #102)
+
+The bored plate already worked after the circular trim fix. A witness on the immediately preceding edge finish can now select an inherited cap. Sweep bends omit a completely consumed straight run. See tests/parallels.rs for both fixes and invalid controls.
+
 ## Closed shells (#100)
 
 The preview accepts wall alone. The kernel may leave stock unchanged when a wall consumes the entire cavity. Require a new closed inner shell on each body. The tests in tests/versions.rs include a follow-on through cut and reject the same wall-only syntax in Partdown 2.

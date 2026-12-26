@@ -192,13 +192,26 @@ fn along_path(
             continue;
         }
         let axis = cross.unit().ok_or("tube reverses direction")?;
-        let trim = bend.unwrap_or(0.) * (angle / 2.).tan();
-        if remaining <= trim || next.norm() <= trim {
+        // tan(theta/2) from the unnormalised outgoing vector. This keeps
+        // exact tangent endpoints exact, including right angles and 3:4:5
+        // runs. Use the reciprocal identity for obtuse turns.
+        let trim = bend.map_or(0., |radius| {
+            let cross = dir.cross(*next).norm();
+            let dot = dir.dot(*next);
+            if dot >= 0. {
+                radius * cross / (next.norm() + dot)
+            } else {
+                radius * (next.norm() - dot) / cross
+            }
+        });
+        if remaining < trim || next.norm() < trim {
             return Err("tube bend exceeds straight run".into());
         }
-        legs.push(Leg::Line {
-            length: remaining - trim,
-        });
+        if remaining > trim {
+            legs.push(Leg::Line {
+                length: remaining - trim,
+            });
+        }
         legs.push(if let Some(radius) = bend {
             Leg::Arc {
                 radius,
@@ -211,7 +224,9 @@ fn along_path(
         remaining = next.norm() - trim;
         dir = heading;
     }
-    legs.push(Leg::Line { length: remaining });
+    if remaining > 0. {
+        legs.push(Leg::Line { length: remaining });
+    }
     Ok(along(&profile, &base, &legs, name)?)
 }
 fn ellipse_profile([x, y]: [f64; 2], [a, b]: [f64; 2], angle: f64) -> Result6<Profile> {
@@ -1583,8 +1598,17 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                     faces.push(id);
                 }
                 let walls = faces.split_off(caps.len());
+                // The immediately preceding finish names the current body.
+                // Its surviving planar caps retain their original face names.
+                let on_result = matches!(m.following[..op_index].last(),
+                    Some(Operation::EdgeFinish {name,..} | Operation::Finish {name,..}
+                        | Operation::WallFinish {name,..}) if name == feature);
                 for point in witnesses {
-                    let id = select::shell_face(&solid, feature, vector(*point))?;
+                    let id = select::shell_face(
+                        &solid,
+                        (!on_result).then_some(feature.as_str()),
+                        vector(*point),
+                    )?;
                     if faces.contains(&id) {
                         return Err("duplicate shell opening".into());
                     }

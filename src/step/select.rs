@@ -153,11 +153,15 @@ pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> Result6<
 
 // Project each oriented trim into the face plane. Signed winding handles
 // circular segments, whole circles and internal loops without tessellation.
-pub(super) fn shell_face(b: &Brep, feature: &str, p: Vec3) -> Result6<springrep::topo::FaceId> {
+pub(super) fn shell_face(
+    b: &Brep,
+    feature: Option<&str>,
+    p: Vec3,
+) -> Result6<springrep::topo::FaceId> {
     let mut selected = None;
     'face: for id in b.face_ids() {
         let face = b.face(id);
-        if !face.names.iter().any(|n| n.feature == feature) {
+        if feature.is_some_and(|key| !face.names.iter().any(|n| n.feature == key)) {
             continue;
         }
         let Surface::Plane(plane) = &face.surface else {

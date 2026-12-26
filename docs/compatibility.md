@@ -684,3 +684,7 @@ For `chamfer(edges(...),[a,b],along:block.top)`, PartUp sets back a on the named
 ### Closed shells (Partdown 3 preview)
 
 The [wall-only form](guide/partdown-3/index.md#closed-shells) applies the existing inward shell operation to current stock with no openings. The resulting body count must be unchanged, with a new closed cavity on each solid. An offset that consumes its cavity fails. The Partdown 2 opening requirement and wall exception syntax are unchanged.
+
+### Finished caps and tangent endpoints
+
+A shell point on the immediately preceding edge finish selects from its finished body, including inherited caps. Earlier feature references keep their provenance filter. Trims, holes and boundary checks still apply. A circular bend can consume an entire straight segment, including the last. The sweep omits a zero-length line and rejects negative remaining lengths. See [the independent controls](../tests/parallels.rs).
