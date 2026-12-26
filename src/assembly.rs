@@ -32,6 +32,7 @@ impl Assembly {
         crate::render::render(&self.solid)
     }
     pub fn export_step(&self) -> Result<String> {
+        crate::step::check_bounds(&self.solid).map_err(|e| e.to_string())?;
         springrep::step::write_with(
             &self.solid,
             &self.name,

@@ -1,5 +1,6 @@
 mod bevel;
 mod cavity;
+pub(crate) use cavity::check_bounds;
 #[cfg(feature = "experimental")]
 mod edit;
 mod ellipse;
@@ -2224,6 +2225,7 @@ fn spring_step(m: &Model) -> Result6<String> {
     if let Some(text) = cavity::write(m, &body)? {
         return Ok(text);
     }
+    check_bounds(&body)?;
     // PMI references unique source faces. Partition geometry-only exports.
     if m.pmi.is_empty()
         && let Some(divided) = partition::partition(&body)

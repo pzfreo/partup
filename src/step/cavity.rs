@@ -3,9 +3,9 @@ use super::*;
 use springrep::geom::Curve;
 
 // A planar inner bound with two straight edges backtracking between
-// the same vertices has no interior. Both sides must meet the same
+// the same vertices has no interior. To reconstruct it, both sides must meet the same
 // inward cylinder. A cut opening through the wall has a real boundary.
-fn slit(b: &Brep) -> bool {
+fn slit(b: &Brep, require_cylinder: bool) -> bool {
     b.face_ids().any(|id| {
         let wall = b.face(id);
         matches!(wall.surface, Surface::Plane(_))
@@ -13,6 +13,17 @@ fn slit(b: &Brep) -> bool {
                 let &[a, c] = b.lp(l).coedges.as_slice() else {
                     return false;
                 };
+                if b.coedge_start(a) != b.coedge_end(c)
+                    || b.coedge_end(a) != b.coedge_start(c)
+                    || ![a, c]
+                        .iter()
+                        .all(|&e| matches!(b.edge(b.coedge(e).edge).curve, Some(Curve::Line(_))))
+                {
+                    return false;
+                }
+                if !require_cylinder {
+                    return true;
+                }
                 let (Some(x), Some(y)) = (b.partner(a), b.partner(c)) else {
                     return false;
                 };
@@ -20,22 +31,35 @@ fn slit(b: &Brep) -> bool {
                 b.coedge_face(x) == b.coedge_face(y)
                     && side.reversed
                     && matches!(side.surface, Surface::Cylinder(_))
-                    && b.coedge_start(a) == b.coedge_end(c)
-                    && b.coedge_end(a) == b.coedge_start(c)
-                    && [a, c]
-                        .iter()
-                        .all(|&e| matches!(b.edge(b.coedge(e).edge).curve, Some(Curve::Line(_))))
             })
     })
 }
 
 pub(super) fn write(m: &Model, result: &Brep) -> Result6<Option<String>> {
-    let [Operation::Sweep(cut)] = m.following.as_slice() else {
-        return Ok(None);
-    };
-    if cut.op != Boolean::Cut || !slit(result) {
+    if !slit(result, true) {
         return Ok(None);
     }
+    // A named difference refers to the original two tools, not the
+    // intermediate additive result of evaluating the second sweep.
+    let cut = match m.following.as_slice() {
+        [Operation::Sweep(cut)] if cut.op == Boolean::Cut => cut,
+        [
+            Operation::Sweep(tool),
+            Operation::Combine {
+                left,
+                right,
+                op: Boolean::Cut,
+                ..
+            },
+        ] if left == &m.feature
+            && right == &tool.feature
+            && tool.op == Boolean::Add
+            && tool.support.is_none() =>
+        {
+            tool
+        }
+        _ => return Ok(None),
+    };
     let mut stock = sweep(&m.first, m.hole.as_ref(), None)?;
     let tool = sweep(cut, None, Some(&stock))?;
     // Require a convex polyhedron and one complete capped cylinder. Check
@@ -124,4 +148,11 @@ fn as_void(text: &str) -> Option<String> {
         out.push('\n');
     }
     found.then_some(out)
+}
+
+pub(crate) fn check_bounds(body: &Brep) -> Result6<()> {
+    if slit(body, false) {
+        return Err("cannot export a retraced planar inner wire at a non-manifold contact".into());
+    }
+    Ok(())
 }

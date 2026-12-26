@@ -1070,3 +1070,7 @@ Reproduced the two self-contained inputs and their controls in [PartUp #103](htt
 ### Bore rim contact (2026-12-26)
 
 [PartUp #105](https://github.com/pzfreo/partup/issues/105) contains a standalone boss, a higher bore and a rolling-ball argument. No external designs used. Rotating the drill section frame while holding the physical tool fixed isolated sensitivity to the seam. An independent 18 mm post and 4 mm cross bore check the radius-2 circular section at each mouth. With 1 mm vertical offset the horizontal offset is √(2²−1²) mm. A raised control checks ordinary tangency. Three parallel rays verify through access after STEP readback.
+
+### Named tangent cavity (2026-12-26)
+
+Reproduced [PartUp #106](https://github.com/pzfreo/partup/issues/106) from the standalone source. The two straight edges on the locally generated planar inner wire have the same endpoints in opposite order. The contact line has no area. An original 14 × 10 × 9 block with a radius-1.5, length-5 cavity retains its six full outer faces and two disk caps. Area is 712 + 19.5π mm² and volume is 1260 − 11.25π mm³, independent of which Y wall it touches. A separate pad checks that later geometry cannot be dropped.

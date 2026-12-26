@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Named tangent cavities (#106)
+
+The two-sweep named difference in src/step/cavity.rs must use the original stock and cutter. The special export requires both disk supports inside every stock plane. An unhandled retraced planar inner wire fails export for parts and assemblies. Check tests/m6.rs for both walls, positive clearance, area and a later pad that must never disappear.
+
 ## Cross-drilled foot rounds (#105)
 
 See reseamed_drill in src/step.rs. The retry uses the original named stock and re-resolves the point selection. Never reuse edge IDs, trim the completed fillet with the drill or bypass loop validation. The low and high bore controls live in tests/finish_controls.rs.

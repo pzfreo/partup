@@ -454,3 +454,55 @@ fn empty_named_boolean_operands() {
             .contains("broken: boolean removed all material")
     );
 }
+
+#[test]
+fn named_difference_does_not_double_back_on_a_tangent_plane() {
+    // A radius-1.5 cavity is tangent to either Y wall of a 14 by 10 block.
+    // The wall still has its full rectangular boundary, and the cavity
+    // contributes two cap disks and a cylinder independently of the offset.
+    for y in [-3.5, 3.5, 2.75] {
+        let m = model(&format!(
+            "sketch s on xy {{ a=rect(14,10) }} stock=extrude(s,9)
+            sketch p on xy(1) {{ disk=circle(r:1.5,center:[1,{y}]) }}
+            pin=extrude(p,5) cavity=difference(stock,pin)"
+        ))
+        .unwrap();
+        verify(&m, 1260. - 11.25 * PI);
+        let data = export_step(&m).unwrap();
+        assert!(data.contains("BREP_WITH_VOIDS"));
+        let b = springrep::step::read_part(data.as_bytes(), "check").unwrap();
+        assert_eq!(b.solid_ids().count(), 1);
+        let mut planes = 0;
+        for id in b.face_ids() {
+            let f = b.face(id);
+            if matches!(f.surface, springrep::geom::Surface::Plane(_)) {
+                planes += 1;
+                assert_eq!(f.loops.len(), 1);
+            }
+        }
+        assert_eq!(planes, 8);
+        near(
+            springrep::measure::area(&b),
+            2. * (140. + 126. + 90.) + 19.5 * PI,
+        );
+    }
+}
+
+#[test]
+fn later_features_cannot_export_an_unrepaired_slit() {
+    // Replacing the entire history with just the base and tool here would
+    // silently discard the raised pad.
+    let m = model(
+        "sketch s on xy { a=rect(18,12) } stock=extrude(s,10)
+        sketch p on xy(3) { disk=circle(r:2,center:[-7,0]) }
+        pin=extrude(p,4) cavity=difference(stock,pin)
+        sketch top on xy(10) { patch=rect(4,3) } pad=extrude(top,1)",
+    )
+    .unwrap();
+    assert!(
+        export_step(&m)
+            .unwrap_err()
+            .to_string()
+            .contains("retraced planar inner wire")
+    );
+}

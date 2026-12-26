@@ -157,6 +157,7 @@ AP242 includes stable identifiers by default. Use `--no-uuids` to omit them. Sup
 - Assemblies export a flat AP214 snapshot. Joint motion and hierarchy are omitted. Component volumes include overlaps.
 - For a positive quarter-turn about local Y, a positive X radius turns toward the sketch normal. Recheck partial turns and cuts that compensated for the old sign outside XZ.
 - Check the active assembly pose in Partdown 2 and 3 with `check no_collisions()` and `check clearance(a,b) >= 2 mm`. See [static checks](docs/guide/partdown-2/reference/assemblies.md#static-assembly-checks).
+- Preserve [tangent cylindrical cavities](docs/compatibility.md#tangent-cavities-and-closed-faces) in a two-sweep named difference. Contact remains singular and some readers may reject it.
 - [Round a cross-drilled post at its foot](docs/compatibility.md#foot-rounds-beside-transverse-bores-105) with a point-selected fillet after a named difference.
 - Round sharp ridges of a 45° end bevel where they meet two planar walls. This includes inward corners on stepped plates. See [trim geometry and limits](docs/compatibility.md#bevel-ridges-on-stepped-plates).
 - Round the complete wall rim or both rims of a single end chamfer on a convex extrusion with tangent straight and circular sides. The two rounds need room for a flat bevel between them.
