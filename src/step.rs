@@ -10,6 +10,7 @@ mod partition;
 #[cfg(feature = "experimental")]
 mod precision;
 mod prism;
+mod ridge;
 mod rolling;
 mod scallop;
 mod select;
@@ -1303,6 +1304,9 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                             rolling::finish(&solid, &selected, *radius, name)
                                 .or_else(|_| {
                                     bevel::finish(m, op_index, &solid, &selected, *radius, name)
+                                })
+                                .or_else(|_| {
+                                    ridge::finish(m, op_index, &solid, &selected, *radius, name)
                                 })
                                 .or_else(|_| lens::finish(m, &solid, &selected, *radius, name))
                                 .or_else(|_| prism::finish(&solid, edges, *radius, name, true))

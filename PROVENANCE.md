@@ -1054,3 +1054,7 @@ The MIT [cam](https://github.com/letazancode/claude-3d-builds/blob/fa2d53449a3df
 A complete through cutter spans both sides of a sketch. An inclined cylinder of radius 2 whose axis has normal component 0.8 removes area 4π/0.8 per horizontal slice. A finite 4 mm tool removes 16π and has its centre at the original sketch.
 
 For a planar grid, the model is O + s U + t V with independent monotone sample positions. The cross product of (12,0,16) and (3,6,4) is (−96,0,72), giving area 120 and a unit normal (−0.8,0,0.6). A separate skew pocket tests that flipping the cutting normal leaves the footprint unchanged.
+
+### Planar ridge terminations (2026-12-26)
+
+Rechecked the previously pinned MIT rear mount in #49 through line 24. Its nonplanar support remains outside the new construction. No additional external files were required. An original stepped plate separates the planar four-face endpoint from this curved case. The ball centre is at signed distance r from both planes. For perpendicular walls, projecting its axis onto either 45° support gives the horizontal setback r/√2. The two elliptical trims meet where the distance from the wall intersection to the axis is r. See tests/finish_controls.rs and docs/compatibility.md.

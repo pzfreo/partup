@@ -208,3 +208,65 @@ fn mixed_bevel_keeps_the_two_sharp_ridges() {
         }
     }
 }
+
+#[test]
+fn bevel_ridge_terminates_on_two_walls() {
+    let plate = "sketch s on xy { a=rect(40,32,corner:7) b=rect(18,20,center:[0,20]) face=a+b }
+        base=extrude(s,5)";
+    for (cap, flip) in [("start", false), ("end", true)] {
+        let z = |h| if flip { 5. - h } else { h };
+        let stock = format!("{plate} bevel=chamfer(edges(base.{cap},base.sides),2)");
+        let initial = measure::volume(&body(&stock).unwrap());
+        for r in [0.75, 1.5] {
+            let d = r / 2_f64.sqrt();
+            let drop = r * (2_f64.sqrt() - 1.5_f64.sqrt());
+            let one = body(&format!(
+                "{stock} f=fillet(edges(near:[8,15,{}]),{r})",
+                z(1.)
+            ))
+            .unwrap();
+            assert!(measure::volume(&one) > initial);
+            let both = body(&format!("{stock} f=fillet(edges(bevel),{r})")).unwrap();
+            for (shape, count) in [(&one, 1), (&both, 4)] {
+                let rounds = shape.face_ids().filter(|&f| {
+                    let springrep::geom::Surface::Cylinder(c) = &shape.face(f).surface else {
+                        return false;
+                    };
+                    (c.radius - r).abs() < LINEAR
+                        && (c.frame.z.z.abs() - 1. / 3_f64.sqrt()).abs() < LINEAR
+                });
+                assert_eq!(rounds.count(), count);
+            }
+            // At depth h the ridge is x=7+h, y=14+h. The centre
+            // line is offset by sqrt(2)*r in each coordinate. Its
+            // projection on either bevel gives a setback r/sqrt(2).
+            for (b, sign) in [(&one, 1.), (&both, 1.), (&both, -1.)] {
+                for h in [0., 1., 2.] {
+                    for (x, y) in [(7. + h + d, 14. + h), (7. + h, 14. + h + d)] {
+                        assert!(
+                            measure::edge_at(b, Vec3::new(sign * x, y, z(h))).unwrap().1 < LINEAR
+                        );
+                    }
+                }
+                // Distance from the wall line at (9,16) to the axis
+                // along (1,1,1) equals r at this trim vertex.
+                assert!(b.vertex_ids().any(|v| b.vertex(v).point.dist(Vec3::new(
+                    sign * 9.,
+                    16.,
+                    z(2. - drop)
+                )) < LINEAR));
+            }
+            for sign in [-1., 1.] {
+                assert!(
+                    both.vertex_ids()
+                        .any(|v| both.vertex(v).point.dist(Vec3::new(
+                            sign * 9.,
+                            30.,
+                            z(2. + drop)
+                        )) < LINEAR)
+                );
+            }
+        }
+        assert!(body(&format!("{stock} f=fillet(edges(bevel),16)")).is_err());
+    }
+}

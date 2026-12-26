@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Bevel ridges (#49)
+
+The independent stepped plate in tests/finish_controls.rs now rounds both reentrant and convex ridges. src/step/ridge.rs handles a planar three-face endpoint at the cap and a four-face endpoint at the walls. The MIT rear mount still encounters nonplanar supports. The anchor failure also reproduces on an arch after rounding its foot without drilling the eye. The order matters. Keep the root blend intact.
+
 ## Through cuts and grid geometry (#53)
 
 The explicit symmetric through cut uses the same stock projection as the plain through cut. Test it in tests/public_forms.rs. The skin and surface cut code shares a planar grid check. See tests/grid_tubes.rs for nonuniform spacing, shear and reversed directional cuts. The original external grids remain unverified.

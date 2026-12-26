@@ -156,6 +156,7 @@ AP242 includes stable identifiers by default. Use `--no-uuids` to omit them. Sup
 
 - Assemblies export a flat AP214 snapshot. Joint motion and hierarchy are omitted. Component volumes include overlaps.
 - For a positive quarter-turn about local Y, a positive X radius turns toward the sketch normal. Recheck partial turns and cuts that compensated for the old sign outside XZ.
+- Round sharp ridges of a 45° end bevel where they meet two planar walls. This includes inward corners on stepped plates. See [trim geometry and limits](docs/compatibility.md#bevel-ridges-on-stepped-plates).
 - Round the complete wall rim or both rims of a single end chamfer on a convex extrusion with tangent straight and circular sides. The two rounds need room for a flat bevel between them.
 - On main after 0.2.5, named Boolean chains may pass through an empty set. Shell openings accept interior points on planar faces with circular trims.
 - Sculpt with XY, XZ or YZ slabs, balls and limbs. On main after 0.2.5, interleave slabs, use rotated rectangular cutting tools and add extrusions on principal planes after a brush sculpt. A zero-argument formula can return a brush group. PartUp interprets `pair:true` as reflection across YZ.

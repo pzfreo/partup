@@ -727,3 +727,13 @@ The following forms still need evidence before the compiler can give them a reli
 | Rides closure | Contact and travel constraints at a specified pose |
 | Revolute motor | Units, reference direction and effect on a static pose |
 | Planned material | The declaration syntax and whether mass uses current or planned density |
+
+### Bevel ridges on stepped plates
+
+A 45° chamfer around the end of a stepped plate creates short diagonal ridges. Select one by a point on it, or use `fillet(edges(bevel),r)` for the sharp ridges shared by chamfer faces. A line between tangent faces contributes no ridge.
+
+PartUp can now round an isolated straight ridge between two planar chamfer faces even when the far end meets two different walls. Each wall must be perpendicular to the cap. The ball centre travels along the intersection of the two offset planes, outside the stock at an inward corner and inside at an outward corner. The cap trims the cylinder in one ellipse arc. The two wall trims meet on the wall intersection. The construction rejects consumed contact edges, conflicting endpoints and invalid shells.
+
+In the independent stepped plate in `tests/finish_controls.rs`, the inset ridge follows (7+h,14+h,h) from h=0 to h=2. A radius r places each tangent line r/√2 away on the horizontal slice. The wall junction moves by r(√2−√1.5) towards the cap at the inward corner and away at the outward corner. Both orientations are checked after STEP readback.
+
+The rear mount in [#49](https://github.com/pzfreo/partup/issues/49) still includes a curved support. The other reductions involve a cylindrical wall beside a miter and a chain that loses contact at a rounded foot.
