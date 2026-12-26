@@ -1,5 +1,13 @@
 # PartUp and partdown-conformance handover
 
+## Read-only evidence review
+
+See [the per-design register](PROVENANCE.md#public-evidence-recheck-2026-12-26). #45 now has a confirmed slot-first closure and a slot X direction. Finite travel and frame-to-feature association remain open. #44 has a two-component threaded fit, but the nominal tee nut still gives no pilot. #51 supplies a flag without an arc construction. #104 includes an empty sweep list in V3. Do not treat the unconfirmed licence status as a requirement to skip public files.
+
+## Partdown 3 skins (#107)
+
+Version 3 uses the grid as the exposed face. grid_section points along inner × outer, so base zero places the thickness along the negative outer × inner normal. V2 stays centred. See tests/grid_tubes.rs and the preview guide. Preserve rejection of warped grids until the missing interpolation and offset rules are established.
+
 ## Named tangent cavities (#106)
 
 The two-sweep named difference in src/step/cavity.rs must use the original stock and cutter. The special export requires both disk supports inside every stock plane. An unhandled retraced planar inner wire fails export for parts and assemblies. Check tests/m6.rs for both walls, positive clearance, area and a later pad that must never disappear.
@@ -22,7 +30,7 @@ The independent stepped plate in tests/finish_controls.rs now rounds both reentr
 
 ## Through cuts and grid geometry (#53)
 
-The explicit symmetric through cut uses the same stock projection as the plain through cut. Test it in tests/public_forms.rs. The skin and surface cut code shares a planar grid check. See tests/grid_tubes.rs for nonuniform spacing, shear and reversed directional cuts. The original external grids remain unverified.
+The explicit symmetric through cut uses the same stock projection as the plain through cut. Test it in tests/public_forms.rs. The skin and surface cut code shares a planar grid check. See tests/grid_tubes.rs for nonuniform spacing, shear and reversed directional cuts. The later public evidence recheck found a warped V2 grid, still unsupported.
 
 ## Circular tracks (#53)
 
@@ -255,7 +263,7 @@ Start with AGENTS.md, PROVENANCE.md, docs/language-audit.md, docs/place.md and t
 
 ## Public evidence policy update
 
-Public Partdown files and the matching STEP files published with them may inform compiler and conformance work. Record links, commit, access date and licence under the [public evidence policy](CLEAN_ROOM.md#public-evidence). Private test results and output from any compiler we run ourselves are excluded as language evidence.
+Public Partdown parts, assemblies and matching publisher STEP files may be read for evidence unless applicable terms prohibit that use. A missing licence alone does not prevent inspection. Link to the originals and write independent tests. Do not copy the designs or STEP data. Record links, commit, access date and licence under the [public evidence policy](CLEAN_ROOM.md#public-evidence). Private test results and output from any compiler we run ourselves are excluded as language evidence.
 
 Read [AGENTS.md](AGENTS.md) first. Use the new source record for the next evidence review. Keep private comparisons isolated and follow the [private feedback procedure](CLEAN_ROOM.md#what-may-cross-back) only for topics from private testing. Preserve existing answers and tolerances.
 

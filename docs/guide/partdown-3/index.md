@@ -131,3 +131,32 @@ part "Sealed case" {
 ```
 
 The 12 × 10 × 8 mm exterior encloses a 10 × 8 × 6 mm cavity. The material occupies 480 mm³. The kernel must construct an enclosed cavity in each solid. Use the open form with an explicit `open` face for a lidless box or to supply wall exceptions. Partdown 2 still requires an opening.
+
+## Skin samples and thickness
+
+For `skin(grid,thick:t)`, use a named grid or put the nested list directly in the call. Give points on the exposed face in **outer then inner list order**. PartUp supports planar parallelogram grids. Spacing can vary, provided each row and column uses the same increasing stations as its neighbours.
+
+```text
+partdown 3
+part "Inclined cover" {
+  let grid = [
+    [[0,0,0],[0,2,0],[0,6,0]],
+    [[3,0,4],[3,2,4],[3,6,4]],
+    [[12,0,16],[12,2,16],[12,6,16]]
+  ]
+  panel = skin(grid,thick:5 mm)
+}
+```
+
+The first direction advances by (3,0,4) and the second by (0,1,0) per unit. Their normalized cross product is (−0.8,0,0.6). The opposite face lies 5 mm along the negative normal. The corner at the origin therefore moves to (4,0,−3) mm. The panel measures 20 × 6 × 5 mm and occupies 600 mm³. Reversing either list direction flips the side that receives the material. Partdown 2 retains its centred thickness.
+
+### Evidence and limits
+
+[Issue #107](https://github.com/pzfreo/partup/issues/107) reports four curved surfaces with 7 × 3 samples each. Evaluating their bicubic 9 × 5 control nets at the distinct knot pairs reproduced all 84 input points. This is evidence for interpolation. Treating the supplied points as spline control vertices would generally produce a different surface. The 16 reported corner offsets followed the negative unit normal by 0.03 inch (0.762 mm), including lateral displacement.
+
+[An independent check](https://github.com/pzfreo/partup/blob/main/PROVENANCE.md#partdown-3-skin-placement-2026-12-26) confirmed all 21 samples and one corner of the outer bract. PartUp uses that interpretation for the planar case above. The sample coordinates alone do not establish how to choose knots, constrain the spline at the edges or approximate a curved interior offset. The preview rejects warped grids. It does not infer a separate horizontal floor.
+
+
+## Static checks with an empty sweep
+
+The preview accepts `check no_collisions(sweep: [])`. An empty list checks the active assembly pose, just like `check no_collisions()`. Shared material fails the check. Nonempty sweeps remain unsupported. See [static checks](../partdown-2/reference/assemblies.md#static-assembly-checks) for clearance and contact.

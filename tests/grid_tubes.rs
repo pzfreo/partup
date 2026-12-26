@@ -146,3 +146,56 @@ fn reversing_a_surface_cut_does_not_mirror_its_footprint() {
         assert!(measure::face_at(&b, Vec3::new(4.5, -1., z)).unwrap().1 > 0.5);
     }
 }
+
+#[test]
+fn v3_skin_keeps_samples_on_one_face_and_offsets_along_the_normal() {
+    // First parameter (3,0,4), second (0,1,0). The supplied surface's
+    // unit normal is (-4,0,3)/5. Reversing either index changes its sign.
+    for reverse in [false, true] {
+        let mut rows = vec![];
+        let mut samples = vec![];
+        for u in [0, 1, 3, 4, 7, 8, 10] {
+            let mut row = vec![];
+            for v in [0, 2, 6] {
+                let p = [3 * u, v, 4 * u];
+                row.push(format!("{p:?}"));
+                samples.push(p.map(f64::from));
+            }
+            rows.push(format!("[{}]", row.join(",")));
+        }
+        if reverse {
+            rows.reverse();
+        }
+        let src = format!(
+            "let stations=[{}] panel=skin(stations,thick:5 mm)",
+            rows.join(",")
+        );
+        let b = read(3, &src).unwrap();
+        let delta = Vec3::new(4., 0., -3.) * if reverse { -1. } else { 1. };
+        for p in samples {
+            surface(&b, p);
+        }
+        for x in [0., 30.] {
+            for y in [0., 6.] {
+                let corner = Vec3::new(x, y, 4. * x / 3.);
+                for point in [corner, corner + delta] {
+                    assert!(
+                        b.vertex_ids()
+                            .any(|id| b.vertex(id).point.dist(point) < LINEAR)
+                    );
+                }
+            }
+        }
+        let mass = measure::mass_properties(&b);
+        let centre = Vec3::new(15., 3., 20.);
+        assert!(mass.centre.dist(centre + delta * 0.5) < LINEAR);
+        assert!((mass.volume - 50. * 6. * 5.).abs() < LINEAR);
+        let inline = format!("panel=skin([{}],thick:5 mm)", rows.join(","));
+        let direct = read(3, &inline).unwrap();
+        assert!(measure::mass_properties(&direct).centre.dist(mass.centre) < LINEAR);
+        assert!(read(2, &inline).is_err());
+        let old = read(2, &src).unwrap();
+        assert!(measure::mass_properties(&old).centre.dist(centre) < LINEAR);
+        assert!(read(3, &src.replace("[12, 2, 16]", "[12, 2, 17]")).is_err());
+    }
+}

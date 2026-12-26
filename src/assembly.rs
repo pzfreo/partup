@@ -325,6 +325,13 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
             r.expect("(")?;
             checks.push(match operation {
                 "no_collisions" => {
+                    if doc.version == crate::LanguageVersion::V3 && r.take("sweep") {
+                        r.expect(":")?;
+                        r.expect("[")?;
+                        if !r.take("]") {
+                            return Err(r.error("nonempty collision sweeps are unsupported"));
+                        }
+                    }
                     r.expect(")")?;
                     Check::NoCollisions
                 }

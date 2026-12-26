@@ -157,6 +157,7 @@ AP242 includes stable identifiers by default. Use `--no-uuids` to omit them. Sup
 - Assemblies export a flat AP214 snapshot. Joint motion and hierarchy are omitted. Component volumes include overlaps.
 - For a positive quarter-turn about local Y, a positive X radius turns toward the sketch normal. Recheck partial turns and cuts that compensated for the old sign outside XZ.
 - Check the active assembly pose in Partdown 2 and 3 with `check no_collisions()` and `check clearance(a,b) >= 2 mm`. See [static checks](docs/guide/partdown-2/reference/assemblies.md#static-assembly-checks).
+- [Place a Partdown 3 skin](docs/guide/partdown-3/index.md#skin-samples-and-thickness) with the grid on the exposed face. Partdown 2 keeps the grid at mid-thickness. Both support planar parallelograms.
 - Preserve [tangent cylindrical cavities](docs/compatibility.md#tangent-cavities-and-closed-faces) in a two-sweep named difference. Contact remains singular and some readers may reject it.
 - [Round a cross-drilled post at its foot](docs/compatibility.md#foot-rounds-beside-transverse-bores-105) with a point-selected fillet after a named difference.
 - Round sharp ridges of a 45° end bevel where they meet two planar walls. This includes inward corners on stepped plates. See [trim geometry and limits](docs/compatibility.md#bevel-ridges-on-stepped-plates).
@@ -212,7 +213,7 @@ These numbers describe this fixed sample. They do not predict the success rate f
 
 A separate [Rust verifier](verify/src/main.rs) opens the exported STEP with Haecceity. It checks topology, face validity, solid count, dimensions, volume and centroid. For simple extrusions the expected measurements come from the resolved profiles, and Quiddity checks round through-holes. For complex parts the verifier compares the imported geometry with SpringRep’s measurements before export, including face counts and cylindrical surfaces.
 
-These checks can catch geometry lost or changed during export. A mistaken interpretation of a Partdown feature can survive a perfect round trip. We use original tests with known answers to check those decisions. Public Partdown files and the matching STEP files published with them may inform compiler and conformance work. Record links, commit, access date and licence under the [public evidence policy](CLEAN_ROOM.md#public-evidence). Private test results and output from any compiler we run ourselves are excluded as language evidence.
+These checks can catch geometry lost or changed during export. A mistaken interpretation of a Partdown feature can survive a perfect round trip. We use original tests with known answers to check those decisions. Public Partdown parts, assemblies and matching publisher STEP files may be read for evidence unless applicable terms prohibit that use. A missing licence alone does not prevent inspection. Link to the originals and write independent tests. Do not copy the designs or STEP data. Record links, commit, access date and licence under the [public evidence policy](CLEAN_ROOM.md#public-evidence). Private test results and output from any compiler we run ourselves are excluded as language evidence.
 
 For a stricter audit or a comparison with independently produced STEP files, see [Comparing STEP boundaries](docs/conformance.md). The tests allow different face splits and check both directions for surface deviations.
 

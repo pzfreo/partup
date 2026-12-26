@@ -606,7 +606,12 @@ fn history<'a>(
                     profile: grid.clone(),
                     section,
                     plane: Plane::Xy,
-                    base: -height / 2.,
+                    // grid_section points along inner × outer, the negative
+                    // normal for the grid's outer-then-inner parameter order.
+                    base: match part.version {
+                        crate::LanguageVersion::V2 => -height / 2.,
+                        crate::LanguageVersion::V3 => 0.,
+                    },
                     height,
                     motion: Motion::Placed(frame),
                     op: Boolean::Add,

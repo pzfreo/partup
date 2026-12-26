@@ -1195,7 +1195,20 @@ pub fn parse(source: &str) -> Result<Part, String> {
             r.expect("(")?;
             match op {
                 "skin" => {
-                    let grid = r.ident()?.to_owned();
+                    r.skip();
+                    let grid = if version == LanguageVersion::V3 && r.rest.starts_with('[') {
+                        // Share the named-grid limits and coordinate evaluation.
+                        // A colon cannot occur in a user identifier.
+                        let key = format!("skin:{name}");
+                        let value = r.binding_value(&key)?;
+                        if !matches!(value.kind, ExprKind::Grid(_)) {
+                            return Err(r.error("expected a rectangular skin grid"));
+                        }
+                        history.push(Statement::Let(key.clone(), value));
+                        key
+                    } else {
+                        r.ident()?.to_owned()
+                    };
                     r.expect(",")?;
                     r.expect("thick")?;
                     r.expect(":")?;

@@ -716,20 +716,20 @@ A shell point on the immediately preceding edge finish selects from its finished
 | Skin | A planar parallelogram may have unequal station spacing. See `tests/grid_tubes.rs`. |
 | Face colour | The IR preserves the feature and evaluated world point. See `tests/m7.rs`. |
 
-The following forms still need evidence before the compiler can give them a reliable meaning.
+The [read-only follow-up](../PROVENANCE.md#public-evidence-recheck-2026-12-26) confirmed that the linked V2 face plate has a warped grid. The planar control does not cover it. The following forms still need evidence before the compiler can give them a reliable meaning.
 
 | Form | Missing rule or control |
 | --- | --- |
 | Standalone spline region | How the boundary closes and which endpoint tangents apply |
 | Spline in a stroke | A parallel curve with measured width through a bend and defined end caps |
 | Profile intersection using `outline()` | Which loops survive on an input with a hole and a second island |
-| SVG import | Units, view-box transform, fill rule and a sibling-only input with known area |
+| SVG import | View-box transform and fill rule for the observed width and placement |
 | Qualified cap near a point | The candidate faces and tie rule on a split cap before drilling |
 | Indexed counterbore floor | Which step the index denotes and the resulting frame origin and normal |
 | Rib on an offset plane | Which side grows and where the rib terminates against stock |
-| Wrapped cut | The support surface, mapping and depth direction for a dimensioned recess |
-| Rides closure | Contact and travel constraints at a specified pose |
-| Revolute motor | Units, reference direction and effect on a static pose |
+| Wrapped cut | Mapping and depth direction on the observed revolved support |
+| Rides closure | How the stated radius relates to contact and travel at a specified pose |
+| Revolute motor | How the named drive component constrains the static pose |
 | Planned material | The declaration syntax and whether mass uses current or planned density |
 
 ### Bevel ridges on stepped plates
@@ -744,7 +744,7 @@ The rear mount in [#49](https://github.com/pzfreo/partup/issues/49) still includ
 
 ### Static assembly checks (#104)
 
-Both language versions support [collision and clearance checks](guide/partdown-2/reference/assemblies.md#static-assembly-checks). Checks run once all joints in this assembly have been solved. The two declarations use SpringRep's native classification of shared material, contact and separation. Bounding boxes can rule out collision. Intersecting boxes alone never prove it. Measurement errors fail the check. The original component solids stay separate.
+Both language versions support [collision and clearance checks](guide/partdown-2/reference/assemblies.md#static-assembly-checks). Checks run once all joints in this assembly have been solved. Partdown 3 also accepts an explicit empty sweep list. The two declarations use SpringRep's native classification of shared material, contact and separation. Bounding boxes can rule out collision. Intersecting boxes alone never prove it. Measurement errors fail the check. The original component solids stay separate.
 
 PartUp interprets touching as zero clearance, accepts equality and rejects shared material even at zero required clearance. Negative thresholds, missing or disabled components, and self-comparisons are errors. Indexed copies are separate instances. The policy applies to the active static pose only. Public syntax alone does not establish contact or motion semantics.
 
@@ -753,3 +753,7 @@ PartUp interprets touching as zero clearance, accepts equality and rejects share
 A rolling ball can touch a drilled rim where the cylindrical wall has ended. A periodic seam through the contact interval can prevent the native kernel from joining the trim loops. For a point-selected fillet immediately after a named difference with a straight solid circular tube, PartUp can reconstruct the tool with its seam a quarter turn away. It keeps the axis, endpoints, diameter and stock fixed, repeats the subtraction, resolves the selection again and runs the same fillet and validity checks. Failure preserves the original diagnostic.
 
 For a 9 mm post radius, bore bottom 1 mm above the plate and 2 mm foot radius, the ball at the mouth has centre (9+√3,0,2) mm. Its contact with the rim lies at (9,0,1) mm. Raising the bore bottom to 3 mm restores ordinary contact at (9,0,2) mm. The independent test in `tests/finish_controls.rs` checks both mouths and casts rays through the exported solid.
+
+### Partdown 3 skin placement
+
+[The preview guide](guide/partdown-3/index.md#skin-samples-and-thickness) describes the version-specific placement. A supported Partdown 3 planar grid lies on the exposed face. With increasing outer and inner directions U and V, the opposite corners move by −t normalize(U × V). An independent corner check corroborates this index order for one published Partdown 3 design. Partdown 2 continues to centre the panel on the grid. Neither version supports general bicubic skin construction.

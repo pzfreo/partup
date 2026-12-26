@@ -104,6 +104,19 @@ fn static_pair_checks() {
         }}"#
             ))
         };
+        let empty = "check no_collisions(sweep:[])";
+        if version == 3 {
+            pair(7, 6, empty).unwrap();
+            assert!(pair(2, 0, empty).err().unwrap().contains("share material"));
+            assert!(
+                pair(7, 6, "check no_collisions(sweep:[first])")
+                    .err()
+                    .unwrap()
+                    .contains("nonempty collision sweeps")
+            );
+        } else {
+            assert!(pair(7, 6, empty).is_err());
+        }
         let clear = "check no_collisions() check clearance(b,a)>=gap";
         let good = pair(7, 6, clear).unwrap();
         close(good.measurements.volume, 16.);
