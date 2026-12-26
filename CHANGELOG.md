@@ -1,5 +1,16 @@
 # PartUp releases
 
+## 0.2.9
+
+- Added `partup heal <INPUT.step> -o <OUTPUT.step>` for opt-in geometric/topological STEP repair with displacement guardrails and post-export AP214 round-trip verification, plus `partup build --verify` and extended `partup audit` mesh/tessellation checks (`open_mesh_edges`, `non_manifold_mesh_edges`, `non_manifold_mesh_vertices`, `untriangulated_faces`, `fine_tessellation_failed` with 3D coordinates and `1e-5 mm` pinched-seam detection) ([#179](https://github.com/pzfreo/partup/pull/179), [#181](https://github.com/pzfreo/partup/pull/181)).
+- Removed the hard-coded 16 MiB STEP/STL import cap (exposing optional `--max-import-bytes <N>`), propagated real `springrep` STEP import diagnostics on direct `.step` CLI inputs, and patched `springrep` to `2bf1498` for tolerant short-edge/micro-edge STEP healing ([#179](https://github.com/pzfreo/partup/pull/179), [#181](https://github.com/pzfreo/partup/pull/181)).
+- Added `partup survey` and upgraded `partup diff` using `quiddity` `0.7.4` for feature/pattern recognition, ranked surface-deviation correspondence and AP242 semantic PMI diffing ([#162](https://github.com/pzfreo/partup/pull/162)).
+- Added post-build geometric/DFM auditing (`partup audit`) and design-stated `check min_wall >= <length>` validation with structured `partup check` reporting ([#166](https://github.com/pzfreo/partup/pull/166)).
+- Added caller-owned bounded `partup::IncrementalCache` / `BuildStats` for fast prefix reuse across iterative edits ([#156](https://github.com/pzfreo/partup/issues/156)) and `prepare_preview()` for immutable preview mesh reuse across camera/clip changes ([#155](https://github.com/pzfreo/partup/issues/155)).
+- Added imported overlap cuts (`cut(import: ..., outside: true)`), single-section point-apex loft cuts (`cut(loft: ..., to: [x, y, z])`), 4-point centripetal open path splines, point-qualified directional hole witnesses, equal-section ruled loft exactness, separated skew spline prism Boolean recovery and Partdown 2/3 reference guide examples ([#141](https://github.com/pzfreo/partup/issues/141)–[#143](https://github.com/pzfreo/partup/issues/143), [#145](https://github.com/pzfreo/partup/issues/145), [#146](https://github.com/pzfreo/partup/issues/146), [#149](https://github.com/pzfreo/partup/issues/149), [#150](https://github.com/pzfreo/partup/issues/150), [#157](https://github.com/pzfreo/partup/issues/157), [#158](https://github.com/pzfreo/partup/issues/158), [#160](https://github.com/pzfreo/partup/issues/160), [#167](https://github.com/pzfreo/partup/issues/167)).
+
+The default CLI includes AP242 and `survey` (`quiddity` `0.7.4`) and keeps experimental features off. Rust library callers should review the new `IncrementalCache`, `AuditReport`, `HealReport`, `SurveyReport` and `CompileOptions` APIs.
+
 ## 0.2.8
 
 - Added closed `spline(plot(...))` periodic centripetal (α = 0.5) C² cubic loft and sweep sections (`Section::PeriodicSpline`) built as two simple-knot clamped cubic B-spline halves ([#137](https://github.com/pzfreo/partup/issues/137)).
