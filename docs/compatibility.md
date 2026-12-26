@@ -8,6 +8,10 @@ Source arguments keep their dimensions through sibling imports, imported tools a
 
 Rust callers can read `ast::Part::version` and `Assembly::version`. Code constructing a `Part` using a struct literal must now provide its language version.
 
+## Reusing preview meshes
+
+Rust callers can prepare one preview per solid with `prepare_preview()` and change cameras or clipping planes on each render. Geometry changes require a fresh preview. Tessellation settings are fixed at preparation time. No mesh is stored globally or shared between CLI processes.
+
 ## Cross-section profiles
 
 For `info --slices`, a triangle contributes only at stations strictly above its minimum and at or below its maximum along the chosen axis. This preserves the limit from the negative side at steps and coincident faces. Measurements still use the preview mesh and retain its approximation warnings.

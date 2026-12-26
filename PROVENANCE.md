@@ -13,6 +13,10 @@ Evidence for this milestone, linked by revision:
 
 These larger source files are outside the current subset. Only their structural observations inform this milestone. Future entries should identify the source revision, observed rule, local assumptions and independent test.
 
+## Reusing preview meshes
+
+For #155, an original rectangular plate with a central hole tests changing the width after preparing a view. Compare the PNG and fallback warnings with fresh rendering from the same PartUp solid. A synthetic warning tests preservation across repeated reports.
+
 ## Cross-section profiles
 
 PartUp #154 uses an original 6 × 8 × 10 box with a concentric 2 × 4 × 6 void. At interior stations the section area is the outer rectangle area minus the void rectangle area wherever the plane crosses the void. For timing, the generated plate is 110 × 110 × 6 mm with 100 through holes of radius 2 mm on a 10 × 10 grid at 10 mm spacing.

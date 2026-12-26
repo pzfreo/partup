@@ -411,20 +411,38 @@ pub(crate) fn render(body: &Brep) -> Result<Vec<u8>> {
     render_with(body, &RenderOptions::default())
 }
 
-struct TessellatedMesh {
+/// An immutable preview of one solid at the current tessellation settings.
+/// Reuse it across views and clips. Preparing a new solid requires a new
+/// preview. Dropping the preview releases its mesh.
+pub struct Preview {
     positions: Vec<Vec3>,
     triangles: Vec<[u32; 3]>,
     warnings: Vec<String>,
 }
 
-fn tessellate_body_with_fallback(body: &Brep) -> Result<TessellatedMesh> {
+impl Preview {
+    /// Render a view from this mesh. Clipping never changes later views.
+    pub fn render_png_with(&self, options: &RenderOptions) -> Result<Vec<u8>> {
+        render_mesh(&self.positions, &self.triangles, options)
+    }
+
+    /// Render a view and include the warnings from preparing this mesh.
+    pub fn render_png_report(&self, options: &RenderOptions) -> Result<RenderOutput> {
+        Ok(RenderOutput {
+            png: self.render_png_with(options)?,
+            warnings: self.warnings.clone(),
+        })
+    }
+}
+
+pub(crate) fn tessellate_body_with_fallback(body: &Brep) -> Result<Preview> {
     let span = springrep::measure::bbox(body).diagonal();
     if !(span.is_finite() && span > 0.) {
         return Err(Error::render("empty solid"));
     }
     let fine_err = match mesh::tessellate(body, &mesh::MeshOptions::new(span / 3000., 0.12)) {
         Ok(m) => {
-            return Ok(TessellatedMesh {
+            return Ok(Preview {
                 positions: m.positions,
                 triangles: m.triangles,
                 warnings: Vec::new(),
@@ -436,7 +454,7 @@ fn tessellate_body_with_fallback(body: &Brep) -> Result<TessellatedMesh> {
         if let Ok(m) = mesh::tessellate(body, &mesh::MeshOptions::new(span / div, ang))
             && !m.triangles.is_empty()
         {
-            return Ok(TessellatedMesh {
+            return Ok(Preview {
                 positions: m.positions,
                 triangles: m.triangles,
                 warnings: vec![format!(
@@ -463,7 +481,7 @@ fn tessellate_body_with_fallback(body: &Brep) -> Result<TessellatedMesh> {
             preview_ids.join(", ")
         )
     };
-    Ok(TessellatedMesh {
+    Ok(Preview {
         positions,
         triangles,
         warnings: vec![warning],
@@ -476,7 +494,7 @@ pub(crate) fn render_with(body: &Brep, options: &RenderOptions) -> Result<Vec<u8
 
 pub(crate) fn render_report(body: &Brep, options: &RenderOptions) -> Result<RenderOutput> {
     let mesh = tessellate_body_with_fallback(body)?;
-    let png = render_mesh(&mesh.positions, &mesh.triangles, options)?;
+    let png = mesh.render_png_with(options)?;
     Ok(RenderOutput {
         png,
         warnings: mesh.warnings,
@@ -1563,6 +1581,33 @@ mod tests {
     };
     use crate::{evaluate, parse};
     use std::{collections::BTreeMap, io::Read};
+
+    #[test]
+    fn preview_reports_keep_fallback_warnings() {
+        use super::{Preview, Vec3};
+        let preview = Preview {
+            positions: vec![
+                Vec3::new(0., 0., 0.),
+                Vec3::new(1., 0., 0.),
+                Vec3::new(0., 1., 0.),
+            ],
+            triangles: vec![[0, 1, 2]],
+            warnings: vec!["preview fallback: test".into()],
+        };
+        let mut first = preview
+            .render_png_report(&RenderOptions::default())
+            .unwrap();
+        assert_eq!(first.warnings, preview.warnings);
+        first.warnings.clear();
+        let opts = RenderOptions {
+            view: RenderView::Top,
+            ..Default::default()
+        };
+        assert_eq!(
+            preview.render_png_report(&opts).unwrap().warnings,
+            ["preview fallback: test"]
+        );
+    }
 
     #[test]
     fn station_ranges_match_hollow_box_and_full_scan() {

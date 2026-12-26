@@ -84,6 +84,25 @@ Build and render check the destination before compiling. They stage output in th
 
 See [STEP stock and quoted siblings](docs/guide/partdown-2/reference/imports.md) and [variable shell walls and local offsets](docs/guide/partdown-2/reference/drilling.md) for the new editing examples.
 
+### Reuse a preview in Rust
+
+On main, call `prepare_preview()` on a `Compiled`, `Assembly` or `LoadedStep` to tessellate once for several views. Each report includes the PNG bytes and any tessellation warnings.
+
+```rust
+fn views(part: &partup::Compiled) -> partup::Result<Vec<partup::RenderOutput>> {
+    use partup::{RenderOptions, RenderView};
+    let preview = part.prepare_preview()?;
+    [RenderView::Iso, RenderView::Front, RenderView::Top]
+        .into_iter()
+        .map(|view| preview.render_png_report(&RenderOptions {
+            view, ..Default::default()
+        }))
+        .collect()
+}
+```
+
+Each preview owns a snapshot of one mesh. Prepare a new preview after editing the design. Dropping the old preview frees its mesh. Separate CLI invocations do not share previews.
+
 ### Verify before export
 
 This Python example uses only the standard library and the installed CLI. It runs in a fresh temporary directory, checks the requested variant and prints the retained output path.

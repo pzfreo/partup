@@ -68,6 +68,12 @@ pub struct Assembly {
     solid: Brep,
 }
 impl Assembly {
+    /// Tessellate once for repeated views of this solid. The returned
+    /// preview owns its mesh and remains a snapshot if the design changes.
+    pub fn prepare_preview(&self) -> Result<crate::Preview> {
+        crate::render::tessellate_body_with_fallback(&self.solid)
+    }
+
     pub fn render_png(&self) -> Result<Vec<u8>> {
         crate::render::render(&self.solid)
     }

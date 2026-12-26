@@ -79,6 +79,12 @@ impl Compiled {
         step::export_ap242_from(&self.model, &self.solid, policy)
     }
 
+    /// Tessellate once for repeated views of this solid. The returned
+    /// preview owns its mesh and remains a snapshot if the design changes.
+    pub fn prepare_preview(&self) -> Result<crate::Preview> {
+        crate::render::tessellate_body_with_fallback(&self.solid)
+    }
+
     /// Render a deterministic orthographic PNG preview from the cached B-rep.
     pub fn render_png(&self) -> Result<Vec<u8>> {
         render::render(&self.solid)
@@ -138,6 +144,6 @@ pub use inspect::{
 };
 mod render;
 pub use render::{
-    ClipAxis, ClipPlane, CrossSection, DEFAULT_SLICE_COUNT, RenderOptions, RenderOutput,
+    ClipAxis, ClipPlane, CrossSection, DEFAULT_SLICE_COUNT, Preview, RenderOptions, RenderOutput,
     RenderView, parse_slice_spec, render_png, render_png_with,
 };

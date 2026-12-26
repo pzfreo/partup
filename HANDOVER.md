@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Reusing preview meshes
+
+PartUp #155 adds prepare_preview() to compiled parts, assemblies and loaded STEP solids. The caller owns the resulting immutable mesh. Existing single-view and check-only paths retain their lifetimes. See tests/preview.rs.
+
 ## PartUp 0.2.8
 
 Patch release from main through 1c3c5e2. See CHANGELOG.md for periodic plot splines, exterior line-contact unions, hub filleting, structured errors, module layout, preview/slice speedups and core bug fixes. The 0.3.0 milestone remains separate.
