@@ -1,5 +1,5 @@
 //! Opt-in geometric and topological STEP healing pipeline (`partup heal`)
-//! and strict round-trip STEP verification (`partup build --verify`).
+//! and tolerant-aware round-trip STEP verification (`partup build --verify`).
 //!
 //! Ordered from least invasive to more invasive:
 //! 1. Standard `springrep` geometric & topology healing (`step::read_with(strict: false)`).
@@ -10,7 +10,7 @@
 //!
 //! Every repair step is guarded against exceeding `--max-move` (measured cumulatively
 //! against the original input geometry), dropping major faces, or corrupting solid
-//! volume, and the actual written AP214 STEP output is verified via strict round-trip
+//! volume, and the actual written AP214 STEP output is verified via round-trip
 //! readback + full B-rep and tessellation audit.
 
 use crate::audit::{AuditOptions, AuditReport, AuditSeverity, AuditWarning, audit_brep};
@@ -589,77 +589,117 @@ fn build_preflight_haecceity_report(bytes: &[u8], rejected: &[String]) -> AuditR
     }
 }
 
-/// Strictly verify written STEP bytes by round-tripping with `strict: true`
-/// (rejecting any STEP that requires silent healing on readback) and running
+/// Verify written STEP bytes by round-tripping through `springrep::step` and running
 /// the full B-rep + tessellation + mesh manifoldness audit.
+///
+/// Tolerant solids that require local vertex/edge tolerances (`strict: true` rejects
+/// gaps `> 1e-7 mm` while `strict: false` reads a valid watertight solid) emit
+/// non-fatal `AuditSeverity::Warning` entries (`step_roundtrip_unstrict` /
+/// `step_roundtrip_tolerant`) without marking `solid_valid = false` or failing `clean`.
+/// Only real fatal defects (`step_rejected` on tolerant read, `solid_invalid`,
+/// `empty_solid`, `self_intersection`, `untriangulated_faces`,
+/// `fine_tessellation_failed`, `non_manifold_mesh_edges`, `non_manifold_mesh_vertices`,
+/// and verified `open_mesh_edges`) fail `clean`.
 pub fn verify_step_roundtrip(
     bytes: &[u8],
     name: &str,
 ) -> Result<(bool, AuditReport, Option<HealMetrics>)> {
     let v_opts = validity_audit_options();
     let strict_res = step::read_with(bytes, name, &step::ReadOptions::default().strict(true));
-    let mut strict_errors: Vec<String> = Vec::new();
-    let (reread_brep, reread_rejected, reread_crossed, reread_tolerant) = match strict_res {
-        Ok(imp) if imp.brep.face_count() > 0 && imp.rejected.is_empty() => (
-            Some(imp.brep),
-            imp.rejected,
-            imp.crossed.len(),
-            imp.tolerant.len(),
-        ),
-        Ok(imp) => {
-            strict_errors.extend(imp.rejected.iter().cloned());
-            // Fall back to strict: false only to collect full B-rep/mesh diagnostic locations.
-            match step::read_with(bytes, name, &step::ReadOptions::default().strict(false)) {
-                Ok(fb) => (
-                    (fb.brep.face_count() > 0).then_some(fb.brep),
-                    fb.rejected,
-                    fb.crossed.len(),
-                    fb.tolerant.len(),
-                ),
-                Err(_) => (
-                    (imp.brep.face_count() > 0).then_some(imp.brep),
-                    imp.rejected,
-                    imp.crossed.len(),
-                    imp.tolerant.len(),
-                ),
+    let mut strict_notices: Vec<String> = Vec::new();
+    let (reread_brep, reread_rejected, reread_crossed, reread_tolerant, reread_healed_max_mm) =
+        match strict_res {
+            Ok(imp) if imp.brep.face_count() > 0 && imp.rejected.is_empty() => (
+                Some(imp.brep),
+                imp.rejected,
+                imp.crossed.len(),
+                imp.tolerant.len(),
+                0.0_f64,
+            ),
+            Ok(imp) => {
+                strict_notices.extend(imp.rejected.iter().cloned());
+                // Tolerant read (`strict: false`) validates real-world STEP solids with local tolerances.
+                match step::read_with(bytes, name, &step::ReadOptions::default().strict(false)) {
+                    Ok(fb) => {
+                        let diag = collect_import_diagnostics(&fb);
+                        let moved = diag.healed_max_moved_mm.max(diag.healed_max_surfaces_mm);
+                        (
+                            (fb.brep.face_count() > 0).then_some(fb.brep),
+                            fb.rejected,
+                            fb.crossed.len(),
+                            fb.tolerant.len(),
+                            moved,
+                        )
+                    }
+                    Err(_) => (
+                        (imp.brep.face_count() > 0).then_some(imp.brep),
+                        imp.rejected,
+                        imp.crossed.len(),
+                        imp.tolerant.len(),
+                        0.0_f64,
+                    ),
+                }
             }
-        }
-        Err(e) => {
-            return Err(Error::export(format!("STEP round-trip read failed: {e}")));
-        }
-    };
+            Err(e) => {
+                return Err(Error::export(format!("STEP round-trip read failed: {e}")));
+            }
+        };
 
     let mut report = if let Some(ref b) = reread_brep {
-        audit_brep(b, None, Some(bytes), &v_opts)
+        let mut rep = audit_brep(b, None, Some(bytes), &v_opts);
+        append_rejected_warnings(&mut rep, &reread_rejected);
+        rep
     } else {
         build_preflight_haecceity_report(bytes, &reread_rejected)
     };
-    append_rejected_warnings(&mut report, &reread_rejected);
-    for msg in strict_errors.iter().take(4) {
-        if !reread_rejected.contains(msg) {
-            report.warnings.push(AuditWarning {
-                code: "step_roundtrip_unstrict".into(),
-                severity: AuditSeverity::Error,
-                message: format!("exported STEP failed strict readback without healing: {msg}"),
-                count: Some(1),
-                measured_mm: None,
-                threshold_mm: None,
-                location_mm: None,
-                bbox_mm: None,
-                faces: Vec::new(),
-                edges: Vec::new(),
-                feature: None,
-            });
-            report.passed = false;
-            report.solid_valid = false;
-        }
-    }
-    if reread_tolerant > 0 && !report.has_errors() {
+    // Distinguish genuine tolerant STEP solids (`reread_tolerant > 0` or sub-micron roundoff)
+    // from broken exported STEPs that required significant geometric healing (`> 1e-3 mm`) on readback.
+    if reread_tolerant == 0 && reread_healed_max_mm > 1e-3 {
         report.warnings.push(AuditWarning {
-            code: "step_roundtrip_tolerant".into(),
+            code: "step_roundtrip_healed".into(),
             severity: AuditSeverity::Error,
             message: format!(
-                "exported STEP required tolerant fallback on {reread_tolerant} solid(s) during readback"
+                "exported STEP required {reread_healed_max_mm:.4} mm geometric healing on readback"
+            ),
+            count: Some(1),
+            measured_mm: Some(reread_healed_max_mm),
+            threshold_mm: Some(1e-3),
+            location_mm: None,
+            bbox_mm: None,
+            faces: Vec::new(),
+            edges: Vec::new(),
+            feature: None,
+        });
+        report.passed = false;
+        report.solid_valid = false;
+    } else {
+        for msg in strict_notices.iter().take(4) {
+            if !reread_rejected.contains(msg) {
+                report.warnings.push(AuditWarning {
+                    code: "step_roundtrip_unstrict".into(),
+                    severity: AuditSeverity::Warning,
+                    message: format!(
+                        "exported STEP required local tolerances on readback (strict read notice: {msg})"
+                    ),
+                    count: Some(1),
+                    measured_mm: None,
+                    threshold_mm: None,
+                    location_mm: None,
+                    bbox_mm: None,
+                    faces: Vec::new(),
+                    edges: Vec::new(),
+                    feature: None,
+                });
+                report.passed = false;
+            }
+        }
+    }
+    if reread_tolerant > 0 {
+        report.warnings.push(AuditWarning {
+            code: "step_roundtrip_tolerant".into(),
+            severity: AuditSeverity::Warning,
+            message: format!(
+                "exported STEP uses local tolerances on {reread_tolerant} solid(s) during readback"
             ),
             count: Some(reread_tolerant),
             measured_mm: None,
@@ -671,7 +711,6 @@ pub fn verify_step_roundtrip(
             feature: None,
         });
         report.passed = false;
-        report.solid_valid = false;
     }
     if reread_crossed > 0
         && !report
@@ -702,14 +741,12 @@ pub fn verify_step_roundtrip(
     let clean = report.solid_valid
         && !report.has_errors()
         && reread_rejected.is_empty()
-        && strict_errors.is_empty()
-        && reread_crossed == 0
-        && reread_tolerant == 0;
+        && reread_crossed == 0;
     Ok((clean, report, metrics))
 }
 
 /// Run the opt-in multi-pass STEP healing pipeline on raw STEP bytes and verify
-/// the resulting AP214 STEP via strict round-trip readback + full audit.
+/// the resulting AP214 STEP via round-trip readback + full audit.
 pub fn heal_step(bytes: &[u8], name: &str, options: &HealOptions) -> Result<HealReport> {
     if !options.tolerance_mm.is_finite() || options.tolerance_mm <= 0.0 {
         return Err(Error::usage(
@@ -1045,7 +1082,7 @@ pub fn heal_step(bytes: &[u8], name: &str, options: &HealOptions) -> Result<Heal
         return Err(Error::model(format!("STEP heal failed: {reason}")));
     };
 
-    // 5. Write AP214 STEP and run strict post-flight round-trip audit on the actual written bytes.
+    // 5. Write AP214 STEP and run post-flight round-trip audit on the actual written bytes.
     let step_output = step::write(&final_brep, name).map_err(|e| Error::export(e.to_string()))?;
     let (clean, defects_after, reread_metrics) =
         verify_step_roundtrip(step_output.as_bytes(), name)?;
@@ -1117,5 +1154,100 @@ mod tests {
         )
         .unwrap();
         assert!(!has_micro_edges(cyl.solid()));
+    }
+
+    #[test]
+    fn verify_step_roundtrip_distinguishes_submicron_tolerance_from_large_readback_healing() {
+        let step = crate::compile(
+            &crate::parse(
+                r#"partdown 2 part "Box" { sketch s on xy { p = rect(20, 10) } b = extrude(s, 6) }"#,
+            )
+            .unwrap(),
+            &Default::default(),
+        )
+        .unwrap()
+        .export_step()
+        .unwrap();
+
+        let perturb = |dx: f64| -> String {
+            let cp_id = step
+                .lines()
+                .find_map(|line| {
+                    let pos = line.find("VERTEX_POINT(")?;
+                    let hash = line[pos..].find('#')?;
+                    let rest = &line[pos + hash..];
+                    let end = rest.find([')', ',', ' ']).unwrap_or(rest.len());
+                    Some(rest[..end].to_owned())
+                })
+                .expect("VERTEX_POINT");
+            let prefix = format!("{cp_id}=");
+            let mut out = String::with_capacity(step.len() + 32);
+            let mut done = false;
+            for line in step.lines() {
+                if !done
+                    && line.trim_start().starts_with(&prefix)
+                    && line.contains("CARTESIAN_POINT")
+                {
+                    let first = line.find('(').unwrap();
+                    let second = line[first + 1..].find('(').unwrap();
+                    let open = first + 1 + second + 1;
+                    let close = open + line[open..].find(')').unwrap();
+                    let coords: Vec<f64> = line[open..close]
+                        .split(',')
+                        .map(|s| s.trim().parse::<f64>().unwrap())
+                        .collect();
+                    out.push_str(&format!(
+                        "{}{:.9},{:.9},{:.9}{}\n",
+                        &line[..open],
+                        coords[0] + dx,
+                        coords[1],
+                        coords[2],
+                        &line[close..]
+                    ));
+                    done = true;
+                } else {
+                    out.push_str(line);
+                    out.push('\n');
+                }
+            }
+            assert!(done);
+            out
+        };
+
+        // 1. Small 0.0005 mm local tolerance (fails strict 1e-7 mm read, within 1e-3 mm):
+        //    emits non-fatal Warning and keeps clean == true, solid_valid == true.
+        let mild_step = perturb(0.0005);
+        let (clean_mild, rep_mild, metrics_mild) =
+            verify_step_roundtrip(mild_step.as_bytes(), "mild_tolerant").unwrap();
+        assert!(
+            clean_mild,
+            "mild tolerant STEP must pass clean with warning: {:?}",
+            rep_mild.warnings
+        );
+        assert!(rep_mild.solid_valid);
+        assert!(!rep_mild.has_errors());
+        assert!(metrics_mild.is_some());
+        assert!(
+            rep_mild.warnings.iter().any(|w| {
+                w.code == "step_roundtrip_unstrict" && w.severity == AuditSeverity::Warning
+            }),
+            "expected non-fatal step_roundtrip_unstrict warning: {:?}",
+            rep_mild.warnings
+        );
+
+        // 2. Broken unhealed 0.005 mm gap (not a tolerant solid; requires 0.005 mm healing):
+        //    must still fail clean with AuditSeverity::Error `step_roundtrip_healed`.
+        let gapped_step = perturb(0.005);
+        let (clean_gap, rep_gap, _) =
+            verify_step_roundtrip(gapped_step.as_bytes(), "broken_gapped").unwrap();
+        assert!(!clean_gap);
+        assert!(!rep_gap.solid_valid);
+        assert!(
+            rep_gap.warnings.iter().any(|w| {
+                w.code == "step_roundtrip_healed" && w.severity == AuditSeverity::Error
+            }),
+            "expected fatal step_roundtrip_healed error: {:?}",
+            rep_gap.warnings
+        );
     }
 }
