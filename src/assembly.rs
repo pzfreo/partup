@@ -1,6 +1,8 @@
 //! Static poses. A joint maps a child attachment frame onto an already
 //! positioned parent frame. Solids are never fused at a joint.
 use super::Reader;
+#[path = "pin_slot.rs"]
+mod pin_slot;
 use crate::ir::{Frame, Measurements};
 use crate::{
     eval::{Env, Overrides, evaluate_component, numeric_overrides},
@@ -16,7 +18,38 @@ use std::{
 type Result<T> = std::result::Result<T, String>;
 type Frames = BTreeMap<String, Frame>;
 
+/// Component relationships declared by the author, including nested instances.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Relationship {
+    Threaded {
+        fastener: String,
+        recipient: String,
+    },
+    PinSlot {
+        slot: String,
+        pin: String,
+        same_way: bool,
+    },
+}
+type Relationships = BTreeMap<String, Relationship>;
+fn inherit(out: &mut Relationships, prefix: &str, child: Relationships) {
+    for (name, mut rel) in child {
+        let (a, b) = match &mut rel {
+            Relationship::Threaded {
+                fastener,
+                recipient,
+            } => (fastener, recipient),
+            Relationship::PinSlot { slot, pin, .. } => (slot, pin),
+        };
+        for endpoint in [a, b] {
+            *endpoint = format!("{prefix}.{endpoint}");
+        }
+        out.insert(format!("{prefix}.{name}"), rel);
+    }
+}
+
 pub struct Assembly {
+    pub relationships: Relationships,
     pub version: crate::LanguageVersion,
     pub name: String,
     pub parameters: Vec<Parameter>,
@@ -124,6 +157,7 @@ fn verify_pose(checks: &[Check], placed: &BTreeMap<String, Brep>) -> Result<()> 
 }
 
 struct Plan {
+    relationships: Relationships,
     checks: Vec<Check>,
     version: crate::LanguageVersion,
     parameters: Vec<Parameter>,
@@ -317,6 +351,7 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
     let mut linear = BTreeSet::new();
     let mut env = Env::default();
     let mut parameters = vec![];
+    let mut relationships = Relationships::new();
     let mut names = BTreeSet::from(["world".to_owned()]);
     while !r.take("}") {
         let kind = r.ident()?;
@@ -370,6 +405,39 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
             let id = r.ident()?.to_owned();
             r.expect("=")?;
             match kind {
+                "fit" | "close" => {
+                    r.expect(if kind == "fit" {
+                        "threaded"
+                    } else {
+                        "pin_slot"
+                    })?;
+                    r.expect("(")?;
+                    let a = r.endpoint()?;
+                    r.expect(",")?;
+                    let b = r.endpoint()?;
+                    let relation = if kind == "fit" {
+                        Relationship::Threaded {
+                            fastener: a,
+                            recipient: b,
+                        }
+                    } else {
+                        r.expect(",")?;
+                        r.expect("same_way")?;
+                        r.expect(":")?;
+                        let same_way = match r.ident()? {
+                            "true" => true,
+                            "false" => false,
+                            _ => return Err(r.error("expected boolean same_way")),
+                        };
+                        Relationship::PinSlot {
+                            slot: a,
+                            pin: b,
+                            same_way,
+                        }
+                    };
+                    r.expect(")")?;
+                    relationships.insert(id.clone(), relation);
+                }
                 "use" => {
                     let nested = r.take("assembly");
                     if !nested {
@@ -461,6 +529,7 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
         return Err("unknown assembly parameter".into());
     }
     Ok(Plan {
+        relationships,
         checks,
         version: doc.version,
         parameters,
@@ -478,6 +547,7 @@ fn arr(p: Vec3) -> [f64; 3] {
 }
 #[derive(Clone)]
 struct Instance {
+    relationships: Relationships,
     uses_facets: bool,
     sets: BTreeMap<String, Vec<Frame>>,
     solid: Brep,
@@ -573,6 +643,7 @@ impl Loader<'_> {
                 return Err("cannot flatten component PMI".into());
             }
             Instance {
+                relationships: Relationships::new(),
                 uses_facets: m.uses_facets(),
                 solid: crate::step::build(&m).map_err(|e| e.to_string())?,
                 frames: m.frames,
@@ -612,6 +683,13 @@ impl Loader<'_> {
         Ok(result)
     }
     fn solve(&mut self, plan: Plan) -> Result<Instance> {
+        let mut components = BTreeSet::new();
+        let mut relationships = Relationships::new();
+        let need_geometry = !plan.checks.is_empty()
+            || plan
+                .relationships
+                .values()
+                .any(|r| matches!(r, Relationship::PinSlot { .. }));
         let mut placed = BTreeMap::new();
         let mut frames = plan.frames;
         let mut sets = BTreeMap::<String, Vec<Frame>>::new();
@@ -674,8 +752,14 @@ impl Loader<'_> {
                         for (key, f) in copy.frames {
                             frames.insert(format!("{}[{i}].{key}", u.id), f);
                         }
+                        components.insert(format!("{}[{i}]", u.id));
+                        inherit(
+                            &mut relationships,
+                            &format!("{}[{i}]", u.id),
+                            copy.relationships,
+                        );
                         solid.append(&copy.solid);
-                        if !plan.checks.is_empty() {
+                        if need_geometry {
                             placed.insert(format!("{}[{i}]", u.id), copy.solid);
                         }
                     }
@@ -695,16 +779,47 @@ impl Loader<'_> {
             for (k, v) in instance.sets {
                 sets.insert(format!("{}.{}", u.id, k), v);
             }
+            components.insert(u.id.clone());
+            inherit(&mut relationships, &u.id, instance.relationships);
             solid.append(&instance.solid);
-            if !plan.checks.is_empty() {
+            if need_geometry {
                 placed.insert(u.id, instance.solid);
             }
         }
         if !joints.is_empty() {
             return Err("unknown joint component".into());
         }
+        for (name, rel) in plan.relationships {
+            match &rel {
+                Relationship::Threaded {
+                    fastener,
+                    recipient,
+                } => {
+                    let root = |id: &str| -> Result<String> {
+                        let group = format!("{id}[");
+                        if !components.contains(id)
+                            && !components.iter().any(|k| k.starts_with(&group))
+                        {
+                            return Err(format!("unknown fit component {id}"));
+                        }
+                        Ok(id.split('[').next().unwrap().to_owned())
+                    };
+                    if root(fastener)? == root(recipient)? {
+                        return Err(format!("fit {name} requires distinct components"));
+                    }
+                }
+                Relationship::PinSlot {
+                    slot,
+                    pin,
+                    same_way,
+                } => pin_slot::verify(&frames, &placed, slot, pin, *same_way)
+                    .map_err(|e| format!("pin_slot {name}: {e}"))?,
+            }
+            relationships.insert(name, rel);
+        }
         verify_pose(&plan.checks, &placed)?;
         Ok(Instance {
+            relationships,
             uses_facets,
             solid,
             frames,
@@ -727,6 +842,7 @@ pub fn compile_assembly_with(
     let root = path.parent().ok_or("missing assembly directory")?;
     let name = plan.name.clone();
     let Instance {
+        relationships,
         solid,
         frames,
         uses_facets,
@@ -760,6 +876,7 @@ pub fn compile_assembly_with(
     }
     let faces = solid.face_ids().count();
     Ok(Assembly {
+        relationships,
         version,
         parameters,
         uses_facets,

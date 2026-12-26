@@ -613,7 +613,7 @@ A nested `plot` may supply the rows of a planar `skin` grid. Row and column vari
 
 ### Thread pilots and world offsets
 
-`hole(stock.top,at:[0,0],thread:"M4")` cuts a 3.3 mm pilot and `"M5"` cuts a 4.2 mm pilot. PartUp stores the designation in `model.metadata.threads` under the feature name. STEP contains a plain cylindrical pilot. No helical thread or automatic thread PMI is emitted. Other thread sizes and assembly fit rules remain unresolved. In particular the tee nut in #44 gives an external barrel diameter, which cannot establish an M8 pilot.
+`hole(stock.top,at:[0,0],thread:"M4")` cuts a 3.3 mm pilot and `"M5"` cuts a 4.2 mm pilot. PartUp stores the designation in `model.metadata.threads` under the feature name. STEP contains a plain cylindrical pilot. No helical thread or automatic thread PMI is emitted. Other thread sizes remain unresolved. In particular the tee nut in #44 gives an external barrel diameter, which cannot establish an M8 pilot.
 
 `repeat(block,at:[[0,0,0],[5,0,2],[0,8,4]])` uses world translation offsets. The seed already exists, so a single zero offset adds no new copy. Duplicate offsets are rejected. As with counted patterns, a group must have one common Boolean operation.
 
@@ -763,3 +763,13 @@ For a 9 mm post radius, bore bottom 1 mm above the plate and 2 mm foot radius, t
 [Two published designs](../PROVENANCE.md#partdown-2-rigid-step-placement-2026-12-26) use a placed import. PartUp reads `origin` as a **source frame**. With origin o and orthonormal columns R = [x, z × x, z], a source point p becomes Rᵀ(p − o). To request an active move p ↦ A p + t, supply R = Aᵀ and o = −Aᵀt. To undo that move on a second import, supply R = A and o = t. Both frames must be right-handed.
 
 A STEP round trip can check rigid geometry if the intermediate solid is tested against the requested move and the final solid against the original. An inverse alone could cancel a mistaken convention. This exercise crosses file boundaries and makes no promise about feature history, entity numbers or assembly metadata. It cannot establish support for a native move operation, scaling or mirroring.
+
+### Assembly relationships
+
+`fit fastening = threaded(screws, housing)` records a fastener and recipient. Both must resolve to distinct component uses. A group name covers its active copies, and an index selects a placed copy. This declaration neither cuts a pilot nor certifies mating dimensions. No diameter, pitch or engagement depth is inferred. Use an explicit diameter when a pilot default is unknown.
+
+`close guide = pin_slot(rail.track, peg.axis_ref, same_way:true)` checks the pose determined by the joints. The slot frame's X axis follows the straight centreline and its origin projects between the two end centres. The pin frame's Z axis must coincide with a full external cylindrical surface's axis. The two Z directions must agree for `true` and oppose for `false`. Supply the flag explicitly. Both endpoint frames must belong to separate placed components.
+
+PartUp recognises a through slot with two straight walls and two semicircular ends joining the same pair of parallel faces. The pin must overlap the plate axially and stay on the centreline. Beyond an end centre the extra travel is at most the slot radius minus the pin radius. For example, a Ø3 pin in a 4 mm wide slot with ends at ±5 mm can reach ±5.5 mm. These are static checks. They do not position disconnected components, solve a mechanism, animate motion or check unrelated collisions. Ambiguous geometry and unsupported slots fail explicitly.
+
+Rust callers can inspect `Assembly.relationships` by declaration name, including qualified names in nested assemblies. The flat STEP snapshot carries geometry only. See [the original controls](https://github.com/pzfreo/partup/blob/main/tests/relationships.rs).

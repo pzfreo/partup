@@ -155,6 +155,7 @@ AP242 includes stable identifiers by default. Use `--no-uuids` to omit them. Sup
 - Sketch helices can exceed 100 turns subject to a [geometry budget](docs/compatibility.md#file-dependencies-and-resource-limits). A single spline cannot form a periodic loop by repeating the first point.
 
 - Assemblies export a flat AP214 snapshot. Joint motion and hierarchy are omitted. Component volumes include overlaps.
+- [Assembly relationships](docs/compatibility.md#assembly-relationships) retain threaded fit intent and verify pin travel in a straight through slot at the active pose.
 - For a positive quarter-turn about local Y, a positive X radius turns toward the sketch normal. Recheck partial turns and cuts that compensated for the old sign outside XZ.
 - Check the active assembly pose in Partdown 2 and 3 with `check no_collisions()` and `check clearance(a,b) >= 2 mm`. See [static checks](docs/guide/partdown-2/reference/assemblies.md#static-assembly-checks).
 - [Draft existing vertical caps](docs/guide/partdown-3/index.md#draft-on-an-existing-solid) about an XY plane in Partdown 3. For a rigid move across STEP files, see [source-frame placement](docs/compatibility.md#rigid-placement-of-imported-step-in-partdown-2).

@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Static relationships (#44 and #45)
+
+See tests/relationships.rs for fit metadata, nested names and geometric slot checks. The joint tree must already resolve. See tests/thread_pilots.rs for independent pilot controls. M8 remains an explicit diagnostic. The earlier open notes on fit preservation and slot association below are superseded.
+
 ## Tapered walls and inch lengths (#108)
 
 Partdown 3 lowers inch literals to millimetres in the per-document reader. V2 still rejects them. The downward draft and open loft already matched the geometric evidence. See tests/grid_tubes.rs for the integrated areas, and tests/versions.rs for the dimension and range checks.
