@@ -1046,3 +1046,11 @@ Rechecked the pinned MIT rear mount in the #49 entry above through line 24. The 
 ### Circular sketch tracks (2026-12-26)
 
 The MIT [cam](https://github.com/letazancode/claude-3d-builds/blob/fa2d53449a3dfe7c8356695c60f2af1f716740a7/builds/kinetic-wave-sculpture/source/cam.part.txt#L30) listed under “Sculpt groups and colour points” uses `track(profile)` on an eccentric disk. The profile is the original sketch. The evaluated circle is retained in world coordinates. Neither a fixed reference point nor a motion constraint follows from the part alone. An independent XZ disk checks plane sign, sketch offset, parameter variation and volume.
+
+### Symmetric through cuts and planar grids (2026-12-26)
+
+[PartUp #53](https://github.com/pzfreo/partup/issues/53) describes a symmetric cut without depth and a grid outside the uniform subset. Used only this description, existing PartUp spelling and the independent examples here. Neither linked design was opened. These interpretations do not establish the intended geometry of a particular external design.
+
+A complete through cutter spans both sides of a sketch. An inclined cylinder of radius 2 whose axis has normal component 0.8 removes area 4π/0.8 per horizontal slice. A finite 4 mm tool removes 16π and has its centre at the original sketch.
+
+For a planar grid, the model is O + s U + t V with independent monotone sample positions. The cross product of (12,0,16) and (3,6,4) is (−96,0,72), giving area 120 and a unit normal (−0.8,0,0.6). A separate skew pocket tests that flipping the cutting normal leaves the footprint unchanged.

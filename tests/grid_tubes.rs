@@ -94,3 +94,55 @@ fn fractional_coil() {
     let length = 1.25 * (8. * PI).hypot(4.);
     assert!((measure::volume(&b) - length * PI / 4.).abs() < 1e-6);
 }
+
+#[test]
+fn nonuniform_panel_preserves_skew_and_normal_thickness() {
+    // Span vectors (12,0,16) and (3,6,4) have cross product
+    // (-96,0,72). The latter has 5 mm of shear along the first.
+    let grid = "let net=[[[0,0,0],[3,0,4],[12,0,16]],
+        [[0.75,1.5,1],[3.75,1.5,5],[12.75,1.5,17]],
+        [[3,6,4],[6,6,8],[15,6,20]]] sheet=skin(net,thick:2)";
+    let b = read(2, grid).unwrap();
+    assert!((measure::volume(&b) - 240.).abs() < 1e-7);
+    for corner in [
+        Vec3::ZERO,
+        Vec3::new(12., 0., 16.),
+        Vec3::new(3., 6., 4.),
+        Vec3::new(15., 6., 20.),
+    ] {
+        for sign in [-1., 1.] {
+            let vertex = corner + Vec3::new(-0.8, 0., 0.6) * sign;
+            assert!(
+                b.vertex_ids()
+                    .any(|id| b.vertex(id).point.dist(vertex) < LINEAR)
+            );
+        }
+    }
+    for bad in [
+        grid.replace("[6,6,8]", "[9,6,12]"),
+        grid.replace("[6,6,8]", "[6,6,8.01]"),
+        grid.replace("[3,0,4]", "[0,0,0]"),
+        grid.replace("[3,0,4]", "[15,0,20]"),
+    ] {
+        assert!(read(2, &bad).is_err());
+    }
+}
+
+#[test]
+fn reversing_a_surface_cut_does_not_mirror_its_footprint() {
+    for (direction, depth, z) in [(1, 6., 9.), (-1, 4., 1.)] {
+        let b = read(
+            2,
+            &format!(
+                "sketch s on xy {{ outline=rect(20,12) }} stock=extrude(s,10)
+            let net=[[[-5,-2,4],[3,-2,4]],[[-3,2,4],[5,2,4]]]
+            pocket=cut(surface:net,toward:[0,0,{direction}])"
+            ),
+        )
+        .unwrap();
+        assert!((measure::volume(&b) - (2400. - 32. * depth)).abs() < 1e-7);
+        surface(&b, [4.5, 1., z]);
+        surface(&b, [-4.5, -1., z]);
+        assert!(measure::face_at(&b, Vec3::new(4.5, -1., z)).unwrap().1 > 0.5);
+    }
+}

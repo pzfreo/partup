@@ -84,7 +84,7 @@ These are PartUp conventions inferred from designs or chosen for the local subse
 See the [hub](../examples/hub.part), [roller](../examples/roller.part) and [regression tests](../tests/m6.rs). The grammar above sketches the structure. The following local rules constrain operation order and options.
 
 - Start with an additive sweep. Sketches and local bindings resolve in source order. Later extrusions and revolutions add material to the running body. A sketch such as `sketch t on plate.top` requires a unique surviving supported plane at that step. A bottom support reverses the outward direction. The history limit is 1,024 statements.
-- `cut(t)` extends through the body's bounds with a 1 mm margin on each end. `cut(t, depth: 3)` goes inward. An ordinary finite cut measures `from` and `depth` in that same inward direction. With outward unit normal n and sketch point P the interval runs from P − n × from to P − n × (from + depth). Omitted `from` defaults to zero. Negative values start outside the plane. Additive extrusion offsets still follow the outward normal. See R071 for the unresolved combinations with true direction or intersection flags. The linear direction flags are `down` and `both`. A cut with `outside: true` keeps the intersection.
+- `cut(t)` or `cut(t,both:true)` extends through the body's bounds with a 1 mm margin on each end. `cut(t, depth: 3)` goes inward. An ordinary finite cut measures `from` and `depth` in that same inward direction. With outward unit normal n and sketch point P the interval runs from P − n × from to P − n × (from + depth). Omitted `from` defaults to zero. Negative values start outside the plane. Additive extrusion offsets still follow the outward normal. See R071 for the unresolved combinations with true direction or intersection flags. The linear direction flags are `down` and `both`. A cut with `outside: true` keeps the intersection.
 - `revolve(s, axis: y, at: 2, angle: 180 deg)` rotates around the local line x = 2. For axis x, the offset specifies y. For a nonzero direction vector [u,v], the signed offset follows the normal [−v,u] divided by the vector length. Omitted offsets are zero. Signed turns must have magnitude greater than zero and at most 360 degrees. The default is a full turn. On XZ, positive partial turns about local y move a +u point toward negative world Y. Use `cut(s, axis: y)` for a revolved cutter.
 - PartUp also accepts explicit `union(a,b)`, `difference(a,b)` and `intersection(a,b)`. Operands name individual sweep tools or previous explicit boolean results. The result replaces the running body.
 - In Rust, `model.topology.face(key)` checks a surviving face name. Raw topology labels use the stored positive-height sweep, so their start/end aliases can differ from the directed references in Partdown. `model.topology.edge(a,b)` finds a unique edge shared by two named faces and returns its endpoints. Missing or ambiguous matches fail. These references depend on surviving generating names. They cannot recover an arbitrary face after a split or deletion.
@@ -100,7 +100,7 @@ These rules describe PartUp's implementation. See [the M7 tests](../tests/m7.rs)
 - A standalone `ellipse(width,height,center:[x,y])` uses full dimensions on the sketch axes. The centre is optional. Four rational quadratic quarters preserve the ellipse under extrusion. Subtracting a strictly nested ellipse produces a through opening. For offset centres, the distance between centres in outer unit-circle coordinates plus the larger inner-to-outer radius ratio must be less than one. This conservative test can reject some contained offsets.
 - An ellipse or elliptical band may intersect one axis-aligned, square-cornered `rect` using `*` or `&` in either order. For example, `(ellipse(14,10) - ellipse(10,6)) * rect(16,2)` produces two disjoint pieces. Clipping retains exact rational arcs. Crossing ellipses and other ellipse booleans remain unsupported.
 - An additive `sweep(s,along:helix(pitch:3,turns:2,about:x))` uses the same rigid screw motion as a helical cut. It accepts an explicit frame or a world axis x, y or z through the origin. A named frame takes precedence. The transport follows PartUp's helical cut convention. A section kept perpendicular to the path tangent would generally give a different volume.
-- `let net = [[[0,0,0],[4,0,0]],[[0,3,0],[4,3,0]]]` supplies a row grid to `plate = skin(net,thick:2)`. Each triple contains lengths. The supported subset is a uniform planar rectangular grid in any orientation with at least two rows and two columns and at most 16,384 samples. The grid is the midplane of a slab of positive total thickness by local convention. Curved surfaces, irregular spacing and skew grids are unsupported.
+- `let net = [[[0,0,0],[4,0,0]],[[0,3,0],[4,3,0]]]` supplies a row grid to `plate = skin(net,thick:2)`. Each triple contains lengths. The supported subset is a planar parallelogram grid in any orientation with at least two rows and two columns and at most 16,384 samples. The grid is the midplane of a slab of positive total thickness by local convention. Each row uses the same increasing column positions and each column uses the same increasing row positions. Uneven spacing and skew axes are allowed. Repeated stations, folds and curved surfaces fail.
 - A helical section on `place(...)` starts in its full sketch frame, including its origin and any offset. The named spindle axis stays in world coordinates.
 - A helical cut sweeps a sketch about an explicit frame's Z axis. Pitch is the positive advance per right-handed turn. Fractional turn counts up to 100 are supported. The resulting threads are modelled geometry. No thread designation or tolerance is inferred.
 - A loft joins 2 to 128 named sketches on parallel principal planes in list order with ruled sides. Each section must have one island. A mirror reflects a named sweep tool or a sum of like tools across a principal plane through the origin, repeating their additive or subtractive action. `shell(open: block.top, wall: 1)` opens one cap and offsets inward. Curved walls are supported when the kernel can construct the offset. See M10 for the limited loft extension.
@@ -607,7 +607,7 @@ When a witnessed finish on the union of two complete turns fails, PartUp can rot
 
 ### Nested samples and brush diameters
 
-A nested `plot` may supply the rows of a rectangular `skin` grid. Row and column variables are local to the sample expressions. The same planar grid checks apply as for literals. A ball accepts a scalar diameter, including a named length, or three diameters. Mesh sampling and the existing sculpt approximation warning are unchanged.
+A nested `plot` may supply the rows of a planar `skin` grid. Row and column variables are local to the sample expressions. The same planar grid checks apply as for literals. A ball accepts a scalar diameter, including a named length, or three diameters. Mesh sampling and the existing sculpt approximation warning are unchanged.
 
 ### Thread pilots and world offsets
 
@@ -694,3 +694,36 @@ A shell point on the immediately preceding edge finish selects from its finished
 ### Circular tracks (#53)
 
 `frame rail = track(race)` stores the original principal-plane circle in `model.metadata.tracks["rail"]`. The entry records the sketch name, world centre in mm, plane normal and radius in mm. A later cut or chamfer does not redefine the track. A track has no fixed pose. Using it as a static sketch or joint frame fails. Noncircular profiles and moving follower constraints are outside this subset. STEP export omits the track.
+
+### Partdown 2 audit checklist
+
+[Issue #53](https://github.com/pzfreo/partup/issues/53) links the source leads. These results describe independent controls in this repository. A passing control covers only the stated operation. It does not certify every operation in the linked design.
+
+| Form | Verified scope and regression file |
+| --- | --- |
+| Cut floor against stock sides | A blind groove open at both ends exposes straight floor edges at the stock boundary in either direction. See `tests/public_forms.rs`. |
+| Track frame | A circle on a principal plane supplies a world-space locus. See `tests/public_forms.rs`. |
+| Solid repeat | Explicit world offsets translate the seed. See `tests/solid_offsets.rs`. |
+| Spread | Anchored placements respect polygon edge clearance. See `tests/spread.rs`. |
+| Named side offset | A bounded mask can pad a planar loft side. See `tests/named_sides.rs`. |
+| Draft cut | One-sided finite circular cuts follow the frustum volume law. See `tests/public_forms.rs`. |
+| Symmetric through cut | A stock-spanning cut works from an off-centre or tilted plane. See `tests/public_forms.rs`. |
+| Quoted import tool | A sibling part can cut stock. Parent traversal fails. See `tests/public_forms.rs`. |
+| Skin | A planar parallelogram may have unequal station spacing. See `tests/grid_tubes.rs`. |
+| Face colour | The IR preserves the feature and evaluated world point. See `tests/m7.rs`. |
+
+The following forms still need evidence before the compiler can give them a reliable meaning.
+
+| Form | Missing rule or control |
+| --- | --- |
+| Standalone spline region | How the boundary closes and which endpoint tangents apply |
+| Spline in a stroke | A parallel curve with measured width through a bend and defined end caps |
+| Profile intersection using `outline()` | Which loops survive on an input with a hole and a second island |
+| SVG import | Units, view-box transform, fill rule and a sibling-only input with known area |
+| Qualified cap near a point | The candidate faces and tie rule on a split cap before drilling |
+| Indexed counterbore floor | Which step the index denotes and the resulting frame origin and normal |
+| Rib on an offset plane | Which side grows and where the rib terminates against stock |
+| Wrapped cut | The support surface, mapping and depth direction for a dimensioned recess |
+| Rides closure | Contact and travel constraints at a specified pose |
+| Revolute motor | Units, reference direction and effect on a static pose |
+| Planned material | The declaration syntax and whether mass uses current or planned density |

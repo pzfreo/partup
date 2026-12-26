@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Through cuts and grid geometry (#53)
+
+The explicit symmetric through cut uses the same stock projection as the plain through cut. Test it in tests/public_forms.rs. The skin and surface cut code shares a planar grid check. See tests/grid_tubes.rs for nonuniform spacing, shear and reversed directional cuts. The original external grids remain unverified.
+
 ## Circular tracks (#53)
 
 The pinned MIT cam builds with a track on the original disk sketch. Track metadata stores a world circle. Do not treat the centre as a static frame or assume a follower location. See tests/public_forms.rs for an eccentric XZ disk and invalid frame controls.

@@ -606,3 +606,43 @@ fn track_preserves_the_sketch_circle_without_inventing_a_pose() {
         );
     }
 }
+
+#[test]
+fn symmetric_through_cut_spans_both_sides_of_the_plane() {
+    let plate = "sketch s on xy { a=rect(30,20) } stock=extrude(s,10)";
+    for (plane, cosine) in [
+        ("xy(3)", 1.),
+        ("place(origin:[0,0,3],z:[-0.6,0,0.8],x:[0,1,0])", 0.8),
+    ] {
+        let profile = format!("{plate} sketch p on {plane} {{disk=circle(r:2)}}");
+        // The complete oblique cylinder fits within the side walls. Every
+        // horizontal slice has area 4π/cosine, even far from the sketch.
+        let through = 6000. - 40. * PI / cosine;
+        for options in ["", ",both:true"] {
+            let m = model(&format!("{profile} port=cut(p{options})"));
+            verify_step(&m, 1, through);
+            close(m.measurements().centroid[2], 5.);
+        }
+        // A four millimetre cut centred on the same plane stays inside.
+        let m = model(&format!("{profile} port=cut(p,depth:4,both:true)"));
+        verify_step(&m, 1, 6000. - 16. * PI);
+        close(
+            m.measurements().centroid[2],
+            (30000. - 48. * PI) / (6000. - 16. * PI),
+        );
+    }
+    for options in [
+        "from:1",
+        "both:false",
+        "down:true",
+        "both:true,from:1",
+        "both:true,down:true",
+        "both:true,axis:y",
+        "both:true,draft:5deg",
+    ] {
+        let src = format!(
+            "partdown 2 part \"Guard\" {{ {plate} sketch p on xy {{ disk=circle(r:2) }} port=cut(p,{options}) }}"
+        );
+        assert!(parse(&src).is_err(), "{options}");
+    }
+}

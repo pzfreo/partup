@@ -2,7 +2,7 @@
 
 **Compile Partdown text into STEP solids on your own machine.** PartUp is an independent Rust compiler for parametric parts and static assemblies. Change a dimension in a text file or on the command line, inspect the resulting geometry, and export a CAD model. Compilation runs locally without a cloud service.
 
-[**Documentation**](https://pzfreo.github.io/partup/) · [Partdown 2 reference](https://pzfreo.github.io/partup/partdown-2/reference/) · [Partdown 3 preview](docs/guide/partdown-3/index.md) · [Printable PDF](https://pzfreo.github.io/partup/partdown-2/partdown-2.pdf) · [117 runnable examples (ZIP)](https://pzfreo.github.io/partup/partdown-2/reference/examples.zip)
+[**Documentation**](https://pzfreo.github.io/partup/) · [Partdown 2 reference](https://pzfreo.github.io/partup/partdown-2/reference/) · [Partdown 3 preview](docs/guide/partdown-3/index.md) · [Printable PDF](https://pzfreo.github.io/partup/partdown-2/partdown-2.pdf) · [118 runnable examples (ZIP)](https://pzfreo.github.io/partup/partdown-2/reference/examples.zip)
 
 [![Rust CI](https://github.com/pzfreo/partup/actions/workflows/ci.yml/badge.svg)](https://github.com/pzfreo/partup/actions/workflows/ci.yml)
 [![Licence](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
@@ -131,7 +131,7 @@ The [reference index](https://pzfreo.github.io/partup/partdown-2/reference/) cov
 | Draw profiles, tangent splines, slots and repeated holes | [Profiles](https://pzfreo.github.io/partup/partdown-2/reference/profiles/) · [Paths and patterns](https://pzfreo.github.io/partup/partdown-2/reference/paths/) | [Flange](examples/flange.part) |
 | Extrude, revolve, cut and combine solids | [Solid operations](https://pzfreo.github.io/partup/partdown-2/reference/features/) | [Hub](examples/hub.part) · [Roller](examples/roller.part) |
 | Drill M4 and M5 pilots, shell, fillet and chamfer | [Holes and shells](https://pzfreo.github.io/partup/partdown-2/reference/drilling/) · [Edge selection](https://pzfreo.github.io/partup/partdown-2/reference/finishes/) | [Bushing](examples/bushing.part) |
-| Create rails, parallel-frame lofts, plot grids, helical sweeps and sculpted forms | [Sweeps](https://pzfreo.github.io/partup/partdown-2/reference/sweeps/) · [Surfaces](https://pzfreo.github.io/partup/partdown-2/reference/surfaces/) | [Rail](examples/rail.part) · [Elbow](examples/elbow.part) |
+| Create rails, parallel-frame lofts, skew planar grids, helical sweeps and sculpted forms | [Sweeps](https://pzfreo.github.io/partup/partdown-2/reference/sweeps/) · [Surfaces](https://pzfreo.github.io/partup/partdown-2/reference/surfaces/) | [Rail](examples/rail.part) · [Elbow](examples/elbow.part) |
 | Import sibling parts or connect components | [Imports](https://pzfreo.github.io/partup/partdown-2/reference/imports/) · [Assemblies](https://pzfreo.github.io/partup/partdown-2/reference/assemblies/) | [Two links](examples/pair.asm) and [their part](examples/link.part) |
 | Attach a datum, fit and position tolerance | [Manufacturing](https://pzfreo.github.io/partup/partdown-2/reference/materials/) | [Bearing plate](examples/bearing.part) |
 
@@ -168,7 +168,7 @@ AP242 includes stable identifiers by default. Use `--no-uuids` to omit them. Sup
 
 ## Verification
 
-The 117 original teaching examples are separate from the [100 pinned public designs](tools/designs.tsv). The latter include 93 parts and seven assemblies that passed independent STEP readback. This measures transfer on a fixed sample. A successful round trip alone cannot prove the intended shape.
+The 118 original teaching examples are separate from the [100 pinned public designs](tools/designs.tsv). The latter include 93 parts and seven assemblies that passed independent STEP readback. This measures transfer on a fixed sample. A successful round trip alone cannot prove the intended shape.
 
 <details>
 <summary>Development method, source breakdown and historical results</summary>
@@ -240,7 +240,7 @@ python3 -B tools/test_downloads.py
 python3 tools/check_reference.py target/debug/partup
 ```
 
-The reference checker builds the 107 parts and 10 assemblies from the published Markdown, checks for solid STEP output and verifies the ZIP contents. [Documentation maintenance](HANDOVER.md#partdown-2-reference) covers regenerating the example archive and PDF. To preview the versioned site, install the [MkDocs requirements](docs/requirements.txt) in a virtual environment and run `mkdocs serve`.
+The reference checker builds the 108 parts and 10 assemblies from the published Markdown, checks for solid STEP output and verifies the ZIP contents. [Documentation maintenance](HANDOVER.md#partdown-2-reference) covers regenerating the example archive and PDF. To preview the versioned site, install the [MkDocs requirements](docs/requirements.txt) in a virtual environment and run `mkdocs serve`.
 
 <details>
 <summary>Run the separate public design corpus and STEP verifier</summary>

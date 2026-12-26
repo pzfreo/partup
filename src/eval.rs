@@ -223,7 +223,10 @@ fn xyz(v: &[Expr; 3], env: &Env) -> Result<[f64; 3], String> {
 }
 // An affine rectangular net defines the same planar patch under uniform
 // interpolation and Bernstein evaluation. Check every sample before reducing.
-fn skin_frame(rows: &[Vec<[f64; 3]>]) -> Result<(Frame, f64, f64), String> {
+fn grid_section(
+    rows: &[Vec<[f64; 3]>],
+    toward: Option<[f64; 3]>,
+) -> Result<(Frame, Section), String> {
     use springrep::math::Vec3;
     let point = |[x, y, z]: [f64; 3]| Vec3::new(x, y, z);
     let array = |v: Vec3| [v.x, v.y, v.z];
@@ -234,30 +237,77 @@ fn skin_frame(rows: &[Vec<[f64; 3]>]) -> Result<(Frame, f64, f64), String> {
     let o = point(rows[0][0]);
     let u = point(rows[0][n - 1]) - o;
     let v = point(rows[rows.len() - 1][0]) - o;
-    let (w, d) = (u.norm(), v.norm());
+    use springrep::tol::{ANGULAR, LINEAR};
     let x = point(unit(array(u))?);
-    let y = point(unit(array(v))?);
-    if x.dot(y).abs() > springrep::tol::ANGULAR {
-        return Err("skin requires rectangular axes".into());
+    let along_v = point(unit(array(v))?);
+    let cross = x.cross(along_v);
+    if cross.norm() <= ANGULAR {
+        return Err("skin requires independent axes".into());
     }
-    for (j, row) in rows.iter().enumerate() {
-        for (i, p) in row.iter().enumerate() {
-            let expected =
-                o + u * (i as f64 / (n - 1) as f64) + v * (j as f64 / (rows.len() - 1) as f64);
-            if point(*p).dist(expected) > springrep::tol::LINEAR {
-                return Err("skin requires a uniform planar rectangular grid".into());
+    let mut z = point(unit(array(cross))?);
+    // A single increasing parameter sequence for each axis must explain
+    // every point. Unequal spacing cannot hide a folded or warped cell.
+    let stations = |samples: Vec<f64>| -> Result<Vec<f64>, String> {
+        if samples.windows(2).any(|w| w[1] - w[0] <= LINEAR) {
+            return Err("skin grid stations must advance".into());
+        }
+        Ok(samples)
+    };
+    let us = stations(rows[0].iter().map(|p| (point(*p) - o).dot(x)).collect())?;
+    let vs = stations(
+        rows.iter()
+            .map(|row| (point(row[0]) - o).dot(along_v))
+            .collect(),
+    )?;
+    for (row, t) in rows.iter().zip(vs) {
+        for (p, s) in row.iter().zip(&us) {
+            let expected = o + x * *s + along_v * t;
+            if point(*p).dist(expected) > LINEAR {
+                return Err("skin requires a planar parallelogram grid".into());
             }
         }
     }
-    Ok((
-        Frame {
-            origin: array(o + (u + v) * 0.5),
-            x: array(x),
-            z: array(x.cross(y)),
-        },
-        w,
-        d,
-    ))
+    if let Some(dir) = toward {
+        let dot = z.dot(point(dir));
+        if dot.abs() <= ANGULAR {
+            return Err("surface cut direction lies in the plane".into());
+        }
+        if dot < 0. {
+            z = -z;
+        }
+    }
+    let frame = Frame {
+        origin: array(o + (u + v) * 0.5),
+        x: array(x),
+        z: array(z),
+    };
+    let width = u.norm();
+    let rise = v.dot(z.cross(x));
+    let depth = rise.abs();
+    if depth <= LINEAR {
+        return Err("skin grid is too narrow".into());
+    }
+    // Orient the section counterclockwise even when the cut normal flips.
+    let shear = v.dot(x) * rise.signum();
+    let section = if shear.abs() <= LINEAR && x.dot(along_v).abs() <= ANGULAR {
+        Section::Rectangle {
+            width,
+            depth,
+            bore: None,
+        }
+    } else {
+        let a = [(-width - shear) / 2., -depth / 2.];
+        let b = [(width - shear) / 2., -depth / 2.];
+        let c = [-a[0], -a[1]];
+        let d = [-b[0], -b[1]];
+        Section::Contours(vec![vec![vec![
+            Edge::Line(a, b),
+            Edge::Line(b, c),
+            Edge::Line(c, d),
+            Edge::Line(d, a),
+        ]]])
+    };
+    Ok((frame, section))
 }
 
 fn coil_motion(c: &Coil, env: &Env, wire: f64) -> Result<Motion, String> {
@@ -521,31 +571,20 @@ fn history<'a>(
                     return Err("surface cut requires stock and a unique name".into());
                 }
                 let points = special.grids.get(grid).ok_or("unknown surface grid")?;
-                let (mut frame, width, depth) =
-                    skin_frame(points).map_err(|e| e.replace("skin", "surface cut"))?;
                 let dir = unit([
                     scalar(&toward[0], env)?,
                     scalar(&toward[1], env)?,
                     scalar(&toward[2], env)?,
                 ])?;
-                let dot = frame.z.iter().zip(dir).map(|(a, b)| a * b).sum::<f64>();
-                if dot.abs() <= springrep::tol::ANGULAR {
-                    return Err("surface cut direction lies in the plane".into());
-                }
-                if dot < 0. {
-                    frame.z = frame.z.map(|a| -a);
-                }
+                let (frame, section) = grid_section(points, Some(dir))
+                    .map_err(|e| e.replace("skin", "surface cut"))?;
                 // A blind cutter with its floor at the datum extends from
                 // that plane past the entire stock along the chosen normal.
                 following.push(Operation::Sweep(Box::new(SweepFeature {
                     feature: name.clone(),
                     sketch: grid.clone(),
                     profile: grid.clone(),
-                    section: Section::Rectangle {
-                        width,
-                        depth,
-                        bore: None,
-                    },
+                    section,
                     plane: Plane::Xy,
                     base: 0.,
                     height: 0.,
@@ -560,16 +599,12 @@ fn history<'a>(
                 if height <= 0. || !names.insert(name.clone()) {
                     return Err("invalid skin feature or thickness".into());
                 }
-                let (frame, width, depth) = skin_frame(points)?;
+                let (frame, section) = grid_section(points, None)?;
                 let f = SweepFeature {
                     feature: name.clone(),
                     sketch: grid.clone(),
                     profile: grid.clone(),
-                    section: Section::Rectangle {
-                        width,
-                        depth,
-                        bore: None,
-                    },
+                    section,
                     plane: Plane::Xy,
                     base: -height / 2.,
                     height,

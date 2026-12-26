@@ -269,7 +269,7 @@ part "Inline sketch placement" {
 
 ## Centred cut
 
-`both:true` centres a finite cut on the sketch plane, dividing the requested depth equally between directions. This cutter spans the whole plate.
+`both:true` centres a finite cut on the sketch plane, dividing the requested depth equally between directions. The cutter below spans the whole plate. Without a depth, `cut(q,both:true)` is equivalent to `cut(q)`. Both extend through all the stock, even when the sketch plane is off centre. Supply a depth to use `from` or `down`.
 
 **`centred.part`**
 

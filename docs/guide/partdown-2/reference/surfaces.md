@@ -23,7 +23,7 @@ The grouped slab form must be followed by one ball. In a raise, put the optional
 
 ## Thickened grid
 
-`skin(grid,thick:h)` takes a named rectangular grid of spatial points. The grid below lies in the XZ plane. PartUp thickens it symmetrically.
+`skin(grid,thick:h)` takes a named grid of coplanar spatial points. The grid below lies in the XZ plane. PartUp thickens it symmetrically.
 
 **`skin.part`**
 
@@ -35,6 +35,23 @@ part "Thickened grid" {
   panel = skin(net,thick:2)
 }
 ```
+
+## Unevenly spaced grids
+
+The two grid directions can meet at an oblique angle. Each row must repeat the same column spacing, and each column must repeat the same row spacing. Points must advance in order. Curved or folded grids fail.
+
+**`skew-sheet.part`**
+
+```text
+partdown 2
+part "Skew sheet" {
+  let net = [[[0,0,0],[3,0,4],[12,0,16]],
+             [[3,6,4],[6,6,8],[15,6,20]]]
+  panel = skin(net,thick:2)
+}
+```
+
+The first row is 20 mm long. The second row shifts 5 mm along the first and 6 mm across it. The area is 120 mm² and the volume is 240 mm³.
 
 ## Sewn cutting strips
 
@@ -122,7 +139,7 @@ part "Variable limb stations" {
 
 ## Sample an inclined sheet
 
-A nested plot supplies rows to `skin`. For example, `let rows=plot(v,from:0,to:1,count:3,at:plot(u,from:0,to:1,count:4,at:[12*u,6*v,5*u]))` followed by `sheet=skin(rows,thick:2)` gives a 13 × 6 mm sheet with a 5 mm rise. Each plot variable remains local. The same planar rectangular constraints apply as for literal grids.
+A nested plot supplies rows to `skin`. For example, `let rows=plot(v,from:0,to:1,count:3,at:plot(u,from:0,to:1,count:4,at:[12*u,6*v,5*u]))` followed by `sheet=skin(rows,thick:2)` gives a 13 × 6 mm sheet with a 5 mm rise. Each plot variable remains local. The same planar grid constraints apply as for literal grids.
 
 **`inclined-sheet.part`**
 
@@ -154,7 +171,7 @@ part "Twin posts" {
 
 ## Cut toward one side of a plane
 
-Use a named rectangular grid of evenly spaced coplanar points. The direction selects the side to remove. It must have a nonzero component normal to the grid. The cutter extends from the finite rectangle past the stock along that normal. Reversing the sample order preserves the selected side.
+Use the same planar grid as for `skin`. The direction selects the side to remove. It must have a nonzero component normal to the grid. The cutter extends from the finite parallelogram past the stock along that normal. Reversing the sample order preserves the selected side.
 
 **`inclined-cut.part`**
 

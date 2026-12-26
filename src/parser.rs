@@ -2410,7 +2410,12 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl, String> 
         }
     } else if kind == "revolve" || result.angle.is_some() || result.at.is_some() {
         return Err(r.error("missing revolution axis"));
-    } else if result.height.is_none() && ["from", "both", "down"].iter().any(|k| seen.contains(k)) {
+    } else if result.height.is_none()
+        && (seen.contains("from")
+            || seen.contains("down")
+            || (seen.contains("both") && !matches!(result.sweep, Sweep::Both)))
+    {
+        // A through cut already extends to both sides of the sketch.
         return Err(r.error("direction or start requires depth"));
     }
     Ok(result)
