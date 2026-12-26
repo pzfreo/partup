@@ -3,14 +3,14 @@ use super::select::edge;
 use super::*;
 use springrep::{blend, edit, math::Transform, tol, topo::FaceId};
 
-fn face(b: &Brep, p: [f64; 3]) -> Result6<FaceId> {
+fn face(b: &Brep, p: [f64; 3]) -> StepResult<FaceId> {
     measure::face_at(b, vector(p))
         .filter(|(_, distance)| *distance <= tol::LINEAR)
         .map(|(i, _)| i)
         .ok_or_else(|| format!("no trimmed face at {p:?}").into())
 }
 
-fn affine(values: &[f64]) -> Result6<edit::Affine> {
+fn affine(values: &[f64]) -> StepResult<edit::Affine> {
     let &[a, b, c, x, d, e, f, y, g, h, i, z] = values else {
         return Err("expected three rows of four numbers".into());
     };
@@ -26,18 +26,18 @@ pub(super) fn apply(
     action: &str,
     points: &[[f64; 3]],
     values: &[f64],
-) -> Result6<Brep> {
+) -> StepResult<Brep> {
     let edges = || {
         points
             .iter()
             .map(|&p| edge(b, name, p))
-            .collect::<Result6<Vec<_>>>()
+            .collect::<StepResult<Vec<_>>>()
     };
     let faces = || {
         points
             .iter()
             .map(|&p| face(b, p))
-            .collect::<Result6<Vec<_>>>()
+            .collect::<StepResult<Vec<_>>>()
     };
     let out = match (action, points, values) {
         ("split_positive" | "split_negative", [], &[x, y, z, u, v, w]) => {

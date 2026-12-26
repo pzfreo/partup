@@ -1,7 +1,7 @@
 mod common;
 use partup::{Model, evaluate, evaluate_at, export_step, parse};
 use std::{f64::consts::PI, fs, process::Command};
-fn model(s: &str) -> Result<Model, String> {
+fn model(s: &str) -> partup::Result<Model> {
     evaluate(&parse(s)?, &Default::default())
 }
 fn check(m: &Model, v: f64) {
@@ -53,7 +53,7 @@ fn imports_are_local_and_scoped() {
     assert!(load(&a.replace("b.part", "../b.part")).is_err());
     assert!(model(a).is_err());
     fs::write(&b, a.replace("b.part", "root.part")).unwrap();
-    assert!(load(a).unwrap_err().contains("cyclic"));
+    assert!(load(a).unwrap_err().to_string().contains("cyclic"));
 }
 #[test]
 fn world_drilling_and_bound_grid() {

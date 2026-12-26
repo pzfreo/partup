@@ -1,23 +1,23 @@
 //! Part-level declarations.
 use super::Reader;
-use crate::{ast::*, ir::*};
+use crate::{Result, ast::*, ir::*};
 
 impl Reader<'_> {
-    fn set<T>(&self, slot: &mut Option<T>, value: T) -> Result<(), String> {
+    fn set<T>(&self, slot: &mut Option<T>, value: T) -> Result<()> {
         if slot.is_some() {
             return Err(self.error("duplicate property"));
         }
         *slot = Some(value);
         Ok(())
     }
-    fn positive(&mut self) -> Result<f64, String> {
+    fn positive(&mut self) -> Result<f64> {
         let n = self.number()?;
         if n <= 0. {
             return Err(self.error("expected positive value"));
         }
         Ok(n)
     }
-    fn material(&mut self) -> Result<Material, String> {
+    fn material(&mut self) -> Result<Material> {
         let mut m = Material {
             name: self.string()?,
             ..Default::default()
@@ -61,7 +61,7 @@ impl Reader<'_> {
         }
         Ok(m)
     }
-    fn rgb(&mut self) -> Result<String, String> {
+    fn rgb(&mut self) -> Result<String> {
         let color = self.string()?;
         if color.len() != 7
             || !color.starts_with('#')
@@ -71,7 +71,7 @@ impl Reader<'_> {
         }
         Ok(color)
     }
-    fn route(&mut self) -> Result<Route, String> {
+    fn route(&mut self) -> Result<Route> {
         self.expect("by")?;
         let mut route = Route::default();
         loop {
@@ -177,7 +177,7 @@ impl Reader<'_> {
         m: &mut Metadata,
         points: &mut std::collections::BTreeMap<(usize, usize), [Expr; 3]>,
         com: &mut Option<Box<[Expr; 3]>>,
-    ) -> Result<bool, String> {
+    ) -> Result<bool> {
         if self.take("material") {
             {
                 let value = self.material()?;
@@ -264,7 +264,7 @@ impl Reader<'_> {
         }
         Ok(true)
     }
-    fn vector(&mut self) -> Result<Vec<Expr>, String> {
+    fn vector(&mut self) -> Result<Vec<Expr>> {
         self.expect("[")?;
         let a = self.expr()?;
         self.expect(",")?;
@@ -275,7 +275,7 @@ impl Reader<'_> {
         self.expect("]")?;
         Ok(entries)
     }
-    pub(super) fn triple(&mut self) -> Result<Box<[Expr; 3]>, String> {
+    pub(super) fn triple(&mut self) -> Result<Box<[Expr; 3]>> {
         self.skip();
         if !self.rest.starts_with('[') {
             let start = self.offset();
@@ -290,7 +290,7 @@ impl Reader<'_> {
             .map(Box::new)
             .map_err(|_| self.error("expected three coordinates"))
     }
-    pub(crate) fn explicit_place(&mut self) -> Result<Placement, String> {
+    pub(crate) fn explicit_place(&mut self) -> Result<Placement> {
         self.expect(":")?;
         let origin = self.triple()?;
         for token in [",", "z", ":"] {
@@ -306,7 +306,7 @@ impl Reader<'_> {
         };
         Ok(Placement::Explicit { origin, z, x })
     }
-    pub(crate) fn frame(&mut self) -> Result<FrameDecl, String> {
+    pub(crate) fn frame(&mut self) -> Result<FrameDecl> {
         let name = self.ident()?.into();
         self.expect("=")?;
         let definition = if self.take("track") {

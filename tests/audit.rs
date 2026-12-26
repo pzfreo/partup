@@ -1,7 +1,7 @@
 use partup::{Model, evaluate, parse};
 use std::f64::consts::PI;
 
-fn build(body: &str) -> Result<Model, String> {
+fn build(body: &str) -> partup::Result<Model> {
     let source = format!("partdown 2 part \"Audit\" {{ {body} }}");
     evaluate(&parse(&source)?, &Default::default())
 }

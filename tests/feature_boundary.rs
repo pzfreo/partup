@@ -25,7 +25,11 @@ fn extensions_require_opt_in() {
                 parse(&src).unwrap();
             } else {
                 let err = parse(&src).unwrap_err();
-                assert!(err.contains("feature `experimental`"), "{command}: {err}");
+                assert_eq!(err.kind(), partup::ErrorKind::FeatureDisabled);
+                assert!(
+                    err.to_string().contains("feature `experimental`"),
+                    "{command}: {err}"
+                );
                 if base.is_empty() {
                     assert_eq!(check_preamble(&src).unwrap_err(), err);
                 }

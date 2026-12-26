@@ -6,7 +6,7 @@ use partup::{evaluate, evaluate_at, export_step, parse};
 fn source(body: &str) -> String {
     format!(r#"partdown 2 part "Control" {{ {body} }}"#)
 }
-fn build(body: &str) -> Result<partup::Model, String> {
+fn build(body: &str) -> partup::Result<partup::Model> {
     evaluate(&parse(&source(body))?, &Default::default())
 }
 const BASE: &str = "sketch s on xy { p = rect(6,4) } stock = extrude(s,5)";

@@ -14,10 +14,12 @@ const EXPERIMENTAL_DISABLED: &str = "PartUp extension requires the Cargo feature
 
 mod assembly;
 pub mod ast;
+mod error;
 mod eval;
 mod parser;
 mod step;
 pub use assembly::{Assembly, Relationship, compile_assembly, compile_assembly_with, is_assembly};
+pub use error::{Error, ErrorKind, Location, Result};
 pub use eval::{check_preamble, compile, compile_at, evaluate, evaluate_at};
 pub use parser::{DocumentHeader, DocumentKind, LanguageVersion, document_header, parse};
 pub use step::{UuidPolicy, export_ap242, export_ap242_with_uuids, export_step};
@@ -63,40 +65,37 @@ impl Compiled {
     }
 
     /// Export STEP (or AP242 when semantic PMI is present) from the cached B-rep.
-    pub fn export_step(&self) -> Result<String, Box<dyn std::error::Error>> {
+    pub fn export_step(&self) -> Result<String> {
         step::export_step_from(&self.model, &self.solid)
     }
 
     /// Export AP242 STEP with the default UUID policy from the cached B-rep.
-    pub fn export_ap242(&self) -> Result<String, Box<dyn std::error::Error>> {
+    pub fn export_ap242(&self) -> Result<String> {
         step::export_ap242_from(&self.model, &self.solid, &UuidPolicy::default())
     }
 
     /// Export AP242 STEP with an explicit UUID policy from the cached B-rep.
-    pub fn export_ap242_with_uuids(
-        &self,
-        policy: &UuidPolicy,
-    ) -> Result<String, Box<dyn std::error::Error>> {
+    pub fn export_ap242_with_uuids(&self, policy: &UuidPolicy) -> Result<String> {
         step::export_ap242_from(&self.model, &self.solid, policy)
     }
 
     /// Render a deterministic orthographic PNG preview from the cached B-rep.
-    pub fn render_png(&self) -> Result<Vec<u8>, String> {
+    pub fn render_png(&self) -> Result<Vec<u8>> {
         render::render(&self.solid)
     }
 
     /// Render a deterministic orthographic PNG preview with view/clip options from the cached B-rep.
-    pub fn render_png_with(&self, options: &RenderOptions) -> Result<Vec<u8>, String> {
+    pub fn render_png_with(&self, options: &RenderOptions) -> Result<Vec<u8>> {
         render::render_with(&self.solid, options)
     }
 
     /// Render a deterministic orthographic PNG preview with view/clip options, returning fallback warnings.
-    pub fn render_png_report(&self, options: &RenderOptions) -> Result<RenderOutput, String> {
+    pub fn render_png_report(&self, options: &RenderOptions) -> Result<RenderOutput> {
         render::render_report(&self.solid, options)
     }
 
     /// Compute cross-section areas and 2D extents along a principal axis from the cached B-rep.
-    pub fn slice_profile(&self, axis: ClipAxis, count: usize) -> Result<Vec<CrossSection>, String> {
+    pub fn slice_profile(&self, axis: ClipAxis, count: usize) -> Result<Vec<CrossSection>> {
         render::slice_profile(&self.solid, axis, count)
     }
 
@@ -105,7 +104,7 @@ impl Compiled {
         &self,
         axis: ClipAxis,
         count: usize,
-    ) -> Result<(Vec<CrossSection>, Vec<String>), String> {
+    ) -> Result<(Vec<CrossSection>, Vec<String>)> {
         render::slice_profile_report(&self.solid, axis, count)
     }
 
@@ -115,15 +114,16 @@ impl Compiled {
     }
 }
 
-pub fn parse_blank(source: &str) -> Result<Blank, String> {
-    let model = evaluate(&parse(source)?, &Default::default())?;
+pub fn parse_blank(source: &str) -> Result<Blank> {
+    let model =
+        evaluate(&parse(source)?, &Default::default()).map_err(|e| e.resolve_byte(source))?;
     if !model.following.is_empty()
         || model.first.motion != ir::Motion::Linear
         || model.hole.is_some()
         || !model.pmi.is_empty()
         || !matches!(model.first.section, Section::Rectangle { bore: None, .. })
     {
-        return Err("expected plain rectangular blank".into());
+        return Err(Error::model("expected plain rectangular blank"));
     }
     Ok(Blank {
         name: model.name.clone(),

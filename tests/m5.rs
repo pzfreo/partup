@@ -2,7 +2,7 @@ mod common;
 use partup::{Model, evaluate, export_step, parse};
 use std::f64::consts::PI;
 
-fn make(plane: &str, profile: &str, flags: &str) -> Result<Model, String> {
+fn make(plane: &str, profile: &str, flags: &str) -> partup::Result<Model> {
     let source = format!(
         r#"partdown 2 part "Test" {{
         sketch plan on {plane} {{ outline = {profile} }}

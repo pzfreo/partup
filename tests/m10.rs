@@ -1,10 +1,10 @@
 mod common;
 use partup::{compile_assembly, evaluate, parse};
 const PAIR: &str = include_str!("../examples/pair.asm");
-fn assembly(s: &str) -> Result<partup::Assembly, String> {
+fn assembly(s: &str) -> partup::Result<partup::Assembly> {
     compile_assembly(s, std::path::Path::new("examples/pair.asm"))
 }
-fn model(src: &str) -> Result<partup::Model, String> {
+fn model(src: &str) -> partup::Result<partup::Model> {
     evaluate(&parse(src)?, &Default::default())
 }
 fn close(a: f64, b: f64) {
@@ -114,11 +114,18 @@ fn static_pair_checks() {
         let empty = "check no_collisions(sweep:[])";
         if version == 3 {
             pair(7, 6, empty).unwrap();
-            assert!(pair(2, 0, empty).err().unwrap().contains("share material"));
+            assert!(
+                pair(2, 0, empty)
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("share material")
+            );
             assert!(
                 pair(7, 6, "check no_collisions(sweep:[first])")
                     .err()
                     .unwrap()
+                    .to_string()
                     .contains("nonempty collision sweeps")
             );
         } else {
@@ -135,6 +142,7 @@ fn static_pair_checks() {
             pair(7, 6, "check clearance(a,b)>=5.001")
                 .err()
                 .unwrap()
+                .to_string()
                 .contains("clearance failed")
         );
         let contact = "check no_collisions() check clearance(a,b)>=0";
@@ -146,12 +154,14 @@ fn static_pair_checks() {
                 pair(x, 0, contact)
                     .err()
                     .unwrap()
+                    .to_string()
                     .contains("a and b share material")
             );
             assert!(
                 pair(x, 0, "check clearance(b,a)>=0")
                     .err()
                     .unwrap()
+                    .to_string()
                     .contains("share material")
             );
         }
@@ -184,6 +194,7 @@ fn collision_checks_use_placed_copies() {
         assembly(&src.replace("0,0,3", "0,0,0.5"))
             .err()
             .unwrap()
+            .to_string()
             .contains("links[0] and links[1]")
     );
 }
@@ -201,7 +212,7 @@ fn closed_shell_cavity_and_follower_tolerance() {
     assert_eq!(brep.solid_ids().count(), 1);
     let collapsed = model(&closed.replace("wall: 1 mm", "wall: 5 mm")).unwrap_err();
     assert!(
-        collapsed.contains("surviving cavity"),
+        collapsed.to_string().contains("surviving cavity"),
         "unexpected error: {collapsed}"
     );
 
@@ -220,6 +231,7 @@ fn closed_shell_cavity_and_follower_tolerance() {
         assembly(&follower_bad)
             .err()
             .unwrap()
+            .to_string()
             .contains("inconsistent follower position")
     );
 }

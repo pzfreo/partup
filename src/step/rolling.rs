@@ -9,7 +9,7 @@ use springrep::{
     topo::{EdgeId, FaceId},
 };
 
-fn arc(center: Vec3, u: Vec3, v: Vec3, radius: f64) -> Result6<Span> {
+fn arc(center: Vec3, u: Vec3, v: Vec3, radius: f64) -> StepResult<Span> {
     let axis = u.cross(v);
     let frame = Frame::new(center, axis, u)?;
     Ok(Span::new(
@@ -97,7 +97,7 @@ pub(super) fn finish(body: &Brep, edges: &[EdgeId], r: f64, name: &str) -> Fallb
         corners.push((v, faces, [*a, *b, *c], [x, y, z], det, ns));
     }
 
-    let build = || -> Result6<Brep> {
+    let build = || -> StepResult<Brep> {
         let mut centers = BTreeMap::new();
         let mut pieces = vec![];
         for (v, faces, [a, b, c], [x, y, z], det, ns) in corners {
@@ -169,7 +169,7 @@ pub(super) fn finish(body: &Brep, edges: &[EdgeId], r: f64, name: &str) -> Fallb
             let f = body.face(id);
             let ring = &body.lp(f.loops[0]).coedges;
             let mut spans = vec![];
-            let contact = |co| -> Result6<Vec3> {
+            let contact = |co| -> StepResult<Vec3> {
                 let other = body.coedge_face(body.partner(co).ok_or("open edge")?);
                 Ok(normal(if supports.contains(&id) { id } else { other }))
             };

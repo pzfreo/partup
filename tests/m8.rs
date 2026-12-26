@@ -1,7 +1,7 @@
 mod common;
 use partup::{Model, evaluate, parse};
 use std::f64::consts::PI;
-fn model(body: &str) -> Result<Model, String> {
+fn model(body: &str) -> partup::Result<Model> {
     evaluate(
         &parse(&format!(r#"partdown 2 part "M8" {{ {body} }}"#))?,
         &Default::default(),

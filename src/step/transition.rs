@@ -134,7 +134,7 @@ pub(super) fn chamfer(body: &Brep, selected: &[EdgeId], d: f64, name: &str) -> F
         }
     }
 
-    let build = || -> Result6<Brep> {
+    let build = || -> StepResult<Brep> {
         if width <= d || left_spans.iter().any(|&span| span <= d) {
             return Err("invalid setback".into());
         }

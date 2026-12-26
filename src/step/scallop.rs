@@ -1,6 +1,6 @@
 //! Equal-setback chamfers on a circular plate with separate circular bites.
 use super::*;
-pub(super) fn bevel(m: &Model, d: f64, name: &str) -> Result6<Brep> {
+pub(super) fn bevel(m: &Model, d: f64, name: &str) -> StepResult<Brep> {
     if m.first.motion != Motion::Linear
         || m.first.height <= d
         || m.hole.is_some()
@@ -54,7 +54,7 @@ pub(super) fn bevel(m: &Model, d: f64, name: &str) -> Result6<Brep> {
     }
     // At elevation t above the shoulder the outside shrinks by t and
     // each concave groove grows by t. Intersecting cones trim one another.
-    let blank = |q: Vec2, a: f64, delta: f64, tag: &str| -> Result6<Brep> {
+    let blank = |q: Vec2, a: f64, delta: f64, tag: &str| -> StepResult<Brep> {
         let frame = |z| {
             Frame::new(
                 vector(m.first.plane.world([q.x, q.y], z)),

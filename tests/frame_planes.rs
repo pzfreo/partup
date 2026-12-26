@@ -1,7 +1,7 @@
 mod common;
 use partup::{Model, evaluate, export_step, parse};
 use std::f64::consts::PI;
-fn model(src: &str) -> Result<Model, String> {
+fn model(src: &str) -> partup::Result<Model> {
     let p = parse(&format!("partdown 2 part \"Trial\" {{ {src} }}"))?;
     evaluate(&p, &Default::default())
 }
@@ -73,5 +73,5 @@ fn sibling_coordinate() {
         assert!(load(&src.replace("high[0]", field)).is_err());
     }
     fs::write(&sibling, src.replace("guide.part", "entry.part")).unwrap();
-    assert!(load(src).unwrap_err().contains("cyclic"));
+    assert!(load(src).unwrap_err().to_string().contains("cyclic"));
 }

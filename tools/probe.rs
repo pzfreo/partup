@@ -1,6 +1,6 @@
 //! One process per untrusted input. Output is a stage name and optional
 //! analytic reference measurements for the independent verifier.
-use partup::{check_preamble, compile_at, parse};
+use partup::{ErrorKind, check_preamble, compile_at, parse};
 use std::{env, fs};
 
 fn main() {
@@ -50,16 +50,13 @@ fn main() {
     let compiled = match compile_at(&ast, &Default::default(), &path) {
         Ok(c) => c,
         Err(e) => {
-            let msg = strip_location_prefix(&e);
-            eprintln!("{msg}");
-            println!(
-                "{}",
-                if msg.starts_with("kernel:") {
-                    "kernel"
-                } else {
-                    "parsed"
-                }
-            );
+            if e.kind() == ErrorKind::Kernel {
+                eprintln!("kernel: {}", e.message());
+                println!("kernel");
+            } else {
+                eprintln!("{}", e.message());
+                println!("parsed");
+            }
             return;
         }
     };
@@ -98,36 +95,4 @@ fn main() {
         }
     }
     println!();
-}
-
-fn strip_location_prefix(mut err: &str) -> &str {
-    loop {
-        let Some((prefix, rest)) = err.split_once(": ") else {
-            return err;
-        };
-        if (prefix.ends_with(".part")
-            || prefix.ends_with(".part.txt")
-            || prefix.ends_with(".asm")
-            || prefix.ends_with(".asm.txt"))
-            && std::path::Path::new(prefix).components().count() == 1
-        {
-            err = rest;
-            continue;
-        }
-        if prefix
-            .strip_prefix("byte ")
-            .is_some_and(|n| n.parse::<usize>().is_ok())
-        {
-            err = rest;
-            continue;
-        }
-        if let Some((l, c)) = prefix.split_once(':')
-            && l.parse::<usize>().is_ok()
-            && c.parse::<usize>().is_ok()
-        {
-            err = rest;
-            continue;
-        }
-        return err;
-    }
 }

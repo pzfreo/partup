@@ -1,6 +1,6 @@
 use partup::{evaluate, export_step, parse};
 use springrep::{check, math::Vec3, measure, step, tol::LINEAR, topo::Brep};
-fn build(shape: &str, edges: &str) -> Result<Brep, String> {
+fn build(shape: &str, edges: &str) -> partup::Result<Brep> {
     let p = parse(&format!(
         "partdown 2 part \"Stop\" {{sketch plan on xy {{ outline={shape} }} body=extrude(plan,5) bevel=chamfer({edges},1)}}"
     ))?;
@@ -47,6 +47,7 @@ fn indexed_drilling_needs_a_frame() {
     assert!(
         evaluate(&p, &Default::default())
             .unwrap_err()
+            .to_string()
             .contains("drilling frame")
     );
 }
@@ -139,5 +140,10 @@ fn planar_pad_clears_or_meets_an_existing_foot() {
     assert!((paired.measurements().volume - 996.).abs() < 1e-7);
     let missed = two.replace("center:[3,5]", "center:[8,5]");
     assert!(evaluate(&parse(&missed).unwrap(), &Default::default()).is_err());
-    assert!(run("[4,5]").unwrap_err().contains("overhanging"));
+    assert!(
+        run("[4,5]")
+            .unwrap_err()
+            .to_string()
+            .contains("overhanging")
+    );
 }

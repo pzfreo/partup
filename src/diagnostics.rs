@@ -6,53 +6,39 @@ pub fn diagnostic(file: &Path, code: &str, message: impl ToString) -> Failure {
         json!({"file":file.to_string_lossy(),"code":code,"message":message.to_string(),"line":null,"column":null}),
     ]
 }
-fn is_sibling_file(name: &str) -> bool {
-    (name.ends_with(".part")
-        || name.ends_with(".part.txt")
-        || name.ends_with(".asm")
-        || name.ends_with(".asm.txt"))
-        && Path::new(name).components().count() == 1
+fn is_single_normal_filename(name: &str) -> bool {
+    let mut components = Path::new(name).components();
+    matches!(components.next(), Some(std::path::Component::Normal(_)))
+        && components.next().is_none()
 }
-fn located(file: &Path, source: &str, code: &str, error: &str) -> Value {
+fn from_error(file: &Path, source: &str, code: &str, err: &partup::Error) -> Value {
     let mut path = file.to_owned();
-    let mut rest = error;
-    while let Some((name, next)) = rest.split_once(": ")
-        && is_sibling_file(name)
-    {
-        path.set_file_name(name);
-        rest = next;
-    }
-    let position = || {
-        if let Some((prefix, message)) = rest.split_once(": ") {
-            if let Some((l, c)) = prefix.split_once(':') {
-                return Some((l.parse::<usize>().ok()?, c.parse::<usize>().ok()?, message));
-            }
-            if path == file
-                && let Some(byte) = prefix.strip_prefix("byte ")
-            {
-                let before = source.get(..byte.parse::<usize>().ok()?)?;
-                return Some((
-                    before.matches('\n').count() + 1,
-                    before.rsplit('\n').next()?.chars().count() + 1,
-                    message,
-                ));
-            }
+    let position = if let Some(sibling) = err.file() {
+        if is_single_normal_filename(sibling) {
+            path.set_file_name(sibling);
         }
-        None
-    };
-    if let Some((line, column, message)) = position() {
-        json!({"file":path.to_string_lossy(),"code":code,"line":line,"column":column,"message":message})
+        err.line().zip(err.column())
     } else {
-        diagnostic(&path, code, rest).remove(0)
+        err.location().resolve_line_col(source)
+    };
+    if let Some((line, column)) = position {
+        json!({"file":path.to_string_lossy(),"code":code,"line":line,"column":column,"message":err.message()})
+    } else {
+        diagnostic(&path, code, err.message()).remove(0)
     }
 }
-pub fn model(file: &Path, source: &str, error: String) -> Failure {
-    vec![located(file, source, "E_MODEL", &error)]
+pub fn model(file: &Path, source: &str, error: &partup::Error) -> Failure {
+    let code = if error.kind() == partup::ErrorKind::Syntax {
+        "E_SYNTAX"
+    } else {
+        "E_MODEL"
+    };
+    vec![from_error(file, source, code, error)]
 }
 /// Recover only across independent single-line declarations. Never evaluate or
 /// export a repaired design. Keep byte offsets stable and bound reparsing cost.
-pub fn syntax(file: &Path, source: &str, error: String, recover: bool) -> Failure {
-    let mut errors = vec![located(file, source, "E_SYNTAX", &error)];
+pub fn syntax(file: &Path, source: &str, error: &partup::Error, recover: bool) -> Failure {
+    let mut errors = vec![from_error(file, source, "E_SYNTAX", error)];
     if !recover || source.len() > 1_000_000 {
         return errors;
     }
@@ -73,7 +59,7 @@ pub fn syntax(file: &Path, source: &str, error: String, recover: bool) -> Failur
         let Err(next) = partup::parse(&copy) else {
             break;
         };
-        let d = located(file, source, "E_SYNTAX", &next);
+        let d = from_error(file, source, "E_SYNTAX", &next);
         if d["line"].as_u64().is_none_or(|l| {
             l <= line
                 || !copy
@@ -129,39 +115,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn located_resolves_line_column_and_byte_offsets() {
+    fn from_error_resolves_line_column_byte_offsets_and_siblings() {
         let src = "partdown 2\npart \"Ø\" {\n  x = 1\n}";
-        let d = located(Path::new("root.part"), src, "E_SYNTAX", "2:7: bad token");
+        let d = from_error(
+            Path::new("root.part"),
+            src,
+            "E_SYNTAX",
+            &partup::Error::syntax("bad token").at_offset(src, src.find("part \"").unwrap()),
+        );
         assert_eq!(d["file"], "root.part");
         assert_eq!(d["line"], 2);
-        assert_eq!(d["column"], 7);
+        assert_eq!(d["column"], 1);
         assert_eq!(d["message"], "bad token");
 
         // Byte offset on the same line past multi-byte UTF-8 'Ø' reports character column (10, not byte 11).
         let offset = src.find('{').unwrap();
-        let d = located(
+        let d = from_error(
             Path::new("root.part"),
             src,
             "E_MODEL",
-            &format!("byte {offset}: invalid"),
+            &partup::Error::model("invalid").with_byte(offset),
         );
         assert_eq!(d["line"], 2);
         assert_eq!(d["column"], 10);
         assert_eq!(d["message"], "invalid");
 
-        // Sibling prefix updates reported file path across all supported source extensions.
+        // Sibling file attribution updates reported file path across all supported source extensions.
         let root = Path::new("dir").join("root.part");
         for sibling in ["child.part", "child.part.txt", "sub.asm", "sub.asm.txt"] {
             let expected_child = Path::new("dir").join(sibling);
-            let d = located(
-                &root,
-                src,
-                "E_MODEL",
-                &format!("{sibling}: 4:2: missing binding"),
-            );
+            let child_err = partup::Error::model("missing binding")
+                .with_byte(offset)
+                .in_file(sibling, src);
+            let d = from_error(&root, src, "E_MODEL", &child_err);
             assert_eq!(d["file"], expected_child.to_string_lossy().as_ref());
-            assert_eq!(d["line"], 4);
-            assert_eq!(d["column"], 2);
+            assert_eq!(d["line"], 2);
+            assert_eq!(d["column"], 10);
             assert_eq!(d["message"], "missing binding");
         }
     }
@@ -170,7 +159,7 @@ mod tests {
     fn syntax_recovers_independent_single_line_errors() {
         let src = "partdown 2\npart \"Bad\" {\n  a = wobble(1)\n  b = wobble(2)\n}";
         let first = partup::parse(src).unwrap_err();
-        let errs = syntax(Path::new("bad.part"), src, first, true);
+        let errs = syntax(Path::new("bad.part"), src, &first, true);
         assert_eq!(errs.len(), 2);
         assert_eq!(errs[0]["line"], 3);
         assert_eq!(errs[1]["line"], 4);

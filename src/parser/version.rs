@@ -1,6 +1,7 @@
 //! Per-file language selection. Normalize version-specific syntax before
 //! passing the shared AST to evaluation and geometry.
 use super::Reader;
+use crate::Result;
 use crate::ast::{Expr, ExprKind, Unit};
 use crate::ir::ParameterType;
 
@@ -24,11 +25,11 @@ pub struct DocumentHeader {
 }
 
 /// Inspect the file's own declaration without parsing its body.
-pub fn document_header(source: &str) -> Result<DocumentHeader, String> {
+pub fn document_header(source: &str) -> Result<DocumentHeader> {
     document(source).map(|(header, _)| header)
 }
 
-pub(crate) fn document(source: &str) -> Result<(DocumentHeader, Reader<'_>), String> {
+pub(crate) fn document(source: &str) -> Result<(DocumentHeader, Reader<'_>)> {
     let mut r = Reader::new(source);
     r.expect("partdown")?;
     r.skip();

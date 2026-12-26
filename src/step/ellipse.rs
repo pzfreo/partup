@@ -14,7 +14,7 @@ enum Rim {
     Inside,
     Hole,
 }
-fn rim(e: &Oval, mode: Rim, clip: Option<[Point; 2]>, pieces: &mut Vec<Piece>) -> Result6<()> {
+fn rim(e: &Oval, mode: Rim, clip: Option<[Point; 2]>, pieces: &mut Vec<Piece>) -> StepResult<()> {
     let [x, y] = e.center;
     let [a, b] = e.radii;
     let point = |t: f64| Vec2::new(x + a * t.cos(), y + b * t.sin());
@@ -112,7 +112,7 @@ pub(super) fn profiles(
     outer: Option<&Oval>,
     inner: Option<&Oval>,
     clip: Option<[Point; 2]>,
-) -> Result6<Vec<Profile>> {
+) -> StepResult<Vec<Profile>> {
     let mut pieces = vec![];
     let mut holes = vec![];
     if let Some(e) = outer {
@@ -141,14 +141,14 @@ pub(super) fn profiles(
 
 // A union keeps the outside spans of each operand, both oriented CCW.
 // Reuse the subtraction side test, but never reverse the elliptical rim.
-pub(super) fn union(e: &Oval, bounds: [Point; 2]) -> Result6<Vec<Profile>> {
+pub(super) fn union(e: &Oval, bounds: [Point; 2]) -> StepResult<Vec<Profile>> {
     let mut pieces = vec![];
     rim(e, Rim::Outside, Some(bounds), &mut pieces)?;
     sides(None, Some(e), bounds, &mut pieces);
     assemble(pieces, vec![])
 }
 
-fn assemble(mut pieces: Vec<Piece>, mut holes: Vec<ProfileLoop>) -> Result6<Vec<Profile>> {
+fn assemble(mut pieces: Vec<Piece>, mut holes: Vec<ProfileLoop>) -> StepResult<Vec<Profile>> {
     let mut profiles = vec![];
     while let Some((start, mut end, first)) = pieces.pop() {
         let mut segments = vec![first];
@@ -180,7 +180,7 @@ fn assemble(mut pieces: Vec<Piece>, mut holes: Vec<ProfileLoop>) -> Result6<Vec<
 // E(t) - d N(t) has derivative E'(t)(1-d*kappa(t)). Match position,
 // tangent and second derivative at each knot. Both ends of a drafted
 // pull use the same parameter and knots, so rulings follow the normals.
-pub(super) fn parallel(e: &Oval, d: f64) -> Result6<Profile> {
+pub(super) fn parallel(e: &Oval, d: f64) -> StepResult<Profile> {
     // Fixed subdivision keeps the knot vectors identical across a loft.
     const N: usize = 64;
     let n = N;
@@ -246,7 +246,7 @@ pub(super) fn parallel(e: &Oval, d: f64) -> Result6<Profile> {
 
 // Equal concentric ellipses intersect along the bisectors of their axes.
 // Split both at these rays instead of classifying nearly coincident faces.
-pub(super) fn recess(m: &Model, f: &SweepFeature) -> Result6<Brep> {
+pub(super) fn recess(m: &Model, f: &SweepFeature) -> StepResult<Brep> {
     use springrep::{
         geom::{Curve, NurbsCurve, NurbsSurface},
         sew::{Piece, Span, sew},
@@ -287,7 +287,7 @@ pub(super) fn recess(m: &Model, f: &SweepFeature) -> Result6<Brep> {
     let mut floor = vec![];
     for i in 0..4 {
         let theta = angle / 2. + i as f64 * FRAC_PI_2;
-        let arc = |rot: f64, h: f64| -> Result6<NurbsCurve> {
+        let arc = |rot: f64, h: f64| -> StepResult<NurbsCurve> {
             let param = |v: f64| (a * (v - rot).sin()).atan2(b0 * (v - rot).cos());
             let t = param(theta);
             let end = t + (param(theta + FRAC_PI_2) - t).rem_euclid(TAU);
@@ -305,7 +305,7 @@ pub(super) fn recess(m: &Model, f: &SweepFeature) -> Result6<Brep> {
                 Some(vec![1., w, 1.]),
             )?)
         };
-        let wall = |rot, h, k, role: &str| -> Result6<Piece> {
+        let wall = |rot, h, k, role: &str| -> StepResult<Piece> {
             let curve = arc(rot, h)?;
             let net = curve
                 .control_points()
@@ -329,7 +329,7 @@ pub(super) fn recess(m: &Model, f: &SweepFeature) -> Result6<Brep> {
                 role,
             )?)
         };
-        let span = |rot, h| -> Result6<Span> {
+        let span = |rot, h| -> StepResult<Span> {
             Ok(Span::new(Curve::Nurbs(Box::new(arc(rot, h)?)), 0., 1.))
         };
         bottom.push(span(0., m.first.base)?);

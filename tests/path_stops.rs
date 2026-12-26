@@ -1,6 +1,6 @@
 use partup::{evaluate, export_step, parse};
 use springrep::{check, math::Vec3, measure, step, tol::LINEAR, topo::Brep};
-fn read(body: &str) -> Result<Brep, String> {
+fn read(body: &str) -> partup::Result<Brep> {
     let p = parse(&format!("partdown 2 part \"Path\" {{ {body} }}"))?;
     let m = evaluate(&p, &Default::default())?;
     let out = export_step(&m).unwrap();

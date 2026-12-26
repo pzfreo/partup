@@ -14,7 +14,7 @@ fn reverse(s: &Span) -> Span {
     Span::new(s.curve.clone(), s.t1, s.t0)
 }
 // Oblique plane section of a cylinder, along the shorter arc.
-fn trim(o: Vec3, k: Vec3, r: f64, n: Vec3, a: Vec3, b: Vec3) -> Result6<Span> {
+fn trim(o: Vec3, k: Vec3, r: f64, n: Vec3, a: Vec3, b: Vec3) -> StepResult<Span> {
     let d = n.dot(k);
     if d.abs() <= ANGULAR {
         return Err("parallel trim".into());
@@ -182,7 +182,7 @@ pub(super) fn finish(
         ));
     }
 
-    let build = || -> Result6<Brep> {
+    let build = || -> StepResult<Brep> {
         let mut points = BTreeMap::new();
         let mut arcs = BTreeMap::new();
         let mut pieces = vec![];

@@ -1,5 +1,5 @@
 //! Numeric evaluation. Bare literals acquire context on addition and assignment.
-use crate::{ast::*, ir::ParameterType};
+use crate::{Error, Result, ast::*, ir::ParameterType};
 use std::collections::BTreeMap;
 
 type Dimension = [i32; 2];
@@ -36,13 +36,13 @@ pub(crate) fn numeric_overrides(raw: &BTreeMap<String, f64>) -> Overrides {
 }
 
 impl Value {
-    pub(super) fn for_kind(self, kind: ParameterType) -> Result<f64, String> {
+    pub(super) fn for_kind(self, kind: ParameterType) -> Result<f64> {
         let expected = parameter(self.n, kind)?;
         if kind == ParameterType::Count && self.pitch {
             return Ok(self.n);
         }
         if self.dim.is_some() && self.dim != expected.dim && self.alternate != expected.dim {
-            return Err(format!("expected {kind}"));
+            return Err(Error::model(format!("expected {kind}")));
         }
         Ok(self.n)
     }
@@ -85,14 +85,14 @@ impl Env {
         };
         self.functions.insert(name.into(), std::sync::Arc::new(f));
     }
-    pub(crate) fn argument(&self, e: &Expr) -> Result<Value, String> {
+    pub(crate) fn argument(&self, e: &Expr) -> Result<Value> {
         eval(e, self)
     }
-    pub(crate) fn typed(&self, e: &Expr, k: ParameterType) -> Result<f64, String> {
+    pub(crate) fn typed(&self, e: &Expr, k: ParameterType) -> Result<f64> {
         typed(e, self, k)
     }
 }
-fn compatible(x: Value, y: Value) -> Result<Option<Dimension>, String> {
+fn compatible(x: Value, y: Value) -> Result<Option<Dimension>> {
     if matches!((x.dim,y.dim),(Some(a),Some(b)) if a!=b) {
         if x.alternate == y.dim {
             return Ok(y.dim);
@@ -100,11 +100,11 @@ fn compatible(x: Value, y: Value) -> Result<Option<Dimension>, String> {
         if y.alternate == x.dim {
             return Ok(x.dim);
         }
-        return Err("incompatible dimensions".into());
+        return Err(Error::model("incompatible dimensions"));
     }
     Ok(x.dim.or(y.dim))
 }
-fn combine(a: Dimension, b: Dimension, divide: bool) -> Result<Dimension, String> {
+fn combine(a: Dimension, b: Dimension, divide: bool) -> Result<Dimension> {
     let mut d = SCALAR;
     for i in 0..2 {
         d[i] = if divide {
@@ -112,13 +112,13 @@ fn combine(a: Dimension, b: Dimension, divide: bool) -> Result<Dimension, String
         } else {
             a[i].checked_add(b[i])
         }
-        .ok_or("dimension overflow")?;
+        .ok_or_else(|| Error::model("dimension overflow"))?;
     }
     Ok(d)
 }
-fn product(x: Value, y: Value, divide: bool) -> Result<Value, String> {
+fn product(x: Value, y: Value, divide: bool) -> Result<Value> {
     if divide && y.n == 0. {
-        return Err("division by zero".into());
+        return Err(Error::model("division by zero"));
     }
     let mut dim = None;
     if x.dim.is_some() || y.dim.is_some() {
@@ -160,10 +160,12 @@ fn reserve_call(calls: &std::sync::atomic::AtomicUsize) -> bool {
     }
     false
 }
-fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value, String> {
+fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value> {
     if let Some(f) = env.functions.get(name) {
         if f.params.len() != args.len() || env.depth >= 24 || !reserve_call(&env.calls) {
-            return Err("invalid scalar formula arity or expansion limit".into());
+            return Err(Error::model(
+                "invalid scalar formula arity or expansion limit",
+            ));
         }
         let mut local = f.captured.clone();
         local.depth = env.depth + 1;
@@ -179,7 +181,7 @@ fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value, String> {
             let n = match name {
                 "sin" => r.sin(),
                 "cos" => r.cos(),
-                _ if deg.rem_euclid(180.) == 90. => return Err("undefined tangent".into()),
+                _ if deg.rem_euclid(180.) == 90. => return Err(Error::model("undefined tangent")),
                 _ => r.tan(),
             };
             Ok(Value {
@@ -193,7 +195,7 @@ fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value, String> {
             let (y, x) = (eval(a, env)?, eval(b, env)?);
             compatible(y, x)?;
             if y.n == 0. && x.n == 0. {
-                return Err("undefined atan2".into());
+                return Err(Error::model("undefined atan2"));
             }
             Ok(Value {
                 n: y.n.atan2(x.n).to_degrees(),
@@ -219,7 +221,7 @@ fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value, String> {
         ("sqrt", [a]) => {
             let v = eval(a, env)?;
             if v.n < 0. || v.dim.is_some_and(|d| d.iter().any(|p| p % 2 != 0)) {
-                return Err("invalid square root".into());
+                return Err(Error::model("invalid square root"));
             }
             Ok(Value {
                 n: v.n.sqrt(),
@@ -231,10 +233,10 @@ fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value, String> {
         ("round", [a]) => {
             let v = eval(a, env)?;
             if v.dim.is_some_and(|d| d != SCALAR) && v.alternate != Some(SCALAR) {
-                return Err("round requires a scalar".into());
+                return Err(Error::model("round requires a scalar"));
             }
             if v.n.fract().abs() == 0.5 {
-                return Err("round midpoint rule is unspecified".into());
+                return Err(Error::model("round midpoint rule is unspecified"));
             }
             Ok(Value {
                 n: v.n.round(),
@@ -246,7 +248,7 @@ fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value, String> {
         ("floor", [a]) => {
             let v = eval(a, env)?;
             if v.dim.is_some_and(|d| d != SCALAR) && v.alternate != Some(SCALAR) {
-                return Err("floor requires a scalar".into());
+                return Err(Error::model("floor requires a scalar"));
             }
             Ok(Value {
                 n: v.n.floor(),
@@ -272,11 +274,13 @@ fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value, String> {
                 dim: compatible(x, y)?,
             })
         }
-        _ => Err(format!("unknown function or wrong argument count: {name}")),
+        _ => Err(Error::model(format!(
+            "unknown function or wrong argument count: {name}"
+        ))),
     }
 }
-pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value, String> {
-    let err = |msg: &str| format!("byte {}: {msg}", e.span.start);
+pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value> {
+    let err = |msg: &str| Error::model(msg).with_byte(e.span.start);
     let v = match &e.kind {
         ExprKind::Number(n) => Value {
             n: *n,
@@ -300,10 +304,10 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value, String> {
             }
         }
         ExprKind::Call(name, args) => {
-            call(name, args, env).map_err(|s| super::prefix_byte(s, Some(e.span.start)))?
+            call(name, args, env).map_err(|s| s.with_byte(e.span.start))?
         }
         ExprKind::PointComponent(id, args) => {
-            call(id, args, env).map_err(|s| super::prefix_byte(s, Some(e.span.start)))?
+            call(id, args, env).map_err(|s| s.with_byte(e.span.start))?
         }
         ExprKind::List(_)
         | ExprKind::Triple(_)
@@ -328,7 +332,8 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value, String> {
                     continue;
                 }
                 let value = eval(item, env)?;
-                selected.dim = compatible(selected, value).map_err(|msg| err(&msg))?;
+                selected.dim =
+                    compatible(selected, value).map_err(|s| s.with_byte(e.span.start))?;
                 selected.alternate = None;
                 selected.pitch = false;
             }
@@ -354,10 +359,10 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value, String> {
                     n: if *op == Op::Add { x.n + y.n } else { x.n - y.n },
                     pitch: false,
                     alternate: None,
-                    dim: compatible(x, y).map_err(|s| err(&s))?,
+                    dim: compatible(x, y).map_err(|s| s.with_byte(e.span.start))?,
                 },
                 Op::Multiply | Op::Divide => {
-                    product(x, y, *op == Op::Divide).map_err(|s| err(&s))?
+                    product(x, y, *op == Op::Divide).map_err(|s| s.with_byte(e.span.start))?
                 }
             }
         }
@@ -367,11 +372,11 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value, String> {
     }
     Ok(v)
 }
-pub(super) fn parameter(n: f64, kind: ParameterType) -> Result<Value, String> {
+pub(super) fn parameter(n: f64, kind: ParameterType) -> Result<Value> {
     if !n.is_finite()
         || (kind == ParameterType::Count && (n.fract() != 0. || n.abs() > 9007199254740991.))
     {
-        return Err(format!("invalid {kind:?} value {n}"));
+        return Err(Error::model(format!("invalid {kind:?} value {n}")));
     }
     let d = match kind {
         ParameterType::Length => LENGTH,
@@ -385,15 +390,15 @@ pub(super) fn parameter(n: f64, kind: ParameterType) -> Result<Value, String> {
         dim: Some(d),
     })
 }
-pub(super) fn typed(e: &Expr, env: &Env, kind: ParameterType) -> Result<f64, String> {
+pub(super) fn typed(e: &Expr, env: &Env, kind: ParameterType) -> Result<f64> {
     eval(e, env)?
         .for_kind(kind)
-        .map_err(|reason| format!("byte {}: {reason}", e.span.start))
+        .map_err(|err| err.with_byte(e.span.start))
 }
-pub(super) fn length(e: &Expr, env: &Env) -> Result<f64, String> {
+pub(super) fn length(e: &Expr, env: &Env) -> Result<f64> {
     typed(e, env, ParameterType::Length)
 }
-pub(super) fn scalar(e: &Expr, env: &Env) -> Result<f64, String> {
+pub(super) fn scalar(e: &Expr, env: &Env) -> Result<f64> {
     typed(e, env, ParameterType::Ratio)
 }
 
@@ -428,7 +433,12 @@ mod tests {
             Op::Add,
             Box::new(expr(ExprKind::Quantity(10., Unit::Degree))),
         ));
-        assert!(eval(&bad, &env).unwrap_err().contains("incompatible"));
+        assert!(
+            eval(&bad, &env)
+                .unwrap_err()
+                .message()
+                .contains("incompatible")
+        );
     }
 
     #[test]
@@ -441,6 +451,7 @@ mod tests {
         assert!(
             eval(&tan90, &env)
                 .unwrap_err()
+                .message()
                 .contains("undefined tangent")
         );
 
@@ -448,13 +459,23 @@ mod tests {
             "atan2".into(),
             vec![expr(ExprKind::Number(0.)), expr(ExprKind::Number(0.))],
         ));
-        assert!(eval(&atan0, &env).unwrap_err().contains("undefined atan2"));
+        assert!(
+            eval(&atan0, &env)
+                .unwrap_err()
+                .message()
+                .contains("undefined atan2")
+        );
 
         let half = expr(ExprKind::Call(
             "round".into(),
             vec![expr(ExprKind::Number(2.5))],
         ));
-        assert!(eval(&half, &env).unwrap_err().contains("midpoint"));
+        assert!(
+            eval(&half, &env)
+                .unwrap_err()
+                .message()
+                .contains("midpoint")
+        );
 
         let sqrt_len = expr(ExprKind::Call(
             "sqrt".into(),
@@ -471,8 +492,9 @@ mod tests {
             span: 42..47,
         };
         let err = eval(&e, &env).unwrap_err();
+        assert_eq!(err.byte_offset(), Some(42));
         assert!(
-            err.starts_with("byte 42: "),
+            err.to_string().starts_with("byte 42: "),
             "expected byte offset prefix on PointComponent error, got: {err}"
         );
 
@@ -485,18 +507,16 @@ mod tests {
             kind: ExprKind::Call("sin".into(), vec![inner_bad()]),
             span: 42..58,
         };
-        assert_eq!(
-            eval(&call_with_bad_arg, &env).unwrap_err(),
-            "byte 50: unknown binding missing"
-        );
+        let err = eval(&call_with_bad_arg, &env).unwrap_err();
+        assert_eq!(err.byte_offset(), Some(50));
+        assert_eq!(err.to_string(), "byte 50: unknown binding missing");
         let point_with_bad_arg = Expr {
             kind: ExprKind::PointComponent("sin".into(), vec![inner_bad()].into()),
             span: 42..58,
         };
-        assert_eq!(
-            eval(&point_with_bad_arg, &env).unwrap_err(),
-            "byte 50: unknown binding missing"
-        );
+        let err = eval(&point_with_bad_arg, &env).unwrap_err();
+        assert_eq!(err.byte_offset(), Some(50));
+        assert_eq!(err.to_string(), "byte 50: unknown binding missing");
     }
 
     #[test]

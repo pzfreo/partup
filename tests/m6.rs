@@ -6,7 +6,7 @@ use partup::{
 };
 use std::f64::consts::PI;
 
-fn model(body: &str) -> Result<Model, String> {
+fn model(body: &str) -> partup::Result<Model> {
     evaluate(
         &parse(&format!(r#"partdown 2 part "Fixture" {{ {body} }}"#))?,
         &Default::default(),
@@ -192,7 +192,13 @@ fn intermediate_empty_stock_can_receive_a_new_sweep() {
     let empty = "sketch a on xy {p=rect(2,2)} first=extrude(a,2)
         sketch far on xy {p=rect(2,2,center:[10,0])}
         gone=cut(far,from:0,depth:2,outside:true)";
-    assert!(model(empty).err().unwrap().contains("removed all material"));
+    assert!(
+        model(empty)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("removed all material")
+    );
     let m = model(&format!(
         "{empty} another=cut(a,from:0,depth:2)
         sketch b on xy {{p=rect(2,3,center:[7,0])}} last=extrude(b,4)"
@@ -266,6 +272,7 @@ fn thin_box_remainders_are_measured_in_original_units() {
     assert!(
         model(&format!("{stock} gone=cut(a,from:-2,depth:2)"))
             .unwrap_err()
+            .to_string()
             .contains("removed all material")
     );
 }
@@ -423,7 +430,12 @@ fn enclosing_cut_must_stay_empty_after_a_change_of_units() {
          sketch b on place(origin:[-29057.672612419123,-11917.65477516175,24673.982162742628],{axes}) {{p=rect(2000000,2000000)}}
          gone=cut(b,from:-1000000,depth:1000000)"
     );
-    assert!(model(&body).unwrap_err().contains("removed all material"));
+    assert!(
+        model(&body)
+            .unwrap_err()
+            .to_string()
+            .contains("removed all material")
+    );
 }
 
 #[test]
@@ -434,6 +446,7 @@ fn empty_named_boolean_operands() {
     assert!(
         model(start)
             .unwrap_err()
+            .to_string()
             .contains("empty: boolean removed all material")
     );
     let add = "sketch last on xy(4) {c=circle(r:3,center:[2,1])} top=extrude(last,2)";
@@ -461,6 +474,7 @@ fn empty_named_boolean_operands() {
     assert!(
         model(&format!("{start} broken=difference(empty,r)"))
             .unwrap_err()
+            .to_string()
             .contains("broken: boolean removed all material")
     );
 }

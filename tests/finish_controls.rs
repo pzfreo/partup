@@ -1,7 +1,7 @@
 use partup::{evaluate, export_step, parse};
 use springrep::{check, math::Vec3, measure, step, tol::LINEAR, topo::Brep};
 use std::f64::consts::PI;
-fn body(src: &str) -> Result<Brep, String> {
+fn body(src: &str) -> partup::Result<Brep> {
     let p = parse(&format!("partdown 2 part \"Trial\" {{ {src} }}"))?;
     let m = evaluate(&p, &Default::default())?;
     let b = step::read_part(export_step(&m).unwrap().as_bytes(), "control").unwrap();
@@ -107,7 +107,7 @@ fn gap_limits_lip() {
     let err = body(&format!("{src} rim=fillet(edges(near:[6.5,0,5]),0.2)"))
         .err()
         .unwrap();
-    assert!(err.contains("no edge"), "{err}");
+    assert!(err.to_string().contains("no edge"), "{err}");
 }
 
 // Sum horizontal slices of a rounded rectangle. Its 16 x 10 core is
@@ -174,7 +174,7 @@ fn rounded_bevel_rims() {
             .err()
             .unwrap();
         assert!(
-            err.contains("overlapping tangencies"),
+            err.to_string().contains("overlapping tangencies"),
             "expected domain rejection from bevel::finish, got: {err}"
         );
     }
@@ -281,7 +281,8 @@ fn bevel_ridge_terminates_on_two_walls() {
             .err()
             .unwrap();
         assert!(
-            err.contains("invalid contact trim") || err.contains("spent ridge"),
+            err.to_string().contains("invalid contact trim")
+                || err.to_string().contains("spent ridge"),
             "expected domain rejection from ridge::finish, got: {err}"
         );
     }

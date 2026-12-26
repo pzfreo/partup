@@ -1,6 +1,6 @@
 use partup::{Model, evaluate, export_step, parse};
 use springrep::{check, math::Vec3, measure, step, tol::LINEAR};
-fn label(value: &str, face: &str, action: &str) -> Result<Model, String> {
+fn label(value: &str, face: &str, action: &str) -> partup::Result<Model> {
     let src = format!(
         r#"partdown 2 part "Mark" {{
  param cap:length = 7.465
@@ -42,6 +42,7 @@ fn distinct_faces_and_spacing() {
     assert!(
         raised("I", "missing")
             .unwrap_err()
+            .to_string()
             .contains("unavailable text font")
     );
     for s in [" ", "é"] {

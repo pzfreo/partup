@@ -6,7 +6,7 @@ use springrep::{
     profile::Segment,
     sweep,
 };
-fn outline(p: &Outline) -> Result6<Profile> {
+fn outline(p: &Outline) -> StepResult<Profile> {
     let uv = |[x, y]: [f64; 2]| Vec2::new(x, y);
     let mut loops = vec![];
     for (i, row) in p.iter().enumerate() {
@@ -71,7 +71,7 @@ fn outline(p: &Outline) -> Result6<Profile> {
     }
     Ok(Profile { loops })
 }
-pub(super) fn make(data: &Precision, name: &str) -> Result6<Brep> {
+pub(super) fn make(data: &Precision, name: &str) -> StepResult<Brep> {
     let f = Frame::new(vector(data.origin), vector(data.z), vector(data.x))?;
     let meridian = Frame::new(f.origin, -f.y, f.x)?;
     Ok(match &data.form {
@@ -127,7 +127,7 @@ pub(super) fn make(data: &Precision, name: &str) -> Result6<Brep> {
                         _ => return Err("unsupported precision leg".into()),
                     })
                 })
-                .collect::<Result6<Vec<_>>>()?;
+                .collect::<StepResult<Vec<_>>>()?;
             sweep::along(&outline(p)?, &f, &legs, name)?
         }
         _ => return Err("unsupported precision form".into()),

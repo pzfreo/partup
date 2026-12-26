@@ -5,7 +5,7 @@ use partup::{
 };
 use std::collections::BTreeMap;
 const BLOCK: &str = include_str!("../examples/mount.part");
-fn model(s: &str) -> Result<Model, String> {
+fn model(s: &str) -> partup::Result<Model> {
     evaluate(&parse(s)?, &Default::default())
 }
 

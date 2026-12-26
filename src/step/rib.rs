@@ -128,7 +128,7 @@ pub(crate) fn section(
     mid: f64,
     width: f64,
     ends: [Point; 2],
-) -> Result<Section, String> {
+) -> crate::Result<Section> {
     let mut result = None;
     for co in b.coedge_ids() {
         let edge = b.coedge(co).edge;
@@ -173,8 +173,8 @@ pub(crate) fn section(
             .replace(Section::Contours(vec![vec![boundary]]))
             .is_some()
         {
-            return Err("ambiguous rib corner".into());
+            return Err(crate::Error::model("ambiguous rib corner"));
         }
     }
-    result.ok_or_else(|| "rib needs two clear perpendicular support faces".into())
+    result.ok_or_else(|| crate::Error::model("rib needs two clear perpendicular support faces"))
 }

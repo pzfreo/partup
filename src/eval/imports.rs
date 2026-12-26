@@ -3,11 +3,7 @@ use super::*;
 use std::{collections::BTreeSet, fs, path::Path};
 
 /// Resolve declarations in sibling .part files relative to the root design.
-pub fn evaluate_at(
-    part: &Part,
-    overrides: &BTreeMap<String, f64>,
-    source: &Path,
-) -> Result<Model, String> {
+pub fn evaluate_at(part: &Part, overrides: &BTreeMap<String, f64>, source: &Path) -> Result<Model> {
     compile_at(part, overrides, source).map(crate::Compiled::into_model)
 }
 
@@ -16,7 +12,7 @@ pub fn compile_at(
     part: &Part,
     overrides: &BTreeMap<String, f64>,
     source: &Path,
-) -> Result<crate::Compiled, String> {
+) -> Result<crate::Compiled> {
     compile_component(part, &numeric_overrides(overrides), source)
 }
 
@@ -24,7 +20,7 @@ pub(crate) fn compile_component(
     part: &Part,
     overrides: &Overrides,
     source: &Path,
-) -> Result<crate::Compiled, String> {
+) -> Result<crate::Compiled> {
     if part.imports.is_empty()
         && !part.history.iter().any(|s| match s {
             Statement::Tool(..)
@@ -39,8 +35,10 @@ pub(crate) fn compile_component(
     {
         return resolve(part, overrides, Env::new(), None);
     }
-    let src = source.canonicalize().map_err(|e| e.to_string())?;
-    let root = src.parent().ok_or("missing design directory")?;
+    let src = source.canonicalize()?;
+    let root = src
+        .parent()
+        .ok_or_else(|| Error::io("missing design directory"))?;
     let mut loader = Loader {
         root,
         stack: BTreeSet::from([src.clone()]),
@@ -48,20 +46,19 @@ pub(crate) fn compile_component(
     };
     loader.compiled(part, overrides)
 }
-pub(super) fn sibling(root: &Path, file: &str) -> Result<std::path::PathBuf, String> {
+pub(super) fn sibling(root: &Path, file: &str) -> Result<std::path::PathBuf> {
     if file.contains(['/', '\\', ':']) || !file.ends_with(".part") {
-        return Err(format!("expected sibling .part file: {file}"));
+        return Err(Error::io(format!("expected sibling .part file: {file}")));
     }
     let mut path = root.join(file);
     if !path.exists() {
         path = root.join(format!("{file}.txt"));
     }
-    let path = path.canonicalize().map_err(|e| format!("{file}: {e}"))?;
-    if path.parent() != Some(root)
-        || !path.is_file()
-        || path.metadata().map_err(|e| e.to_string())?.len() > 1_048_576
-    {
-        return Err(format!("invalid dependency {file}"));
+    let path = path
+        .canonicalize()
+        .map_err(|e| Error::io(format!("{file}: {e}")))?;
+    if path.parent() != Some(root) || !path.is_file() || path.metadata()?.len() > 1_048_576 {
+        return Err(Error::io(format!("invalid dependency {file}")));
     }
     Ok(path)
 }
@@ -71,32 +68,32 @@ pub(super) struct Loader<'a> {
     remaining: usize,
 }
 impl Loader<'_> {
-    fn open(&mut self, file: &str) -> Result<(std::path::PathBuf, String), String> {
+    fn open(&mut self, file: &str) -> Result<(std::path::PathBuf, String)> {
         if self.stack.len() > 16 || self.remaining == 0 {
-            return Err("part dependency limit".into());
+            return Err(Error::model("part dependency limit"));
         }
         self.remaining -= 1;
         let path = sibling(self.root, file)?;
         if !self.stack.insert(path.clone()) {
-            return Err(format!("cyclic dependency {file}"));
+            return Err(Error::model(format!("cyclic dependency {file}")));
         }
-        let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let text = fs::read_to_string(&path)?;
         Ok((path, text))
     }
 
-    fn compiled(&mut self, part: &Part, overrides: &Overrides) -> Result<crate::Compiled, String> {
+    fn compiled(&mut self, part: &Part, overrides: &Overrides) -> Result<crate::Compiled> {
         let env = self.imports(&part.imports, &part.import_spans, &part.bindings, overrides)?;
         resolve(part, overrides, env, Some(self))
     }
 
-    pub(super) fn geometry(&mut self, file: &str, overrides: &Overrides) -> Result<Model, String> {
+    pub(super) fn geometry(&mut self, file: &str, overrides: &Overrides) -> Result<Model> {
         let (path, text) = self.open(file)?;
-        let part = crate::parse(&text).map_err(|e| format!("{file}: {e}"))?;
+        let part = crate::parse(&text).map_err(|e| e.in_file(file, &text))?;
         let result = self
             .compiled(&part, overrides)
             .map(crate::Compiled::into_model);
         self.stack.remove(&path);
-        result.map_err(|e| format!("{file}: {}", resolve_byte_to_line_col(&text, e)))
+        result.map_err(|e| e.in_file(file, &text))
     }
 
     fn imports(
@@ -105,7 +102,7 @@ impl Loader<'_> {
         spans: &[usize],
         parent: &[Binding],
         overrides: &Overrides,
-    ) -> Result<Env, String> {
+    ) -> Result<Env> {
         let mut env = Env::new();
         for (idx, import) in list.iter().enumerate() {
             let span = spans.get(idx).copied();
@@ -114,32 +111,29 @@ impl Loader<'_> {
             if !import.arguments.is_empty() {
                 let prefix = parent
                     .get(..import.preceding)
-                    .ok_or_else(|| prefix_byte("invalid argument scope".into(), span))?;
+                    .ok_or_else(|| Error::model("invalid argument scope").with_byte_opt(span))?;
                 let supplied = overrides
                     .iter()
                     .filter(|(k, _)| prefix.iter().any(|b| &b.name == *k))
                     .map(|(k, v)| (k.clone(), *v))
                     .collect();
                 let (scope, ..) =
-                    bindings(prefix, &supplied, env.clone()).map_err(|e| prefix_byte(e, span))?;
+                    bindings(prefix, &supplied, env.clone()).map_err(|e| e.with_byte_opt(span))?;
                 for (k, e) in &import.arguments {
-                    let arg = scope.argument(e).map_err(|err| prefix_byte(err, span))?;
+                    let arg = scope.argument(e).map_err(|err| err.with_byte_opt(span))?;
                     if args.insert(k.clone(), arg).is_some() {
-                        return Err(prefix_byte("duplicate import argument".into(), span));
+                        return Err(Error::model("duplicate import argument").with_byte_opt(span));
                     }
                 }
             }
-            let (path, text) = self.open(file).map_err(|e| match span {
-                Some(offset) => format!("byte {offset}: {e}"),
-                None => e,
-            })?;
+            let (path, text) = self.open(file).map_err(|e| e.with_byte_opt(span))?;
             let (children, items) =
-                crate::parser::declarations_of(&text).map_err(|e| format!("{file}: {e}"))?;
+                crate::parser::declarations_of(&text).map_err(|e| e.in_file(file, &text))?;
             let inherited = self
                 .imports(&children, &[], &items, &args)
-                .map_err(|e| format!("{file}: {}", resolve_byte_to_line_col(&text, e)))?;
-            let (values, _, _) = bindings(&items, &args, inherited)
-                .map_err(|e| format!("{file}: {}", resolve_byte_to_line_col(&text, e)))?;
+                .map_err(|e| e.in_file(file, &text))?;
+            let (values, _, _) =
+                bindings(&items, &args, inherited).map_err(|e| e.in_file(file, &text))?;
             env.arguments.insert(id.clone(), args);
             for (name, value) in values.values {
                 if !name.contains('.')
@@ -156,33 +150,35 @@ impl Loader<'_> {
     }
 }
 
-pub(super) fn stl(root: &Path, file: &str) -> Result<Vec<[[f64; 3]; 3]>, String> {
+pub(super) fn stl(root: &Path, file: &str) -> Result<Vec<[[f64; 3]; 3]>> {
     use base64::Engine;
     if file.contains(['/', ':', '\\']) || !file.ends_with(".stl") {
-        return Err("expected sibling STL file".into());
+        return Err(Error::io("expected sibling STL file"));
     }
     let mut p = root.join(file);
     let encoded = !p.exists();
     if encoded {
         p = root.join(format!("{file}.txt"))
     }
-    let path = p.canonicalize().map_err(|e| e.to_string())?;
-    if path.parent() != Some(root)
-        || !path.is_file()
-        || path.metadata().map_err(|e| e.to_string())?.len() > 16_777_216
-    {
-        return Err("invalid mesh dependency".into());
+    let path = p.canonicalize()?;
+    if path.parent() != Some(root) || !path.is_file() || path.metadata()?.len() > 16_777_216 {
+        return Err(Error::io("invalid mesh dependency"));
     }
-    let mut data = fs::read(path).map_err(|e| e.to_string())?;
+    let mut data = fs::read(path)?;
     if encoded {
         data.retain(|b| !b.is_ascii_whitespace());
         data = base64::engine::general_purpose::STANDARD
             .decode(data)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| Error::io(e.to_string()))?;
     }
-    let n = u32::from_le_bytes(data.get(80..84).ok_or("short STL")?.try_into().unwrap()) as usize;
+    let n = u32::from_le_bytes(
+        data.get(80..84)
+            .ok_or_else(|| Error::io("short STL"))?
+            .try_into()
+            .unwrap(),
+    ) as usize;
     if !(4..=200000).contains(&n) || data.len() != 84 + 50 * n {
-        return Err("invalid binary STL length".into());
+        return Err(Error::io("invalid binary STL length"));
     }
     let mut facets = Vec::with_capacity(n);
     for record in data[84..].as_chunks::<50>().0 {
@@ -194,7 +190,7 @@ pub(super) fn stl(root: &Path, file: &str) -> Result<Vec<[[f64; 3]; 3]>, String>
         {
             *x = f32::from_le_bytes(*bytes) as f64;
             if !x.is_finite() {
-                return Err("invalid STL coordinate".into());
+                return Err(Error::io("invalid STL coordinate"));
             }
         }
         facets.push(facet);
@@ -202,16 +198,13 @@ pub(super) fn stl(root: &Path, file: &str) -> Result<Vec<[[f64; 3]; 3]>, String>
     Ok(facets)
 }
 
-pub(super) fn step_file(root: &Path, file: &str) -> Result<std::sync::Arc<[u8]>, String> {
+pub(super) fn step_file(root: &Path, file: &str) -> Result<std::sync::Arc<[u8]>> {
     if file.contains(['/', ':', '\\']) || !(file.ends_with(".step") || file.ends_with(".stp")) {
-        return Err("expected sibling STEP file".into());
+        return Err(Error::io("expected sibling STEP file"));
     }
-    let path = root.join(file).canonicalize().map_err(|e| e.to_string())?;
-    if path.parent() != Some(root)
-        || !path.is_file()
-        || path.metadata().map_err(|e| e.to_string())?.len() > 16_777_216
-    {
-        return Err("invalid STEP dependency".into());
+    let path = root.join(file).canonicalize()?;
+    if path.parent() != Some(root) || !path.is_file() || path.metadata()?.len() > 16_777_216 {
+        return Err(Error::io("invalid STEP dependency"));
     }
-    fs::read(path).map(Into::into).map_err(|e| e.to_string())
+    Ok(fs::read(path)?.into())
 }

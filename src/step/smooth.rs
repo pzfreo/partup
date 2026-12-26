@@ -2,7 +2,7 @@
 use super::*;
 use crate::ir::PathRun;
 use springrep::geom::BSpline;
-pub(super) fn interpolate(runs: &[PathRun], i: usize) -> Result6<BSpline> {
+pub(super) fn interpolate(runs: &[PathRun], i: usize) -> StepResult<BSpline> {
     let run = &runs[i];
     let pts = run
         .points
@@ -13,7 +13,7 @@ pub(super) fn interpolate(runs: &[PathRun], i: usize) -> Result6<BSpline> {
     if !run.smooth_start && !run.smooth_end {
         return Ok(base);
     }
-    let direction = |j: usize| -> Result6<Vec3> {
+    let direction = |j: usize| -> StepResult<Vec3> {
         let [a, b] = runs[j % runs.len()].points.as_slice() else {
             return Err("smooth endpoint needs a line neighbour".into());
         };

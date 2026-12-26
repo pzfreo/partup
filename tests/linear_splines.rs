@@ -1,7 +1,7 @@
 use partup::{evaluate, export_step, parse};
 use springrep::{check, measure, step, topo::Brep};
 use std::f64::consts::PI;
-fn solid(body: &str) -> Result<Brep, String> {
+fn solid(body: &str) -> partup::Result<Brep> {
     let p = parse(&format!("partdown 2 part \"Station\" {{ {body} }}"))?;
     let m = evaluate(&p, &Default::default())?;
     let b = step::read_part(export_step(&m).unwrap().as_bytes(), "trial").unwrap();

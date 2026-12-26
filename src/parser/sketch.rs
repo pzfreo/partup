@@ -1,6 +1,6 @@
 use super::Reader;
+use crate::Result as R;
 use crate::ast::*;
-type R<T> = Result<T, String>;
 
 impl Reader<'_> {
     pub(super) fn arg(&mut self, key: &str) -> R<()> {
@@ -158,7 +158,7 @@ impl Reader<'_> {
         {
             let mut pts = pts.into_iter();
             return Ok(Profile::Path(
-                pts.next().ok_or("empty stroke")?,
+                pts.next().ok_or_else(|| self.error("empty stroke"))?,
                 pts.map(Step::Line).collect(),
                 Some(self.expr()?),
             ));

@@ -3,6 +3,7 @@
 mod lettering;
 use super::math::*;
 use crate::{
+    Error, Result as R,
     ast::*,
     ir::{Edge, ParameterType, Section},
 };
@@ -17,9 +18,8 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     f64::consts::{PI, TAU},
 };
-type R<T> = Result<T, String>;
-fn error(e: impl std::fmt::Display) -> String {
-    e.to_string()
+fn error(e: impl std::fmt::Display) -> Error {
+    Error::model(e.to_string())
 }
 fn angle(v: V) -> f64 {
     v.y.atan2(v.x)
@@ -140,7 +140,7 @@ fn outline(edges: Vec<Geom>) -> R<Region> {
 }
 fn checked_outline(edges: Vec<Geom>, retrace: impl FnOnce() -> Option<V>) -> R<Region> {
     if edges.iter().any(|g| !g.len().is_finite() || g.len() < 1e-9) {
-        return Err("invalid or zero-length sketch edge".into());
+        return Err(Error::model("invalid or zero-length sketch edge"));
     }
     let segs = edges
         .into_iter()
@@ -172,13 +172,12 @@ fn checked_outline(edges: Vec<Geom>, retrace: impl FnOnce() -> Option<V>) -> R<R
 fn gear(n: usize, m: f64, backlash: f64, pressure: f64, phase: f64) -> R<Region> {
     // Full-depth rack undercut limit. At 20 degrees the minimum remains 18.
     if !(3..=128).contains(&n) || n as f64 * pressure.sin().powi(2) < 2. || backlash < 0. {
-        return Err(
-            "expected teeth above the rack undercut limit, at most 128, and nonnegative backlash"
-                .into(),
-        );
+        return Err(Error::model(
+            "expected teeth above the rack undercut limit, at most 128, and nonnegative backlash",
+        ));
     }
     if !(0. ..PI / 2.).contains(&pressure) || pressure == 0. {
-        return Err("invalid pressure angle".into());
+        return Err(Error::model("invalid pressure angle"));
     }
     let pitch = m * n as f64 / 2.;
     let base = pitch * pressure.cos();
@@ -191,7 +190,7 @@ fn gear(n: usize, m: f64, backlash: f64, pressure: f64, phase: f64) -> R<Region>
     let hi = param(tip);
     let angle = |t: f64| half - (t - t.atan());
     if angle(hi) <= 0. || angle(lo) >= step / 2. {
-        return Err("gear backlash leaves invalid teeth".into());
+        return Err(Error::model("gear backlash leaves invalid teeth"));
     }
     let mut edges = vec![];
     for i in 0..n {
@@ -417,7 +416,7 @@ fn round_radial_steps(lp: &mut Loop, requested: f64) -> R<()> {
         let mean = (r1 + r2) / 2.;
         let delta = (r / mean).asin().copysign(s1);
         if s1.abs() <= delta.abs() || s2.abs() <= delta.abs() {
-            return Err("round consumes adjacent arc".into());
+            return Err(Error::model("round consumes adjacent arc"));
         }
         lp.segs[a].geom = Geom::Arc {
             c,
@@ -475,7 +474,7 @@ fn offset(region: Region, d: f64) -> R<Region> {
 fn polygon(pts: &[V], corners: &[f64]) -> R<Region> {
     let n = pts.len();
     if !(3..=1024).contains(&n) || !(corners.len() <= 1 || corners.len() == n) {
-        return Err("invalid number of vertices or corner radii".into());
+        return Err(Error::model("invalid number of vertices or corner radii"));
     }
     let mut r = outline(
         (0..n)
@@ -491,14 +490,14 @@ fn polygon(pts: &[V], corners: &[f64]) -> R<Region> {
     for i in 0..n {
         let radius = corners.get(i).or(corners.first()).copied().unwrap_or(0.);
         if radius < 0. {
-            return Err("negative corner radius".into());
+            return Err(Error::model("negative corner radius"));
         }
         if radius > 0.
             && r.fillet(&((i + n - 1) % n).to_string(), &i.to_string(), radius)
                 .map_err(error)?
                 != 1
         {
-            return Err("could not round sketch corner".into());
+            return Err(Error::model("could not round sketch corner"));
         }
     }
     r.check_simple().map_err(error)?;
@@ -536,7 +535,7 @@ fn transform(mut region: Region, delta: V, a: f64, mirror: bool) -> Region {
 fn capsule(a: V, b: V, r: f64, s: f64) -> R<Region> {
     let d = b - a;
     if d.norm() <= (r - s).abs() {
-        return Err("slot endpoints overlap or coincide".into());
+        return Err(Error::model("slot endpoints overlap or coincide"));
     }
     let t = angle(d);
     let u = ((r - s) / d.norm()).acos();
@@ -575,16 +574,16 @@ fn anchored_spread(
     mut add: impl FnMut(V) -> R<()>,
 ) -> R<()> {
     let [boundary] = field.loops.as_slice() else {
-        return Err("center spread requires one polygon".into());
+        return Err(Error::model("center spread requires one polygon"));
     };
     if margin < 0. {
-        return Err("invalid spread margin".into());
+        return Err(Error::model("invalid spread margin"));
     }
     let mut lo = V::new(f64::INFINITY, f64::INFINITY);
     let mut hi = -lo;
     for seg in &boundary.segs {
         let Geom::Line { a, .. } = seg.geom else {
-            return Err("center spread requires straight edges".into());
+            return Err(Error::model("center spread requires straight edges"));
         };
         lo.x = lo.x.min(a.x);
         lo.y = lo.y.min(a.y);
@@ -595,17 +594,17 @@ fn anchored_spread(
         let start = ((min + margin - origin) / step).ceil();
         let end = ((max - margin - origin) / step).floor();
         if start > end {
-            return Err("empty spread".into());
+            return Err(Error::model("empty spread"));
         }
         if start.abs().max(end.abs()) >= (1u64 << 52) as f64 || end - start >= 1024. {
-            return Err("pattern expansion limit".into());
+            return Err(Error::model("pattern expansion limit"));
         }
         Ok(start as i64..=end as i64)
     };
     let xs = range(lo.x, hi.x, anchor.x)?;
     let ys = range(lo.y, hi.y, anchor.y)?;
     if xs.clone().count() * ys.clone().count() * boundary.segs.len() > 1024 * 1024 {
-        return Err("pattern expansion limit".into());
+        return Err(Error::model("pattern expansion limit"));
     }
     for y in ys {
         for x in xs.clone() {
@@ -628,7 +627,7 @@ fn stroke(edge: Geom, w: f64) -> R<Region> {
         Geom::Line { a, b } => capsule(a, b, h, h),
         Geom::Arc { c, r, a0, sweep } => {
             if r <= h {
-                return Err("stroke width exceeds bend diameter".into());
+                return Err(Error::model("stroke width exceeds bend diameter"));
             }
             let t = if sweep < 0. { a0 + sweep } else { a0 };
             let u = t + sweep.abs();
@@ -663,13 +662,13 @@ fn stroke(edge: Geom, w: f64) -> R<Region> {
 }
 fn combine(a: Region, b: Region, op: Bool) -> R<Region> {
     if a.segs().count() + b.segs().count() > 8192 {
-        return Err("profile edge limit".into());
+        return Err(Error::model("profile edge limit"));
     }
     a.combine(&b, op).map_err(error)
 }
 fn union(mut regions: Vec<Region>) -> R<Region> {
     if regions.is_empty() {
-        return Err("empty pattern or stroke".into());
+        return Err(Error::model("empty pattern or stroke"));
     }
     while regions.len() > 1 {
         let mut next = vec![];
@@ -700,14 +699,14 @@ impl SketchEval<'_> {
     fn positive(&self, e: &Expr) -> R<f64> {
         let n = length(e, self.env)?;
         if n <= 0. {
-            return Err("expected positive length".into());
+            return Err(Error::model("expected positive length"));
         }
         Ok(n)
     }
     fn count(&self, e: &Expr) -> R<usize> {
         let n = typed(e, self.env, ParameterType::Count)?;
         if !(1. ..=1024.).contains(&n) {
-            return Err("count outside 1..1024".into());
+            return Err(Error::model("count outside 1..1024"));
         }
         Ok(n as usize)
     }
@@ -737,14 +736,14 @@ impl SketchEval<'_> {
     fn arc(&self, a: V, b: V, spec: &ArcSpec) -> R<Geom> {
         let d = b - a;
         if d.norm() < 1e-9 {
-            return Err("coincident arc endpoints".into());
+            return Err(Error::model("coincident arc endpoints"));
         }
         let (c, cw) = match spec {
             ArcSpec::Through(p) => {
                 let v = self.p(p)? - a;
                 let cross = d.cross(v);
                 if cross.abs() < 1e-12 {
-                    return Err("collinear arc points".into());
+                    return Err(Error::model("collinear arc points"));
                 }
                 (
                     a + (d.perp() * v.dot(v) - v.perp() * d.dot(d)) / (2. * cross),
@@ -756,7 +755,7 @@ impl SketchEval<'_> {
                 let r = self.positive(r)?;
                 let h2 = r * r - d.dot(d) / 4.;
                 if h2 < -1e-10 {
-                    return Err("arc radius too small".into());
+                    return Err(Error::model("arc radius too small"));
                 }
                 (
                     (a + b) / 2.
@@ -767,7 +766,7 @@ impl SketchEval<'_> {
         };
         let r = a.dist(c);
         if (b.dist(c) - r).abs() > 1e-7 {
-            return Err("unequal arc radii".into());
+            return Err(Error::model("unequal arc radii"));
         }
         let a0 = angle(a - c);
         let delta = angle(b - c) - a0;
@@ -783,7 +782,7 @@ impl SketchEval<'_> {
         let mut p = first;
         let mut edges = vec![];
         if steps.is_empty() || steps.len() > 1024 {
-            return Err("invalid path length".into());
+            return Err(Error::model("invalid path length"));
         }
         for step in steps {
             let edge = match step {
@@ -791,24 +790,28 @@ impl SketchEval<'_> {
                     // With chord parametrization, collinear samples advancing
                     // strictly along the chord interpolate the exact line.
                     let pts = self.positions(list)?;
-                    let end = *pts.last().ok_or("empty spline")?;
+                    let end = *pts.last().ok_or_else(|| Error::model("empty spline"))?;
                     let chord = end - p;
                     let mut last = p;
                     if pts.len() < 2 {
-                        return Err("spline requires two further points".into());
+                        return Err(Error::model("spline requires two further points"));
                     }
                     for q in pts {
                         if (q - p).cross(chord) != 0.
                             || (q - last).dot(chord) <= 0.
                             || q.dist(last) < 1e-9
                         {
-                            return Err("nonlinear spline paths need a standalone outline".into());
+                            return Err(Error::model(
+                                "nonlinear spline paths need a standalone outline",
+                            ));
                         }
                         last = q;
                     }
                     Geom::Line { a: p, b: end }
                 }
-                Step::Spline(..) => return Err("smooth splines need a standalone outline".into()),
+                Step::Spline(..) => {
+                    return Err(Error::model("smooth splines need a standalone outline"));
+                }
                 Step::Line(to) => Geom::Line {
                     a: p,
                     b: self.p(to)?,
@@ -854,7 +857,7 @@ impl SketchEval<'_> {
         let mut copies = vec![];
         let mut add = |p: V, a: f64| -> R<()> {
             if copies.len() >= 1024 || (copies.len() + 1) * r.segs().count() > 8192 {
-                return Err("pattern expansion limit".into());
+                return Err(Error::model("pattern expansion limit"));
             }
             copies.push(transform(r.clone(), p, a, false));
             Ok(())
@@ -887,7 +890,7 @@ impl SketchEval<'_> {
         let mut points = vec![];
         let mut add = |p| -> R<()> {
             if points.len() >= 1024 {
-                return Err("pattern expansion limit".into());
+                return Err(Error::model("pattern expansion limit"));
             }
             points.push(p);
             Ok(())
@@ -896,9 +899,13 @@ impl SketchEval<'_> {
             Choice(items, i) => {
                 let index = typed(i, self.env, ParameterType::Count)?;
                 if index < 0. {
-                    return Err("invalid pattern index".into());
+                    return Err(Error::model("invalid pattern index"));
                 }
-                return self.positions(items.get(index as usize).ok_or("invalid pattern index")?);
+                return self.positions(
+                    items
+                        .get(index as usize)
+                        .ok_or_else(|| Error::model("invalid pattern index"))?,
+                );
             }
             Mirrored(list, axis) => {
                 for p in self.positions(list)? {
@@ -958,7 +965,7 @@ impl SketchEval<'_> {
                 let region = self
                     .names
                     .get(field)
-                    .ok_or_else(|| format!("unknown spread field {field}"))?;
+                    .ok_or_else(|| Error::model(format!("unknown spread field {field}")))?;
                 anchored_spread(
                     region,
                     self.p(center)?,
@@ -976,15 +983,17 @@ impl SketchEval<'_> {
                 // Require an earlier construction region, even when a later
                 // declaration has a matching name.
                 if !self.names.contains_key(field) {
-                    return Err(format!("unknown spread field {field}"));
+                    return Err(Error::model(format!("unknown spread field {field}")));
                 }
                 let Some((_, Profile::Rect(w, h, options))) =
                     self.profiles.iter().find(|(name, _)| name == field)
                 else {
-                    return Err("spread requires a rectangular field".into());
+                    return Err(Error::model("spread requires a rectangular field"));
                 };
                 if options.turn.is_some() || options.corners.len() > 1 {
-                    return Err("spread requires an axis-aligned field with uniform corners".into());
+                    return Err(Error::model(
+                        "spread requires an axis-aligned field with uniform corners",
+                    ));
                 }
                 let center = options
                     .center
@@ -1002,7 +1011,7 @@ impl SketchEval<'_> {
                 let step = self.positive(step)?;
                 let margin = length(margin, self.env)?;
                 if margin < 0. || margin > half.x.min(half.y) {
-                    return Err("invalid spread margin".into());
+                    return Err(Error::model("invalid spread margin"));
                 }
                 let pitch = if *stagger {
                     step * 3_f64.sqrt() / 2.
@@ -1023,7 +1032,7 @@ impl SketchEval<'_> {
                     1024.
                 };
                 if !(1. ..=1024.).contains(&columns) || !(1. ..=max_rows).contains(&rows) {
-                    return Err("pattern expansion limit".into());
+                    return Err(Error::model("pattern expansion limit"));
                 }
                 let (nx, ny) = (columns as usize, rows as usize);
                 let inset_radius = (radius - margin).max(0.);
@@ -1078,21 +1087,25 @@ impl SketchEval<'_> {
                     add(c + polar(start + step * i as f64) * r)?;
                 }
             }
-            _ => return Err("expected placement pattern".into()),
+            _ => return Err(Error::model("expected placement pattern")),
         }
         if points.is_empty() {
-            return Err("empty or unknown pattern".into());
+            return Err(Error::model("empty or unknown pattern"));
         }
         Ok(points)
     }
     fn region(&self, profile: &Profile, depth: usize) -> R<Region> {
         if depth > 64 {
-            return Err("sketch nesting limit".into());
+            return Err(Error::model("sketch nesting limit"));
         }
         let child = |p| self.region(p, depth + 1);
         match profile {
-            Profile::SplineRegion(_) => Err("spline region requires a standalone outline".into()),
-            Profile::SculptGroup(_) => Err("sculpt group cannot be used as a planar region".into()),
+            Profile::SplineRegion(_) => {
+                Err(Error::model("spline region requires a standalone outline"))
+            }
+            Profile::SculptGroup(_) => Err(Error::model(
+                "sculpt group cannot be used as a planar region",
+            )),
             Profile::Text {
                 value,
                 height,
@@ -1100,9 +1113,12 @@ impl SketchEval<'_> {
                 at,
             } => lettering::region(value, font, self.positive(height)?, self.p(at)?),
             Profile::Formula(id, args) => {
-                let (params, body, captured) = self.formulas.get(id).ok_or("unknown formula")?;
+                let (params, body, captured) = self
+                    .formulas
+                    .get(id)
+                    .ok_or_else(|| Error::model("unknown formula"))?;
                 if args.len() != params.len() || self.budget.get() == 0 {
-                    return Err("invalid formula arity or expansion limit".into());
+                    return Err(Error::model("invalid formula arity or expansion limit"));
                 }
                 self.budget.set(self.budget.get() - 1);
                 let mut local = captured.clone();
@@ -1157,9 +1173,9 @@ impl SketchEval<'_> {
                         crate::step::profile(&islands[0])
                     }
                     _ => {
-                        return Err(
-                            "outline() requires one unmodified linear cap without holes".into()
-                        );
+                        return Err(Error::model(
+                            "outline() requires one unmodified linear cap without holes",
+                        ));
                     }
                 };
                 Region::of(&boundary).map_err(error)
@@ -1168,7 +1184,7 @@ impl SketchEval<'_> {
                 .names
                 .get(name)
                 .cloned()
-                .ok_or_else(|| format!("unknown sketch region {name}")),
+                .ok_or_else(|| Error::model(format!("unknown sketch region {name}"))),
             Profile::Rect(w, d, o) => {
                 let (x, y) = (self.positive(w)? / 2., self.positive(d)? / 2.);
                 self.poly(
@@ -1199,9 +1215,9 @@ impl SketchEval<'_> {
                         .collect::<R<_>>()?,
                 )
             }
-            Profile::Ellipse(..) => Err("ellipse requires a standalone outline".into()),
-            Profile::Plot { .. } => Err("plot requires sew".into()),
-            Profile::Point(_) => Err("point formula needs a vertex context".into()),
+            Profile::Ellipse(..) => Err(Error::model("ellipse requires a standalone outline")),
+            Profile::Plot { .. } => Err(Error::model("plot requires sew")),
+            Profile::Point(_) => Err(Error::model("point formula needs a vertex context")),
             Profile::Offset(p, d) => offset(child(p)?, length(d, self.env)?),
             Profile::Round(p, r) => {
                 let radius = self.positive(r)?;
@@ -1230,13 +1246,15 @@ impl SketchEval<'_> {
                     points.push(match pt {
                         Vertex::Direct(c) => self.p(c)?,
                         Vertex::Call(id, args) => {
-                            let (params, body, captured) =
-                                self.formulas.get(id).ok_or("unknown point formula")?;
+                            let (params, body, captured) = self
+                                .formulas
+                                .get(id)
+                                .ok_or_else(|| Error::model("unknown point formula"))?;
                             let Profile::Point(pair) = body else {
-                                return Err("expected point formula".into());
+                                return Err(Error::model("expected point formula"));
                             };
                             if args.len() != params.len() || self.budget.get() == 0 {
-                                return Err("invalid point formula call".into());
+                                return Err(Error::model("invalid point formula call"));
                             }
                             self.budget.set(self.budget.get() - 1);
                             let mut env = captured.clone();
@@ -1252,7 +1270,7 @@ impl SketchEval<'_> {
             Profile::Ngon(n, d, o) => {
                 let n = self.count(n)?;
                 if n < 3 {
-                    return Err("ngon needs at least 3 sides".into());
+                    return Err(Error::model("ngon needs at least 3 sides"));
                 }
                 let half = PI / n as f64;
                 let r = self.positive(d)? / 2. / half.cos();
@@ -1287,7 +1305,7 @@ impl SketchEval<'_> {
                     Op::Add => Bool::Add,
                     Op::Subtract => Bool::Cut,
                     Op::Multiply => Bool::Intersect,
-                    _ => return Err("invalid profile operator".into()),
+                    _ => return Err(Error::model("invalid profile operator")),
                 },
             ),
             Profile::Transform(a, t) => self.pattern(child(a)?, t),
@@ -1370,7 +1388,7 @@ fn ellipse_instances(ctx: &SketchEval, p: &Profile) -> R<Option<Vec<(crate::ir::
         let x = polar(a);
         for (oval, angle) in &items {
             if result.len() >= 1024 {
-                return Err("ellipse pattern limit".into());
+                return Err(Error::model("ellipse pattern limit"));
             }
             let mut o = oval.clone();
             o.center = array(delta + x * oval.center[0] + x.perp() * oval.center[1]);
@@ -1392,7 +1410,7 @@ fn ellipse_instances(ctx: &SketchEval, p: &Profile) -> R<Option<Vec<(crate::ir::
                 copy(V::ZERO, step * i as f64)?;
             }
         }
-        Transform::Mirror(_) => return Err("unsupported ellipse reflection".into()),
+        Transform::Mirror(_) => return Err(Error::model("unsupported ellipse reflection")),
         other => {
             for delta in ctx.positions(other)? {
                 copy(delta, 0.)?;
@@ -1403,7 +1421,9 @@ fn ellipse_instances(ctx: &SketchEval, p: &Profile) -> R<Option<Vec<(crate::ir::
         for (other, _) in &result[..i] {
             let d = (o.center[0] - other.center[0]).hypot(o.center[1] - other.center[1]);
             if d <= o.radii[0].max(o.radii[1]) + other.radii[0].max(other.radii[1]) {
-                return Err("ellipse copies need separated bounding circles".into());
+                return Err(Error::model(
+                    "ellipse copies need separated bounding circles",
+                ));
             }
         }
     }
@@ -1461,15 +1481,14 @@ pub(super) fn supported_section(
             Profile::SplineRegion(samples) => {
                 let points = ctx.positions(samples)?;
                 if points.len() < 3 || points.windows(2).any(|w| w[0].dist(w[1]) < 1e-9) {
-                    return Err(
-                        "spline region requires at least three samples without repeated neighbours"
-                            .into(),
-                    );
+                    return Err(Error::model(
+                        "spline region requires at least three samples without repeated neighbours",
+                    ));
                 }
                 let first = points[0];
                 let last = points[points.len() - 1];
                 if first.dist(last) <= 1e-9 {
-                    return Err("single-spline loop requires a periodic curve".into());
+                    return Err(Error::model("single-spline loop requires a periodic curve"));
                 }
                 let run = |points| crate::ir::PathRun {
                     points,
@@ -1494,14 +1513,14 @@ pub(super) fn supported_section(
                         Step::Spline(list, ..) => {
                             let points = ctx.positions(list)?;
                             if points.len() < 2 {
-                                return Err("spline requires two further points".into());
+                                return Err(Error::model("spline requires two further points"));
                             }
                             pts.extend(points);
                         }
-                        Step::Arc(..) => return Err("mixed arc and spline outline".into()),
+                        Step::Arc(..) => return Err(Error::model("mixed arc and spline outline")),
                     }
                     if pts.windows(2).any(|q| q[0].dist(q[1]) < 1e-9) {
-                        return Err("repeated spline point".into());
+                        return Err(Error::model("repeated spline point"));
                     }
                     p = *pts.last().unwrap();
                     runs.push(crate::ir::PathRun {
@@ -1517,7 +1536,9 @@ pub(super) fn supported_section(
                         smooth_end: false,
                     });
                 } else if runs.len() == 1 {
-                    return Err("single-spline loop requires a periodic curve, but spline(samples) uses open interpolation even when its endpoints coincide. Use separate segments to specify the intended outline".into());
+                    return Err(Error::model(
+                        "single-spline loop requires a periodic curve, but spline(samples) uses open interpolation even when its endpoints coincide. Use separate segments to specify the intended outline",
+                    ));
                 }
                 // Reuse the planar path check for wholly linear outlines.
                 // A strictly advancing unconstrained spline on a line has
@@ -1554,7 +1575,7 @@ pub(super) fn supported_section(
                     let (width, depth) = (ctx.positive(w)?, ctx.positive(d)?);
                     let diameter = ctx.positive(dia)? * if *r { 2. } else { 1. };
                     if diameter >= width.min(depth) {
-                        return Err("bore must lie strictly inside rectangle".into());
+                        return Err(Error::model("bore must lie strictly inside rectangle"));
                     }
                     return Ok(Section::Rectangle {
                         width,
@@ -1596,7 +1617,7 @@ pub(super) fn supported_section(
     for (name, p) in &sketch.profiles {
         let r = ctx.region(p, 0)?;
         if ctx.names.insert(name.clone(), r).is_some() {
-            return Err(format!("duplicate region {name}"));
+            return Err(Error::model(format!("duplicate region {name}")));
         }
         inputs(p, &mut used);
     }
@@ -1661,7 +1682,7 @@ fn contours(region: Region) -> R<Section> {
         islands.push(contours);
     }
     if islands.is_empty() {
-        return Err("empty sketch result".into());
+        return Err(Error::model("empty sketch result"));
     }
     Ok(Section::Contours(islands))
 }
@@ -1710,10 +1731,10 @@ fn elliptic_section(sketch: &Sketch, ctx: &SketchEval) -> R<Section> {
             Profile::Reference(k) => names
                 .get(k)
                 .cloned()
-                .ok_or_else(|| format!("unknown profile {k}")),
+                .ok_or_else(|| Error::model(format!("unknown profile {k}"))),
             Profile::Offset(p, d) => {
                 let Band(e, None, None) = resolve(p, ctx, names)? else {
-                    return Err("expected single ellipse".into());
+                    return Err(Error::model("expected single ellipse"));
                 };
                 Ok(Inset(e, -length(d, ctx.env)?))
             }
@@ -1740,7 +1761,7 @@ fn elliptic_section(sketch: &Sketch, ctx: &SketchEval) -> R<Section> {
                     .iter()
                     .map(|v| match v {
                         Vertex::Direct(c) => ctx.p(c),
-                        _ => Err("expected explicit rectangle corners".into()),
+                        _ => Err(Error::model("expected explicit rectangle corners")),
                     })
                     .collect::<R<Vec<_>>>()?;
                 let [a, b, c, d] = vertices[..] else {
@@ -1753,7 +1774,7 @@ fn elliptic_section(sketch: &Sketch, ctx: &SketchEval) -> R<Section> {
                     || !((a.x == b.x && b.y == c.y && c.x == d.x && d.y == a.y)
                         || (a.y == b.y && b.x == c.x && c.y == d.y && d.x == a.x))
                 {
-                    return Err("expected axis-aligned rectangle".into());
+                    return Err(Error::model("expected axis-aligned rectangle"));
                 }
                 Ok(Rect([
                     [a.x.min(c.x), a.y.min(c.y)],
@@ -1774,25 +1795,25 @@ fn elliptic_section(sketch: &Sketch, ctx: &SketchEval) -> R<Section> {
                             + (b.radii[0] / u).max(b.radii[1] / v)
                             >= 1.
                         {
-                            return Err(
-                                "ellipse subtraction requires a strictly nested opening".into()
-                            );
+                            return Err(Error::model(
+                                "ellipse subtraction requires a strictly nested opening",
+                            ));
                         }
                         Ok(Band(a, Some(b), None))
                     }
                     (Band(a, b, None), Op::Multiply, Rect(r))
                     | (Rect(r), Op::Multiply, Band(a, b, None)) => Ok(Band(a, b, Some(r))),
-                    _ => Err("unsupported ellipse combination".into()),
+                    _ => Err(Error::model("unsupported ellipse combination")),
                 }
             }
-            _ => Err("expected ellipse or axis-aligned rectangle".into()),
+            _ => Err(Error::model("expected ellipse or axis-aligned rectangle")),
         }
     }
     let mut names = BTreeMap::new();
     for (name, p) in &sketch.profiles {
         let shape = resolve(p, ctx, &names)?;
         if names.insert(name.clone(), shape).is_some() {
-            return Err(format!("duplicate region {name}"));
+            return Err(Error::model(format!("duplicate region {name}")));
         }
     }
     let shape = names.remove(&sketch.profile_name);
@@ -1806,7 +1827,7 @@ fn elliptic_section(sketch: &Sketch, ctx: &SketchEval) -> R<Section> {
         return Ok(Section::InsetEllipse(e, d));
     }
     let Some(Band(outer, inner, clip)) = shape else {
-        return Err("expected an elliptical result".into());
+        return Err(Error::model("expected an elliptical result"));
     };
     Ok(Section::EllipticRegion { outer, inner, clip })
 }
@@ -1825,12 +1846,16 @@ pub(super) fn side_index(
         .profiles
         .iter()
         .find(|(n, _)| n == &sketch.profile_name)
-        .ok_or("unknown offset profile")?
+        .ok_or_else(|| Error::model("unknown offset profile"))?
         .1;
     match (polygon, profile) {
         (true, Profile::Polygon(..) | Profile::BoundPolygon(..))
         | (false, Profile::Path(_, _, None)) => (),
-        _ => return Err("offset needs edge on a polygon or seg on a path".into()),
+        _ => {
+            return Err(Error::model(
+                "offset needs edge on a polygon or seg on a path",
+            ));
+        }
     }
     boundary_index(sketch, env, formulas, section, profile, index)
 }
@@ -1845,11 +1870,11 @@ pub(super) fn named_side(
     member: &str,
 ) -> R<String> {
     let [(_, profile)] = sketch.profiles.as_slice() else {
-        return Err("side needs an unambiguous original profile".into());
+        return Err(Error::model("side needs an unambiguous original profile"));
     };
     let index = |s: &str| {
         s.parse::<usize>()
-            .map_err(|_| "invalid side index".to_owned())
+            .map_err(|_| Error::model("invalid side index"))
     };
     let label = match profile {
         Profile::Rect(..) => {
@@ -1858,7 +1883,7 @@ pub(super) fn named_side(
                 "right" => (1, "u_max"),
                 "top" => (2, "v_max"),
                 "bottom" => (0, "v_min"),
-                _ => return Err("unknown rectangle side".into()),
+                _ => return Err(Error::model("unknown rectangle side")),
             };
             if matches!(section, Section::Rectangle { .. }) {
                 return Ok(face.into());
@@ -1868,15 +1893,19 @@ pub(super) fn named_side(
         Profile::Polygon(..) => index(
             member
                 .strip_prefix("edge.")
-                .ok_or("expected polygon edge")?,
+                .ok_or_else(|| Error::model("expected polygon edge"))?,
         )?,
-        Profile::Path(..) => index(member.strip_prefix("seg.").ok_or("expected path segment")?)?,
+        Profile::Path(..) => index(
+            member
+                .strip_prefix("seg.")
+                .ok_or_else(|| Error::model("expected path segment"))?,
+        )?,
         Profile::Slot(..) => match member {
             "start" => 3,
             "end" => 1,
-            _ => return Err("expected slot end".into()),
+            _ => return Err(Error::model("expected slot end")),
         },
-        _ => return Err("unsupported side identity".into()),
+        _ => return Err(Error::model("unsupported side identity")),
     };
     let j = boundary_index(sketch, env, formulas, section, profile, label)?;
     Ok(format!("edge_0_{j}"))
@@ -1900,7 +1929,7 @@ fn boundary_index(
     };
     let region = ctx.region(profile, 0)?;
     if contours(region.clone())? != *section {
-        return Err("lost profile identity".into());
+        return Err(Error::model("lost profile identity"));
     }
     let key = label.to_string();
     let mut hits = region.loops[0]
@@ -1908,9 +1937,11 @@ fn boundary_index(
         .iter()
         .enumerate()
         .filter(|(_, s)| s.names.contains(&key));
-    let (j, _) = hits.next().ok_or("missing profile side")?;
+    let (j, _) = hits
+        .next()
+        .ok_or_else(|| Error::model("missing profile side"))?;
     if hits.next().is_some() {
-        return Err("ambiguous profile side".into());
+        return Err(Error::model("ambiguous profile side"));
     }
     Ok(j)
 }
@@ -1950,6 +1981,7 @@ mod gear_tests {
             assert!(
                 gear(n, 2., 0., angle, phase)
                     .unwrap_err()
+                    .message()
                     .contains("undercut")
             );
         }

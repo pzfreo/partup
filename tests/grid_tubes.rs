@@ -1,7 +1,7 @@
 use partup::{evaluate, export_step, parse};
 use springrep::{check, math::Vec3, measure, step, tol::LINEAR, topo::Brep};
 use std::f64::consts::PI;
-fn read(v: u8, body: &str) -> Result<Brep, String> {
+fn read(v: u8, body: &str) -> partup::Result<Brep> {
     let p = parse(&format!("partdown {v} part \"Projection\" {{ {body} }}"))?;
     let m = evaluate(&p, &Default::default())?;
     let b = step::read_part(export_step(&m).unwrap().as_bytes(), "check").unwrap();

@@ -1,5 +1,5 @@
 mod planar;
-use crate::{ast::*, ir::*};
+use crate::{Error, Result, ast::*, ir::*};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod math;
@@ -7,57 +7,14 @@ use math::*;
 pub(crate) use math::{Env, Overrides, numeric_overrides};
 /// Diagnostic only: validate declarations and binding defaults through the
 /// first sketch keyword or tube opening. No geometry or frame resolution is attempted.
-pub fn check_preamble(source: &str) -> Result<(), String> {
+pub fn check_preamble(source: &str) -> Result<()> {
     let preamble = crate::parser::preamble_declarations(source)?;
-    let (env, _, _) = bindings(&preamble.bindings, &Default::default(), Env::new())?;
+    let (env, _, _) = bindings(&preamble.bindings, &Default::default(), Env::new())
+        .map_err(|e| e.resolve_byte(source))?;
     if let Some(com) = &preamble.center_of_mass {
-        xyz(com, &env)?;
+        xyz(com, &env).map_err(|e| e.resolve_byte(source))?;
     }
     Ok(())
-}
-
-fn has_location_prefix(err: &str) -> bool {
-    let Some((prefix, _)) = err.split_once(": ") else {
-        return false;
-    };
-    if prefix
-        .strip_prefix("byte ")
-        .is_some_and(|n| n.parse::<usize>().is_ok())
-    {
-        return true;
-    }
-    if let Some((l, c)) = prefix.split_once(':')
-        && l.parse::<usize>().is_ok()
-        && c.parse::<usize>().is_ok()
-    {
-        return true;
-    }
-    (prefix.ends_with(".part")
-        || prefix.ends_with(".part.txt")
-        || prefix.ends_with(".asm")
-        || prefix.ends_with(".asm.txt"))
-        && std::path::Path::new(prefix).components().count() == 1
-}
-
-pub(crate) fn prefix_byte(err: String, byte: Option<usize>) -> String {
-    match byte {
-        Some(offset) if !has_location_prefix(&err) => format!("byte {offset}: {err}"),
-        _ => err,
-    }
-}
-
-pub(crate) fn resolve_byte_to_line_col(source: &str, err: String) -> String {
-    if let Some((prefix, rest)) = err.split_once(": ")
-        && let Some(byte_str) = prefix.strip_prefix("byte ")
-        && let Ok(offset) = byte_str.parse::<usize>()
-        && let Some(before) = source.get(..offset)
-        && let Some(tail) = before.rsplit('\n').next()
-    {
-        let line = before.matches('\n').count() + 1;
-        let col = tail.chars().count() + 1;
-        return format!("{line}:{col}: {rest}");
-    }
-    err
 }
 type Formulas<'a> = BTreeMap<String, (&'a [String], &'a Profile, Env)>;
 #[derive(Default)]
@@ -72,7 +29,7 @@ fn bind_special<'a>(
     expr: &'a Expr,
     env: &mut Env,
     special: &mut Special<'a>,
-) -> Result<bool, String> {
+) -> Result<bool> {
     if env.defined(name)
         || env.contains_key(name)
         || env.contains_key(&format!("{name}.x"))
@@ -81,7 +38,7 @@ fn bind_special<'a>(
         || special.world.contains_key(name)
         || special.grids.contains_key(name)
     {
-        return Err(format!("duplicate binding {name}"));
+        return Err(Error::model(format!("duplicate binding {name}")));
     }
     match &expr.kind {
         ExprKind::Function(params, body) => env.define(name, params, body),
@@ -89,17 +46,17 @@ fn bind_special<'a>(
             let values = pts
                 .iter()
                 .map(|p| xyz(p, env))
-                .collect::<Result<Vec<_>, _>>()?;
+                .collect::<Result<Vec<_>>>()?;
             special.world.insert(name.into(), values);
         }
         ExprKind::PlotGrid(axes, point) => {
             let [(row, outer), (column, inner)] = axes.as_ref();
-            fn stations(e: &[Expr; 3], env: &Env) -> Result<Vec<f64>, String> {
+            fn stations(e: &[Expr; 3], env: &Env) -> Result<Vec<f64>> {
                 let a = scalar(&e[0], env)?;
                 let b = scalar(&e[1], env)?;
                 let n = typed(&e[2], env, ParameterType::Count)? as usize;
                 if !(2..=8192).contains(&n) || a == b {
-                    return Err("invalid plot grid range".into());
+                    return Err(Error::model("invalid plot grid range"));
                 }
                 Ok((0..n)
                     .map(|i| a + (b - a) * i as f64 / (n - 1) as f64)
@@ -114,7 +71,7 @@ fn bind_special<'a>(
                 if columns.len() * values.len() > 16384
                     || rows.first().is_some_and(|r| r.len() != columns.len())
                 {
-                    return Err("expected bounded rectangular grid".into());
+                    return Err(Error::model("expected bounded rectangular grid"));
                 }
                 let mut local = scope.clone();
                 let mut points = Vec::new();
@@ -129,12 +86,8 @@ fn bind_special<'a>(
         ExprKind::Grid(rows) => {
             let points = rows
                 .iter()
-                .map(|row| {
-                    row.iter()
-                        .map(|p| xyz(p, env))
-                        .collect::<Result<Vec<_>, _>>()
-                })
-                .collect::<Result<Vec<_>, _>>()?;
+                .map(|row| row.iter().map(|p| xyz(p, env)).collect::<Result<Vec<_>>>())
+                .collect::<Result<Vec<_>>>()?;
             special.grids.insert(name.into(), points);
         }
         ExprKind::List(items) => {
@@ -193,7 +146,7 @@ fn bindings<'a>(
     items: &'a [Binding],
     overrides: &Overrides,
     mut env: Env,
-) -> Result<(Env, Vec<Parameter>, Special<'a>), String> {
+) -> Result<(Env, Vec<Parameter>, Special<'a>)> {
     let mut special = Special::default();
 
     let mut parameters = vec![];
@@ -214,16 +167,17 @@ fn bindings<'a>(
                 let n = match overrides.get(&b.name) {
                     Some(v) => v
                         .for_kind(*kind)
-                        .map_err(|reason| format!("override {}: {reason}", b.name))?,
+                        .map_err(|e| e.context(format!("override {}", b.name)))?,
                     None => default,
                 };
                 let value = parameter(n, *kind)?;
                 for v in [default, n] {
                     if !(range[0]..=range[1]).contains(&v) {
-                        return Err(format!(
-                            "byte {}: {}: {v} outside range {range:?}",
-                            b.value.span.start, b.name
-                        ));
+                        return Err(Error::model(format!(
+                            "{}: {v} outside range {range:?}",
+                            b.name
+                        ))
+                        .with_byte(b.value.span.start));
                     }
                 }
                 parameters.push(Parameter {
@@ -242,20 +196,20 @@ fn bindings<'a>(
     }
     for id in overrides.keys() {
         if !parameters.iter().any(|p| p.name == *id) {
-            return Err(format!("unknown parameter {id}"));
+            return Err(Error::model(format!("unknown parameter {id}")));
         }
     }
     Ok((env, parameters, special))
 }
 // Linear tools are stored with positive height. Only start/end follow
 // the original sweep direction. Top/bottom stay in plane coordinates.
-fn cap_key(face: &FaceRef, reversed: &BTreeSet<String>) -> Result<(String, bool), String> {
+fn cap_key(face: &FaceRef, reversed: &BTreeSet<String>) -> Result<(String, bool)> {
     let top = match face.role.as_str() {
         "top" => true,
         "bottom" => false,
         "end" => !reversed.contains(&face.feature),
         "start" => reversed.contains(&face.feature),
-        _ => return Err("expected top or bottom cap".into()),
+        _ => return Err(Error::model("expected top or bottom cap")),
     };
     Ok((
         format!("{}.{}", face.feature, if top { "top" } else { "bottom" }),
@@ -263,7 +217,7 @@ fn cap_key(face: &FaceRef, reversed: &BTreeSet<String>) -> Result<(String, bool)
     ))
 }
 
-fn xyz(v: &[Expr; 3], env: &Env) -> Result<[f64; 3], String> {
+fn xyz(v: &[Expr; 3], env: &Env) -> Result<[f64; 3]> {
     Ok([
         length(&v[0], env)?,
         length(&v[1], env)?,
@@ -272,16 +226,13 @@ fn xyz(v: &[Expr; 3], env: &Env) -> Result<[f64; 3], String> {
 }
 // An affine rectangular net defines the same planar patch under uniform
 // interpolation and Bernstein evaluation. Check every sample before reducing.
-fn grid_section(
-    rows: &[Vec<[f64; 3]>],
-    toward: Option<[f64; 3]>,
-) -> Result<(Frame, Section), String> {
+fn grid_section(rows: &[Vec<[f64; 3]>], toward: Option<[f64; 3]>) -> Result<(Frame, Section)> {
     use springrep::math::Vec3;
     let point = |[x, y, z]: [f64; 3]| Vec3::new(x, y, z);
     let array = |v: Vec3| [v.x, v.y, v.z];
     let n = rows.first().map_or(0, Vec::len);
     if rows.len() < 2 || n < 2 || rows.iter().any(|r| r.len() != n) {
-        return Err("invalid skin grid".into());
+        return Err(Error::model("invalid skin grid"));
     }
     let o = point(rows[0][0]);
     let u = point(rows[0][n - 1]) - o;
@@ -291,14 +242,14 @@ fn grid_section(
     let along_v = point(unit(array(v))?);
     let cross = x.cross(along_v);
     if cross.norm() <= ANGULAR {
-        return Err("skin requires independent axes".into());
+        return Err(Error::model("skin requires independent axes"));
     }
     let mut z = point(unit(array(cross))?);
     // A single increasing parameter sequence for each axis must explain
     // every point. Unequal spacing cannot hide a folded or warped cell.
-    let stations = |samples: Vec<f64>| -> Result<Vec<f64>, String> {
+    let stations = |samples: Vec<f64>| -> Result<Vec<f64>> {
         if samples.windows(2).any(|w| w[1] - w[0] <= LINEAR) {
-            return Err("skin grid stations must advance".into());
+            return Err(Error::model("skin grid stations must advance"));
         }
         Ok(samples)
     };
@@ -312,14 +263,14 @@ fn grid_section(
         for (p, s) in row.iter().zip(&us) {
             let expected = o + x * *s + along_v * t;
             if point(*p).dist(expected) > LINEAR {
-                return Err("skin requires a planar parallelogram grid".into());
+                return Err(Error::model("skin requires a planar parallelogram grid"));
             }
         }
     }
     if let Some(dir) = toward {
         let dot = z.dot(point(dir));
         if dot.abs() <= ANGULAR {
-            return Err("surface cut direction lies in the plane".into());
+            return Err(Error::model("surface cut direction lies in the plane"));
         }
         if dot < 0. {
             z = -z;
@@ -334,7 +285,7 @@ fn grid_section(
     let rise = v.dot(z.cross(x));
     let depth = rise.abs();
     if depth <= LINEAR {
-        return Err("skin grid is too narrow".into());
+        return Err(Error::model("skin grid is too narrow"));
     }
     // Orient the section counterclockwise even when the cut normal flips.
     let shear = v.dot(x) * rise.signum();
@@ -359,7 +310,7 @@ fn grid_section(
     Ok((frame, section))
 }
 
-fn coil_motion(c: &Coil, env: &Env, wire: f64) -> Result<Motion, String> {
+fn coil_motion(c: &Coil, env: &Env, wire: f64) -> Result<Motion> {
     let f = match &c.axis {
         Some(p) => explicit_frame(p, env)?,
         None => Frame {
@@ -372,7 +323,7 @@ fn coil_motion(c: &Coil, env: &Env, wire: f64) -> Result<Motion, String> {
     let pitch = length(&c.pitch, env)?;
     let turns = scalar(&c.turns, env)?;
     if radius <= wire / 2. || pitch <= 0. || turns <= 0. || turns > 100. {
-        return Err("invalid coil dimensions".into());
+        return Err(Error::model("invalid coil dimensions"));
     }
     // The wire section is normal to the helix derivative at zero.
     let x = f.x;
@@ -415,12 +366,12 @@ fn floor_key(
     face: &FaceRef,
     following: &[Operation],
     reversed: &BTreeSet<String>,
-) -> Result<String, String> {
+) -> Result<String> {
     if !following.iter().any(|op| {
         matches!(op,Operation::Sweep(s)
         if s.feature==face.feature && s.op==Boolean::Cut && s.motion==Motion::Linear)
     }) {
-        return Err("floor requires a blind cut".into());
+        return Err(Error::model("floor requires a blind cut"));
     }
     let role = if reversed.contains(&face.feature) {
         "bottom"
@@ -437,8 +388,8 @@ fn support_position(
     reversed: &BTreeSet<String>,
     drills: Option<&[[f64; 2]]>,
     cache: &mut crate::step::SupportCache,
-) -> Result<(String, Plane, f64, bool), String> {
-    let first = first.ok_or("missing stock for support")?;
+) -> Result<(String, Plane, f64, bool)> {
+    let first = first.ok_or_else(|| Error::model("missing stock for support"))?;
     let key = if face.role == "floor" {
         floor_key(face, following, reversed)?
     } else {
@@ -451,27 +402,27 @@ fn support_position(
             return Ok((key, plane, plane.local(f.origin)[2], z > 0.));
         }
     }
-    Err("expected a principal support plane".into())
+    Err(Error::model("expected a principal support plane"))
 }
 
 fn slab_geometry(
     slab: &Slab,
     env: &Env,
     formulas: &Formulas,
-) -> Result<(Section, f64, f64, Plane), String> {
+) -> Result<(Section, f64, f64, Plane)> {
     let h = length(&slab.thickness, env)?;
     let r = length(&slab.radius, env)?;
     if h <= 0. || r < 0. {
-        return Err("invalid slab dimensions".into());
+        return Err(Error::model("invalid slab dimensions"));
     }
     if r > h / 2. {
-        return Err(format!(
+        return Err(Error::model(format!(
             "slab round {r} mm exceeds half the {h} mm thickness (maximum {} mm)",
             h / 2.
-        ));
+        )));
     }
     let Support::Plane(plane) = slab.outline.support else {
-        return Err("invalid slab support".into());
+        return Err(Error::model("invalid slab support"));
     };
     Ok((planar::section(&slab.outline, env, formulas)?, h, r, plane))
 }
@@ -482,13 +433,13 @@ fn resolve_brush(
     default: f64,
     depth: usize,
     budget: &mut usize,
-) -> Result<crate::ir::Brush, String> {
+) -> Result<crate::ir::Brush> {
     if depth > 24 || *budget == 0 {
-        return Err("sculpt expansion limit".into());
+        return Err(Error::model("sculpt expansion limit"));
     }
     *budget -= 1;
     let b = match item {
-        SculptItem::Cut(..) => return Err("cuts require the outer sculpt list".into()),
+        SculptItem::Cut(..) => return Err(Error::model("cuts require the outer sculpt list")),
         SculptItem::Slab(slab) => {
             let (section, height, radius, plane) = slab_geometry(slab, env, formulas)?;
             return Ok(crate::ir::Brush {
@@ -509,10 +460,10 @@ fn resolve_brush(
         }
         SculptItem::Call(id, args) => {
             let Some((params, Profile::SculptGroup(group), captured)) = formulas.get(id) else {
-                return Err(format!("expected sculpt group formula {id}"));
+                return Err(Error::model(format!("expected sculpt group formula {id}")));
             };
             if params.len() != args.len() {
-                return Err("invalid sculpt formula arity".into());
+                return Err(Error::model("invalid sculpt formula arity"));
             }
             let mut local = captured.clone();
             for (param, arg) in params.iter().zip(args) {
@@ -527,14 +478,14 @@ fn resolve_brush(
                 .transpose()?
                 .unwrap_or(default);
             if blend < 0. {
-                return Err("invalid group blend".into());
+                return Err(Error::model("invalid group blend"));
             }
             let children = items
                 .iter()
                 .map(|child| resolve_brush(child, env, formulas, blend, depth + 1, budget))
-                .collect::<Result<Vec<_>, _>>()?;
+                .collect::<Result<Vec<_>>>()?;
             if *pair && children.iter().any(has_pair) {
-                return Err("nested sculpt pairs unsupported".into());
+                return Err(Error::model("nested sculpt pairs unsupported"));
             }
             return Ok(crate::ir::Brush {
                 origin: at
@@ -561,7 +512,7 @@ fn resolve_brush(
         .unwrap_or(default);
     let by = b.by.as_ref().map(|e| length(e, env)).transpose()?;
     if b.centers.len() != b.sizes.len() || blend < 0. {
-        return Err("invalid limb dimensions".into());
+        return Err(Error::model("invalid limb dimensions"));
     }
     let mut turn = [0.; 3];
     if let Some(t) = &b.turn {
@@ -582,14 +533,14 @@ fn resolve_brush(
                 ] if b.centers.len() == 1 && !env.contains_key(id) => {
                     let key = format!("{id}.{}", ["x", "y", "z"][k]);
                     env.get(&key)
-                        .ok_or_else(|| format!("unknown brush diameter {id}"))?
+                        .ok_or_else(|| Error::model(format!("unknown brush diameter {id}")))?
                         .for_kind(ParameterType::Length)?
                 }
                 _ => length(&d[k % d.len()], env)?,
             };
             *r = diameter / 2.;
             if *r <= 0. {
-                return Err("invalid brush diameter".into());
+                return Err(Error::model("invalid brush diameter"));
             }
         }
         stations.push((xyz(c, env)?, radii));
@@ -624,7 +575,7 @@ fn history<'a>(
     overrides: &Overrides,
     parameters: &mut Vec<Parameter>,
     loader: Option<&mut imports::Loader<'_>>,
-) -> Result<HistoryResult, String> {
+) -> Result<HistoryResult> {
     let mut reversed = BTreeSet::new();
     let mut cache = crate::step::SupportCache::default();
     let mut loader = loader;
@@ -660,7 +611,7 @@ fn history<'a>(
     for (stmt_idx, item) in part.history.iter().enumerate() {
         let span = part.history_spans.get(stmt_idx).copied();
         let had_first = first.is_some();
-        (|| -> Result<(), String> {
+        (|| -> Result<()> {
             match item {
                 Statement::Rib {
                     name,
@@ -671,14 +622,18 @@ fn history<'a>(
                 } => {
                     let width = length(thickness, env)?;
                     if width <= 0. || !names.insert(name.clone()) {
-                        return Err("rib requires positive thickness and a unique name".into());
+                        return Err(Error::model(
+                            "rib requires positive thickness and a unique name",
+                        ));
                     }
                     let mid = len(offset, env)?;
-                    let point = |a: &Coord| -> Result<[f64; 2], String> {
+                    let point = |a: &Coord| -> Result<[f64; 2]> {
                         Ok([length(&a[0], env)?, length(&a[1], env)?])
                     };
                     let section = cache.rib_section(
-                        first.as_ref().ok_or("rib needs stock")?,
+                        first
+                            .as_ref()
+                            .ok_or_else(|| Error::model("rib needs stock"))?,
                         &following,
                         *plane,
                         mid,
@@ -700,11 +655,13 @@ fn history<'a>(
                 }
                 Statement::DraftCaps(name, faces, args) => {
                     if first.is_none() || !names.insert(name.clone()) {
-                        return Err("draft requires stock and a unique name".into());
+                        return Err(Error::model("draft requires stock and a unique name"));
                     }
                     let radians = typed(&args[0], env, ParameterType::Angle)?.to_radians();
                     if !(0.0 < radians && radians < std::f64::consts::FRAC_PI_2) {
-                        return Err("expected a positive draft angle below 90 degrees".into());
+                        return Err(Error::model(
+                            "expected a positive draft angle below 90 degrees",
+                        ));
                     }
                     let neutral_z = length(&args[1], env)?;
                     let caps = faces
@@ -720,16 +677,19 @@ fn history<'a>(
                 }
                 Statement::SurfaceCut(name, grid, toward) => {
                     if first.is_none() || !names.insert(name.clone()) {
-                        return Err("surface cut requires stock and a unique name".into());
+                        return Err(Error::model("surface cut requires stock and a unique name"));
                     }
-                    let points = special.grids.get(grid).ok_or("unknown surface grid")?;
+                    let points = special
+                        .grids
+                        .get(grid)
+                        .ok_or_else(|| Error::model("unknown surface grid"))?;
                     let dir = unit([
                         scalar(&toward[0], env)?,
                         scalar(&toward[1], env)?,
                         scalar(&toward[2], env)?,
                     ])?;
                     let (frame, section) = grid_section(points, Some(dir))
-                        .map_err(|e| e.replace("skin", "surface cut"))?;
+                        .map_err(|e| Error::model(e.message().replace("skin", "surface cut")))?;
                     // A blind cutter with its floor at the datum extends from
                     // that plane past the entire stock along the chosen normal.
                     following.push(Operation::Sweep(Box::new(SweepFeature {
@@ -746,10 +706,13 @@ fn history<'a>(
                     })));
                 }
                 Statement::Skin(name, grid, thickness) => {
-                    let points = special.grids.get(grid).ok_or("unknown skin grid")?;
+                    let points = special
+                        .grids
+                        .get(grid)
+                        .ok_or_else(|| Error::model("unknown skin grid"))?;
                     let height = length(thickness, env)?;
                     if height <= 0. || !names.insert(name.clone()) {
-                        return Err("invalid skin feature or thickness".into());
+                        return Err(Error::model("invalid skin feature or thickness"));
                     }
                     let (frame, section) = grid_section(points, None)?;
                     let f = SweepFeature {
@@ -798,7 +761,7 @@ fn history<'a>(
                         || blend < 0.
                         || default_blend < 0.
                     {
-                        return Err("invalid sculpt dimensions or placement".into());
+                        return Err(Error::model("invalid sculpt dimensions or placement"));
                     }
                     first = Some(SweepFeature {
                         feature: name.clone(),
@@ -825,19 +788,21 @@ fn history<'a>(
                         || !names.insert(name.clone())
                         || !(3..=16).contains(&strips.len())
                     {
-                        return Err("expected closed ruled tool".into());
+                        return Err(Error::model("expected closed ruled tool"));
                     }
-                    let plot = |expr: &Expr| -> Result<Vec<[f64; 3]>, String> {
+                    let plot = |expr: &Expr| -> Result<Vec<[f64; 3]>> {
                         let ExprKind::Call(id, args) = &expr.kind else {
-                            return Err("expected plot call".into());
+                            return Err(Error::model("expected plot call"));
                         };
-                        let (params, Profile::Plot { var, range, point }, captured) =
-                            special.formulas.get(id).ok_or("unknown plot")?
+                        let (params, Profile::Plot { var, range, point }, captured) = special
+                            .formulas
+                            .get(id)
+                            .ok_or_else(|| Error::model("unknown plot"))?
                         else {
-                            return Err("expected plot formula".into());
+                            return Err(Error::model("expected plot formula"));
                         };
                         if params.len() != args.len() || params.contains(var) {
-                            return Err("invalid plot arguments".into());
+                            return Err(Error::model("invalid plot arguments"));
                         }
                         let mut local = captured.clone();
                         for (k, v) in params.iter().zip(args) {
@@ -847,7 +812,7 @@ fn history<'a>(
                         let b = scalar(&range[1], &local)?;
                         let n = typed(&range[2], &local, ParameterType::Count)? as usize;
                         if !(4..=512).contains(&n) || a >= b {
-                            return Err("invalid plot range".into());
+                            return Err(Error::model("invalid plot range"));
                         }
                         (0..n)
                             .map(|i| {
@@ -865,7 +830,7 @@ fn history<'a>(
                                 .first()
                                 .is_some_and(|v: &Vec<[f64; 3]>| v.len() != pts.len())
                         {
-                            return Err("disconnected plot strips".into());
+                            return Err(Error::model("disconnected plot strips"));
                         }
 
                         rails.push(pts);
@@ -884,7 +849,7 @@ fn history<'a>(
                         || detail <= 0.
                         || brushes.is_empty()
                     {
-                        return Err("invalid sculpt".into());
+                        return Err(Error::model("invalid sculpt"));
                     }
                     let mut budget = 4096;
                     let mut out = Vec::new();
@@ -905,13 +870,13 @@ fn history<'a>(
                             SculptItem::Cut(tools, blend) => {
                                 let blend = length(blend, env)?;
                                 if empty || blend < 0. {
-                                    return Err("invalid sculpt cut".into());
+                                    return Err(Error::model("invalid sculpt cut"));
                                 }
                                 let mut boxes = vec![];
                                 for t in tools {
                                     let half = xyz(&t.size, env)?.map(|d| d / 2.);
                                     if half.iter().any(|&d| d <= 0.) {
-                                        return Err("invalid slab tool size".into());
+                                        return Err(Error::model("invalid slab tool size"));
                                     }
                                     let mut turn = [0.; 3];
                                     for (angle, e) in turn.iter_mut().zip(t.turn.iter()) {
@@ -936,7 +901,7 @@ fn history<'a>(
                                     &mut budget,
                                 )?;
                                 if empty && b.by.is_some() {
-                                    return Err("invalid sculpt".into());
+                                    return Err(Error::model("invalid sculpt"));
                                 }
                                 SculptOp::Paint(b)
                             }
@@ -965,12 +930,15 @@ fn history<'a>(
                 #[cfg(feature = "experimental")]
                 Statement::StepFile(name, path, sew) => {
                     if first.is_some() || !names.insert(name.clone()) {
-                        return Err("STEP import requires empty stock".into());
+                        return Err(Error::model("STEP import requires empty stock"));
                     }
                     if sew.is_some_and(|d| d <= 0.) {
-                        return Err("expected positive sewing tolerance".into());
+                        return Err(Error::model("expected positive sewing tolerance"));
                     }
-                    let data = imports::step_file(root.ok_or("STEP requires path")?, path)?;
+                    let data = imports::step_file(
+                        root.ok_or_else(|| Error::model("STEP requires path"))?,
+                        path,
+                    )?;
                     first = Some(SweepFeature {
                         feature: name.clone(),
                         sketch: String::new(),
@@ -986,7 +954,7 @@ fn history<'a>(
                 }
                 Statement::StepStock(name, path, origin) => {
                     if first.is_some() || !names.insert(name.clone()) {
-                        return Err("STEP import requires empty stock".into());
+                        return Err(Error::model("STEP import requires empty stock"));
                     }
                     let pose = match origin {
                         None => None,
@@ -997,7 +965,10 @@ fn history<'a>(
                         }),
                         Some(StepOrigin::Frame(p)) => Some(explicit_frame(p, env)?),
                     };
-                    let data = imports::step_file(root.ok_or("STEP requires path")?, path)?;
+                    let data = imports::step_file(
+                        root.ok_or_else(|| Error::model("STEP requires path"))?,
+                        path,
+                    )?;
                     first = Some(SweepFeature {
                         feature: name.clone(),
                         sketch: String::new(),
@@ -1013,9 +984,12 @@ fn history<'a>(
                 }
                 Statement::Mesh(name, path) => {
                     if first.is_some() || !names.insert(name.clone()) {
-                        return Err("mesh import requires empty stock".into());
+                        return Err(Error::model("mesh import requires empty stock"));
                     }
-                    let facets = imports::stl(root.ok_or("mesh requires path")?, path)?;
+                    let facets = imports::stl(
+                        root.ok_or_else(|| Error::model("mesh requires path"))?,
+                        path,
+                    )?;
                     first = Some(SweepFeature {
                         feature: name.clone(),
                         sketch: String::new(),
@@ -1031,7 +1005,7 @@ fn history<'a>(
                 }
                 Statement::Import(name, id) => {
                     if first.is_some() || !names.insert(name.clone()) {
-                        return Err("import requires empty stock".into());
+                        return Err(Error::model("import requires empty stock"));
                     }
                     let (file, args) = match id {
                         PartRef::File(file) => (file, &defaults),
@@ -1040,16 +1014,22 @@ fn history<'a>(
                                 .imports
                                 .iter()
                                 .find(|i| &i.alias == alias)
-                                .ok_or("unknown part")?;
-                            (&import.file, &tools.get(alias).ok_or("unknown part")?.1)
+                                .ok_or_else(|| Error::model("unknown part"))?;
+                            (
+                                &import.file,
+                                &tools
+                                    .get(alias)
+                                    .ok_or_else(|| Error::model("unknown part"))?
+                                    .1,
+                            )
                         }
                     };
                     let model = loader
                         .as_deref_mut()
-                        .ok_or("import requires a path")?
+                        .ok_or_else(|| Error::model("import requires a path"))?
                         .geometry(file, args)?;
                     if !model.pmi.is_empty() {
-                        return Err("cannot flatten imported PMI".into());
+                        return Err(Error::model("cannot flatten imported PMI"));
                     }
                     let mut f = model.first.clone();
                     f.feature = name.clone();
@@ -1063,7 +1043,7 @@ fn history<'a>(
                         || !names.insert(name.clone())
                         || radius <= 0.
                     {
-                        return Err("invalid wall finish".into());
+                        return Err(Error::model("invalid wall finish"));
                     }
                     following.push(Operation::WallFinish {
                         name: name.clone(),
@@ -1077,7 +1057,7 @@ fn history<'a>(
                     let side = scalar(half, env)?;
                     if first.is_none() || !names.insert(name.clone()) || !(side == 0. || side == 1.)
                     {
-                        return Err("expected split half 0 or 1 and solid stock".into());
+                        return Err(Error::model("expected split half 0 or 1 and solid stock"));
                     }
                     following.push(Operation::Split {
                         name: name.clone(),
@@ -1090,27 +1070,29 @@ fn history<'a>(
                     let mut overrides = BTreeMap::new();
                     for (k, e) in params {
                         if overrides.insert(k.clone(), eval(e, env)?).is_some() {
-                            return Err("duplicate tool override".into());
+                            return Err(Error::model("duplicate tool override"));
                         }
                     }
                     if tools.insert(id, (file, overrides)).is_some() {
-                        return Err("duplicate tool".into());
+                        return Err(Error::model("duplicate tool"));
                     }
                 }
                 Statement::CutTool(name, id, pose) => {
                     if first.is_none() || !names.insert(name.clone()) {
-                        return Err("invalid imported cut".into());
+                        return Err(Error::model("invalid imported cut"));
                     }
                     let (file, overrides) = match id {
                         PartRef::File(file) => (file, &defaults),
                         PartRef::Alias(alias) => {
-                            let (file, args) = tools.get(alias).ok_or("unknown tool")?;
+                            let (file, args) = tools
+                                .get(alias)
+                                .ok_or_else(|| Error::model("unknown tool"))?;
                             (*file, args)
                         }
                     };
                     let tool = loader
                         .as_deref_mut()
-                        .ok_or("tool requires source path")?
+                        .ok_or_else(|| Error::model("tool requires source path"))?
                         .geometry(file, overrides)?;
                     following.push(Operation::CutTool {
                         name: name.clone(),
@@ -1120,10 +1102,12 @@ fn history<'a>(
                 }
                 Statement::Parameter(b) => {
                     if parameters.iter().any(|p| p.name == b.name) {
-                        return Err(format!("duplicate parameter {}", b.name));
+                        return Err(Error::model(format!("duplicate parameter {}", b.name)));
                     }
-                    parameters
-                        .push(assembly_binding(env, b, overrides)?.ok_or("expected parameter")?);
+                    parameters.push(
+                        assembly_binding(env, b, overrides)?
+                            .ok_or_else(|| Error::model("expected parameter"))?,
+                    );
                 }
                 Statement::Let(id, expr) => {
                     if !bind_special(id, expr, env, &mut special)? {
@@ -1142,7 +1126,9 @@ fn history<'a>(
                     bore,
                 } => {
                     if support.role.starts_with("side.edge.") {
-                        return Err("indexed side hole needs a verified drilling frame".into());
+                        return Err(Error::model(
+                            "indexed side hole needs a verified drilling frame",
+                        ));
                     }
                     let diameter = length(diameter, env)?;
                     let depth = depth.as_ref().map(|e| length(e, env)).transpose()?;
@@ -1150,7 +1136,7 @@ fn history<'a>(
                         let d = length(&pair[0], env)?;
                         let h = length(&pair[1], env)?;
                         if d <= diameter || h <= 0. || depth.is_some_and(|v| h >= v) {
-                            return Err("invalid counterbore".into());
+                            return Err(Error::model("invalid counterbore"));
                         }
                         Some([d, h])
                     } else {
@@ -1164,7 +1150,7 @@ fn history<'a>(
                             d <= diameter || depth.is_some_and(|h| h < (d - diameter) / 2.)
                         })
                     {
-                        return Err(format!("invalid hole pattern {name}"));
+                        return Err(Error::model(format!("invalid hole pattern {name}")));
                     }
                     let world = if let Transform::Named(id) = at.as_ref() {
                         special.world.get(id)
@@ -1196,14 +1182,14 @@ fn history<'a>(
                                 .frames
                                 .iter()
                                 .find(|f| f.name == support.feature)
-                                .ok_or("unknown drill frame")?;
+                                .ok_or_else(|| Error::model("unknown drill frame"))?;
                             explicit_frame(&def.definition, env)?
                         };
                         if first.is_none()
                             || world.is_some()
                             || matches!(at.as_ref(), Transform::World(_))
                         {
-                            return Err("unsupported frame drill".into());
+                            return Err(Error::model("unsupported frame drill"));
                         }
                         // Keep the simple blind sweep available to sampled stocks.
                         if let Some(h) = depth
@@ -1248,9 +1234,9 @@ fn history<'a>(
                         let (key, top) = cap_key(support, &reversed)?;
                         let &(plane, base, height) = features
                             .get(&support.feature)
-                            .ok_or("unknown hole support")?;
+                            .ok_or_else(|| Error::model("unknown hole support"))?;
                         if height <= 0. {
-                            return Err("drilling requires an ascending support".into());
+                            return Err(Error::model("drilling requires an ascending support"));
                         }
                         (key, plane, base + if top { height } else { 0. }, top, None)
                     };
@@ -1266,7 +1252,7 @@ fn history<'a>(
                             .collect()
                     } else if let Transform::World(points) = at.as_ref() {
                         if points.len() > 1024 {
-                            return Err("too many hole locations".into());
+                            return Err(Error::model("too many hole locations"));
                         }
                         points
                             .iter()
@@ -1274,7 +1260,7 @@ fn history<'a>(
                                 let [u, v, _] = plane.local(xyz(v, env)?);
                                 Ok([u, v])
                             })
-                            .collect::<Result<Vec<_>, String>>()?
+                            .collect::<Result<Vec<_>>>()?
                     } else {
                         planar::centers(at, env)?
                     };
@@ -1292,7 +1278,7 @@ fn history<'a>(
                                     .or(countersink)
                                     .unwrap_or(diameter)
                         }) {
-                            return Err("overlapping holes".into());
+                            return Err(Error::model("overlapping holes"));
                         }
                     }
                     following.push(Operation::Drill(DrillPattern {
@@ -1317,7 +1303,7 @@ fn history<'a>(
                                 .frames
                                 .iter()
                                 .find(|f| &f.name == id)
-                                .ok_or("unknown sketch frame")?;
+                                .ok_or_else(|| Error::model("unknown sketch frame"))?;
                             placed.insert(s.name.clone(), explicit_frame(&def.definition, env)?);
                             (Plane::Xy, len(&s.offset, env)?, 1., None)
                         }
@@ -1340,9 +1326,10 @@ fn history<'a>(
                         }
                         Support::Face(face) => {
                             let (key, top) = cap_key(face, &reversed)?;
-                            let &(plane, base, h) = features
-                                .get(&face.feature)
-                                .ok_or_else(|| format!("unknown linear support {key}"))?;
+                            let &(plane, base, h) =
+                                features.get(&face.feature).ok_or_else(|| {
+                                    Error::model(format!("unknown linear support {key}"))
+                                })?;
                             let sign = if top { h.signum() } else { -h.signum() };
                             (
                                 plane,
@@ -1379,7 +1366,7 @@ fn history<'a>(
                         )
                         .is_some()
                     {
-                        return Err(format!("duplicate sketch {}", s.name));
+                        return Err(Error::model(format!("duplicate sketch {}", s.name)));
                     }
                 }
                 Statement::PathSweep {
@@ -1388,12 +1375,13 @@ fn history<'a>(
                     points,
                     bend,
                 } => {
-                    let (s, plane, base, _, support, section) =
-                        sketches.get(sketch).ok_or("missing sweep section")?;
+                    let (s, plane, base, _, support, section) = sketches
+                        .get(sketch)
+                        .ok_or_else(|| Error::model("missing sweep section"))?;
                     let points = points
                         .iter()
                         .map(|v| xyz(v, env))
-                        .collect::<Result<Vec<_>, _>>()?;
+                        .collect::<Result<Vec<_>>>()?;
                     let bend = bend
                         .as_ref()
                         .map(|e| length(e, env))
@@ -1404,7 +1392,7 @@ fn history<'a>(
                         || !names.insert(name.clone())
                         || support.is_some()
                     {
-                        return Err("invalid sweep or support".into());
+                        return Err(Error::model("invalid sweep or support"));
                     }
                     let mut frame = placed.get(sketch).cloned().unwrap_or_else(|| Frame {
                         origin: [0.; 3],
@@ -1442,23 +1430,25 @@ fn history<'a>(
                     cut,
                 } => {
                     if *cut && first.is_none() {
-                        return Err("loft cut requires stock".into());
+                        return Err(Error::model("loft cut requires stock"));
                     }
                     if !(2..=128).contains(&sections.len()) || !names.insert(name.clone()) {
-                        return Err("invalid loft".into());
+                        return Err(Error::model("invalid loft"));
                     }
-                    let (s, plane, base, _, _, section) =
-                        sketches.get(&sections[0]).ok_or("missing loft sketch")?;
+                    let (s, plane, base, _, _, section) = sketches
+                        .get(&sections[0])
+                        .ok_or_else(|| Error::model("missing loft sketch"))?;
                     let explicit = sections.iter().any(|id| placed.contains_key(id));
                     let mut frames = Vec::new();
                     let mut levels = Vec::new();
                     let mut heights = Vec::new();
                     let mut normal = None;
                     for id in sections {
-                        let (_, p, w, _, support, shape) =
-                            sketches.get(id).ok_or("missing loft section")?;
+                        let (_, p, w, _, support, shape) = sketches
+                            .get(id)
+                            .ok_or_else(|| Error::model("missing loft section"))?;
                         if support.is_some() || (!explicit && p != plane) {
-                            return Err("expected parallel independent loft planes".into());
+                            return Err(Error::model("expected parallel independent loft planes"));
                         }
                         if explicit {
                             let mut frame = placed.get(id).cloned().unwrap_or_else(|| Frame {
@@ -1468,7 +1458,9 @@ fn history<'a>(
                             });
                             let axis = *normal.get_or_insert(frame.z);
                             if frame.z.iter().zip(axis).any(|(a, b)| (a - b).abs() > 1e-12) {
-                                return Err("expected parallel independent loft planes".into());
+                                return Err(Error::model(
+                                    "expected parallel independent loft planes",
+                                ));
                             }
                             frame.origin =
                                 std::array::from_fn(|i| frame.origin[i] + w * frame.z[i]);
@@ -1491,7 +1483,7 @@ fn history<'a>(
                         .windows(2)
                         .any(|v| (v[1] - v[0]) * (end - heights[0]) <= 0.)
                     {
-                        return Err("loft sections must advance monotonically".into());
+                        return Err(Error::model("loft sections must advance monotonically"));
                     }
                     let motion = if explicit {
                         // Off-axis caps cannot be described by an offset in the first sketch plane.
@@ -1539,17 +1531,17 @@ fn history<'a>(
                             }
                         }))
                         .find(|f| f.feature == *feature && f.profile == *profile)
-                        .ok_or("unknown offset feature or profile")?;
+                        .ok_or_else(|| Error::model("unknown offset feature or profile"))?;
                     if !matches!(&target.section,Section::Contours(items) if items.len()==1)
                         || !names.insert(name.clone())
                     {
-                        return Err(
-                            "expected a single offset profile and unique feature name".into()
-                        );
+                        return Err(Error::model(
+                            "expected a single offset profile and unique feature name",
+                        ));
                     }
                     let source = sketches
                         .get(&target.sketch)
-                        .ok_or("unknown offset sketch")?
+                        .ok_or_else(|| Error::model("unknown offset sketch"))?
                         .0;
                     let side = planar::side_index(
                         source,
@@ -1559,10 +1551,11 @@ fn history<'a>(
                         *polygon,
                         *index,
                     )?;
-                    let (s, plane, base, sign, support, section) =
-                        sketches.get(within).ok_or("unknown offset mask")?;
+                    let (s, plane, base, sign, support, section) = sketches
+                        .get(within)
+                        .ok_or_else(|| Error::model("unknown offset mask"))?;
                     if support.is_some() || placed.contains_key(within) {
-                        return Err("offset needs an independent coordinate plane".into());
+                        return Err(Error::model("offset needs an independent coordinate plane"));
                     }
                     let mask = SweepFeature {
                         feature: name.clone(),
@@ -1599,13 +1592,13 @@ fn history<'a>(
                     } else {
                         first
                             .as_ref()
-                            .ok_or("closed shell requires stock")?
+                            .ok_or_else(|| Error::model("closed shell requires stock"))?
                             .feature
                             .clone()
                     };
                     let mut caps = vec![];
                     let mut witnesses = vec![];
-                    let role = |open: &FaceRef| -> Result<String, String> {
+                    let role = |open: &FaceRef| -> Result<String> {
                         let cap = if transverse(open) && open.role != "floor" {
                             open.role.clone()
                         } else if cap_key(open, &reversed)?.1 {
@@ -1617,7 +1610,7 @@ fn history<'a>(
                     };
                     for (open, point) in open {
                         if open.feature != feature {
-                            return Err("shell openings must share a feature".into());
+                            return Err(Error::model("shell openings must share a feature"));
                         }
                         if let Some(p) = point {
                             witnesses.push(xyz(p, env)?);
@@ -1629,13 +1622,13 @@ fn history<'a>(
                     for (face, value) in except {
                         let value = length(value, env)?;
                         if face.feature != feature || value <= 0. {
-                            return Err("invalid shell exception".into());
+                            return Err(Error::model("invalid shell exception"));
                         }
                         overrides.push((role(face)?, value));
                     }
                     let wall = length(wall, env)?;
                     if wall <= 0. || !names.contains(&feature) || !names.insert(name.clone()) {
-                        return Err("invalid shell".into());
+                        return Err(Error::model("invalid shell"));
                     }
                     following.push(Operation::Shell {
                         except: overrides,
@@ -1655,7 +1648,7 @@ fn history<'a>(
                         || inputs.iter().any(|id| !names.contains(id))
                         || !names.insert(name.clone())
                     {
-                        return Err("invalid solid pattern".into());
+                        return Err(Error::model("invalid solid pattern"));
                     }
                     // The source is already present in the operation history.
                     // Permit one explicit identity without duplicating the seed.
@@ -1663,13 +1656,13 @@ fn history<'a>(
                     for offset in offsets {
                         let p = xyz(offset, env)?;
                         if copies.contains(&p) {
-                            return Err("duplicate solid offset".into());
+                            return Err(Error::model("duplicate solid offset"));
                         }
                         copies.push(p);
                     }
                     copies.retain(|p| *p != [0.; 3]);
                     if copies.is_empty() || copies.len() >= 256 {
-                        return Err("invalid solid pattern size".into());
+                        return Err(Error::model("invalid solid pattern size"));
                     }
                     following.push(Operation::Pattern {
                         name: name.clone(),
@@ -1696,7 +1689,7 @@ fn history<'a>(
                         || inputs.iter().any(|s| !names.contains(s))
                         || !names.insert(name.clone())
                     {
-                        return Err("invalid solid pattern".into());
+                        return Err(Error::model("invalid solid pattern"));
                     }
                     following.push(Operation::Pattern {
                         name: name.clone(),
@@ -1712,7 +1705,7 @@ fn history<'a>(
                                     .to_radians(),
                             ),
                             Statement::Repeat { by, .. } => PatternStep::Translate(xyz(by, env)?),
-                            _ => return Err("invalid pattern axis".into()),
+                            _ => return Err(Error::model("invalid pattern axis")),
                         },
                     });
                 }
@@ -1722,7 +1715,7 @@ fn history<'a>(
                     plane,
                 } => {
                     if inputs.iter().any(|s| !names.contains(s)) || !names.insert(name.clone()) {
-                        return Err("invalid mirror".into());
+                        return Err(Error::model("invalid mirror"));
                     }
                     following.push(Operation::Mirror {
                         name: name.clone(),
@@ -1743,7 +1736,7 @@ fn history<'a>(
                     let points = points
                         .iter()
                         .map(|v| xyz(v, env))
-                        .collect::<Result<Vec<_>, _>>()?;
+                        .collect::<Result<Vec<_>>>()?;
                     let diameter = length(diameter, env)?;
                     let bend = bend.as_ref().map(|e| length(e, env)).transpose()?;
                     let bore = wall
@@ -1751,7 +1744,7 @@ fn history<'a>(
                         .map(|w| length(w, env).map(|w| diameter - 2. * w))
                         .transpose()?;
                     if bore.is_some_and(|d| d <= 0. || d >= diameter) {
-                        return Err("invalid tube wall".into());
+                        return Err(Error::model("invalid tube wall"));
                     }
                     if (points.len() < 2 && coil.is_none())
                         || (*spline && bend.is_some())
@@ -1760,7 +1753,7 @@ fn history<'a>(
                         || !names.insert(name.clone())
                         || (*cut && first.is_none())
                     {
-                        return Err(format!("invalid tube {name}"));
+                        return Err(Error::model(format!("invalid tube {name}")));
                     }
                     let f = SweepFeature {
                         feature: name.clone(),
@@ -1772,7 +1765,7 @@ fn history<'a>(
                         height: 0.,
                         motion: if let Some(c) = coil {
                             if bend.is_some() || bore.is_some() {
-                                return Err("unsupported coil option".into());
+                                return Err(Error::model("unsupported coil option"));
                             }
                             coil_motion(c, env, diameter)?
                         } else {
@@ -1795,7 +1788,7 @@ fn history<'a>(
                 #[cfg(feature = "experimental")]
                 Statement::Precision(name, data) => {
                     if !names.insert(name.clone()) {
-                        return Err(format!("duplicate sweep {name}"));
+                        return Err(Error::model(format!("duplicate sweep {name}")));
                     }
                     let f = SweepFeature {
                         feature: name.clone(),
@@ -1823,19 +1816,16 @@ fn history<'a>(
                     values,
                 } => {
                     if first.is_none() || !names.insert(name.clone()) {
-                        return Err(format!("invalid direct edit {name}"));
+                        return Err(Error::model(format!("invalid direct edit {name}")));
                     }
                     following.push(Operation::DirectEdit {
                         name: name.clone(),
                         action: action.clone(),
-                        points: points
-                            .iter()
-                            .map(|v| xyz(v, env))
-                            .collect::<Result<_, _>>()?,
+                        points: points.iter().map(|v| xyz(v, env)).collect::<Result<_>>()?,
                         values: values
                             .iter()
                             .map(|v| scalar(v, env))
-                            .collect::<Result<_, _>>()?,
+                            .collect::<Result<_>>()?,
                     });
                 }
                 #[cfg(feature = "experimental")]
@@ -1851,14 +1841,11 @@ fn history<'a>(
                         || radius <= 0.
                         || !names.insert(name.clone())
                     {
-                        return Err(format!("invalid point edge finish {name}"));
+                        return Err(Error::model(format!("invalid point edge finish {name}")));
                     }
                     following.push(Operation::PointFinish {
                         name: name.clone(),
-                        points: points
-                            .iter()
-                            .map(|v| xyz(v, env))
-                            .collect::<Result<_, _>>()?,
+                        points: points.iter().map(|v| xyz(v, env)).collect::<Result<_>>()?,
                         radius,
                         fillet: *fillet,
                     });
@@ -1873,15 +1860,16 @@ fn history<'a>(
                 } => {
                     let radius = length(radius, env)?;
                     let mut selected = Vec::new();
-                    let resolve = |g: &FaceGroup| -> Result<FaceGroup, String> {
+                    let resolve = |g: &FaceGroup| -> Result<FaceGroup> {
                         let mut out = g.clone();
                         for (id, role) in &mut out.0 {
                             if !names.contains(id) {
-                                return Err(format!("unknown feature {id}"));
+                                return Err(Error::model(format!("unknown feature {id}")));
                             }
                             if let Some(query) = role.strip_prefix("side.") {
-                                let (profile, member) =
-                                    query.split_once('.').ok_or("missing profile member")?;
+                                let (profile, member) = query
+                                    .split_once('.')
+                                    .ok_or_else(|| Error::model("missing profile member"))?;
                                 let f = first
                                     .iter()
                                     .chain(following.iter().filter_map(|op| {
@@ -1892,14 +1880,15 @@ fn history<'a>(
                                         }
                                     }))
                                     .find(|s| s.feature == *id)
-                                    .ok_or("expected extrusion")?;
+                                    .ok_or_else(|| Error::model("expected extrusion"))?;
                                 if f.profile != profile
                                     || !matches!(f.motion, Motion::Linear | Motion::Placed(_))
                                 {
-                                    return Err("expected original extruded profile".into());
+                                    return Err(Error::model("expected original extruded profile"));
                                 }
-                                let (sketch, ..) =
-                                    sketches.get(&f.sketch).ok_or("missing sketch")?;
+                                let (sketch, ..) = sketches
+                                    .get(&f.sketch)
+                                    .ok_or_else(|| Error::model("missing sketch"))?;
                                 let key = planar::named_side(
                                     sketch,
                                     env,
@@ -1912,7 +1901,9 @@ fn history<'a>(
                             }
                             if role == "floor" {
                                 if !finite_floor(&following, id) {
-                                    return Err(format!("{id}.floor requires a finite cut"));
+                                    return Err(Error::model(format!(
+                                        "{id}.floor requires a finite cut"
+                                    )));
                                 }
                                 *role = "end".into();
                             }
@@ -1959,24 +1950,30 @@ fn history<'a>(
                                     convex: *convex,
                                 }
                             }
-                            _ => return Err(format!("invalid edge selection for {name}")),
+                            _ => {
+                                return Err(Error::model(format!(
+                                    "invalid edge selection for {name}"
+                                )));
+                            }
                         });
                     }
                     let along = if let Some(pair) = along {
                         let other = length(&pair.0, env)?;
                         let faces = resolve(&pair.1)?;
                         let [(owner, role)] = faces.0.as_slice() else {
-                            return Err("along requires one face".into());
+                            return Err(Error::model("along requires one face"));
                         };
                         if other <= 0. || !matches!(role.as_str(), "start" | "end") {
-                            return Err("expected positive setback and a cap for along".into());
+                            return Err(Error::model(
+                                "expected positive setback and a cap for along",
+                            ));
                         }
                         Some((other, owner.clone(), role.clone()))
                     } else {
                         None
                     };
                     if radius <= 0. || !names.insert(name.clone()) {
-                        return Err(format!("invalid edge finish {name}"));
+                        return Err(Error::model(format!("invalid edge finish {name}")));
                     }
                     following.push(Operation::EdgeFinish {
                         along,
@@ -1996,10 +1993,12 @@ fn history<'a>(
                 } => {
                     let radius = length(radius, env)?;
                     if radius <= 0. || !names.contains(feature) || !names.insert(name.clone()) {
-                        return Err(format!("invalid edge finish {name} on {feature}"));
+                        return Err(Error::model(format!(
+                            "invalid edge finish {name} on {feature}"
+                        )));
                     }
                     if caps == &["floor"] && !finite_floor(&following, feature) {
-                        return Err("floor requires a finite cut".into());
+                        return Err(Error::model("floor requires a finite cut"));
                     }
                     following.push(Operation::Finish {
                         name: name.clone(),
@@ -2030,10 +2029,12 @@ fn history<'a>(
                     right,
                 } => {
                     if !names.contains(left) || !names.contains(right) {
-                        return Err("boolean operands must be earlier named solids".into());
+                        return Err(Error::model(
+                            "boolean operands must be earlier named solids",
+                        ));
                     }
                     if !names.insert(name.clone()) {
-                        return Err(format!("duplicate feature {name}"));
+                        return Err(Error::model(format!("duplicate feature {name}")));
                     }
                     following.push(Operation::Combine {
                         name: name.clone(),
@@ -2044,11 +2045,11 @@ fn history<'a>(
                 }
                 Statement::Sweep(decl) => {
                     if !names.insert(decl.name.clone()) {
-                        return Err(format!("duplicate feature {}", decl.name));
+                        return Err(Error::model(format!("duplicate feature {}", decl.name)));
                     }
                     let (s, plane, offset, sign, support, section) = sketches
                         .get(&decl.sketch)
-                        .ok_or_else(|| format!("unknown sketch {}", decl.sketch))?;
+                        .ok_or_else(|| Error::model(format!("unknown sketch {}", decl.sketch)))?;
                     let placement = placed.get(&decl.sketch);
                     if placement.is_some()
                         && decl.op != Boolean::Cut
@@ -2056,10 +2057,9 @@ fn history<'a>(
                         && decl.axis.is_none()
                         && decl.helix.is_none()
                     {
-                        return Err(
-                            "placed sketches require finite linear motion, revolution or helix"
-                                .into(),
-                        );
+                        return Err(Error::model(
+                            "placed sketches require finite linear motion, revolution or helix",
+                        ));
                     }
                     let (base, height, motion) = if let Some(key) = &decl.wrap {
                         let h = len(&decl.height, env)?;
@@ -2071,7 +2071,7 @@ fn history<'a>(
                             || !matches!(decl.sweep, Sweep::Up)
                             || decl.from.is_some()
                         {
-                            return Err("invalid wrap support or height".into());
+                            return Err(Error::model("invalid wrap support or height"));
                         }
                         (*offset, h, Motion::Wrap(key.clone()))
                     } else if let Some((pitch, turns, about, left)) = &decl.helix {
@@ -2095,20 +2095,20 @@ fn history<'a>(
                                     "x" => [1., 0., 0.],
                                     "y" => [0., 1., 0.],
                                     "z" => [0., 0., 1.],
-                                    _ => return Err("unknown helix axis".into()),
+                                    _ => return Err(Error::model("unknown helix axis")),
                                 },
                             ),
-                            _ => return Err("helix requires an explicit axis frame".into()),
+                            _ => return Err(Error::model("helix requires an explicit axis frame")),
                         };
                         let pitch = length(pitch, env)?;
                         let turns = scalar(turns, env)?;
                         if pitch <= 0. {
-                            return Err("helix pitch must be positive".into());
+                            return Err(Error::model("helix pitch must be positive"));
                         }
                         if !turns.is_finite() || turns <= 0. {
-                            return Err(format!(
+                            return Err(Error::model(format!(
                                 "helix turn count {turns} must be finite and positive"
-                            ));
+                            )));
                         }
                         (
                             *offset,
@@ -2131,7 +2131,7 @@ fn history<'a>(
                                 let (x, y) = (scalar(&v[0], env)?, scalar(&v[1], env)?);
                                 let n = x.hypot(y);
                                 if n == 0. || !n.is_finite() {
-                                    return Err("invalid revolution axis".into());
+                                    return Err(Error::model("invalid revolution axis"));
                                 }
                                 ([-y / n * at, x / n * at], [x / n, y / n])
                             }
@@ -2143,7 +2143,9 @@ fn history<'a>(
                             .transpose()?
                             .unwrap_or(360.);
                         if degrees == 0. || degrees.abs() > 360. {
-                            return Err("turn must be nonzero and at most 360 degrees".into());
+                            return Err(Error::model(
+                                "turn must be nonzero and at most 360 degrees",
+                            ));
                         }
                         // About local +y a positive turn carries +x toward the
                         // sketch normal (#36). Apply that convention before any
@@ -2167,10 +2169,8 @@ fn history<'a>(
                     } else if let Some(height) = &decl.height {
                         let h = length(height, env)?;
                         if h <= 0. {
-                            return Err(format!(
-                                "byte {}: expected positive sweep depth",
-                                height.span.start
-                            ));
+                            return Err(Error::model("expected positive sweep depth")
+                                .with_byte(height.span.start));
                         }
                         // R070: ordinary cuts measure both from and depth inward.
                         // Keep existing offset conventions for centred, reversed
@@ -2214,7 +2214,9 @@ fn history<'a>(
                             || matches!(decl.sweep, Sweep::Both)
                             || angle.abs() >= std::f64::consts::FRAC_PI_2
                         {
-                            return Err("draft needs one linear pull below 90 degrees".into());
+                            return Err(Error::model(
+                                "draft needs one linear pull below 90 degrees",
+                            ));
                         }
                         if angle == 0. {
                             motion
@@ -2229,7 +2231,7 @@ fn history<'a>(
                         motion
                     };
                     if !base.is_finite() || !(base + height).is_finite() {
-                        return Err("invalid sweep bounds".into());
+                        return Err(Error::model("invalid sweep bounds"));
                     }
                     let f = SweepFeature {
                         feature: decl.name.clone(),
@@ -2245,7 +2247,7 @@ fn history<'a>(
                     };
                     if first.is_none() {
                         if f.op != Boolean::Add {
-                            return Err("cannot cut without a solid".into());
+                            return Err(Error::model("cannot cut without a solid"));
                         }
                         first = Some(f);
                     } else {
@@ -2255,7 +2257,7 @@ fn history<'a>(
             }
             Ok(())
         })()
-        .map_err(|e| prefix_byte(e, span))?;
+        .map_err(|e| e.with_byte_opt(span))?;
         if !had_first && first.is_some() {
             first_span = span;
         }
@@ -2267,7 +2269,7 @@ fn history<'a>(
         for key in targets {
             let feature = key.split_once('.').map_or(key.as_str(), |(id, _)| id);
             if !names.contains(feature) && !part.hole.as_ref().is_some_and(|h| h.name == feature) {
-                return Err(format!("unknown color target {key}"));
+                return Err(Error::model(format!("unknown color target {key}")));
             }
         }
     }
@@ -2277,14 +2279,13 @@ fn history<'a>(
         let Placement::Track(id) = &frame.definition else {
             continue;
         };
-        let (sketch, plane, offset, _, _, section) = sketches
-            .get(id)
-            .ok_or_else(|| prefix_byte(format!("unknown track sketch {id}"), frame_span))?;
+        let (sketch, plane, offset, _, _, section) = sketches.get(id).ok_or_else(|| {
+            Error::model(format!("unknown track sketch {id}")).with_byte_opt(frame_span)
+        })?;
         if !matches!(sketch.support, Support::Plane(_)) {
-            return Err(prefix_byte(
-                "track requires a principal-plane sketch".into(),
-                frame_span,
-            ));
+            return Err(
+                Error::model("track requires a principal-plane sketch").with_byte_opt(frame_span)
+            );
         }
         let (center, radius) = match section {
             Section::Circle { diameter } => ([0., 0.], diameter / 2.),
@@ -2298,14 +2299,16 @@ fn history<'a>(
                     },
                 ] = islands[0][0].as_slice()
                 else {
-                    return Err(prefix_byte("track requires one circle".into(), frame_span));
+                    return Err(Error::model("track requires one circle").with_byte_opt(frame_span));
                 };
                 if sweep.abs() != std::f64::consts::TAU {
-                    return Err(prefix_byte("track requires one circle".into(), frame_span));
+                    return Err(Error::model("track requires one circle").with_byte_opt(frame_span));
                 }
                 (*center, *radius)
             }
-            _ => return Err(prefix_byte("track requires one circle".into(), frame_span)),
+            _ => {
+                return Err(Error::model("track requires one circle").with_byte_opt(frame_span));
+            }
         };
         metadata.tracks.insert(
             frame.name.clone(),
@@ -2318,7 +2321,7 @@ fn history<'a>(
         );
     }
     Ok(HistoryResult {
-        first: first.ok_or("missing solid operation")?,
+        first: first.ok_or_else(|| Error::model("missing solid operation"))?,
         first_span,
         following,
         op_spans,
@@ -2327,15 +2330,19 @@ fn history<'a>(
         cache,
     })
 }
-pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model, String> {
+pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model> {
     if !part.imports.is_empty() {
-        return Err("imports require evaluate_at with a source path".into());
+        return Err(Error::model(
+            "imports require evaluate_at with a source path",
+        ));
     }
     compile(part, overrides).map(crate::Compiled::into_model)
 }
-pub fn compile(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<crate::Compiled, String> {
+pub fn compile(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<crate::Compiled> {
     if !part.imports.is_empty() {
-        return Err("imports require compile_at with a source path".into());
+        return Err(Error::model(
+            "imports require compile_at with a source path",
+        ));
     }
     resolve(part, &numeric_overrides(overrides), Env::new(), None)
 }
@@ -2347,7 +2354,7 @@ fn resolve(
     overrides: &Overrides,
     env: Env,
     loader: Option<&mut imports::Loader<'_>>,
-) -> Result<crate::Compiled, String> {
+) -> Result<crate::Compiled> {
     let early = overrides
         .iter()
         .filter(|(id, _)| {
@@ -2372,23 +2379,20 @@ fn resolve(
     let dim = |e: &Expr| {
         let n = length(e, &env)?;
         if n <= 0. {
-            Err(format!(
-                "byte {}: expected positive dimension",
-                e.span.start
-            ))
+            Err(Error::model("expected positive dimension").with_byte(e.span.start))
         } else {
             Ok(n)
         }
     };
     let mut through = None;
     if let Some(hole) = &part.hole {
-        (|| -> Result<(), String> {
+        (|| -> Result<()> {
             let center = [length(&hole.at[0], &env)?, length(&hole.at[1], &env)?];
             let d = dim(&hole.diameter)?;
             if hole.name == first.feature
                 || following.iter().any(|op| op.feature_name() == hole.name)
             {
-                return Err("duplicate hole name".into());
+                return Err(Error::model("duplicate hole name"));
             }
             if !following.is_empty() {
                 let (key, top) = cap_key(&hole.support, &reversed)?;
@@ -2398,7 +2402,7 @@ fn resolve(
                         _ => None,
                     }))
                     .find(|f| f.feature == hole.support.feature && f.motion == Motion::Linear)
-                    .ok_or("unknown hole support")?;
+                    .ok_or_else(|| Error::model("unknown hole support"))?;
                 let section = Section::Contours(vec![vec![vec![Edge::Arc {
                     center,
                     radius: d / 2.,
@@ -2424,7 +2428,7 @@ fn resolve(
                     || hole.support.role != "top"
                     || first.motion != Motion::Linear
                 {
-                    return Err("hole requires the extrusion's top face".into());
+                    return Err(Error::model("hole requires the extrusion's top face"));
                 }
                 let radius = d / 2.;
                 let inside = match section {
@@ -2441,15 +2445,19 @@ fn resolve(
                         // circular arcs, including translated and rounded plates.
                         let profile = crate::step::profile(&islands[0]);
                         let region = springrep::profile::region::Region::of(&profile)
-                            .map_err(|e| e.to_string())?;
+                            .map_err(|e| Error::model(e.to_string()))?;
                         let point = springrep::math::Vec2::new(center[0], center[1]);
                         region.segs().all(|s| s.geom.closest(point).0 > radius)
                             && region.contains(point)
                     }
-                    _ => return Err("named hole requires a single unperforated plate outline".into()),
+                    _ => {
+                        return Err(Error::model(
+                            "named hole requires a single unperforated plate outline",
+                        ));
+                    }
                 };
                 if !inside {
-                    return Err("hole must lie strictly inside plate".into());
+                    return Err(Error::model("hole must lie strictly inside plate"));
                 }
                 through = Some(ThroughHole {
                     name: hole.name.clone(),
@@ -2459,7 +2467,7 @@ fn resolve(
             }
             Ok(())
         })()
-        .map_err(|e| prefix_byte(e, part.hole_span))?;
+        .map_err(|e| e.with_byte_opt(part.hole_span))?;
     }
     let hole_name = through.as_ref().map(|h| &h.name);
     let mut pmi = Requirements::default();
@@ -2467,9 +2475,9 @@ fn resolve(
     let mut names = std::collections::BTreeSet::new();
     for (req_idx, req) in part.requirements.iter().enumerate() {
         let req_span = part.requirement_spans.get(req_idx).copied();
-        (|| -> Result<(), String> {
+        (|| -> Result<()> {
             if !names.insert(&req.name) {
-                return Err(format!("duplicate requirement {}", req.name));
+                return Err(Error::model(format!("duplicate requirement {}", req.name)));
             }
             let face = &req.target;
             let wall = Some(&face.feature) == hole_name && face.role == "wall";
@@ -2485,7 +2493,7 @@ fn resolve(
                         .iter()
                         .any(|d| d.feature == face.feature && d.cap == cap)
                     {
-                        return Err("duplicate datum face".into());
+                        return Err(Error::model("duplicate datum face"));
                     }
                     pmi.datums.push(DatumFace {
                         feature: face.feature.clone(),
@@ -2502,7 +2510,7 @@ fn resolve(
                         .datums
                         .iter()
                         .position(|d| &d.name == datum)
-                        .ok_or_else(|| format!("unknown datum {datum}"))?;
+                        .ok_or_else(|| Error::model(format!("unknown datum {datum}")))?;
                     pmi.position = Some(PositionZone {
                         name: req.name.clone(),
                         diameter: dim(within)?,
@@ -2510,15 +2518,15 @@ fn resolve(
                     });
                 }
                 _ => {
-                    return Err(format!(
+                    return Err(Error::model(format!(
                         "{}: unsupported or duplicate requirement on {}.{} (use top/bottom for datums, a named hole wall for H7 or position)",
                         req.name, face.feature, face.role
-                    ));
+                    )));
                 }
             }
             Ok(())
         })()
-        .map_err(|e| prefix_byte(e, req_span))?;
+        .map_err(|e| e.with_byte_opt(req_span))?;
     }
     let mut model = Model {
         first,
@@ -2549,7 +2557,7 @@ fn resolve(
                 if model
                     .hole
                     .as_ref()
-                    .is_some_and(|h| err.message.contains(&h.name))
+                    .is_some_and(|h| err.error.message().contains(&h.name))
                 {
                     part.hole_span.or(first_span)
                 } else {
@@ -2557,16 +2565,17 @@ fn resolve(
                 }
             }
         };
-        prefix_byte(format!("kernel: {}", err.message), span)
+        err.error.with_byte_opt(span)
     })?;
     for (axis, e) in &part.size_limits {
         let limit = length(e, &env)?;
         let actual = model.measurements().dimensions[*axis];
         if actual > limit {
-            return Err(prefix_byte(
-                format!("size.{} is {actual} above {limit}", ["x", "y", "z"][*axis]),
-                Some(e.span.start),
-            ));
+            return Err(Error::model(format!(
+                "size.{} is {actual} above {limit}",
+                ["x", "y", "z"][*axis]
+            ))
+            .with_byte(e.span.start));
         }
     }
     for (datum, &span) in model.pmi.datums.iter().zip(&datum_spans) {
@@ -2579,15 +2588,12 @@ fn resolve(
         model
             .topology
             .face(&key)
-            .map_err(|e| prefix_byte(e, span))?;
+            .map_err(|e| Error::model(e).with_byte_opt(span))?;
         if !model
             .sweeps()
             .any(|f| f.feature == datum.feature && f.motion == Motion::Linear)
         {
-            return Err(prefix_byte(
-                "datum requires a linear sweep cap".into(),
-                span,
-            ));
+            return Err(Error::model("datum requires a linear sweep cap").with_byte_opt(span));
         }
     }
     let (single, sets) = frames(part, &env, &model, &reversed)?;
@@ -2599,15 +2605,15 @@ fn resolve(
         || !m.centroid.iter().all(|x| x.is_finite())
         || !m.dimensions.iter().all(|x| x.is_finite() && *x > 0.)
     {
-        return Err("invalid sketch measurements".into());
+        return Err(Error::model("invalid sketch measurements"));
     }
     Ok(crate::Compiled::new(model, solid))
 }
 
-fn unit(v: [f64; 3]) -> Result<[f64; 3], String> {
+fn unit(v: [f64; 3]) -> Result<[f64; 3]> {
     let norm = v[0].hypot(v[1]).hypot(v[2]);
     if norm == 0. || !norm.is_finite() {
-        return Err("invalid frame direction".into());
+        return Err(Error::model("invalid frame direction"));
     }
     Ok(v.map(|a| a / norm))
 }
@@ -2649,9 +2655,9 @@ fn radial_frame(origin: [f64; 3], x: [f64; 3], z: [f64; 3]) -> Option<Frame> {
     }
     None
 }
-fn explicit_frame(place: &Placement, env: &Env) -> Result<Frame, String> {
-    let direction = |v: &[Expr; 3]| {
-        Ok::<_, String>([
+fn explicit_frame(place: &Placement, env: &Env) -> Result<Frame> {
+    let direction = |v: &[Expr; 3]| -> Result<[f64; 3]> {
+        Ok([
             scalar(&v[0], env)?,
             scalar(&v[1], env)?,
             scalar(&v[2], env)?,
@@ -2679,23 +2685,18 @@ fn explicit_frame(place: &Placement, env: &Env) -> Result<Frame, String> {
             };
             let dot = x[0] * z[0] + x[1] * z[1] + x[2] * z[2];
             if dot.abs() > 1. - 1e-12 {
-                return Err("parallel frame directions".into());
+                return Err(Error::model("parallel frame directions"));
             }
             let x = unit(std::array::from_fn(|i| x[i] - dot * z[i]))?;
             Ok(Frame { origin, x, z })
         }
-        _ => Err("expected explicit frame".into()),
+        _ => Err(Error::model("expected explicit frame")),
     }
 }
-fn spin_frames(
-    seed: &Placement,
-    count: &Expr,
-    axis: usize,
-    env: &Env,
-) -> Result<Vec<Frame>, String> {
+fn spin_frames(seed: &Placement, count: &Expr, axis: usize, env: &Env) -> Result<Vec<Frame>> {
     let n = typed(count, env, ParameterType::Count)?;
     if !(1. ..=1024.).contains(&n) || n.fract() != 0. {
-        return Err("invalid frame count".into());
+        return Err(Error::model("invalid frame count"));
     }
     let f = explicit_frame(seed, env)?;
     let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
@@ -2715,34 +2716,29 @@ fn spin_frames(
         .collect())
 }
 type Frames = (BTreeMap<String, Frame>, BTreeMap<String, Vec<Frame>>);
-fn frames(
-    part: &Part,
-    env: &Env,
-    model: &Model,
-    reversed: &BTreeSet<String>,
-) -> Result<Frames, String> {
+fn frames(part: &Part, env: &Env, model: &Model, reversed: &BTreeSet<String>) -> Result<Frames> {
     let mut sets = BTreeMap::new();
     let mut out = BTreeMap::new();
-    let cap = |face: &FaceRef| -> Result<Frame, String> {
+    let cap = |face: &FaceRef| -> Result<Frame> {
         let key = if transverse(face) {
             format!("{}.{}", face.feature, face.role)
         } else {
             cap_key(face, reversed)?.0
         };
-        model.topology.face(&key)?;
+        model.topology.face(&key).map_err(Error::model)?;
         model
             .topology
             .planes
             .get(&key)
             .cloned()
-            .ok_or_else(|| format!("not a planar cap: {key}"))
+            .ok_or_else(|| Error::model(format!("not a planar cap: {key}")))
     };
     let mut seen = BTreeSet::new();
     for (frame_idx, decl) in part.frames.iter().enumerate() {
         let frame_span = part.frame_spans.get(frame_idx).copied();
-        (|| -> Result<(), String> {
+        (|| -> Result<()> {
             if !seen.insert(&decl.name) {
-                return Err(format!("duplicate frame {}", decl.name));
+                return Err(Error::model(format!("duplicate frame {}", decl.name)));
             }
             if let Placement::Axis { hole, support } = &decl.definition
                 && let Some(p) = model.following.iter().find_map(|o| match o {
@@ -2763,7 +2759,7 @@ fn frames(
                         || along < 0.
                         || p.depth.is_some_and(|h| along > h)
                     {
-                        return Err("axis outside drilled span".into());
+                        return Err(Error::model("axis outside drilled span"));
                     }
                     target.x = x;
                     let group = p
@@ -2781,7 +2777,10 @@ fn frames(
                 }
                 let mut sign = if p.top { 1. } else { -1. };
                 let offset = if support.feature == *hole && support.role == "floor" {
-                    p.start - sign * p.depth.ok_or("through hole has no floor")?
+                    p.start
+                        - sign
+                            * p.depth
+                                .ok_or_else(|| Error::model("through hole has no floor"))?
                 } else {
                     let key = if support.role == "floor" {
                         floor_key(support, &model.following, reversed)?
@@ -2793,16 +2792,15 @@ fn frames(
                     if key == p.support {
                         p.start
                     } else {
-                        let f = model
-                            .topology
-                            .planes
-                            .get(&key)
-                            .ok_or("axis requires a unique planar support")?;
+                        let f =
+                            model.topology.planes.get(&key).ok_or_else(|| {
+                                Error::model("axis requires a unique planar support")
+                            })?;
                         let [a, b, z] = p.plane.local(f.z);
                         let w = p.plane.local(f.origin)[2];
                         let along = (p.start - w) * sign;
                         if a.hypot(b) > 1e-10 || along < 0. || p.depth.is_some_and(|h| along > h) {
-                            return Err("axis outside drilled span".into());
+                            return Err(Error::model("axis outside drilled span"));
                         }
                         sign = z.signum();
                         w
@@ -2838,7 +2836,7 @@ fn frames(
                             |o| matches!(o,Operation::Split{name,..} if *name==support.feature),
                         )
                         else {
-                            return Err("missing planar split".into());
+                            return Err(Error::model("missing planar split"));
                         };
                         (
                             Frame {
@@ -2862,14 +2860,15 @@ fn frames(
                         (f, top)
                     };
                     if !(2..=3).contains(&at.len()) {
-                        return Err("expected 2 or 3 coordinates".into());
+                        return Err(Error::model("expected 2 or 3 coordinates"));
                     }
                     let a = length(&at[0], env)?;
                     let b = length(&at[1], env)?;
-                    let k =
-                        f.z.iter()
-                            .position(|v| v.abs() > 1. - 1e-8)
-                            .ok_or("oblique frame needs explicit placement")?;
+                    let k = f
+                        .z
+                        .iter()
+                        .position(|v| v.abs() > 1. - 1e-8)
+                        .ok_or_else(|| Error::model("oblique frame needs explicit placement"))?;
                     if at.len() == 3 {
                         // A world-space anchor is projected onto the support plane.
                         let mut point = [a, b, length(&at[2], env)?];
@@ -2891,7 +2890,7 @@ fn frames(
                         ])?;
                         let dot: f64 = dir.iter().zip(f.z).map(|(a, b)| a * b).sum();
                         if dot.abs() > 1. - 1e-12 {
-                            return Err("parallel frame directions".into());
+                            return Err(Error::model("parallel frame directions"));
                         }
                         f.x = unit(std::array::from_fn(|i| dir[i] - dot * f.z[i]))?;
                     }
@@ -2905,7 +2904,7 @@ fn frames(
                         .hole
                         .as_ref()
                         .filter(|h| h.name == *name)
-                        .ok_or_else(|| format!("unknown hole {name}"))?;
+                        .ok_or_else(|| Error::model(format!("unknown hole {name}")))?;
                     let mut f = cap(support)?;
                     f.origin = model
                         .first
@@ -2915,11 +2914,11 @@ fn frames(
                 }
             };
             if out.insert(decl.name.clone(), frame).is_some() {
-                return Err(format!("duplicate frame {}", decl.name));
+                return Err(Error::model(format!("duplicate frame {}", decl.name)));
             }
             Ok(())
         })()
-        .map_err(|e| prefix_byte(e, frame_span))?;
+        .map_err(|e| e.with_byte_opt(frame_span))?;
     }
     Ok((out, sets))
 }
@@ -2928,7 +2927,7 @@ pub(crate) fn assembly_binding(
     env: &mut Env,
     b: &Binding,
     overrides: &Overrides,
-) -> Result<Option<Parameter>, String> {
+) -> Result<Option<Parameter>> {
     let mut supplied = BTreeMap::new();
     if let Some(value) = overrides.get(&b.name) {
         supplied.insert(b.name.clone(), *value);
@@ -2936,12 +2935,12 @@ pub(crate) fn assembly_binding(
     let (next, mut params, special) =
         bindings(std::slice::from_ref(b), &supplied, std::mem::take(env))?;
     if !special.world.is_empty() || !special.formulas.is_empty() || !special.grids.is_empty() {
-        return Err("unsupported assembly binding".into());
+        return Err(Error::model("unsupported assembly binding"));
     }
     *env = next;
     Ok(params.pop())
 }
-pub(crate) fn assembly_frame(place: &Placement, env: &Env) -> Result<Frame, String> {
+pub(crate) fn assembly_frame(place: &Placement, env: &Env) -> Result<Frame> {
     explicit_frame(place, env)
 }
 

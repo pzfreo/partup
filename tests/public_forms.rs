@@ -315,7 +315,7 @@ fn invalid_extensions_still_fail_closed() {
     let reject = |body: &str, reason: &str| {
         let part = parse(&format!("partdown 2 part \"Invalid\" {{ {body} }}")).unwrap();
         let error = evaluate(&part, &Default::default()).unwrap_err();
-        assert!(error.contains(reason), "{error}");
+        assert!(error.to_string().contains(reason), "{error}");
     };
     reject(
         "pipe=tube(along:[[0,0,0],[0,0,5]],d:4,wall:2)",
@@ -392,7 +392,12 @@ fn nested_sibling_geometry() {
         ),
         (r#"stock=import("../scan.stl")"#, "expected sibling STL"),
     ] {
-        assert!(load("unit.part", body).unwrap_err().contains(diagnostic));
+        assert!(
+            load("unit.part", body)
+                .unwrap_err()
+                .to_string()
+                .contains(diagnostic)
+        );
     }
 
     let plate = |side: u32, tool: &str| {
@@ -413,12 +418,14 @@ fn nested_sibling_geometry() {
     assert!(
         load("rim.part", &plate(12, "mask.part"))
             .unwrap_err()
+            .to_string()
             .contains("cyclic dependency")
     );
     write("mask.part", &plate(8, "../bite.part"));
     assert!(
         load("rim.part", &plate(12, "mask.part"))
             .unwrap_err()
+            .to_string()
             .contains("expected sibling")
     );
 }
@@ -581,6 +588,7 @@ fn blind_cut_options_require_a_finite_linear_tool() {
         assert!(
             evaluate(&part, &Default::default())
                 .unwrap_err()
+                .to_string()
                 .contains("finite cut")
         );
     }

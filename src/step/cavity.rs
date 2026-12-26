@@ -35,7 +35,7 @@ fn slit(b: &Brep, require_cylinder: bool) -> bool {
     })
 }
 
-pub(super) fn write(m: &Model, result: &Brep) -> Result6<Option<String>> {
+pub(super) fn write(m: &Model, result: &Brep) -> StepResult<Option<String>> {
     if !slit(result, true) {
         return Ok(None);
     }
@@ -150,9 +150,11 @@ fn as_void(text: &str) -> Option<String> {
     found.then_some(out)
 }
 
-pub(crate) fn check_bounds(body: &Brep) -> Result6<()> {
+pub(crate) fn check_bounds(body: &Brep) -> crate::Result<()> {
     if slit(body, false) {
-        return Err("cannot export a retraced planar inner wire at a non-manifold contact".into());
+        return Err(crate::Error::export(
+            "cannot export a retraced planar inner wire at a non-manifold contact",
+        ));
     }
     Ok(())
 }
