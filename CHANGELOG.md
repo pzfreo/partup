@@ -1,5 +1,16 @@
 # PartUp releases
 
+## 0.2.8
+
+- Added closed `spline(plot(...))` periodic centripetal (α = 0.5) C² cubic loft and sweep sections (`Section::PeriodicSpline`) built as two simple-knot clamped cubic B-spline halves ([#137](https://github.com/pzfreo/partup/issues/137)).
+- Preserved individually valid closed shells (including chained unions and single-shell follow-on cuts) on pure exterior line-contact `union(a, b)` operations instead of emitting retraced planar inner wires (progress on [#113](https://github.com/pzfreo/partup/issues/113)).
+- Made circular hub fillets seam-invariant via `reseamed_cylinder_union` ([#135](https://github.com/pzfreo/partup/issues/135)) and preserved real kernel diagnostics when finish fallbacks reject an inapplicable pattern ([#126](https://github.com/pzfreo/partup/issues/126)).
+- Accelerated ordinary and section-clipped preview renders and `partup info --slices` profiles with conservative triangle row bounds, cut-segment interval indexing and axial station range accumulation ([#152](https://github.com/pzfreo/partup/issues/152), [#153](https://github.com/pzfreo/partup/issues/153), [#154](https://github.com/pzfreo/partup/issues/154)).
+- Fixed core IR, geometry, CLI atomic output, diagnostic span, watertight sculpt rasterization and tooling/verifier bugs ([#116](https://github.com/pzfreo/partup/issues/116)–[#123](https://github.com/pzfreo/partup/issues/123)).
+- Replaced stringly-typed compiler errors with structured `partup::Error`, `ErrorKind` and `Location` ([#125](https://github.com/pzfreo/partup/issues/125)), enforced clean parser/eval/step module boundaries ([#127](https://github.com/pzfreo/partup/issues/127), [#130](https://github.com/pzfreo/partup/issues/130)) and tightened Rust library ergonomics ([#131](https://github.com/pzfreo/partup/issues/131)).
+
+The default CLI includes AP242 and keeps experimental features off. Rust library callers should note the structured `partup::Error` return type, `#[non_exhaustive]` IR enums, removal of `Deref` on `Model`/`Env` and the new `Section::PeriodicSpline` variant.
+
 ## 0.2.7
 
 - Added `partup inspect` (`--planes`, `--cylinders`, `--cones`, `--tori`, `--near X,Y,Z --radius R`) and `partup diff` for structured analytic B-rep inspection and geometric before/after verification across `.step`, `.part` and `.asm` inputs.

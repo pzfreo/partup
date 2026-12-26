@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.8
+
+Patch release from main through 1c3c5e2. See CHANGELOG.md for periodic plot splines, exterior line-contact unions, hub filleting, structured errors, module layout, preview/slice speedups and core bug fixes. The 0.3.0 milestone remains separate.
+
 ## Architecture, Error Model, and Periodic Plot Splines (post-0.2.7)
 
 Completed batched quality and capability work on `main`:
