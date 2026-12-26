@@ -172,6 +172,14 @@ pub(crate) fn slice_profile(
     axis: ClipAxis,
     count: usize,
 ) -> Result<Vec<CrossSection>, String> {
+    Ok(slice_profile_report(body, axis, count)?.0)
+}
+
+pub(crate) fn slice_profile_report(
+    body: &Brep,
+    axis: ClipAxis,
+    count: usize,
+) -> Result<(Vec<CrossSection>, Vec<String>), String> {
     if !(1..=512).contains(&count) {
         return Err("slice count must be in 1..=512".into());
     }
@@ -182,7 +190,13 @@ pub(crate) fn slice_profile(
     if !(span.is_finite() && span > 0.) {
         return Err("empty solid extent along slice axis".into());
     }
-    let (vertices, triangles) = tessellate_body(body)?;
+    let mesh = tessellate_body_with_fallback(body)?;
+    let (vertices, triangles, mut warnings) = (mesh.positions, mesh.triangles, mesh.warnings);
+    if !warnings.is_empty() {
+        warnings.push(
+            "slice cross-section areas used fallback tessellation and may be approximate".into(),
+        );
+    }
     let eps = span * 1e-4;
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
@@ -224,7 +238,7 @@ pub(crate) fn slice_profile(
             extents_mm,
         });
     }
-    Ok(out)
+    Ok((out, warnings))
 }
 
 /// Half-space section clipping plane along a world axis.
@@ -358,11 +372,6 @@ struct TessellatedMesh {
     warnings: Vec<String>,
 }
 
-pub(crate) fn tessellate_body(body: &Brep) -> Result<(Vec<Vec3>, Vec<[u32; 3]>), String> {
-    let m = tessellate_body_with_fallback(body)?;
-    Ok((m.positions, m.triangles))
-}
-
 fn tessellate_body_with_fallback(body: &Brep) -> Result<TessellatedMesh, String> {
     let span = springrep::measure::bbox(body).diagonal();
     if !(span.is_finite() && span > 0.) {
@@ -460,6 +469,33 @@ fn point_in_tri_2d(p: [f64; 2], a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> bool {
     c1 >= -1e-12 && c2 >= -1e-12 && c3 >= -1e-12
 }
 
+fn segments_properly_intersect(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
+    let orient = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    };
+    let o1 = orient(a, b, c);
+    let o2 = orient(a, b, d);
+    let o3 = orient(c, d, a);
+    let o4 = orient(c, d, b);
+    ((o1 > 1e-12 && o2 < -1e-12) || (o1 < -1e-12 && o2 > 1e-12))
+        && ((o3 > 1e-12 && o4 < -1e-12) || (o3 < -1e-12 && o4 > 1e-12))
+}
+
+fn bridge_clear(outer: &[[f64; 2]], h_pt: [f64; 2], o_idx: usize) -> bool {
+    let op = outer[o_idx];
+    let n = outer.len();
+    for i in 0..n {
+        let j = (i + 1) % n;
+        if i == o_idx || j == o_idx {
+            continue;
+        }
+        if segments_properly_intersect(h_pt, op, outer[i], outer[j]) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Bridge inner hole polygons into a CCW outer loop at each hole's rightmost vertex.
 fn bridge_holes_2d(mut outer: Vec<[f64; 2]>, mut holes: Vec<Vec<[f64; 2]>>) -> Vec<[f64; 2]> {
     // Process holes from rightmost maximum-X to leftmost so bridges do not cross earlier holes.
@@ -479,19 +515,26 @@ fn bridge_holes_2d(mut outer: Vec<[f64; 2]>, mut holes: Vec<Vec<[f64; 2]>>) -> V
         else {
             continue;
         };
-        // Find the closest outer vertex visible to the right (or nearest overall fallback).
-        let mut best_o = None;
-        let mut best_dist = f64::INFINITY;
+        // Prefer the closest visible outer vertex to the right, then any visible vertex,
+        // before falling back to nearest overall.
+        let mut best_right = None;
+        let mut best_right_dist = f64::INFINITY;
+        let mut best_any = None;
+        let mut best_any_dist = f64::INFINITY;
         for (oi, &op) in outer.iter().enumerate() {
-            if op[0] + 1e-12 >= h_pt[0] {
-                let d = (op[0] - h_pt[0]).hypot(op[1] - h_pt[1]);
-                if d < best_dist {
-                    best_dist = d;
-                    best_o = Some(oi);
+            let d = (op[0] - h_pt[0]).hypot(op[1] - h_pt[1]);
+            if bridge_clear(&outer, h_pt, oi) {
+                if op[0] + 1e-12 >= h_pt[0] && d < best_right_dist {
+                    best_right_dist = d;
+                    best_right = Some(oi);
+                }
+                if d < best_any_dist {
+                    best_any_dist = d;
+                    best_any = Some(oi);
                 }
             }
         }
-        let Some(o_idx) = best_o.or_else(|| {
+        let Some(o_idx) = best_right.or(best_any).or_else(|| {
             outer
                 .iter()
                 .enumerate()
@@ -608,6 +651,9 @@ fn sample_face_loop_uvs(
         // Skip the last point of each coedge because the next coedge begins there.
         let take = if uvs.len() > 1 { uvs.len() - 1 } else { 1 };
         for uv in &uvs[..take] {
+            if !(uv.x.is_finite() && uv.y.is_finite()) {
+                return None;
+            }
             let mut p = [uv.x, uv.y];
             if let Some(&prev) = pts.last() {
                 p[0] = unwrap_periodic(prev[0], p[0], u_per);
@@ -625,6 +671,39 @@ fn sample_face_loop_uvs(
         pts.pop();
     }
     (pts.len() >= 3).then_some(pts)
+}
+
+fn interp_periodic_ring_v(ring: &[[f64; 2]], u: f64, u_per: f64) -> f64 {
+    if ring.is_empty() {
+        return 0.0;
+    }
+    if ring.len() == 1 {
+        return ring[0][1];
+    }
+    let u0 = ring[0][0];
+    let target = u0 + (u - u0).rem_euclid(u_per);
+    for w in ring.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if target >= a[0] - 1e-12 && target <= b[0] + 1e-12 {
+            let span = b[0] - a[0];
+            let t = if span.abs() > 1e-12 {
+                ((target - a[0]) / span).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            return a[1] + (b[1] - a[1]) * t;
+        }
+    }
+    // Wrap across the closing gap between last and first + u_per.
+    let last = *ring.last().unwrap();
+    let first = [ring[0][0] + u_per, ring[0][1]];
+    let span = first[0] - last[0];
+    let t = if span.abs() > 1e-12 {
+        ((target - last[0]) / span).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    last[1] + (first[1] - last[1]) * t
 }
 
 fn fallback_tessellate_faces(
@@ -659,7 +738,7 @@ fn fallback_tessellate_faces(
             continue;
         }
         // Seamless periodic faces (e.g., a full cylindrical bore with top and bottom rings)
-        // have two open loops spanning one full u-period; triangulate them as a quad strip.
+        // have two open loops spanning one full u-period; triangulate them as a phase-aligned quad strip.
         if let Some(u_per) = face.surface.u_period()
             && loops.len() == 2
             && loops.iter().all(|lp| {
@@ -676,29 +755,40 @@ fn fallback_tessellate_faces(
                 b.reverse();
             }
             let n = a.len().max(b.len()).max(16);
-            let sample_ring = |ring: &[[f64; 2]]| {
-                let u0 = ring[0][0];
-                let mut res = Vec::with_capacity(n);
-                for i in 0..n {
-                    let frac = i as f64 / n as f64;
-                    let u = u0 + frac * u_per;
-                    // Linearly interpolate v along the ring parameter.
-                    let idx_f = frac * (ring.len() - 1) as f64;
-                    let lo = (idx_f.floor() as usize).min(ring.len() - 1);
-                    let hi = (lo + 1).min(ring.len() - 1);
-                    let t = idx_f - lo as f64;
-                    let v = ring[lo][1] + (ring[hi][1] - ring[lo][1]) * t;
-                    res.push(face.surface.eval(u, v));
+            let u_start = a[0][0];
+            let mut pa = Vec::with_capacity(n);
+            let mut pb = Vec::with_capacity(n);
+            let mut valid = true;
+            for i in 0..n {
+                let u = u_start + (i as f64 / n as f64) * u_per;
+                let va = interp_periodic_ring_v(&a, u, u_per);
+                let vb = interp_periodic_ring_v(&b, u, u_per);
+                let p1 = face.surface.eval(u, va);
+                let p2 = face.surface.eval(u, vb);
+                if !(p1.x.is_finite()
+                    && p1.y.is_finite()
+                    && p1.z.is_finite()
+                    && p2.x.is_finite()
+                    && p2.y.is_finite()
+                    && p2.z.is_finite())
+                {
+                    valid = false;
+                    break;
                 }
-                res
-            };
-            let pa = sample_ring(&a);
-            let pb = sample_ring(&b);
+                pa.push(p1);
+                pb.push(p2);
+            }
+            if !valid {
+                skipped.push(face_idx);
+                continue;
+            }
             let base_a = positions.len() as u32;
             positions.extend(pa);
             let base_b = positions.len() as u32;
             positions.extend(pb);
-            let a_higher_v = a[0][1] > b[0][1];
+            let va0 = interp_periodic_ring_v(&a, u_start, u_per);
+            let vb0 = interp_periodic_ring_v(&b, u_start, u_per);
+            let a_higher_v = va0 > vb0;
             let flip = face.reversed ^ a_higher_v;
             for i in 0..n {
                 let j = (i + 1) % n;
@@ -729,7 +819,7 @@ fn fallback_tessellate_faces(
         };
         let mut outer = loops.remove(outer_pos);
         let outer_area = signed_area_2d(&outer);
-        if outer_area.abs() <= 1e-12 {
+        if !outer_area.is_finite() || outer_area.abs() <= 1e-12 {
             skipped.push(face_idx);
             continue;
         }
@@ -739,7 +829,7 @@ fn fallback_tessellate_faces(
         let mut holes = Vec::with_capacity(loops.len());
         for mut h in loops {
             let ha = signed_area_2d(&h);
-            if ha.abs() <= 1e-12 {
+            if !ha.is_finite() || ha.abs() <= 1e-12 {
                 continue;
             }
             if ha > 0. {
@@ -1654,5 +1744,26 @@ part "HoledFillet" {
         let (w, h, pixels) = decode_rgb_png(&png);
         assert_eq!((w, h), (SIZE, SIZE));
         assert!(pixels.iter().any(|&p| p != super::BG));
+    }
+
+    #[test]
+    fn periodic_ring_interpolation_aligns_phase_shifted_rings() {
+        let period = std::f64::consts::TAU;
+        let n = 64;
+        let ring: Vec<[f64; 2]> = (0..n)
+            .map(|i| {
+                let u = std::f64::consts::PI + (i as f64 / n as f64) * period;
+                [u, u.cos()]
+            })
+            .collect();
+        for k in 0..8 {
+            let u = k as f64 * period / 8.0;
+            let v = super::interp_periodic_ring_v(&ring, u, period);
+            assert!(
+                (v - u.cos()).abs() < 1e-2,
+                "u={u}, v={v}, expected={}",
+                u.cos()
+            );
+        }
     }
 }

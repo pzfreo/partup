@@ -100,6 +100,15 @@ impl Compiled {
         render::slice_profile(&self.solid, axis, count)
     }
 
+    /// Compute cross-section areas along a principal axis, returning any fallback warnings.
+    pub fn slice_profile_report(
+        &self,
+        axis: ClipAxis,
+        count: usize,
+    ) -> Result<(Vec<CrossSection>, Vec<String>), String> {
+        render::slice_profile_report(&self.solid, axis, count)
+    }
+
     /// Inspect analytic surfaces (planes, cylinders, cones, tori) of the cached B-rep.
     pub fn inspect(&self, options: &InspectOptions) -> InspectReport {
         inspect::inspect_brep(&self.solid, options)

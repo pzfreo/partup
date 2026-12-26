@@ -83,6 +83,13 @@ impl Assembly {
     ) -> Result<Vec<crate::CrossSection>> {
         crate::render::slice_profile(&self.solid, axis, count)
     }
+    pub fn slice_profile_report(
+        &self,
+        axis: crate::ClipAxis,
+        count: usize,
+    ) -> Result<(Vec<crate::CrossSection>, Vec<String>)> {
+        crate::render::slice_profile_report(&self.solid, axis, count)
+    }
     pub fn inspect(&self, options: &crate::InspectOptions) -> crate::InspectReport {
         crate::inspect::inspect_brep(&self.solid, options)
     }
@@ -714,7 +721,9 @@ impl Loader<'_> {
         }
         let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
         let mut result = if u.nested {
-            self.solve(parse(&text, &u.params)?)
+            let sub = parse(&text, &u.params)
+                .map_err(|e| crate::eval::resolve_byte_to_line_col(&text, e))?;
+            self.solve(sub)
                 .map_err(|e| crate::eval::resolve_byte_to_line_col(&text, e))?
         } else {
             let part = crate::parse(&text)?;

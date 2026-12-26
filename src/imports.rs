@@ -85,7 +85,7 @@ impl Loader<'_> {
     }
 
     fn compiled(&mut self, part: &Part, overrides: &Overrides) -> Result<crate::Compiled, String> {
-        let env = self.imports(&part.imports, &part.bindings, overrides)?;
+        let env = self.imports(&part.imports, &part.import_spans, &part.bindings, overrides)?;
         resolve(part, overrides, env, Some(self))
     }
 
@@ -102,33 +102,42 @@ impl Loader<'_> {
     fn imports(
         &mut self,
         list: &[Import],
+        spans: &[usize],
         parent: &[Binding],
         overrides: &Overrides,
     ) -> Result<Env, String> {
         let mut env = Env::new();
-        for import in list {
+        for (idx, import) in list.iter().enumerate() {
+            let span = spans.get(idx).copied();
             let (id, file) = (&import.alias, &import.file);
             let mut args = BTreeMap::new();
             if !import.arguments.is_empty() {
                 let prefix = parent
                     .get(..import.preceding)
-                    .ok_or("invalid argument scope")?;
+                    .ok_or_else(|| prefix_byte("invalid argument scope".into(), span))?;
                 let supplied = overrides
                     .iter()
                     .filter(|(k, _)| prefix.iter().any(|b| &b.name == *k))
                     .map(|(k, v)| (k.clone(), *v))
                     .collect();
-                let (scope, ..) = bindings(prefix, &supplied, env.clone())?;
+                let (scope, ..) =
+                    bindings(prefix, &supplied, env.clone()).map_err(|e| prefix_byte(e, span))?;
                 for (k, e) in &import.arguments {
-                    if args.insert(k.clone(), scope.argument(e)?).is_some() {
-                        return Err("duplicate import argument".into());
+                    let arg = scope.argument(e).map_err(|err| prefix_byte(err, span))?;
+                    if args.insert(k.clone(), arg).is_some() {
+                        return Err(prefix_byte("duplicate import argument".into(), span));
                     }
                 }
             }
-            let (path, text) = self.open(file)?;
+            let (path, text) = self.open(file).map_err(|e| match span {
+                Some(offset) => format!("byte {offset}: {e}"),
+                None => e,
+            })?;
             let (children, items) =
                 crate::parser::declarations_of(&text).map_err(|e| format!("{file}: {e}"))?;
-            let inherited = self.imports(&children, &items, &args)?;
+            let inherited = self
+                .imports(&children, &[], &items, &args)
+                .map_err(|e| format!("{file}: {}", resolve_byte_to_line_col(&text, e)))?;
             let (values, _, _) = bindings(&items, &args, inherited)
                 .map_err(|e| format!("{file}: {}", resolve_byte_to_line_col(&text, e)))?;
             env.arguments.insert(id.clone(), args);

@@ -124,6 +124,18 @@ fn is_step_path(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("step") || e.eq_ignore_ascii_case("stp"))
 }
 
+fn canonical_target(path: &Path) -> Option<PathBuf> {
+    if let Ok(canon) = path.canonicalize() {
+        return Some(canon);
+    }
+    let name = path.file_name()?;
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    Some(parent.canonicalize().ok()?.join(name))
+}
+
 fn options() -> Result<Option<Options>, String> {
     let mut args = env::args_os().skip(1).peekable();
     let Some(cmd) = args.next() else {
@@ -287,11 +299,28 @@ fn options() -> Result<Option<Options>, String> {
     {
         return Err("--set overrides require a .part or .asm input".into());
     }
+    if o.cmd == "diff"
+        && is_step_path(&o.input)
+        && o.input_b.as_ref().is_some_and(|p| is_step_path(p))
+        && !o.overrides.is_empty()
+    {
+        return Err("--set overrides require at least one .part or .asm input".into());
+    }
     if matches!(o.cmd.as_str(), "build" | "render") && o.output.is_none() {
         o.output = Some(
             o.input
                 .with_extension(if o.cmd == "build" { "step" } else { "png" }),
         );
+    }
+    if o.cmd == "build"
+        && let (Some(step_out), Some(render_out)) = (&o.output, &o.render_output)
+        && (step_out == render_out
+            || matches!(
+                (canonical_target(step_out), canonical_target(render_out)),
+                (Some(a), Some(b)) if a == b
+            ))
+    {
+        return Err("--render path must differ from STEP output path".into());
     }
     Ok(Some(o))
 }
@@ -735,6 +764,9 @@ fn load_any(
     } else {
         let part =
             partup::parse(&source).map_err(|e| diagnostics::syntax(path, &source, e, true))?;
+        if !overrides.is_empty() {
+            diagnostics::check_names_for(&part, path, overrides)?;
+        }
         let compiled = partup::compile_at(&part, overrides, path).map_err(geometry)?;
         Ok(LoadedInput::Part(Box::new(compiled)))
     }
@@ -778,19 +810,10 @@ fn run(o: &Options) -> Result<(), Failure> {
         .as_ref()
         .map(|p| output::Pending::new(p, &o.input, o.force))
         .transpose()?;
-    let render_pending = o
+    let mut render_pending = o
         .render_output
         .as_ref()
-        .map(|p| {
-            if o.output.as_ref().is_some_and(|step_out| step_out == p) {
-                return Err(diagnostic(
-                    p,
-                    "E_USAGE",
-                    "--render path must differ from STEP output path",
-                ));
-            }
-            output::Pending::new(p, &o.input, o.force)
-        })
+        .map(|p| output::Pending::new(p, &o.input, o.force))
         .transpose()?;
 
     let mut warnings = vec![];
@@ -822,7 +845,14 @@ fn run(o: &Options) -> Result<(), Failure> {
         if o.cmd == "info" {
             let sliced = o
                 .slices
-                .map(|(axis, count)| loaded.slice_profile(axis, count).map(|s| (axis, s)))
+                .map(|(axis, count)| {
+                    loaded.slice_profile_report(axis, count).map(|(s, sw)| {
+                        for w in sw {
+                            warn(&w);
+                        }
+                        (axis, s)
+                    })
+                })
                 .transpose()
                 .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?;
             info(InfoReport {
@@ -897,7 +927,14 @@ fn run(o: &Options) -> Result<(), Failure> {
         if o.cmd == "info" {
             let sliced = o
                 .slices
-                .map(|(axis, count)| a.slice_profile(axis, count).map(|s| (axis, s)))
+                .map(|(axis, count)| {
+                    a.slice_profile_report(axis, count).map(|(s, sw)| {
+                        for w in sw {
+                            warn(&w);
+                        }
+                        (axis, s)
+                    })
+                })
                 .transpose()
                 .map_err(geometry)?;
             info(InfoReport {
@@ -912,7 +949,7 @@ fn run(o: &Options) -> Result<(), Failure> {
             });
             return Ok(());
         }
-        if let Some(out) = output {
+        if let Some(mut out) = output {
             if o.cmd == "render" {
                 let rendered = a.render_png_report(&ro).map_err(render_err)?;
                 for w in &rendered.warnings {
@@ -933,9 +970,13 @@ fn run(o: &Options) -> Result<(), Failure> {
                 } else {
                     None
                 };
-                out.publish(step_data.as_bytes())?;
-                if let (Some(rp), Some(png)) = (render_pending, png_data) {
-                    rp.publish(&png)?;
+                out.stage(step_data.as_bytes())?;
+                if let (Some(rp), Some(png)) = (render_pending.as_mut(), png_data.as_deref()) {
+                    rp.stage(png)?;
+                }
+                out.commit()?;
+                if let Some(rp) = render_pending {
+                    rp.commit()?;
                 }
             }
         }
@@ -954,7 +995,14 @@ fn run(o: &Options) -> Result<(), Failure> {
         if o.cmd == "info" {
             let sliced = o
                 .slices
-                .map(|(axis, count)| compiled.slice_profile(axis, count).map(|s| (axis, s)))
+                .map(|(axis, count)| {
+                    compiled.slice_profile_report(axis, count).map(|(s, sw)| {
+                        for w in sw {
+                            warn(&w);
+                        }
+                        (axis, s)
+                    })
+                })
                 .transpose()
                 .map_err(geometry)?;
             let measurements = model.measurements();
@@ -970,7 +1018,7 @@ fn run(o: &Options) -> Result<(), Failure> {
             });
             return Ok(());
         }
-        if let Some(out) = output {
+        if let Some(mut out) = output {
             if o.cmd == "render" {
                 let rendered = compiled.render_png_report(&ro).map_err(render_err)?;
                 for w in &rendered.warnings {
@@ -1001,9 +1049,13 @@ fn run(o: &Options) -> Result<(), Failure> {
                 } else {
                     None
                 };
-                out.publish(data.as_bytes())?;
-                if let (Some(rp), Some(png)) = (render_pending, png_data) {
-                    rp.publish(&png)?;
+                out.stage(data.as_bytes())?;
+                if let (Some(rp), Some(png)) = (render_pending.as_mut(), png_data.as_deref()) {
+                    rp.stage(png)?;
+                }
+                out.commit()?;
+                if let Some(rp) = render_pending {
+                    rp.commit()?;
                 }
             }
         }

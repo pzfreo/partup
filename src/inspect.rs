@@ -47,14 +47,21 @@ fn aabb_distance_to_point(bb: &Aabb, p: Vec3) -> f64 {
 fn brep_measurements(solid: &Brep) -> Result<crate::ir::Measurements, String> {
     let bb = measure::bbox(solid);
     let mass = measure::mass_properties(solid);
-    if !mass.volume.is_finite() || !bb.min.x.is_finite() || !bb.max.x.is_finite() {
-        return Err("invalid or empty B-rep geometry".into());
+    let bmin = arr(bb.min);
+    let bmax = arr(bb.max);
+    let centroid = arr(mass.centre);
+    if !mass.volume.is_finite()
+        || !bmin.iter().all(|v| v.is_finite())
+        || !bmax.iter().all(|v| v.is_finite())
+        || !centroid.iter().all(|v| v.is_finite())
+    {
+        return Err("invalid or non-closed B-rep geometry".into());
     }
     Ok(crate::ir::Measurements {
         dimensions: arr(bb.max - bb.min),
-        bbox_min: arr(bb.min),
-        bbox_max: arr(bb.max),
-        centroid: arr(mass.centre),
+        bbox_min: bmin,
+        bbox_max: bmax,
+        centroid,
         volume: mass.volume,
         diameters: Vec::new(),
         solids: solid.solid_ids().count(),
@@ -139,6 +146,14 @@ impl LoadedStep {
 
     pub fn slice_profile(&self, axis: ClipAxis, count: usize) -> Result<Vec<CrossSection>, String> {
         crate::render::slice_profile(&self.solid, axis, count)
+    }
+
+    pub fn slice_profile_report(
+        &self,
+        axis: ClipAxis,
+        count: usize,
+    ) -> Result<(Vec<CrossSection>, Vec<String>), String> {
+        crate::render::slice_profile_report(&self.solid, axis, count)
     }
 
     pub fn inspect(&self, options: &InspectOptions) -> InspectReport {
@@ -349,7 +364,10 @@ pub(crate) fn inspect_brep(body: &Brep, options: &InspectOptions) -> InspectRepo
         total_faces += 1;
         let bb = measure::face_bbox(body, face_id);
         if let Some((pt, radius)) = options.near
-            && aabb_distance_to_point(&bb, vec3(pt)) > radius + 1e-9
+            && (!pt.iter().all(|v| v.is_finite())
+                || !radius.is_finite()
+                || radius < 0.0
+                || aabb_distance_to_point(&bb, vec3(pt)) > radius + 1e-9)
         {
             continue;
         }
@@ -557,7 +575,16 @@ impl FaceSig {
                 (vec3(self.normal_or_axis) - vec3(other.normal_or_axis)).norm() <= ANG
                     && (self.primary - other.primary).abs() <= LIN
             }
-            "cylinder" | "cone" | "torus" => {
+            "cylinder" | "torus" => {
+                vec3(self.normal_or_axis)
+                    .cross(vec3(other.normal_or_axis))
+                    .norm()
+                    <= ANG
+                    && (self.primary - other.primary).abs() <= LIN
+                    && (self.secondary - other.secondary).abs() <= LIN
+                    && (vec3(self.origin) - vec3(other.origin)).norm() <= LIN
+            }
+            "cone" => {
                 (vec3(self.normal_or_axis) - vec3(other.normal_or_axis)).norm() <= ANG
                     && (self.primary - other.primary).abs() <= LIN
                     && (self.secondary - other.secondary).abs() <= LIN
@@ -638,16 +665,18 @@ fn face_signatures(body: &Brep) -> Vec<FaceSig> {
             }
             Surface::Cone(c) => {
                 let raw_z = c.frame.z.unit().unwrap_or(c.frame.z);
-                let axis = canonical_axis(raw_z);
-                let (t0, t1) = measure::face_extent(body, face_id, axis);
+                // Direct the cone axis along the widening (flare) direction so oppositely
+                // tapered frusta never match each other.
+                let flare_axis = if c.half_angle < 0.0 { -raw_z } else { raw_z };
+                let (t0, t1) = measure::face_extent(body, face_id, flare_axis);
                 let mid_t = 0.5 * (t0 + t1);
-                let base = c.frame.origin - axis * c.frame.origin.dot(axis);
-                let mid = base + axis * mid_t;
+                let base = c.frame.origin - flare_axis * c.frame.origin.dot(flare_axis);
+                let mid = base + flare_axis * mid_t;
                 let dz_along_raw = (mid - c.frame.origin).dot(raw_z);
                 let mid_r = (c.radius + dz_along_raw * c.half_angle.tan()).abs();
                 FaceSig {
                     kind: "cone",
-                    normal_or_axis: arr(axis),
+                    normal_or_axis: arr(flare_axis),
                     origin: arr(mid),
                     primary: mid_r,
                     secondary: c.half_angle.abs(),
@@ -920,5 +949,42 @@ part "Drilled" {
                 .iter()
                 .any(|s| s.kind == "cylinder" && s.sense == Some("concave"))
         );
+
+        // Inverted analytic cones (oppositely tapered revolved frusta with same bbox/volume/area)
+        // must NOT match as unchanged.
+        let cone_up = compile(
+            &parse(
+                r#"partdown 2
+part "ConeUp" {
+  sketch s0 on xy { p = polygon([[0, 0], [5, 0], [10, 10], [0, 10]]) }
+  body = revolve(s0, axis: y)
+}"#,
+            )
+            .unwrap(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let cone_down = compile(
+            &parse(
+                r#"partdown 2
+part "ConeDown" {
+  sketch s0 on xy { p = polygon([[0, 0], [10, 0], [5, 10], [0, 10]]) }
+  body = revolve(s0, axis: y)
+}"#,
+            )
+            .unwrap(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let cone_diff = diff_solids(SolidRef::Part(&cone_up), SolidRef::Part(&cone_down)).unwrap();
+        assert!(!cone_diff.unchanged);
+        assert!(cone_diff.added_surfaces.iter().any(|s| s.kind == "cone"));
+
+        // Non-finite near filter matches 0 faces cleanly rather than matching all faces.
+        let nan_near = a.inspect(&InspectOptions {
+            near: Some(([f64::NAN, 0., 0.], 10.)),
+            ..Default::default()
+        });
+        assert_eq!(nan_near.matched_faces, 0);
     }
 }

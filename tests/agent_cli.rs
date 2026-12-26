@@ -682,6 +682,37 @@ fn e_model_diagnostics_include_line_and_column() {
     assert_eq!(r["errors"][0]["code"], "E_MODEL");
     assert_eq!(r["errors"][0]["line"], 5);
     assert_eq!(r["errors"][0]["column"], 3);
+
+    // 6. Nested assembly parse/binding error resolves sibling line/column (no raw `byte N:`).
+    d.write(
+        "sub.asm",
+        "partdown 2\nassembly \"Sub\" {\n  use a = part(\"link.part\")\n  frame bad = place(origin: [0, 0, 0], z: [0, 0, 1], x: [0, 0, 1])\n}\n",
+    );
+    d.write(
+        "top.asm",
+        "partdown 2\nassembly \"Top\" {\n  use s = assembly(\"sub.asm\")\n}\n",
+    );
+    let r = d.run(&["check", "top.asm"], 1);
+    assert_eq!(r["errors"][0]["code"], "E_MODEL");
+    assert_eq!(r["errors"][0]["file"], "sub.asm");
+    assert_eq!(r["errors"][0]["line"], 4);
+    assert_eq!(r["errors"][0]["column"], 3);
+    assert!(
+        !r["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("byte ")
+    );
+
+    // 7. Header `use` import failure attaches line and column (line 3, col 3).
+    d.write(
+        "missing_use.part",
+        "partdown 2\npart \"MissingUse\" {\n  use ghost = part(\"does_not_exist.part\")\n  sketch s0 on xy { r = rect(10, 10) }\n  b = extrude(s0, 5)\n}\n",
+    );
+    let r = d.run(&["check", "missing_use.part"], 1);
+    assert_eq!(r["errors"][0]["code"], "E_MODEL");
+    assert_eq!(r["errors"][0]["line"], 3);
+    assert_eq!(r["errors"][0]["column"], 3);
 }
 
 #[test]
@@ -859,9 +890,73 @@ part "Edited" {
     assert_eq!(checked["bbox_max_mm"], built["bbox_max_mm"]);
     assert_eq!(checked["faces"], built["faces"]);
 
-    // --view / --clip on build without --render is E_USAGE.
+    // --view / --clip on build without --render, and aliased STEP/PNG output paths are E_USAGE (exit 2).
     let bad_build = d.run(&["build", "base.part", "--view", "top"], 2);
     assert_eq!(bad_build["errors"][0]["code"], "E_USAGE");
+    let same_path = d.run(
+        &[
+            "build",
+            "base.part",
+            "-o",
+            "same.step",
+            "--render",
+            "./same.step",
+            "--force",
+        ],
+        2,
+    );
+    assert_eq!(same_path["errors"][0]["code"], "E_USAGE");
+
+    // Existing PNG without --force reports E_EXISTS and writes no STEP file.
+    let existing_png = d.run(
+        &[
+            "build",
+            "base.part",
+            "-o",
+            "should_not_exist.step",
+            "--render",
+            "base_sheet.png",
+        ],
+        1,
+    );
+    assert_eq!(existing_png["errors"][0]["code"], "E_EXISTS");
+    assert!(!d.0.join("should_not_exist.step").exists());
+
+    // Render failure during build --render reports E_RENDER and writes no STEP file.
+    let render_fail = d.run(
+        &[
+            "build",
+            "base.part",
+            "-o",
+            "no_partial.step",
+            "--render",
+            "no_partial.png",
+            "--clip",
+            "z=-999",
+        ],
+        1,
+    );
+    assert_eq!(render_fail["errors"][0]["code"], "E_RENDER");
+    assert!(!d.0.join("no_partial.step").exists());
+    assert!(!d.0.join("no_partial.png").exists());
+
+    // Corrupt STEP file fails cleanly on inspect/diff, and --set on two STEP files is E_USAGE.
+    d.write("corrupt.step", "not a step file");
+    assert_eq!(
+        d.run(&["inspect", "corrupt.step"], 1)["errors"][0]["code"],
+        "E_MODEL"
+    );
+    assert_eq!(
+        d.run(&["diff", "base.step", "base.step", "--set", "x=1"], 2)["errors"][0]["code"],
+        "E_USAGE"
+    );
+    assert_eq!(
+        d.run(
+            &["inspect", "base.step", "--near", "0,0,0", "--radius", "-1"],
+            2
+        )["errors"][0]["code"],
+        "E_USAGE"
+    );
 
     // 2. Direct .step input works for info (including --slices), render, inspect, and diff.
     let step_info = d.run(&["info", "base.step", "--slices", "z:4"], 0);
