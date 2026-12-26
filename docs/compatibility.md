@@ -231,6 +231,8 @@ The [finishing review](finishing.md) supports fillet radius, paired cap perimete
 
 A cylinder can lie inside a polyhedron while touching a planar wall along one generator. The kernel can encode the contact as an inner loop of two straight edges that double back on the same segment. This creates a slit of zero area. For a single cylindrical subtraction we check that the two opposite uses meet the same inward cylinder, that the stock is convex and planar, and that both circular caps are contained in every stock half-space. We then emit the original shells as BREP_WITH_VOIDS with the tool shell reversed. This leaves the contact in place. A cut through the wall still uses the Boolean boundary. A tangent solid remains singular at contact and other CAD systems may impose stricter manifold requirements.
 
+With two or four tangent walls, separate inward patches meet along the contact generators. A section perpendicular to each generator has two wedges that meet only at their tips. PartUp refuses the retraced wire. Replacing it with touching shells also fails native solid validation after readback. See [#113](https://github.com/pzfreo/partup/issues/113) and the clearance controls in tests/m6.rs.
+
 The same checks apply to a named `difference(stock, tool)` of two independent sweeps. PartUp uses the original operands. It never moves the cavity away from the wall. If a part or assembly still contains a planar inner wire made of two straight edges doubling back between the same vertices, the STEP writer reports an error. This includes later operations for which writing only the original two shells could discard a feature.
 
 ### Native periodic STEP export

@@ -506,3 +506,45 @@ fn later_features_cannot_export_an_unrepaired_slit() {
             .contains("retraced planar inner wire")
     );
 }
+
+#[test]
+fn multiple_tangent_generators() {
+    for width in [8., 12.] {
+        let stock = width * 8. * 10.;
+        let cavity = |r: f64| {
+            model(&format!(
+                "sketch s on xy {{p=rect({width},8)}} base=extrude(s,10)
+            peg=tube(along:[[0,0,2],[0,0,6]],d:{})
+            hollow=difference(base,peg)",
+                2. * r
+            ))
+            .unwrap()
+        };
+        // Two or four lines of contact have zero volume. The resulting
+        // singularity cannot be exported as a retraced planar wire.
+        let tangent = cavity(4.);
+        near(tangent.measurements().volume, stock - 64. * PI);
+        assert!(
+            export_step(&tangent)
+                .unwrap_err()
+                .to_string()
+                .contains("retraced planar inner wire")
+        );
+        let r = 3.99;
+        let clear = cavity(r);
+        let removed = 4. * PI * r * r;
+        verify(&clear, stock - removed);
+        let text = export_step(&clear).unwrap();
+        let b = springrep::step::read_part(text.as_bytes(), "hollow").unwrap();
+        assert_eq!(b.solid_ids().count(), 1);
+        assert!(springrep::check::check(&b).is_empty());
+        near(
+            springrep::measure::area(&b),
+            2. * (width * 8. + (width + 8.) * 10.) + 2. * PI * r * (r + 4.),
+        );
+        let centre = springrep::measure::mass_properties(&b).centre;
+        near(centre.x, 0.);
+        near(centre.y, 0.);
+        near(centre.z, (stock * 5. - removed * 4.) / (stock - removed));
+    }
+}

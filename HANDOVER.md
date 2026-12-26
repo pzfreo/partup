@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Multiple tangent generators (#113)
+
+The original two- and four-contact controls are in tests/m6.rs. Matching the underlying cylinder across distinct face IDs and writing separate shells gave the right volume but failed SpringRep solid validation on readback. Keep the guard until a valid representation is available.
+
 ## Shallow arc crossings (#112)
 
 At shallow angles, check opposite signed radial gaps on each trimmed arc within half the chord length of the candidate. Keep unresolved contacts unsupported. See shallow_arcs_must_change_sides.

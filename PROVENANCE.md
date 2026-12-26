@@ -1196,3 +1196,7 @@ The public STEP inventory at the pinned #53 revisions for the LCD, SVG lid, eart
 ### Shallow crossings (2026-12-26)
 
 [PartUp #112](https://github.com/pzfreo/partup/issues/112) supplied a standalone diagnostic reduction reproduced locally on 2e65acf43ad71f5e08e0094afd1f70b7ebc0b0c5. The independent test uses 6-8-10 endpoints and centres at (a, ±2a). The second intersection lies at x = 2a − 10. Each probe stays within half the distance to the other intersection and within the finite arc. Opposite signed radial gaps beyond the linear tolerance therefore prove passage across the circle at the candidate. No external geometry was used.
+
+### Multiple tangent walls (2026-12-26)
+
+[PartUp #113](https://github.com/pzfreo/partup/issues/113) supplied an independent reproduction. An original off-centre axial interval of length 4 in a 10 mm prism tests both two and four contacts. Removed volume is 4πr² and the removed centroid is at height 4. With positive clearance the additional area is 2πr(r+4). At exact contact a local trial with two closed shells failed the native self-intersection check. No external geometry was consulted.
