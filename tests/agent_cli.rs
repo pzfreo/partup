@@ -316,3 +316,93 @@ fn imported_cut_owns_the_shared_edge() {
         assert!((springrep::measure::area(&b) - area).abs() < 1e-7);
     }
 }
+
+#[test]
+fn v2_step_attachment_and_inverse_are_rigid() {
+    use springrep::{check, math::Vec3, measure, step, tol::LINEAR};
+    use std::f64::consts::PI;
+    let dir = Dir::new("roundtrip");
+    dir.write(
+        "start.part",
+        r#"partdown 2 part "Eccentric plate" {
+        sketch s on xy(1) { a=rect(12,8,center:[2,1]) }
+        blank=extrude(s,5)
+        port=hole(blank.top,at:[[4,2]],d:2)
+    }"#,
+    );
+    let build = |name: &str| {
+        dir.run(&["build", &format!("{name}.part")], 0);
+        let data = fs::read(dir.0.join(format!("{name}.step"))).unwrap();
+        let body = step::read_part(&data, "stage").unwrap();
+        assert_eq!(body.solid_ids().count(), 1);
+        assert!(check::check(&body).is_empty());
+        assert!((measure::volume(&body) - 5. * (96. - PI)).abs() < LINEAR);
+        assert!((measure::area(&body) - (392. + 8. * PI)).abs() < LINEAR);
+        body
+    };
+    let start = build("start");
+    // Source-frame change of coordinates q = R^T (p-o).
+    // The inverse attachment has axes R^T and origin -R^T o.
+    for (name, frame, inverse) in [
+        (
+            "cycle",
+            "[0,8,0],z:[0,1,0],x:[0,0,1]",
+            "[0,0,-8],z:[1,0,0],x:[0,1,0]",
+        ),
+        (
+            "oblique",
+            "[5,-10,2],z:[0,0,1],x:[0.6,0.8,0]",
+            "[5,10,-2],z:[0,0,1],x:[0.6,-0.8,0]",
+        ),
+    ] {
+        let import = |stock: &str, axes: &str| {
+            format!(
+                r#"partdown 2 part "Placed" {{ copy=import("{stock}.step",origin:place(origin:{axes})) }}"#
+            )
+        };
+        dir.write(&format!("{name}.part"), &import("start", frame));
+        let moved = build(name);
+        let back = format!("{name}_back");
+        dir.write(&format!("{back}.part"), &import(name, inverse));
+        let returned = build(&back);
+        let transform = |p: Vec3| {
+            if name == "cycle" {
+                Vec3::new(p.z, p.x, p.y - 8.)
+            } else {
+                Vec3::new(
+                    0.6 * p.x + 0.8 * p.y + 5.,
+                    -0.8 * p.x + 0.6 * p.y + 10.,
+                    p.z - 2.,
+                )
+            }
+        };
+        let verify = |p: Vec3| {
+            for (b, q) in [(&start, p), (&moved, transform(p)), (&returned, p)] {
+                assert!(measure::face_at(b, q).unwrap().1 < LINEAR, "{name}: {q:?}");
+            }
+        };
+        for x in [-4., 8.] {
+            for y in [-3., 5.] {
+                for z in [1., 6.] {
+                    verify(Vec3::new(x, y, z));
+                }
+            }
+        }
+        for i in 0..8 {
+            let a = i as f64 * PI / 4.;
+            verify(Vec3::new(4. + a.cos(), 2. + a.sin(), 3.5));
+        }
+        let center = Vec3::new(
+            (192. - 4. * PI) / (96. - PI),
+            (96. - 2. * PI) / (96. - PI),
+            3.5,
+        );
+        assert!(
+            measure::mass_properties(&moved)
+                .centre
+                .dist(transform(center))
+                < LINEAR
+        );
+        assert!(measure::mass_properties(&returned).centre.dist(center) < LINEAR);
+    }
+}

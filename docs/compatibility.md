@@ -757,3 +757,9 @@ For a 9 mm post radius, bore bottom 1 mm above the plate and 2 mm foot radius, t
 ### Partdown 3 skin placement
 
 [The preview guide](guide/partdown-3/index.md#skin-samples-and-thickness) describes the version-specific placement. A supported Partdown 3 planar grid lies on the exposed face. With increasing outer and inner directions U and V, the opposite corners move by −t normalize(U × V). An independent corner check corroborates this index order for one published Partdown 3 design. Partdown 2 continues to centre the panel on the grid. Neither version supports general bicubic skin construction.
+
+### Rigid placement of imported STEP in Partdown 2
+
+[Two published designs](../PROVENANCE.md#partdown-2-rigid-step-placement-2026-12-26) use a placed import. PartUp reads `origin` as a **source frame**. With origin o and orthonormal columns R = [x, z × x, z], a source point p becomes Rᵀ(p − o). To request an active move p ↦ A p + t, supply R = Aᵀ and o = −Aᵀt. To undo that move on a second import, supply R = A and o = t. Both frames must be right-handed.
+
+A STEP round trip can check rigid geometry if the intermediate solid is tested against the requested move and the final solid against the original. An inverse alone could cancel a mistaken convention. This exercise crosses file boundaries and makes no promise about feature history, entity numbers or assembly metadata. It cannot establish support for a native move operation, scaling or mirroring.
