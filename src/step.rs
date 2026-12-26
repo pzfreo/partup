@@ -52,6 +52,7 @@ fn segment(edge: &crate::ir::Edge, name: &str) -> NamedSegment {
             start,
             sweep,
         } => NamedSegment::arc(uv(center), radius, start, sweep, name),
+        _ => unreachable!("unsupported edge variant"),
     }
 }
 pub(crate) fn profile(island: &crate::ir::Island) -> Profile {
@@ -320,6 +321,7 @@ fn profiles_for(section: &Section) -> Result6<Vec<Profile>> {
         }
         Section::Circle { diameter } => vec![Profile::circle(Vec2::ZERO, *diameter)],
         Section::Contours(islands) => islands.iter().map(profile).collect(),
+        _ => return Err("unsupported section variant".into()),
     };
     if let Section::Contours(islands) = section
         && let [island] = islands.as_slice()
@@ -644,7 +646,7 @@ fn retry_revolution_cut(m: &Model, stock: &Brep, tool: &Brep, op: Boolean) -> Op
     use std::f64::consts::{FRAC_PI_2, TAU};
     if op != Boolean::Cut
         || m.hole.is_some()
-        || !matches!(m.motion, Motion::Revolve { radians, .. } if radians.abs() == TAU)
+        || !matches!(m.first.motion, Motion::Revolve { radians, .. } if radians.abs() == TAU)
     {
         return None;
     }
@@ -1552,12 +1554,12 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
         op_index: None,
         message: e.to_string(),
     };
-    if matches!(m.motion, Motion::Limbs(..))
-        || (matches!(m.motion, Motion::Mesh(_)) && sweep(&m.first, None, None).is_err())
+    if matches!(m.first.motion, Motion::Limbs(..))
+        || (matches!(m.first.motion, Motion::Mesh(_)) && sweep(&m.first, None, None).is_err())
     {
         return sculpt::sample(m).map_err(first_err);
     }
-    if matches!(m.motion, Motion::Sculpt { .. }) {
+    if matches!(m.first.motion, Motion::Sculpt { .. }) {
         return sculpt::build(m).map_err(first_err);
     }
     let mut solid = sweep(&m.first, m.hole.as_ref(), None).map_err(first_err)?;
@@ -1575,8 +1577,8 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
         .collect();
     let mut named = BTreeMap::new();
     let mut feature_kinds = BTreeMap::new();
-    if needed.contains(&m.feature) {
-        named.insert(&m.feature, solid.clone());
+    if needed.contains(&m.first.feature) {
+        named.insert(&m.first.feature, solid.clone());
     }
     for (op_index, op) in m.following.iter().enumerate() {
         // A named expression supplies both operands. An independent sweep
@@ -1924,6 +1926,7 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                         PatternStep::Translate(by) => {
                             Transform::translation(vector(*by) * i as f64)
                         }
+                        _ => return Err("unsupported pattern step".into()),
                     });
                     copy.rename_faces(|n| {
                         let mut k = n.clone();
@@ -2280,14 +2283,14 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                         Ok(body) => body,
                         Err(e)
                             if op_index + 1 == m.following.len()
-                                && feature == &m.feature
+                                && feature == &m.first.feature
                                 && caps == &["end"] =>
                         {
                             scallop::bevel(m, *radius, name).map_err(|_| e)?
                         }
                         Err(e)
                             if op_index + 1 == m.following.len()
-                                && feature == &m.feature
+                                && feature == &m.first.feature
                                 && caps == &["start"] =>
                         {
                             bevel_base(m, op_index, *radius).map_err(|_| e)?
@@ -2375,6 +2378,7 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                 }
                 result
             }
+            _ => return Err("unsupported operation".into()),
         };
             Ok(next)
         })()
@@ -2745,9 +2749,9 @@ pub(crate) fn inspect(m: &mut Model, cache: SupportCache) -> Result<Brep, BuildE
     };
     m.topology = topo;
     if !m.following.is_empty()
-        || m.motion != Motion::Linear
+        || m.first.motion != Motion::Linear
         || matches!(
-            m.section,
+            m.first.section,
             Section::InsetEllipse(..)
                 | Section::OrientedEllipses(_)
                 | Section::SplinePath(_)
@@ -2980,8 +2984,8 @@ mod sculpt;
 // A mitred start bevel on a prismatic base can be built before attaching
 // later features, even if the final solid no longer has sewable corners.
 fn bevel_base(m: &Model, index: usize, radius: f64) -> Result6<Brep> {
-    if m.motion != Motion::Linear
-        || radius >= m.height
+    if m.first.motion != Motion::Linear
+        || radius >= m.first.height
         || m.hole.is_some()
         || index + 1 != m.following.len()
     {
@@ -2991,9 +2995,9 @@ fn bevel_base(m: &Model, index: usize, radius: f64) -> Result6<Brep> {
         match op {
             Operation::Sweep(f)
                 if f.motion == Motion::Linear
-                    && f.plane == m.plane
-                    && f.base >= m.base + radius => {}
-            Operation::Finish { feature, .. } if feature != &m.feature => {}
+                    && f.plane == m.first.plane
+                    && f.base >= m.first.base + radius => {}
+            Operation::Finish { feature, .. } if feature != &m.first.feature => {}
             _ => return Err("overlapping base bevel".into()),
         }
     }
@@ -3016,10 +3020,10 @@ fn bevel_base(m: &Model, index: usize, radius: f64) -> Result6<Brep> {
             let [(id, role)] = first.0.as_slice() else {
                 return Err("expected one cap per selection".into());
             };
-            let base = id == &m.feature && role == "start";
+            let base = id == &m.first.feature && role == "start";
             let remote = role == "end"
                 && m.sweeps()
-                    .any(|s| &s.feature == id && s.base + s.height > m.base + 2. * radius);
+                    .any(|s| &s.feature == id && s.base + s.height > m.first.base + 2. * radius);
             if !second.0.is_empty() || !(base || remote) {
                 return Err("expected separated caps".into());
             }
@@ -3036,7 +3040,7 @@ fn bevel_base(m: &Model, index: usize, radius: f64) -> Result6<Brep> {
     } else {
         rest.following.pop();
     }
-    let mut profiles = profiles_for(&m.section)?;
+    let mut profiles = profiles_for(&m.first.section)?;
     if profiles.len() != 1 {
         return Err("bevel requires one island".into());
     }
@@ -3049,18 +3053,18 @@ fn bevel_base(m: &Model, index: usize, radius: f64) -> Result6<Brep> {
     }
     let frame = |w| {
         Frame::new(
-            vector(m.plane.world([0., 0.], w)),
-            vector(m.plane.world([0., 0.], 1.)),
-            vector(m.plane.world([1., 0.], 0.)),
+            vector(m.first.plane.world([0., 0.], w)),
+            vector(m.first.plane.world([0., 0.], 1.)),
+            vector(m.first.plane.world([1., 0.], 0.)),
         )
     };
     let band = springrep::loft::loft(
         &[
-            springrep::loft::Section::new(inner.remove(0), frame(m.base)?),
-            springrep::loft::Section::new(outer, frame(m.base + radius)?),
+            springrep::loft::Section::new(inner.remove(0), frame(m.first.base)?),
+            springrep::loft::Section::new(outer, frame(m.first.base + radius)?),
         ],
         true,
-        &m.feature,
+        &m.first.feature,
     )?;
     combine(&build(&rest)?, &band, Boolean::Add)
 }

@@ -44,14 +44,14 @@ pub(super) fn build(m: &Model) -> Result6<Brep> {
         diameters,
         blend,
         detail,
-    } = m.motion
+    } = m.first.motion
     else {
         unreachable!()
     };
     if m.hole.is_some() {
         return Err("named holes on sculpts unsupported".into());
     }
-    let slab = regions(&m.section)?;
+    let slab = regions(&m.first.section)?;
     let mut low = [f64::INFINITY; 3];
     let mut high = [f64::NEG_INFINITY; 3];
     let mut extend = |q: [f64; 3]| {
@@ -73,7 +73,13 @@ pub(super) fn build(m: &Model) -> Result6<Brep> {
                 }
             }
         };
-    bounds(&slab, m.plane, -m.height / 2., m.height, origin);
+    bounds(
+        &slab,
+        m.first.plane,
+        -m.first.height / 2.,
+        m.first.height,
+        origin,
+    );
     let mut ops = vec![];
     for op in &m.following {
         let Operation::Sweep(f) = op else {
@@ -92,7 +98,7 @@ pub(super) fn build(m: &Model) -> Result6<Brep> {
         let p = array(vector(q) - vector(origin));
         let slab_d = box_distance(
             distance(&slab, Vec2::new(p[0], p[1])) + radius,
-            p[2].abs() - m.height / 2. + radius,
+            p[2].abs() - m.first.height / 2. + radius,
         ) - radius;
         let ball =
             (vector(std::array::from_fn(|k| (q[k] - center[k]) / radii[k])).norm() - 1.) * shortest;
@@ -599,12 +605,12 @@ pub(super) fn sample(m: &Model) -> Result6<Brep> {
         return Err("unsupported sampled hole".into());
     }
     let mut additions = BTreeMap::new();
-    let mut grid = match &m.motion {
+    let mut grid = match &m.first.motion {
         Motion::Limbs(ops, h, round) => {
             let mut a = [f64::INFINITY; 3];
             let mut c = [f64::NEG_INFINITY; 3];
             let seed = round
-                .map(|r| SlabField::new(&m.section, m.plane, m.height, r, 0.))
+                .map(|r| SlabField::new(&m.first.section, m.first.plane, m.first.height, r, 0.))
                 .transpose()?;
             if let Some(s) = &seed {
                 s.extend(&mut a, &mut c);
@@ -634,6 +640,7 @@ pub(super) fn sample(m: &Model) -> Result6<Brep> {
                         slabs.push(slab);
                     }
                     SculptOp::Cut(..) => {}
+                    _ => return Err("unsupported sculpt operation".into()),
                 }
             }
             // An independent extrusion can extend past the brush bounds.
@@ -666,6 +673,7 @@ pub(super) fn sample(m: &Model) -> Result6<Brep> {
                         .ok_or("missing slab field")?
                         .paint(&mut grid)?,
                     SculptOp::Cut(tools, blend) => grid.subtract_boxes(tools, *blend),
+                    _ => return Err("unsupported sculpt operation".into()),
                 }
             }
             grid

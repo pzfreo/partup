@@ -9,7 +9,7 @@ pub(super) fn sector(m: &Model, stock: &Brep, tool: &Brep, cut: &SweepFeature) -
         ref placement,
         radians,
         ..
-    } = m.motion
+    } = m.first.motion
     else {
         return None;
     };
@@ -36,7 +36,7 @@ pub(super) fn sector(m: &Model, stock: &Brep, tool: &Brep, cut: &SweepFeature) -
     let normal = vector(
         placement
             .as_ref()
-            .map_or_else(|| m.plane.world([0., 0.], 1.), |p| p.z),
+            .map_or_else(|| m.first.plane.world([0., 0.], 1.), |p| p.z),
     );
     let mut cross = None;
     let mut split = None;

@@ -346,7 +346,7 @@ fn info(r: InfoReport<'_>) {
                 json!({
                     "name": p.name,
                     "label": p.label,
-                    "kind": format!("{:?}", p.kind),
+                    "kind": p.kind.as_str(),
                     "default": p.default,
                     "value": p.value,
                     "range": p.bounded.then_some(p.range),
@@ -416,8 +416,11 @@ fn info(r: InfoReport<'_>) {
             String::new()
         };
         println!(
-            "  {} = {}   {:?}   default {}{bounds}",
-            p.name, p.value, p.kind, p.default
+            "  {} = {}   {}   default {}{bounds}",
+            p.name,
+            p.value,
+            p.kind.as_str(),
+            p.default
         );
     }
 }

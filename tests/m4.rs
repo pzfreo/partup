@@ -12,9 +12,9 @@ fn model(s: &str) -> Result<Model, String> {
 #[test]
 fn ir_preserves_design_intent() {
     let m = model(BLOCK).unwrap();
-    assert_eq!(m.sketch, "plan");
-    assert_eq!(m.profile, "stock");
-    assert_eq!(m.feature, "body");
+    assert_eq!(m.first.sketch, "plan");
+    assert_eq!(m.first.profile, "stock");
+    assert_eq!(m.first.feature, "body");
     assert_eq!(m.hole.as_ref().unwrap().name, "pilot");
     assert_eq!(m.pmi.h7.as_deref(), Some("fit"));
     let zone = m.pmi.position.as_ref().unwrap();
@@ -35,8 +35,8 @@ fn ir_preserves_design_intent() {
     assert_eq!(m.frames["bed"].z, [0., 0., -1.]);
     assert_eq!(m.frames["reference"].x, [1., 0., 0.]);
     assert_eq!(m.frames["reference"].z, [0., 0., 1.]);
-    assert_eq!(m.frames["mount"].origin, [10., 0., m.height]);
-    assert!((m.height - 10.).abs() < 1e-10);
+    assert_eq!(m.frames["mount"].origin, [10., 0., m.first.height]);
+    assert!((m.first.height - 10.).abs() < 1e-10);
 }
 #[test]
 fn typed_overrides() {
@@ -94,7 +94,7 @@ fn dimensions_and_functions() {
         ("pitch * tan(atan(0.5))", 10.),
     ] {
         let m = model(&BLOCK.replace("pitch * sin(angle)", expr)).unwrap();
-        assert!((m.height - expected).abs() < 1e-9, "{expr}");
+        assert!((m.first.height - expected).abs() < 1e-9, "{expr}");
     }
     for expr in [
         "pitch+angle",

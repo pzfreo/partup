@@ -137,29 +137,31 @@ impl Reader<'_> {
     }
     fn path2d(&mut self, stroke: bool) -> R<Profile> {
         self.skip();
-        if stroke && !self.rest.starts_with('[') {
-            let mark = self.rest;
-            if let Ok(path) = self.placements()
-                && self.arg("width").is_ok()
-            {
-                return Ok(Profile::BoundStroke(Box::new(path), self.expr()?));
-            }
-            self.rest = mark;
+        if stroke
+            && !self.rest.starts_with('[')
+            && let Some(path) = self.try_parse(|r| {
+                let path = r.placements()?;
+                r.arg("width")?;
+                Ok(path)
+            })
+        {
+            return Ok(Profile::BoundStroke(Box::new(path), self.expr()?));
         }
         // A stroke may begin with either a point list or a single point followed by path steps.
-        if stroke && self.rest.starts_with('[') {
-            let mark = self.rest;
-            if let Ok(pts) = self.points()
-                && self.arg("width").is_ok()
-            {
-                let mut pts = pts.into_iter();
-                return Ok(Profile::Path(
-                    pts.next().ok_or("empty stroke")?,
-                    pts.map(Step::Line).collect(),
-                    Some(self.expr()?),
-                ));
-            }
-            self.rest = mark;
+        if stroke
+            && self.rest.starts_with('[')
+            && let Some(pts) = self.try_parse(|r| {
+                let pts = r.points()?;
+                r.arg("width")?;
+                Ok(pts)
+            })
+        {
+            let mut pts = pts.into_iter();
+            return Ok(Profile::Path(
+                pts.next().ok_or("empty stroke")?,
+                pts.map(Step::Line).collect(),
+                Some(self.expr()?),
+            ));
         }
         let first = self.coord()?;
         let mut steps = vec![];
@@ -221,19 +223,19 @@ impl Reader<'_> {
     }
     pub(super) fn placements(&mut self) -> R<Transform> {
         self.skip();
-        let mark = self.rest;
+        let mark = self.snapshot();
         if self.take("[") {
             self.skip();
             if !self.rest.starts_with('[') {
-                let ahead = self.rest;
+                let ahead = self.snapshot();
                 // An indexed point such as spots[1] starts a coordinate
                 // list. Bare array names may instead form a choice of lists.
                 let point = self.ident().is_ok_and(|id| {
                     self.take("[") || (self.formulas.contains_key(id) && self.take("("))
                 });
-                self.rest = ahead;
+                self.restore(ahead);
                 if point {
-                    self.rest = mark;
+                    self.restore(mark);
                     return self.positions_item();
                 }
                 let mut choices = vec![];
@@ -254,17 +256,15 @@ impl Reader<'_> {
                 }
             }
         }
-        self.rest = mark;
+        self.restore(mark);
         self.positions_item()
     }
     fn positions_item(&mut self) -> R<Transform> {
         self.skip();
         if self.rest.starts_with('[') {
-            let mark = self.rest;
-            if let Ok(p) = self.points() {
+            if let Some(p) = self.try_parse(|r| r.points()) {
                 return Ok(Transform::Repeat(p));
             }
-            self.rest = mark;
             self.expect("[")?;
             let mut pts = vec![*self.triple()?];
             while self.take(",") {
@@ -528,7 +528,7 @@ impl Reader<'_> {
                             }
                             _ => {
                                 self.arg("at")?;
-                                let mark = self.rest;
+                                let mark = self.snapshot();
                                 if self.take("spread") && self.take("(") {
                                     let field = self.ident()?.to_owned();
                                     self.arg("step")?;
@@ -561,7 +561,7 @@ impl Reader<'_> {
                                     self.expect(")")?;
                                     pattern
                                 } else {
-                                    self.rest = mark;
+                                    self.restore(mark);
                                     self.placements()?
                                 }
                             }

@@ -63,6 +63,7 @@ fn outline(p: &Outline) -> Result6<Profile> {
                     )?,
                     reversed: false,
                 },
+                _ => return Err("unsupported precision curve".into()),
             };
             segments.push(NamedSegment::new(seg, name));
         }
@@ -115,16 +116,20 @@ pub(super) fn make(data: &Precision, name: &str) -> Result6<Brep> {
         Form::Path(p, path) => {
             let legs = path
                 .iter()
-                .map(|l| match *l {
-                    Leg::Straight(length) => sweep::Leg::Line { length },
-                    Leg::Bend(radius, angle) => sweep::Leg::Arc {
-                        radius,
-                        angle,
-                        axis: f.y,
-                    },
+                .map(|l| {
+                    Ok(match *l {
+                        Leg::Straight(length) => sweep::Leg::Line { length },
+                        Leg::Bend(radius, angle) => sweep::Leg::Arc {
+                            radius,
+                            angle,
+                            axis: f.y,
+                        },
+                        _ => return Err("unsupported precision leg".into()),
+                    })
                 })
-                .collect::<Vec<_>>();
+                .collect::<Result6<Vec<_>>>()?;
             sweep::along(&outline(p)?, &f, &legs, name)?
         }
+        _ => return Err("unsupported precision form".into()),
     })
 }

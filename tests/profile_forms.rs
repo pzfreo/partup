@@ -88,7 +88,7 @@ fn inline_spline_interpolates_like_a_named_list() {
     let list = "[[9,2],[8,4],[8,6]]";
     let named = format!("let pts={list} {}", curved.replace(list, "pts"));
     let m = model(&curved).unwrap();
-    assert_eq!(m.section, model(&named).unwrap().section);
+    assert_eq!(m.first.section, model(&named).unwrap().first.section);
     assert!(export_step(&m).unwrap().contains("B_SPLINE_CURVE"));
     for bad in ["[[8,2]]", "[[8,2],[8,2]]", "[]"] {
         assert!(model(&curved.replace(list, bad)).is_err());

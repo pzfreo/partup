@@ -183,9 +183,9 @@ fn label_faces(
         };
         if !face.reversed
             || (2. * radius - diameter(m)?).abs() > 1e-7
-            || m.plane.local(frame.z)[2].abs() < 1. - 1e-9
-            || (m.plane.local(frame.origin)[0] - operation.center[0]).abs() > 1e-7
-            || (m.plane.local(frame.origin)[1] - operation.center[1]).abs() > 1e-7
+            || m.first.plane.local(frame.z)[2].abs() < 1. - 1e-9
+            || (m.first.plane.local(frame.origin)[0] - operation.center[0]).abs() > 1e-7
+            || (m.first.plane.local(frame.origin)[1] - operation.center[1]).abs() > 1e-7
         {
             return Err("bore geometry mismatch".into());
         }

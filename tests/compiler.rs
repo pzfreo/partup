@@ -37,7 +37,10 @@ fn arithmetic() {
         ("span*depth/span", 20.),
     ] {
         let p = parse(&SOURCE.replace("(depth + 5) / 5", expr)).unwrap();
-        assert_eq!(evaluate(&p, &BTreeMap::new()).unwrap().height, expected);
+        assert_eq!(
+            evaluate(&p, &BTreeMap::new()).unwrap().first.height,
+            expected
+        );
     }
 }
 #[test]

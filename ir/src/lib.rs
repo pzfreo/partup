@@ -7,6 +7,22 @@ pub enum ParameterType {
     Count,
     Ratio,
 }
+impl ParameterType {
+    /// Stable wire-format name used in CLI JSON output and diagnostics.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Length => "Length",
+            Self::Angle => "Angle",
+            Self::Count => "Count",
+            Self::Ratio => "Ratio",
+        }
+    }
+}
+impl std::fmt::Display for ParameterType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 /// A circular track in world coordinates, with no implied follower pose.
 #[derive(Debug, Clone, PartialEq)]
@@ -104,6 +120,7 @@ pub struct PathRun {
     pub smooth_start: bool,
     pub smooth_end: bool,
 }
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Section {
     InsetEllipse(Oval, f64),
@@ -146,13 +163,6 @@ pub struct Model {
     pub topology: Topology,
     pub evaluated: Option<Measurements>,
 }
-/// Backward-compatible access to the original sweep's fields.
-impl std::ops::Deref for Model {
-    type Target = SweepFeature;
-    fn deref(&self) -> &Self::Target {
-        &self.first
-    }
-}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Boolean {
     Add,
@@ -166,6 +176,7 @@ pub struct BoxTool {
     pub at: [f64; 3],
     pub pair: bool,
 }
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum SculptOp {
     Paint(Brush),
@@ -196,6 +207,7 @@ pub struct Brush {
     pub by: Option<f64>,
     pub blend: f64,
 }
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Motion {
     StepStock(std::sync::Arc<[u8]>, Option<Box<Frame>>),
@@ -290,6 +302,7 @@ pub struct DrillPattern {
     pub countersink: Option<f64>,
     pub counterbore: Option<[f64; 2]>,
 }
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum PatternStep {
     Offsets(Vec<[f64; 3]>),
@@ -298,6 +311,7 @@ pub enum PatternStep {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct FaceGroup(pub Vec<(String, String)>);
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum EdgeSet<P> {
     Circular(FaceGroup),
@@ -317,6 +331,7 @@ pub enum EdgeSet<P> {
     },
 }
 
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Operation {
     DraftCaps {
@@ -412,6 +427,29 @@ pub enum Operation {
         right: String,
     },
 }
+impl Operation {
+    /// Feature name introduced by this operation.
+    pub fn feature_name(&self) -> &str {
+        match self {
+            Self::Drill(d) => &d.name,
+            Self::Sweep(f) => &f.feature,
+            Self::Pattern { name, .. }
+            | Self::Mirror { name, .. }
+            | Self::FaceOffset { name, .. }
+            | Self::Shell { name, .. }
+            | Self::EdgeFinish { name, .. }
+            | Self::Finish { name, .. }
+            | Self::DirectEdit { name, .. }
+            | Self::PointFinish { name, .. }
+            | Self::WallFinish { name, .. }
+            | Self::DraftCaps { name, .. }
+            | Self::SewCut { name, .. }
+            | Self::Split { name, .. }
+            | Self::CutTool { name, .. }
+            | Self::Combine { name, .. } => name,
+        }
+    }
+}
 #[derive(Debug, Clone, PartialEq)]
 pub struct EdgeLocation {
     pub start: [f64; 3],
@@ -457,14 +495,19 @@ impl Topology {
 impl Model {
     /// Includes imported mesh stock, which may require sampled reconstruction.
     pub fn uses_facets(&self) -> bool {
-        match &self.motion {
-            Motion::Limbs(..) | Motion::Sculpt { .. } | Motion::Mesh(_) => true,
-            Motion::Imported(m) => m.uses_facets(),
-            _ => self
-                .following
-                .iter()
-                .any(|op| matches!(op,Operation::CutTool{tool,..} if tool.uses_facets())),
+        fn motion_uses_facets(motion: &Motion) -> bool {
+            match motion {
+                Motion::Limbs(..) | Motion::Sculpt { .. } | Motion::Mesh(_) => true,
+                Motion::Imported(m) => m.uses_facets(),
+                _ => false,
+            }
         }
+        self.sweeps().any(|f| motion_uses_facets(&f.motion))
+            || self.following.iter().any(|op| match op {
+                Operation::CutTool { tool, .. } => tool.uses_facets(),
+                Operation::FaceOffset { mask, .. } => motion_uses_facets(&mask.motion),
+                _ => false,
+            })
     }
     pub fn sweeps(&self) -> impl Iterator<Item = &SweepFeature> {
         std::iter::once(&self.first).chain(self.following.iter().filter_map(|op| match op {
@@ -512,6 +555,7 @@ impl Requirements {
 pub type Point = [f64; 2];
 /// Oriented boundaries, outer first and subsequent loops clockwise.
 pub type Island = Vec<Vec<Edge>>;
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edge {
     Line(Point, Point),
@@ -575,7 +619,7 @@ impl Model {
         };
         let mut diameters = vec![];
         let mut solids = 1;
-        match &self.section {
+        match &self.first.section {
             Section::Ellipse {
                 center: [x, y],
                 radii: [a, b],
@@ -671,23 +715,28 @@ impl Model {
         }
         if !area.is_finite()
             || area <= 0.
-            || !self.base.is_finite()
-            || !self.height.is_finite()
+            || !self.first.base.is_finite()
+            || !self.first.height.is_finite()
             || lo.iter().chain(&hi).any(|v| !v.is_finite())
         {
             return None;
         }
-        let volume = area * self.height;
-        let centroid = self
+        let volume = area * self.first.height;
+        let centroid = self.first.plane.world(
+            moment.map(|v| v / area),
+            self.first.base + self.first.height / 2.,
+        );
+        let p0 = self.first.plane.world(lo, self.first.base);
+        let p1 = self
+            .first
             .plane
-            .world(moment.map(|v| v / area), self.base + self.height / 2.);
-        let p0 = self.plane.world(lo, self.base);
-        let p1 = self.plane.world(hi, self.base + self.height);
+            .world(hi, self.first.base + self.first.height);
         let bbox_min = std::array::from_fn(|k| p0[k].min(p1[k]));
         let bbox_max = std::array::from_fn(|k| p0[k].max(p1[k]));
         let dimensions = self
+            .first
             .plane
-            .world([hi[0] - lo[0], hi[1] - lo[1]], self.height)
+            .world([hi[0] - lo[0], hi[1] - lo[1]], self.first.height)
             .map(f64::abs);
         if !volume.is_finite()
             || centroid
@@ -911,5 +960,43 @@ mod tests {
         );
         assert_eq!(negative_area.try_measurements(), None);
         assert_eq!(negative_area.measurements().volume, 0.);
+    }
+
+    #[test]
+    fn parameter_type_wire_names_and_uses_facets_following_sweeps() {
+        assert_eq!(ParameterType::Length.as_str(), "Length");
+        assert_eq!(ParameterType::Angle.as_str(), "Angle");
+        assert_eq!(ParameterType::Count.as_str(), "Count");
+        assert_eq!(ParameterType::Ratio.as_str(), "Ratio");
+        assert_eq!(format!("{}", ParameterType::Length), "Length");
+
+        let mut m = sweep(
+            Section::Rectangle {
+                width: 10.,
+                depth: 10.,
+                bore: None,
+            },
+            Plane::Xy,
+            0.,
+            5.,
+        );
+        assert!(!m.uses_facets());
+        m.following.push(Operation::Sweep(Box::new(SweepFeature {
+            feature: "mesh_add".into(),
+            sketch: String::new(),
+            profile: String::new(),
+            section: Section::Rectangle {
+                width: 1.,
+                depth: 1.,
+                bore: None,
+            },
+            plane: Plane::Xy,
+            base: 0.,
+            height: 1.,
+            motion: Motion::Mesh(vec![]),
+            op: Boolean::Add,
+            support: None,
+        })));
+        assert!(m.uses_facets());
     }
 }

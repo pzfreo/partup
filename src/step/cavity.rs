@@ -51,7 +51,7 @@ pub(super) fn write(m: &Model, result: &Brep) -> Result6<Option<String>> {
                 op: Boolean::Cut,
                 ..
             },
-        ] if left == &m.feature
+        ] if left == &m.first.feature
             && right == &tool.feature
             && tool.op == Boolean::Add
             && tool.support.is_none() =>

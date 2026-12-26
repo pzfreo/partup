@@ -118,10 +118,10 @@ impl Compiled {
 pub fn parse_blank(source: &str) -> Result<Blank, String> {
     let model = evaluate(&parse(source)?, &Default::default())?;
     if !model.following.is_empty()
-        || model.motion != ir::Motion::Linear
+        || model.first.motion != ir::Motion::Linear
         || model.hole.is_some()
         || !model.pmi.is_empty()
-        || !matches!(model.section, Section::Rectangle { bore: None, .. })
+        || !matches!(model.first.section, Section::Rectangle { bore: None, .. })
     {
         return Err("expected plain rectangular blank".into());
     }

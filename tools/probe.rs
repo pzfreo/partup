@@ -77,6 +77,7 @@ fn main() {
     let [w, d, h] = m.dimensions;
     let [x, y, z] = m.centroid;
     let axis = model
+        .first
         .plane
         .world([0., 0.], 1.)
         .iter()
