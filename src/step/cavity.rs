@@ -150,6 +150,10 @@ fn as_void(text: &str) -> Option<String> {
     found.then_some(out)
 }
 
+pub(super) fn has_slit(body: &Brep) -> bool {
+    slit(body, false)
+}
+
 pub(crate) fn check_bounds(body: &Brep) -> crate::Result<()> {
     if slit(body, false) {
         return Err(crate::Error::export(

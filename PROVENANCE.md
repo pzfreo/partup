@@ -1223,3 +1223,11 @@ Reused the [registered #52 beak and #53 LCD observations](#public-evidence-reche
 | [Neck](https://github.com/MGC-inc/article-claude-3d-builds-moving-automata/blob/2987393f3a7ab6fac61c8d1c9f309fb1989de00f/claude-3d-builds/bird/design/neck_shape.part.txt#L12-L15) | The same form uses twelve rows of 17 samples. The angular plot spans a full turn. |
 
 Both are evidence for the spelling and nesting only. The samples do not establish a spline basis, interpolation method, seam policy or end caps. See [the language audit](docs/language-audit.md#point-grid-sewing).
+
+### Periodic centripetal plot splines (#137, 2026-12-26)
+
+[PartUp #137](https://github.com/pzfreo/partup/issues/137) records a public Partdown 2 pair at revision `d85af0fb0adfb2191dd4f822d62339ca33324eb6` (committed 2026-12-24, accessed 2026-12-26 UTC, [MIT](https://github.com/hawthorne-ben/eclipse-lamp/blob/d85af0fb0adfb2191dd4f822d62339ca33324eb6/LICENSE)): [eclipse_rim.part.txt](https://github.com/hawthorne-ben/eclipse-lamp/blob/d85af0fb0adfb2191dd4f822d62339ca33324eb6/cad/eclipse_rim.part.txt#L17-L55) and [shade.step](https://github.com/hawthorne-ben/eclipse-lamp/blob/d85af0fb0adfb2191dd4f822d62339ca33324eb6/models/step/shade.step). Both closed `spline(plot(...))` end sections (40 cyclic points without repeating the first point) match periodic centripetal (`α = 0.5`) C² cubic interpolation within `4.4e-14 mm` on intact intervals. Independent controls in `src/step/smooth.rs` and `tests/profile_forms.rs` verify C¹/C² continuity, exact Bezier handles, circular frustum and lobed loft STEP roundtrips, and rejection of repeated first endpoints. Open/mixed paths and non-plot `spline([...])` outlines keep their existing open Bessel convention.
+
+### Exterior line-contact union (#113, 2026-12-26)
+
+The second independent control in [PartUp #113](https://github.com/pzfreo/partup/issues/113) places an external cylinder tangent to a box's top face along a single zero-area generator line. When `boolean::union` emits a retraced planar slit wire despite zero shared volume (`Meeting::Touching`) and zero shared face area, preserving both valid closed shells avoids invalid trimming wires while retaining exact volume and area. See `exterior_line_contact_union_avoids_retraced_planar_wire` in `tests/m6.rs`. The four-wall enclosed tangent cavity guard remains unchanged.

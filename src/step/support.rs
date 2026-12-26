@@ -371,6 +371,7 @@ pub(crate) fn inspect(m: &mut Model, cache: SupportCache) -> Result<Brep, BuildE
             Section::InsetEllipse(..)
                 | Section::OrientedEllipses(_)
                 | Section::SplinePath(_)
+                | Section::PeriodicSpline(_)
                 | Section::NotchedRect(..)
                 | Section::RectUnion(..)
                 | Section::EllipticRegion { .. }

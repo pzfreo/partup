@@ -58,3 +58,260 @@ pub(super) fn interpolate(runs: &[PathRun], i: usize) -> StepResult<BSpline> {
     }
     Ok(result)
 }
+
+/// Solve a strictly diagonally dominant tridiagonal system `T x = d` using the Thomas algorithm.
+fn solve_tridiagonal(
+    lower: &[f64],
+    diag: &[f64],
+    upper: &[f64],
+    rhs: &[f64],
+) -> StepResult<Vec<f64>> {
+    let n = diag.len();
+    let mut c = vec![0.; n];
+    let mut d = vec![0.; n];
+    if !diag[0].is_finite() || diag[0].abs() <= 1e-30 {
+        return Err("singular periodic spline system".into());
+    }
+    c[0] = upper[0] / diag[0];
+    d[0] = rhs[0] / diag[0];
+    for i in 1..n {
+        let denom = diag[i] - lower[i] * c[i - 1];
+        if !denom.is_finite() || denom.abs() <= 1e-30 {
+            return Err("singular periodic spline system".into());
+        }
+        c[i] = if i + 1 < n { upper[i] / denom } else { 0. };
+        d[i] = (rhs[i] - lower[i] * d[i - 1]) / denom;
+    }
+    let mut x = vec![0.; n];
+    x[n - 1] = d[n - 1];
+    for i in (0..n - 1).rev() {
+        x[i] = d[i] - c[i] * x[i + 1];
+    }
+    Ok(x)
+}
+
+/// Solve a cyclic tridiagonal system `A x = rhs` via Sherman-Morrison (`A = T + u v^T`).
+fn solve_cyclic_tridiagonal(
+    lower: &[f64],
+    diag: &[f64],
+    upper: &[f64],
+    rhs: &[f64],
+) -> StepResult<Vec<f64>> {
+    let n = diag.len();
+    let gamma = -diag[0];
+    if !gamma.is_finite() || gamma == 0. {
+        return Err("singular periodic spline system".into());
+    }
+    let mut t_diag = diag.to_vec();
+    t_diag[0] -= gamma;
+    t_diag[n - 1] -= upper[n - 1] * lower[0] / gamma;
+
+    let mut u_vec = vec![0.; n];
+    u_vec[0] = gamma;
+    u_vec[n - 1] = upper[n - 1];
+
+    let y = solve_tridiagonal(lower, &t_diag, upper, rhs)?;
+    let z = solve_tridiagonal(lower, &t_diag, upper, &u_vec)?;
+
+    let v_last = lower[0] / gamma;
+    let denom = 1. + z[0] + v_last * z[n - 1];
+    if !denom.is_finite() || denom.abs() <= 1e-30 {
+        return Err("singular periodic spline system".into());
+    }
+    let factor = (y[0] + v_last * y[n - 1]) / denom;
+    Ok((0..n).map(|i| y[i] - factor * z[i]).collect())
+}
+
+/// Periodic centripetal (`α = 0.5`) C² cubic spline through cyclic 2D stations,
+/// split into two smooth clamped cubic B-spline edges so the closed profile has
+/// clean two-edge topology without a single-edge seam singularity.
+pub(super) fn periodic_centripetal(points: &[[f64; 2]]) -> StepResult<[BSpline; 2]> {
+    let n = points.len();
+    if n < 3 {
+        return Err("periodic spline requires at least three stations".into());
+    }
+    let pts: Vec<Vec3> = points.iter().map(|&[x, y]| Vec3::new(x, y, 0.)).collect();
+    let mut h = Vec::with_capacity(n);
+    for i in 0..n {
+        let dist = pts[i].dist(pts[(i + 1) % n]);
+        if !dist.is_finite() || dist <= springrep::tol::LINEAR {
+            return Err("periodic spline stations must be distinct".into());
+        }
+        h.push(dist.sqrt());
+    }
+
+    // Match periodic first and second derivatives:
+    //   b M[i-1] + 2(a+b) M[i] + a M[i+1] = 3((b/a)(P[i]-P[i-1]) + (a/b)(P[i+1]-P[i]))
+    let mut lower = Vec::with_capacity(n);
+    let mut diag = Vec::with_capacity(n);
+    let mut upper = Vec::with_capacity(n);
+    let mut rhs_x = Vec::with_capacity(n);
+    let mut rhs_y = Vec::with_capacity(n);
+    for i in 0..n {
+        let prev = (i + n - 1) % n;
+        let next = (i + 1) % n;
+        let a = h[prev];
+        let b = h[i];
+        lower.push(b);
+        diag.push(2. * (a + b));
+        upper.push(a);
+        let rhs = ((pts[i] - pts[prev]) * (b / a) + (pts[next] - pts[i]) * (a / b)) * 3.;
+        rhs_x.push(rhs.x);
+        rhs_y.push(rhs.y);
+    }
+    let mx = solve_cyclic_tridiagonal(&lower, &diag, &upper, &rhs_x)?;
+    let my = solve_cyclic_tridiagonal(&lower, &diag, &upper, &rhs_y)?;
+    let tangents: Vec<Vec3> = (0..n).map(|i| Vec3::new(mx[i], my[i], 0.)).collect();
+
+    let build_half = |start: usize, count: usize| -> StepResult<BSpline> {
+        let mut u = Vec::with_capacity(count + 1);
+        u.push(0.);
+        for k in 0..count {
+            u.push(u[k] + h[(start + k) % n]);
+        }
+        let mut knots = Vec::with_capacity(count + 7);
+        knots.extend([0.; 4]);
+        knots.extend_from_slice(&u[1..count]);
+        knots.extend([u[count]; 4]);
+
+        let end_idx = (start + count) % n;
+        let mut poles = vec![Vec3::ZERO; count + 3];
+        poles[0] = pts[start % n];
+        poles[1] = pts[start % n] + tangents[start % n] * (u[1] / 3.);
+        poles[count + 1] = pts[end_idx] - tangents[end_idx] * ((u[count] - u[count - 1]) / 3.);
+        poles[count + 2] = pts[end_idx];
+
+        let interior = count - 1;
+        if interior > 0 {
+            let mut sub = Vec::with_capacity(interior);
+            let mut mid_diag = Vec::with_capacity(interior);
+            let mut sup = Vec::with_capacity(interior);
+            let mut bx = Vec::with_capacity(interior);
+            let mut by = Vec::with_capacity(interior);
+            for m_idx in 0..interior {
+                let j = m_idx + 1;
+                let k = j + 3;
+                let span = knots[k + 1] - knots[k - 1];
+                let left =
+                    (knots[k + 1] - knots[k]).powi(2) / (span * (knots[k + 1] - knots[k - 2]));
+                let right =
+                    (knots[k] - knots[k - 1]).powi(2) / (span * (knots[k + 2] - knots[k - 1]));
+                let mut rhs = pts[(start + j) % n];
+                if m_idx == 0 {
+                    rhs -= poles[1] * left;
+                }
+                if m_idx + 1 == interior {
+                    rhs -= poles[count + 1] * right;
+                }
+                sub.push(left);
+                mid_diag.push(1. - left - right);
+                sup.push(right);
+                bx.push(rhs.x);
+                by.push(rhs.y);
+            }
+            let cx = solve_tridiagonal(&sub, &mid_diag, &sup, &bx)?;
+            let cy = solve_tridiagonal(&sub, &mid_diag, &sup, &by)?;
+            for m_idx in 0..interior {
+                poles[m_idx + 2] = Vec3::new(cx[m_idx], cy[m_idx], 0.);
+            }
+        }
+
+        let curve = BSpline::new(3, knots, poles)?;
+        // Confirm exact station interpolation on this half.
+        for (k, &uk) in u.iter().enumerate() {
+            let i = (start + k) % n;
+            if curve.eval(uk).dist(pts[i]) > springrep::tol::LINEAR {
+                return Err("periodic spline misses station".into());
+            }
+        }
+        Ok(curve)
+    };
+
+    let mid = n / 2;
+    Ok([build_half(0, mid)?, build_half(mid, n - mid)?])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::TAU;
+
+    fn verify_periodic_c2(pts: &[[f64; 2]]) {
+        let n = pts.len();
+        let mid = n / 2;
+        let [a, b] = periodic_centripetal(pts).unwrap();
+
+        // Simple interior knots give minimal control nets and full C2 smoothness in SpringRep.
+        assert_eq!(a.control_points().len(), mid + 3);
+        assert_eq!(a.knots().len(), mid + 7);
+        assert_eq!(b.control_points().len(), (n - mid) + 3);
+        assert_eq!(b.knots().len(), (n - mid) + 7);
+        for curve in [&a, &b] {
+            let ks = curve.knots();
+            for pair in ks[3..ks.len() - 3].windows(2) {
+                assert!(pair[1] > pair[0] + 1e-12, "interior knots must be simple");
+            }
+        }
+
+        // Exact C0, C1, and C2 continuity across both half-loop seams.
+        let (a0, a1) = a.domain();
+        let (b0, b1) = b.domain();
+        let da0 = a.eval_ders(a0, 2);
+        let da1 = a.eval_ders(a1, 2);
+        let db0 = b.eval_ders(b0, 2);
+        let db1 = b.eval_ders(b1, 2);
+        for (order, tol) in [(0, 1e-12), (1, 1e-11), (2, 1e-10)] {
+            assert!(
+                da1[order].dist(db0[order]) < tol,
+                "n={n}: C{order} mismatch at mid seam"
+            );
+            assert!(
+                da0[order].dist(db1[order]) < tol,
+                "n={n}: C{order} mismatch at start seam"
+            );
+        }
+
+        // Verify exact station interpolation and C2 continuity at every interior knot.
+        let mut h = Vec::with_capacity(n);
+        for i in 0..n {
+            let p = Vec3::new(pts[i][0], pts[i][1], 0.);
+            let q = Vec3::new(pts[(i + 1) % n][0], pts[(i + 1) % n][1], 0.);
+            h.push(p.dist(q).sqrt());
+        }
+        for (curve, start, count) in [(&a, 0, mid), (&b, mid, n - mid)] {
+            let mut u = 0.;
+            for k in 0..=count {
+                let p = Vec3::new(pts[(start + k) % n][0], pts[(start + k) % n][1], 0.);
+                assert!(curve.eval(u).dist(p) < 1e-12, "n={n}: missed station");
+                if k > 0 && k < count {
+                    let eps = 1e-6 * h[(start + k - 1) % n].min(h[(start + k) % n]);
+                    let dl = curve.eval_ders(u - eps, 2);
+                    let dr = curve.eval_ders(u + eps, 2);
+                    assert!(dl[1].dist(dr[1]) < 1e-4, "n={n}: C1 jump at interior knot");
+                    assert!(dl[2].dist(dr[2]) < 1e-3, "n={n}: C2 jump at interior knot");
+                }
+                if k < count {
+                    u += h[(start + k) % n];
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn periodic_centripetal_simple_knots_and_c2_continuity() {
+        // Minimum odd n = 3 (1-span + 2-span halves) and odd n = 5.
+        verify_periodic_c2(&[[10., 0.], [-4., 8.], [-6., -7.]]);
+        verify_periodic_c2(&[[10., 0.], [3., 9.], [-8., 5.], [-7., -6.], [4., -8.]]);
+
+        // Even non-uniform lobed polar curve (n = 18).
+        let n = 18;
+        let pts: Vec<[f64; 2]> = (0..n)
+            .map(|i| {
+                let t = TAU * (i as f64 / n as f64) + 0.08 * (TAU * i as f64 / n as f64).sin();
+                let r = 12. + 2.5 * (3. * t).cos();
+                [r * t.cos(), r * t.sin()]
+            })
+            .collect();
+        verify_periodic_c2(&pts);
+    }
+}

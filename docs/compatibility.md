@@ -800,3 +800,11 @@ PartUp checks for a unique inside corner with two clear contact strips. Use a pr
 ### Point-grid sewing
 
 The [reported solid form](language-audit.md#point-grid-sewing) `sew([rings])` remains unsupported. Keep it separate from `cut(sew: ...)` and STEP import options. The reported calls provide no numerical construction rule.
+
+### Closed `spline(plot(...))` sections
+
+`spline(plot(...))` (inline or bound via `let pts = plot(...)`) interprets its cyclic 2D stations as a closed periodic centripetal (`α = 0.5`) C² cubic spline, split into two smooth clamped cubic B-spline edges for loft and sweep profiles. The plot must have at least three distinct cyclic stations and must not repeat its first point at the end (repeated endpoints fail explicitly). Non-plot `spline([[...]])` outlines and mixed `path(..., spline(...))` profiles keep their existing open Bessel interpolation rules. See `tests/profile_forms.rs`.
+
+### Exterior line-contact unions
+
+When `union(a, b)` combines individually valid solids that touch only externally along a zero-area line or point (`Meeting::Touching` with `area(union) == area(a) + area(b)` and `volume(union) == volume(a) + volume(b)`) and the Boolean union introduces a retraced planar inner wire, PartUp preserves the closed shells directly so the exported STEP contains no self-intersecting trimming wires and retains exact total volume and area. Chained exterior line-contact unions and follow-on cuts touching one shell work on the preserved multi-shell body; follow-on blends or cuts spanning both tangent shells still depend on SpringRep's cross-shell validity checks. Enclosed multi-wall tangent cavities remain guarded against invalid inner wires. See `tests/m6.rs`.
