@@ -169,3 +169,42 @@ fn rounded_bevel_rims() {
         assert!(body(&format!("{stock} f=fillet(edges(bevel,stock),4)")).is_err());
     }
 }
+
+#[test]
+fn whole_feature_rounds_skip_smooth_generators() {
+    let stock = "sketch s on xy { outline=rect(24,18,corner:4) } blank=extrude(s,10)";
+    let b = body(&format!("{stock} trim=fillet(edges(blank),1)")).unwrap();
+    // A 16 x 10 core with parallel radius 4 in the middle 8 mm.
+    // Over each end millimetre q=3+sqrt(1-u²), integrate 160+52q+πq².
+    let middle = 160. + 52. * 4. + PI * 16.;
+    let end = 160. + 52. * (3. + PI / 4.) + PI * (9. + 6. * PI / 4. + 2. / 3.);
+    assert!((measure::volume(&b) - (8. * middle + 2. * end)).abs() < 1e-7);
+    for z in [1., 9.] {
+        assert!(measure::edge_at(&b, Vec3::new(12., 0., z)).unwrap().1 < LINEAR);
+    }
+    // An explicit request for just the tangent seam must still fail.
+    assert!(body(&format!("{stock} trim=fillet(edges(near:[12,5,5]),1)")).is_err());
+    let bevel = format!("{stock} bevel=chamfer(edges(blank.top,blank.sides),2)");
+    assert!(body(&format!("{bevel} trim=fillet(edges(bevel),1)")).is_err());
+}
+
+#[test]
+fn mixed_bevel_keeps_the_two_sharp_ridges() {
+    let src = "sketch s on xy { p=polygon([[0,0],[24,0],[24,18],[0,18]],corner:[0,0,4,4]) }
+        blank=extrude(s,10)
+        bevel=chamfer(edges(blank.top,blank.sides),2)
+        trim=fillet(edges(bevel),1)";
+    let b = body(src).unwrap();
+    // The left ridge joins x=z-8 to y=z-8. The unit roll centre
+    // follows x=y=z-8+sqrt(2). Offset along either plane normal
+    // gives the two tangent lines on that cylinder.
+    let d = 1. / 2_f64.sqrt();
+    for z in [9., 10.] {
+        let t = z - 8.;
+        for (x, y) in [(t, t + d), (t + d, t)] {
+            for u in [x, 24. - x] {
+                assert!(measure::edge_at(&b, Vec3::new(u, y, z)).unwrap().1 < LINEAR);
+            }
+        }
+    }
+}

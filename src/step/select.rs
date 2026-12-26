@@ -126,20 +126,37 @@ pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> Result6<
         if !matches {
             continue;
         }
-        if let Some((want, convex)) = &filter {
-            if convex.contains(&id) != *want {
-                continue;
-            }
+        if let Some((want, convex)) = &filter
+            && convex.contains(&id) != *want
+        {
+            continue;
+        }
+        // A straight trim on a cone or cylinder follows a generator,
+        // so its normal is constant along the trim. A midpoint alone
+        // cannot establish tangency on arbitrary curved intersections.
+        let ruled = |f| {
+            matches!(
+                b.face(f).surface,
+                Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)
+            )
+        };
+        let seam_candidate = matches!(set, EdgeSet::All(_))
+            && matches!(b.edge(id).curve, Some(springrep::geom::Curve::Line(_)))
+            && ruled(a)
+            && ruled(c);
+        if filter.is_some() || seam_candidate {
             // A smooth junction is neither convex nor concave.
             let e = b.edge(id);
             let Some(curve) = &e.curve else { continue };
             let p = curve.eval((e.range.0 + e.range.1) * 0.5);
             let normal = |face| {
-                let s = &b.face(face).surface;
-                let uv = s.project(p);
-                s.normal(uv.x, uv.y)
+                let f = b.face(face);
+                let uv = f.surface.project(p);
+                let n = f.surface.normal(uv.x, uv.y);
+                if f.reversed { -n } else { n }
             };
-            if normal(a).cross(normal(c)).norm() <= springrep::tol::ANGULAR {
+            let (u, v) = (normal(a), normal(c));
+            if (filter.is_some() || u.dot(v) > 0.) && u.cross(v).norm() <= springrep::tol::ANGULAR {
                 continue;
             }
         }

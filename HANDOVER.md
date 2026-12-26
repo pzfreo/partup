@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Straight tangent seams (#49)
+
+Whole-feature selectors skip smooth straight seams on planes, cylinders and cones. The rear mount prefix now reaches a multi-face rolling endpoint at line 24. Keep explicit point selections strict and see tests/finish_controls.rs for mixed sharp and tangent ridges.
+
 ## Tray openings and tangent endpoints (#101, #102)
 
 The bored plate already worked after the circular trim fix. A witness on the immediately preceding edge finish can now select an inherited cap. Sweep bends omit a completely consumed straight run. See tests/parallels.rs for both fixes and invalid controls.

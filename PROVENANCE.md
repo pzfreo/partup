@@ -1038,3 +1038,7 @@ The original wedge in tests/named_sides.rs has side plane 4x + 3z = 40. A normal
 [PartUp #101](https://github.com/pzfreo/partup/issues/101) and [#102](https://github.com/pzfreo/partup/issues/102) supply independent reproductions. No external files were used. The bored plate already works with the circular trim correction. For the immediately preceding edge finish, the witness refers to the finished body, including inherited planar caps. The independent tests use a bored plate and a rounded plate with different dimensions and wall thickness.
 
 For a polyline turn through angle θ, the tangent setback is R sin θ / (1 + cos θ). At a right angle it equals R. For the separate 3/5 sine and 4/5 cosine control it is R/3. A circular section centred on the rail sweeps its area times the sum of the retained straight and circular lengths. Exact tangency needs no residual extrusion.
+
+### Straight seams in whole-feature finishes (2026-12-26)
+
+Rechecked the pinned MIT rear mount in the #49 entry above through line 24. The call selects the bevel as a whole. A shared straight line on a regular cone or cylinder lies along a generator, so its surface normal is constant there. Matching outward normals along that line imply a smooth join. This inference does not extend to arbitrary curves. A rounded rectangle integral checks both end rounds. A polygon with two square and two rounded corners checks the tangent lines of the two surviving bevel ridges. The public mount still requires a compound endpoint.

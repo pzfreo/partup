@@ -669,7 +669,9 @@ The [#49](https://github.com/pzfreo/partup/issues/49) feature bisections found t
 | --- | --- | --- | --- |
 | Pod shell | Eye round (line 39) | Round on lug ends (40) | Miter beside a cylindrical wall |
 | Cord anchor | Eye round (33) | Round on lug ends (34) | Turning chain and vanishing contact |
-| Rear mount | Bed bevel (23) | Round on bevel edges (24) | Tangentially meeting supports |
+| Rear mount | Bed bevel (23) | Round on bevel edges (24) | Multiple faces meeting at the end of a rolling fillet |
+
+For `edges(feature)`, a straight seam between planar, cylindrical or conical faces with the same outward normal has no corner to round. Each surface has a constant normal along that line. Whole-feature selection omits those seams and still requires at least one edge. Explicit point selection retains its usual checks.
 
 Simple turning rims and trihedral corners have independent tests in tests/finish_controls.rs. They do not cover these compound cases.
 

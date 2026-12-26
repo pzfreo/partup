@@ -162,7 +162,7 @@ AP242 includes stable identifiers by default. Use `--no-uuids` to omit them. Sup
 - Colour targets such as `color hub.near([4,0,h]) "#408080"` retain evaluated world coordinates in metadata.
 - Materials, colours, manufacturing routes and frames remain in the intermediate representation. Check export warnings. Inspect critical fits separately, especially for sculpted surfaces, reconstructed meshes and approximated ellipse offsets.
 - Imported cuts expose their local feature name to [shared-edge selectors](docs/compatibility.md#imported-cutters-and-selectors).
-- Use `edges(near:[x,y,z])` for a unique point on an edge. The list form `edges(at:…)`, `precisionSweep`, `directEdit` and `readStep` are [experimental](docs/compatibility.md#experimental-modelling-commands) and disabled by default.
+- Use `edges(near:[x,y,z])` for a unique point on an edge. Whole-feature `edges(name)` skips smooth straight joins between planar, cylindrical and conical faces. The list form `edges(at:…)`, `precisionSweep`, `directEdit` and `readStep` are [experimental](docs/compatibility.md#experimental-modelling-commands) and disabled by default.
 - See the [compatibility notes](docs/compatibility.md) for [file limits](docs/compatibility.md#file-dependencies-and-resource-limits), [drafted blind cuts, floor selectors and patterned cutters](docs/compatibility.md#patterned-cutters-and-placed-drafts), and [shells and masked offsets on paths and polygons](docs/compatibility.md#shell-witnesses-and-parallel-geometry). The [language audit](docs/language-audit.md) distinguishes observed syntax from inferred behaviour.
 
 ## Verification

@@ -14,7 +14,7 @@ Face roles include `start`, `end`, `top`, `bottom`, `left`, `right`, `front`, `b
 
 ## Every edge of a feature
 
-Both incident faces must belong to the named feature.
+Both incident faces must belong to the named feature. Smooth straight seams between planes, cylinders or cones are skipped. A feature with only those seams has no edges to finish.
 
 **`all.part`**
 
