@@ -1,5 +1,16 @@
 # PartUp releases
 
+## 0.2.7
+
+- Added `partup inspect` (`--planes`, `--cylinders`, `--cones`, `--tori`, `--near X,Y,Z --radius R`) and `partup diff` for structured analytic B-rep inspection and geometric before/after verification across `.step`, `.part` and `.asm` inputs.
+- Added direct `.step`/`.stp` support for `partup info`, `partup inspect`, `partup render` and `partup diff`, plus single-pass `partup build --render PATH` and bounding-box/centroid/face fields across `check`, `build` and `render` JSON output.
+- Extended `partup render` with multi-view camera presets (`--view iso|iso-back|iso-bottom|front|back|right|left|top|bottom|sheet`), repeatable half-space section clips (`--clip [+-]x|y|z[=<mm>]`) with solid cut-cap shading, and coarse/per-face preview tessellation fallback with warnings.
+- Extended `partup info` with `bbox_min_mm`, `bbox_max_mm` and optional `--slices AXIS[:COUNT]` cross-section area profiles.
+- Propagated source line and column spans onto `E_MODEL` evaluation, import, assembly and kernel diagnostics (`line`/`column` in JSON and `file:line:col:` on stderr).
+- Eliminated redundant B-rep rebuilds via `partup::Compiled` and intermediate support caching ([#124](https://github.com/pzfreo/partup/issues/124)), capped voxel memory on `wasm32`, and accelerated local and CI builds ([#128](https://github.com/pzfreo/partup/issues/128), [#129](https://github.com/pzfreo/partup/issues/129)).
+
+The default CLI includes AP242 and keeps experimental features off. Rust clients constructing `ast::Part` or `ir::Measurements` records directly should review the new span and bounding-box fields.
+
 ## 0.2.6
 
 - Check collisions and clearance in static assemblies, validate pin travel in straight slots and retain threaded fits and revolute motor references.

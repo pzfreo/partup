@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.7
+
+Patch release from main through 489d6c8. See CHANGELOG.md for CLI, diagnostics, rendering and performance changes. The 0.3.0 milestone remains separate.
+
 ## PartUp 0.2.6
 
 Patch release from main through dae9654. See CHANGELOG.md for supported geometry, API changes and limitations. The 0.3.0 milestone remains separate.
