@@ -2,6 +2,88 @@
 use super::*;
 use crate::ir::PathRun;
 use springrep::geom::BSpline;
+
+// Recover a single cubic only when de Casteljau subdivision reproduces
+// both input control polygons. The two tangent lengths at the join are
+// proportional to the two parameter intervals of the parent curve.
+fn parent(a: &BSpline, b: &BSpline) -> Option<BSpline> {
+    let [p, u, v, m] = *a.control_points() else {
+        return None;
+    };
+    let [n, w, x, q] = *b.control_points() else {
+        return None;
+    };
+    let l = m.dist(v);
+    let r = w.dist(n);
+    let t = l / (l + r);
+    if !(0. < t && t < 1.) {
+        return None;
+    }
+    let h = p + (u - p) / t;
+    let k = q + (x - q) / (1. - t);
+    let lerp = |a: Vec3, b: Vec3| a + (b - a) * t;
+    let mid = lerp(h, k);
+    let left = lerp(lerp(p, h), mid);
+    let right = lerp(mid, lerp(k, q));
+    let join = lerp(left, right);
+    let scale = p.dist(q).max(p.dist(h)).max(k.dist(q)).max(1.);
+    let tol = (512. * f64::EPSILON * scale).min(springrep::tol::LINEAR);
+    if ![
+        (lerp(p, h), u),
+        (left, v),
+        (join, m),
+        (join, n),
+        (right, w),
+        (lerp(k, q), x),
+    ]
+    .iter()
+    .all(|(a, b)| a.dist(*b) <= tol)
+    {
+        return None;
+    }
+    BSpline::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.], vec![p, h, k, q]).ok()
+}
+
+pub(super) type Aliases = std::collections::BTreeMap<String, String>;
+
+pub(super) fn outline(runs: &[PathRun], mut aliases: Option<&mut Aliases>) -> StepResult<Profile> {
+    let mut edges = vec![];
+    let mut i = 0;
+    while i < runs.len() {
+        let run = &runs[i];
+        let label = format!("curve_{i}");
+        if let [a, b] = run.points.as_slice() {
+            edges.push(NamedSegment::line(
+                Vec2::new(a[0], a[1]),
+                Vec2::new(b[0], b[1]),
+                &label,
+            ));
+        } else {
+            let mut curve = interpolate(runs, i)?;
+            let cubic =
+                |run: &PathRun| run.points.len() == 4 && !run.smooth_start && !run.smooth_end;
+            if let Some(names) = aliases.as_deref_mut()
+                && cubic(run)
+                && runs.get(i + 1).is_some_and(cubic)
+                && let Some(full) = parent(&curve, &interpolate(runs, i + 1)?)
+            {
+                i += 1;
+                names.insert(label.clone(), format!("curve_{i}"));
+                curve = full;
+            }
+            edges.push(NamedSegment::new(
+                springrep::profile::Segment::Spline {
+                    curve,
+                    reversed: false,
+                },
+                label,
+            ));
+        }
+        i += 1;
+    }
+    Ok(Profile::outline(edges).normalized()?)
+}
+
 pub(super) fn interpolate(runs: &[PathRun], i: usize) -> StepResult<BSpline> {
     let run = &runs[i];
     let pts = run
@@ -247,6 +329,19 @@ pub(super) fn periodic_centripetal(points: &[[f64; 2]]) -> StepResult<[BSpline; 
 mod tests {
     use super::*;
     use std::f64::consts::TAU;
+
+    #[test]
+    fn tangent_continuity_alone_does_not_remove_a_join() {
+        let span = |start: f64, end_height: f64| {
+            let mut poles = (0..4)
+                .map(|i| Vec3::new(start + f64::from(i), 0., 0.))
+                .collect::<Vec<_>>();
+            poles[3].y = end_height;
+            BSpline::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.], poles).unwrap()
+        };
+        // Equal position and first two derivatives, different third derivative.
+        assert!(parent(&span(0., 0.), &span(3., 0.001)).is_none());
+    }
 
     fn verify_periodic_c2(pts: &[[f64; 2]]) {
         let n = pts.len();

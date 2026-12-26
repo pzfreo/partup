@@ -8,6 +8,10 @@ Source arguments keep their dimensions through sibling imports, imported tools a
 
 Rust callers can read `ast::Part::version` and `Assembly::version`. Code constructing a `Part` using a struct literal must now provide its language version.
 
+## Split cubic profiles (#170, #172)
+
+For linear extrusions and revolutions, PartUp can join a pair of adjacent four-station splines with unconstrained endpoints when subdivision of one cubic reproduces both control polygons to roundoff. Both curve names identify the resulting wall. This allows a fillet or chamfer to cross a redundant join and keeps the full wall within the spline domain after union. Matching tangents alone do not qualify.
+
 ## Separated spline prisms (#167)
 
 If a Boolean fails on skew spline prisms, PartUp checks for a separating plane parallel to both extrusion directions. It bounds the projections of both solids using vertices and all spline control points. With a proven gap beyond the linear tolerance, addition keeps both bodies, subtraction keeps the stock and intersection is empty. Touching or overlapping intervals leave the original diagnostic intact.

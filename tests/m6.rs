@@ -696,3 +696,64 @@ fn named_difference_keeps_disjoint_spline_stock() {
     let read = common::verify_step_volume(&m, 12. * area, 1e-7);
     assert_eq!(read.solid_ids().count(), 1);
 }
+
+// x(t) = 6 - t²/16. On each span choose successive dt proportional
+// to hypot(1, (t_i + t_{i+1})/16), so sqrt(chord) is proportional to dt.
+#[test]
+fn finish_across_redundant_parabola_join() {
+    let rim = "path([5.4375,-3],
+        spline([[5.776843557515577,-1.8895774870988389],[5.958730298254443,-0.8125978266823772],[5.99609375,0.25]]),
+        spline([[5.993057184254661,0.3332942422626321],[5.989151498064659,0.4166245683651529],[5.984375,0.5]]),
+        line([0,0.5]),line([0,-3]))";
+    // The R=0.5 round is centred at (5.5,0). Both finishes contact
+    // the parabola at t=0, across the join at t=1/4 from the cap.
+    let base = 36. * 3. - 12. * 27. / 48. + 243. / 1280.;
+    let round = 5.5 * 5.5 / 2. + 11. * PI / 16. + 1. / 12.;
+    let d = 0.5_f64.hypot(1. / 64.);
+    let top = 5.984375 - d;
+    let bevel = (36. + 6. * top + top * top) / 6.;
+    for (op, r, extra) in [("fillet", 0.5, round), ("chamfer", d, bevel)] {
+        let m = model(&format!(
+            "sketch plan on place(origin:[0,0,0],z:[0,-1,0],x:[1,0,0]) {{ rim={rim} }}
+            base=revolve(plan,axis:y,at:0)
+            cut={op}(edges(near:[5.984375,0,0.5]),{r})"
+        ))
+        .unwrap();
+        verify(&m, PI * (base + extra));
+    }
+    let m = model(&format!(
+        "sketch plan on xy {{ rim={rim} }}
+        base=extrude(plan,4)
+        cut=fillet(edges(near:[5.984375,0.5,2]),0.5)"
+    ))
+    .unwrap();
+    verify(&m, 4. * (18. - 27. / 48. + 5.5 / 2. + PI / 16.));
+}
+
+#[test]
+fn joined_parabola_covers_entire_boss_after_union() {
+    let m=model("sketch floor on xy(-3) { plate=rect(18,12) }
+        block=extrude(floor,3)
+        sketch plan on xy(-1) { rim=path([5.4375,-3],
+        spline([[5.833055856299692,-1.6343519508370674],[5.993879253437124,-0.31294080112061606],[5.9375,1.0]]),
+        spline([[5.828929234796652,1.6544280713447668],[5.6637019893005505,2.319648286096666],[5.4375,3]])) }
+        boss=extrude(plan,4)
+        stock=union(block,boss)").unwrap();
+    // Integrate (9-t²)/16 between -3 and 3 above the plate.
+    let read = common::verify_step_volume(&m, 18. * 12. * 3. + 3. * 36. / 16., 1e-7);
+    assert_eq!(read.solid_ids().count(), 1);
+    let data = export_step(&m).unwrap();
+    assert!(data.contains("boss.curve_0;boss.curve_1"));
+    // A reader that extrapolates beyond the knots can return the right
+    // volume even when the bounded surface covers only the first span.
+    let wall = read
+        .face_ids()
+        .find_map(|id| match &read.face(id).surface {
+            springrep::geom::Surface::Extrusion(e) => Some(e),
+            _ => None,
+        })
+        .unwrap();
+    let (lo, hi) = wall.curve.domain();
+    near((wall.curve.eval(hi).y - wall.curve.eval(lo).y).abs(), 6.);
+    near(wall.curve.eval((lo + hi) / 2.).x, 6.);
+}

@@ -13,6 +13,10 @@ Evidence for this milestone, linked by revision:
 
 These larger source files are outside the current subset. Only their structural observations inform this milestone. Future entries should identify the source revision, observed rule, local assumptions and independent test.
 
+## Split cubic profiles (#170, #172)
+
+[Issue #170](https://github.com/pzfreo/partup/issues/170) and [issue #172](https://github.com/pzfreo/partup/issues/172) provide standalone Partdown 2 reproductions. The common construction follows from Bézier subdivision. The tangent control legs at the split have lengths proportional to the parameter intervals. Recover the outer handles using that ratio and verify every subdivided control point. Original tests use x = 6 − t²/16, integrate the radius or its square and choose round and bevel contacts at t = 0. The boss test integrates the area between the parabola and its chord and checks the bounded spline after STEP readback.
+
 ## Separated spline prisms (#167)
 
 [Issue #167](https://github.com/pzfreo/partup/issues/167) supplies a standalone Partdown 2 report. For finite planar and extrusion patches, a straight ruling through an interior point reaches the trimmed boundary in both directions. Linear projections therefore attain their extrema on the boundary. The convex hull of the B-spline poles bounds each in-domain curve. The original test prisms use equal chord lengths so the cubic 3/8 quadrature rule integrates their profile areas exactly.

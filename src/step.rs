@@ -347,29 +347,7 @@ fn profiles_for(section: &Section) -> StepResult<Vec<Profile>> {
         Section::EllipticRegion { outer, inner, clip } => {
             ellipse::profiles(Some(outer), inner.as_ref(), *clip)?
         }
-        Section::SplinePath(runs) => {
-            let mut edges = vec![];
-            for (i, run) in runs.iter().enumerate() {
-                let label = format!("curve_{i}");
-                if let [a, b] = run.points.as_slice() {
-                    edges.push(NamedSegment::line(
-                        Vec2::new(a[0], a[1]),
-                        Vec2::new(b[0], b[1]),
-                        &label,
-                    ));
-                } else {
-                    let curve = smooth::interpolate(runs, i)?;
-                    edges.push(NamedSegment::new(
-                        springrep::profile::Segment::Spline {
-                            curve,
-                            reversed: false,
-                        },
-                        label,
-                    ));
-                }
-            }
-            vec![Profile::outline(edges).normalized()?]
-        }
+        Section::SplinePath(runs) => vec![smooth::outline(runs, None)?],
         Section::PeriodicSpline(points) => {
             let [first, second] = smooth::periodic_centripetal(points)?;
             let edges = [first, second]
@@ -672,7 +650,14 @@ fn sweep(
         ];
         return Ok(springrep::loft::loft(&sections, true, &model.feature)?);
     }
-    let profiles = profiles_for(&model.section)?;
+    let mut aliases = smooth::Aliases::new();
+    let profiles = match (&model.section, &model.motion) {
+        (
+            Section::SplinePath(runs),
+            Motion::Linear | Motion::Placed(_) | Motion::Revolve { .. },
+        ) => vec![smooth::outline(runs, Some(&mut aliases))?],
+        _ => profiles_for(&model.section)?,
+    };
     if let Motion::Helix { turns, pitch, .. } = model.motion {
         // Each boundary segment sweeps a surface whose control net grows
         // with angular travel. Keep all previously accepted short sweeps,
@@ -809,6 +794,19 @@ fn sweep(
     let mut solid = solids.next().ok_or("empty profile")??;
     for s in solids {
         solid.append(&s?);
+    }
+    if !aliases.is_empty() {
+        for id in solid.face_ids().collect::<Vec<_>>() {
+            let mut names = solid.face(id).names.clone();
+            for name in &solid.face(id).names {
+                if let Some(second) = aliases.get(&name.face) {
+                    let mut alias = name.clone();
+                    alias.face = second.clone();
+                    names.insert(alias);
+                }
+            }
+            solid.set_face_names(id, names);
+        }
     }
     if let Some(placement) = placement {
         solid.transform(&placement);

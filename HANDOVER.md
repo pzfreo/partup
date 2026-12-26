@@ -4,6 +4,10 @@
 
 Patch release from main through 7dfdcdf. See CHANGELOG.md for `partup heal`, extended `partup audit`/`build --verify`, unlimited STEP imports with `springrep@2bf1498`, `partup survey` and ranked `diff`, `check min_wall`, incremental prefix caching, preview mesh reuse and conformance fixes. The 0.3.0 milestone remains separate.
 
+## Split cubic profiles (#170, #172)
+
+Reproduced the two revolved and one extruded rim failures in #170 and the out-of-domain extrusion trim in #172. A shared profile change recovers a parent cubic before sweeping and retains both wall names. The independent regression checks the exported directrix domain as well as volume because polynomial extrapolation can hide a short support.
+
 ## STEP Import Diagnostics, Extended Audit, `build --verify`, and `partup heal`
 
 - **Unlimited STEP/STL imports + `--max-import-bytes <N>`**: Removed the hard-coded 16 MiB cap in `src/eval/imports.rs` (`step_file`, `stl`), making STEP/STL imports unlimited by default (`Option<u64> = None`). Added `CompileOptions { max_import_bytes }` and CLI `--max-import-bytes <N>` reporting actual size vs. configured limit when exceeded.
