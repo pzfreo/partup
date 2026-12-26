@@ -534,3 +534,307 @@ fn equal_section_loft_union_preserves_exact_area_across_step_roundtrip() {
         "near-coincident equal loft section must remain rejected"
     );
 }
+
+#[test]
+fn split_parabolic_walls_merge_c3_for_fillet_chamfer_and_union() {
+    // Two exact four-station spans on r(z) = 10 - z²/8 split at z = 0 (#170):
+    // revolve fillet (1134.586879741 mm³), revolve chamfer (1130.526362498 mm³),
+    // and extrude fillet (231.130770554 mm³).
+    let sketch = r#"
+        outline = path([8, -4],
+            spline([[9.228106398664199, -2.484984670110946], [9.82303185230509, -1.1898509072817811], [10, 0]]),
+            spline([[9.999783048874406, 0.04166064095462843], [9.999132101359491, 0.08332580107073087], [9.998046875, 0.125]]),
+            line([0, 0.125]), line([0, -4]))
+    "#;
+    let rev_fillet = format!(
+        r#"
+        sketch plan on place(origin: [0,0,0], z: [0,-1,0], x: [1,0,0]) {{ {sketch} }}
+        stock = revolve(plan, axis: y, at: 0)
+        finish = fillet(edges(near: [9.998046875, 0, 0.125]), 0.5)
+    "#
+    );
+    let rev_chamfer = rev_fillet.replace("fillet(", "chamfer(");
+    let ext_fillet = format!(
+        r#"
+        sketch plan on xy {{ {sketch} }}
+        stock = extrude(plan, 6)
+        finish = fillet(edges(near: [9.998046875, 0.125, 3]), 0.5)
+    "#
+    );
+    for (src, expected, tol) in [
+        (&rev_fillet, 1134.586879741, 1e-5),
+        (&rev_chamfer, 1130.526362498, 1e-5),
+        (&ext_fillet, 231.130770554, 1e-5),
+    ] {
+        let m = model(src).unwrap();
+        let vol = m.measurements().volume;
+        assert!(
+            (vol - expected).abs() < tol,
+            "got {vol}, expected {expected}"
+        );
+        let step_data = export_step(&m).unwrap();
+        let read = springrep::step::read(step_data.as_bytes(), "split_parabola").unwrap();
+        assert!(read.rejected.is_empty());
+        assert!(springrep::check::check(&read.brep).is_empty());
+        assert!((springrep::measure::volume(&read.brep) - expected).abs() < tol);
+    }
+
+    // Union of a block and a split-parabola boss keeps every B-spline trim strictly
+    // inside its knot domain and exports exact volume 20*16*8 + 4*(50/3) = 2626.666666667 mm³ (#172).
+    let union_src = r#"
+        sketch plate on xy(-8) { border = rect(20, 16) }
+        block = extrude(plate, 8)
+        sketch plan on xy(-1) {
+            outline = path([5, 0],
+                spline([[4.289068727800332, 0.6603889448205238], [3.624811567321541, 1.1860741101411953], [3, 1.6]]),
+                spline([[0.43103051622107147, 2.4814212694086195], [-2.0297496812726243, 2.088011623137368], [-5, 0]]))
+        }
+        lens = extrude(plan, 5)
+        stock = union(block, lens)
+    "#;
+    let m_union = model(union_src).unwrap();
+    let expected_union = 20. * 16. * 8. + 4. * (50. / 3.);
+    assert!((m_union.measurements().volume - expected_union).abs() < 1e-5);
+    let step_union = export_step(&m_union).unwrap();
+    let read_union = springrep::step::read(step_union.as_bytes(), "union_parabola").unwrap();
+    assert!(read_union.rejected.is_empty());
+    assert!(springrep::check::check(&read_union.brep).is_empty());
+    assert!((springrep::measure::volume(&read_union.brep) - expected_union).abs() < 1e-5);
+    // Every exported B-spline curve edge must stay strictly within its curve knot domain.
+    for eid in read_union.brep.edge_ids() {
+        let e = read_union.brep.edge(eid);
+        if let Some(c @ springrep::geom::Curve::BSpline(_)) = &e.curve {
+            let (d0, d1) = c.domain();
+            assert!(
+                e.range.0 >= d0 - 1e-7 && e.range.1 <= d1 + 1e-7,
+                "edge range {:?} exceeds spline domain {:?}",
+                e.range,
+                (d0, d1)
+            );
+        }
+    }
+    #[cfg(feature = "ap242")]
+    {
+        let h = haecceity::step::read_step(step_union.as_bytes()).unwrap();
+        let (hv, _) = h.solid_mass(0).unwrap();
+        assert!(
+            (hv - expected_union).abs() < 1e-5,
+            "haecceity volume {hv} != {expected_union}"
+        );
+    }
+}
+
+#[test]
+fn c2_multi_span_boss_chamfer_traverses_short_tip_spans() {
+    // Upper/lower walls are f(t) = 2.5015625 - t²/10 - 0.1 max(0, |t|-4.75)³ on [-5, 5],
+    // split into 3 C²-continuous four-station spans per wall with third-derivative jumps at ±4.75 (#173).
+    let src = r#"
+        sketch plate on xy(-8) { border = rect(20, 16) }
+        block = extrude(plate, 8)
+        sketch plan on xy(-1) {
+            outline = path([5, 0],
+                spline([[4.915680113519749, 0.0847166118995726], [4.832412027526501, 0.16628592749653956], [4.75, 0.2453124999999999]]),
+                spline([[1.4179772956124528, 2.300496538912759], [-1.4179772956124528, 2.300496538912759], [-4.75, 0.2453124999999999]]),
+                spline([[-4.832412027526501, 0.16628592749653956], [-4.915680113519749, 0.0847166118995726], [-5, 0]]),
+                spline([[-4.915680113519749, -0.0847166118995726], [-4.832412027526501, -0.16628592749653956], [-4.75, -0.2453124999999999]]),
+                spline([[-1.4179772956124528, -2.300496538912759], [1.4179772956124528, -2.300496538912759], [4.75, -0.2453124999999999]]),
+                spline([[4.832412027526501, -0.16628592749653956], [4.915680113519749, -0.0847166118995726], [5, 0]]))
+        }
+        lens = extrude(plan, 5)
+        stock = union(block, lens)
+        finish = chamfer(edges(near: [0, 2.5015625, 4]) + edges(near: [0, -2.5015625, 4]), 1)
+    "#;
+    let m = model(src).unwrap();
+    let expected = 2683.178765592;
+    let vol = m.measurements().volume;
+    assert!(
+        (vol - expected).abs() < 1e-5,
+        "got {vol}, expected {expected}"
+    );
+    let step_data = export_step(&m).unwrap();
+    let read = springrep::step::read(step_data.as_bytes(), "c2_chamfer").unwrap();
+    assert!(read.rejected.is_empty());
+    assert!(springrep::check::check(&read.brep).is_empty());
+    assert!((springrep::measure::volume(&read.brep) - expected).abs() < 1e-5);
+    // Cyclic wrap-around: starting the same C² path mid-wall at [4.75, 0.2453125]
+    // merges the last span back into the first and gives identical chamfer volume.
+    let rotated = r#"
+        sketch plate on xy(-8) { border = rect(20, 16) }
+        block = extrude(plate, 8)
+        sketch plan on xy(-1) {
+            outline = path([4.75, 0.2453124999999999],
+                spline([[1.4179772956124528, 2.300496538912759], [-1.4179772956124528, 2.300496538912759], [-4.75, 0.2453124999999999]]),
+                spline([[-4.832412027526501, 0.16628592749653956], [-4.915680113519749, 0.0847166118995726], [-5, 0]]),
+                spline([[-4.915680113519749, -0.0847166118995726], [-4.832412027526501, -0.16628592749653956], [-4.75, -0.2453124999999999]]),
+                spline([[-1.4179772956124528, -2.300496538912759], [1.4179772956124528, -2.300496538912759], [4.75, -0.2453124999999999]]),
+                spline([[4.832412027526501, -0.16628592749653956], [4.915680113519749, -0.0847166118995726], [5, 0]]),
+                spline([[4.915680113519749, 0.0847166118995726], [4.832412027526501, 0.16628592749653956], [4.75, 0.2453124999999999]]))
+        }
+        lens = extrude(plan, 5)
+        stock = union(block, lens)
+        finish = chamfer(edges(near: [0, 2.5015625, 4]) + edges(near: [0, -2.5015625, 4]), 1)
+    "#;
+    let m_rot = model(rotated).unwrap();
+    assert!(
+        (m_rot.measurements().volume - expected).abs() < 1e-5,
+        "wrap-around C² chamfer got {}, expected {expected}",
+        m_rot.measurements().volume
+    );
+    // All three merged upper-wall curve aliases survive on the extruded lens prior to chamfering.
+    let lens_only = r#"
+        sketch plan on xy(-1) {
+            outline = path([5, 0],
+                spline([[4.915680113519749, 0.0847166118995726], [4.832412027526501, 0.16628592749653956], [4.75, 0.2453124999999999]]),
+                spline([[1.4179772956124528, 2.300496538912759], [-1.4179772956124528, 2.300496538912759], [-4.75, 0.2453124999999999]]),
+                spline([[-4.832412027526501, 0.16628592749653956], [-4.915680113519749, 0.0847166118995726], [-5, 0]]),
+                spline([[-4.915680113519749, -0.0847166118995726], [-4.832412027526501, -0.16628592749653956], [-4.75, -0.2453124999999999]]),
+                spline([[-1.4179772956124528, -2.300496538912759], [1.4179772956124528, -2.300496538912759], [4.75, -0.2453124999999999]]),
+                spline([[4.832412027526501, -0.16628592749653956], [4.915680113519749, -0.0847166118995726], [5, 0]]))
+        }
+        lens = extrude(plan, 5)
+    "#;
+    let lens_step = export_step(&model(lens_only).unwrap()).unwrap();
+    assert!(lens_step.contains("lens.curve_0;lens.curve_1;lens.curve_2"));
+    assert!(lens_step.contains("lens.curve_3;lens.curve_4;lens.curve_5"));
+}
+
+#[test]
+fn partdown_3_multi_station_open_spline_uses_centripetal_not_a_knot() {
+    // 9-station uneven arch (#175): Partdown 3 uses centripetal not-a-knot (355.246710825 mm³),
+    // while Partdown 2 keeps chord-length Bessel (~354.331371 mm³).
+    let body = r#"
+part "Uneven arch" {
+  sketch panel on xy {
+    outline = path([0, 0], line([24 mm, 0]), line([24 mm, 3 mm]),
+      spline([[22 mm, 6 mm], [17 mm, 7 mm], [14 mm, 9 mm], [11 mm, 10 mm],
+              [8 mm, 8 mm], [5 mm, 7 mm], [1 mm, 6 mm], [0, 4 mm]]))
+  }
+  rib = extrude(panel, 2 mm)
+}
+"#;
+    let v3_part = parse(&format!("partdown 3\n{body}")).unwrap();
+    let v3 = evaluate(&v3_part, &Default::default()).unwrap();
+    let expected_v3 = 355.246710825;
+    assert!(
+        (v3.measurements().volume - expected_v3).abs() < 1e-5,
+        "V3 arch volume {} != {}",
+        v3.measurements().volume,
+        expected_v3
+    );
+    let step_v3 = export_step(&v3).unwrap();
+    let read_v3 = springrep::step::read(step_v3.as_bytes(), "v3_arch").unwrap();
+    assert!(read_v3.rejected.is_empty());
+    assert!(springrep::check::check(&read_v3.brep).is_empty());
+    assert!((springrep::measure::volume(&read_v3.brep) - expected_v3).abs() < 1e-5);
+
+    let v2_part = parse(&format!("partdown 2\n{body}")).unwrap();
+    let v2 = evaluate(&v2_part, &Default::default()).unwrap();
+    assert!(
+        (v2.measurements().volume - 354.331371456).abs() < 1e-4,
+        "V2 arch should keep Bessel volume ~354.331371, got {}",
+        v2.measurements().volume
+    );
+
+    // Mixed-version import: a Partdown 2 parent importing a Partdown 3 sibling must preserve
+    // the sibling's centripetal not-a-knot interpolation.
+    let dir = std::env::temp_dir().join(format!("partup_v3_spline_import_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let child_path = dir.join("arch.part");
+    let parent_path = dir.join("holder.part");
+    std::fs::write(&child_path, format!("partdown 3\n{body}")).unwrap();
+    std::fs::write(
+        &parent_path,
+        r#"partdown 2
+part "Holder" {
+  use a = part("arch.part")
+  stock = import(a)
+}
+"#,
+    )
+    .unwrap();
+    let parent = parse(&std::fs::read_to_string(&parent_path).unwrap()).unwrap();
+    let compiled = partup::compile_at(&parent, &Default::default(), &parent_path).unwrap();
+    assert!(
+        (compiled.model().measurements().volume - expected_v3).abs() < 1e-5,
+        "imported V3 sibling lost centripetal interpolation: {}",
+        compiled.model().measurements().volume
+    );
+
+    // Reverse mixed-version import: a Partdown 3 parent importing a Partdown 2 sibling
+    // must preserve the V2 sibling's Bessel interpolation.
+    let v2_child = dir.join("arch_v2.part");
+    let v3_parent = dir.join("holder_v3.part");
+    std::fs::write(&v2_child, format!("partdown 2\n{body}")).unwrap();
+    std::fs::write(
+        &v3_parent,
+        r#"partdown 3
+part "HolderV3" {
+  use a = part("arch_v2.part")
+  stock = import(a)
+}
+"#,
+    )
+    .unwrap();
+    let v3_p = parse(&std::fs::read_to_string(&v3_parent).unwrap()).unwrap();
+    let v3_c = partup::compile_at(&v3_p, &Default::default(), &v3_parent).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        (v3_c.model().measurements().volume - 354.331371456).abs() < 1e-4,
+        "imported V2 sibling in V3 parent should keep Bessel volume, got {}",
+        v3_c.model().measurements().volume
+    );
+
+    // Standalone Partdown 3 `spline([[...]])` (>= 5 stations, closed by a chord) also
+    // uses centripetal not-a-knot interpolation, distinct from Partdown 2 Bessel.
+    let standalone_body = r#"
+part "Chord arch" {
+  sketch panel on xy {
+    outline = spline([[24 mm, 3 mm], [22 mm, 6 mm], [17 mm, 7 mm], [14 mm, 9 mm],
+                      [11 mm, 10 mm], [8 mm, 8 mm], [5 mm, 7 mm], [1 mm, 6 mm], [0, 4 mm]])
+  }
+  rib = extrude(panel, 2 mm)
+}
+"#;
+    let sv3 = evaluate(
+        &parse(&format!("partdown 3\n{standalone_body}")).unwrap(),
+        &Default::default(),
+    )
+    .unwrap();
+    let sv2 = evaluate(
+        &parse(&format!("partdown 2\n{standalone_body}")).unwrap(),
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(
+        (sv3.measurements().volume - sv2.measurements().volume).abs() > 0.5,
+        "expected V3 standalone open spline to differ from V2 Bessel ({} vs {})",
+        sv3.measurements().volume,
+        sv2.measurements().volume
+    );
+
+    // Partdown 3 `smooth:start` keeps tangent-constrained alignment with its adjoining line,
+    // and 3-station open splines remain supported cleanly.
+    let v3_smooth = r#"partdown 3
+part "Smooth V3" {
+  sketch s on xy {
+    p = path([0, 0], line([0, 2 mm]),
+      spline([[2 mm, 3 mm], [4 mm, 4 mm], [7 mm, 4 mm]], smooth: start),
+      line([7 mm, 0]))
+  }
+  stock = extrude(s, 3 mm)
+}
+"#;
+    let m_smooth = evaluate(&parse(v3_smooth).unwrap(), &Default::default()).unwrap();
+    assert!(m_smooth.measurements().volume > 0.);
+    let v3_three = r#"partdown 3
+part "Three V3" {
+  sketch s on xy {
+    p = path([0, 0], spline([[4 mm, 3 mm], [8 mm, 0]]))
+  }
+  stock = extrude(s, 2 mm)
+}
+"#;
+    let m_three = evaluate(&parse(v3_three).unwrap(), &Default::default()).unwrap();
+    assert!(m_three.measurements().volume > 0.);
+}

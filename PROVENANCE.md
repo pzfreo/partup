@@ -13,6 +13,14 @@ Evidence for this milestone, linked by revision:
 
 These larger source files are outside the current subset. Only their structural observations inform this milestone. Future entries should identify the source revision, observed rule, local assumptions and independent test.
 
+## Partdown 3 open path splines (#175)
+
+[Issue #175](https://github.com/pzfreo/partup/issues/175) links [Youngermaster/corner-stack-shelf](https://github.com/Youngermaster/corner-stack-shelf/tree/e35f5d90283c694697373505198f133327ba335d) (commit `e35f5d90283c694697373505198f133327ba335d`, accessed 2026-12-26 UTC, CC BY 4.0). Two published Partdown 3 ribs and matching STEP exports with nine and thirteen stations show knot intervals proportional to square roots of chord lengths and zero third-derivative jump at the first and last interior knots, establishing centripetal (`α = 0.5`) not-a-knot cubic interpolation for unconstrained Partdown 3 open path splines (`n >= 4`). Partdown 2 longer open splines, closed `spline(plot(...))` profiles and spatial `tube(spline(...))` paths remain distinct. Original tests in `src/step/smooth.rs` and `tests/profile_forms.rs` check knot ratios, station interpolation, mixed-version sibling imports and the analytic uneven-arch volume.
+
+## C² multi-span cubic joins and side-offset mask diagnostics (#173, #176)
+
+[Issue #173](https://github.com/pzfreo/partup/issues/173) provides a standalone Partdown 2 mitered boss chamfer where three consecutive four-station cubic runs meet with `C²` continuity and third-derivative jumps at `±4.75`. Exact cubic knot removal (`s = 3 -> 2 -> 1`, preserving simple interior knots where third derivatives differ) joins consecutive smooth wall spans while keeping all merged curve aliases and never collapsing a closed all-spline loop below two edges. [Issue #176](https://github.com/pzfreo/partup/issues/176) reports the misleading `"boolean removed all material"` diagnostic when a positive side offset's `within:` mask misses or only touches the added layer. Original tests live in `src/step/smooth.rs`, `tests/profile_forms.rs` and `tests/named_sides.rs`.
+
 ## Split cubic profiles (#170, #172)
 
 [Issue #170](https://github.com/pzfreo/partup/issues/170) and [issue #172](https://github.com/pzfreo/partup/issues/172) provide standalone Partdown 2 reproductions. The common construction follows from Bézier subdivision. The tangent control legs at the split have lengths proportional to the parameter intervals. Recover the outer handles using that ratio and verify every subdivided control point. Original tests use x = 6 − t²/16, integrate the radius or its square and choose round and bevel contacts at t = 0. The boss test integrates the area between the parabola and its chord and checks the bounded spline after STEP readback.

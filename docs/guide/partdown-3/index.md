@@ -211,3 +211,21 @@ part "Riser" {
 The riser stays 18 mm wide at z = 3 mm. The top narrows by 14 tan(12°) mm across both faces. The base widens by 6 tan(12°) mm. Below-plane continuation is a PartUp interpretation. Select only `blank.end` to keep the start cap vertical.
 
 Use unique vertical planar start or end caps, a positive angle below 90° and an XY neutral plane. The parser rejects point selection and other pull directions. The separate extrusion option `draft:` changes a profile as it travels along its extrusion direction.
+
+## Open path splines in Partdown 3
+
+In Partdown 3, unconstrained open `spline(...)` path runs with four or more stations (counting the preceding path point) use **centripetal (`α = 0.5`) not-a-knot cubic interpolation**: parameter intervals scale with the square root of each chord length and third derivatives remain continuous across the first and last interior stations.
+
+```text
+partdown 3
+part "Uneven arch" {
+  sketch panel on xy {
+    outline = path([0, 0], line([24 mm, 0]), line([24 mm, 3 mm]),
+      spline([[22 mm, 6 mm], [17 mm, 7 mm], [14 mm, 9 mm], [11 mm, 10 mm],
+              [8 mm, 8 mm], [5 mm, 7 mm], [1 mm, 6 mm], [0, 4 mm]]))
+  }
+  rib = extrude(panel, 2 mm)
+}
+```
+
+This 2 mm extrusion measures 355.246710825 mm³. Closed `spline(plot(...))` profiles, spatial `tube(spline(...))` paths, `smooth:`-constrained joins and Partdown 2 multi-station (five or more stations) open splines keep their separate rules. See [the CC BY 4.0 shelf measurements](https://github.com/pzfreo/partup/blob/main/PROVENANCE.md#partdown-3-open-path-splines-175) for the published evidence behind this rule.
