@@ -13,6 +13,10 @@ Evidence for this milestone, linked by revision:
 
 These larger source files are outside the current subset. Only their structural observations inform this milestone. Future entries should identify the source revision, observed rule, local assumptions and independent test.
 
+## Partdown 2 cut examples (#142, #143, #150)
+
+PartUp issues #142, #143 and #150 and the operations already covered by tests/public_forms.rs motivate three original Partdown 2 examples. A translated pyramid uses perpendicular height and its first moment about the stock centre. An annular sector uses a quarter-annulus integral to distinguish the two possible sweep directions at equal volume. A radial tool removes cylinders from two disjoint straight walls. The examples describe geometry only and make no assumption about Boolean evaluation order.
+
 ## Partdown 2 profile examples (#157, #158)
 
 PartUp #157 and #158 request guide coverage. The rules here follow the existing open interpolation and planar offset implementations. Independent examples use no outside designs or paired files. For the arch, chord lengths 5, 11.25 and 5 give centripetal intervals proportional to 2, 3 and 2. With the parameter centred at zero, symmetry and the four station values give x = 9.625 + 3.975u − 0.1u³ and y = 3.675 − 0.3u². The integral of (2 + y) dx checks area. For the offsets, a stadium adds two semicircles to a rectangle, and the inset elbow retains a unit square less a quarter disk beside its two rectangular arms.

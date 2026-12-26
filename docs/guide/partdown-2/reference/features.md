@@ -7,7 +7,8 @@ xy|xz|yz [(offset)] | face | frameName | place(origin: triple, z: triple [, x: t
 extrude(sketch, [height:] length [, from: length] [, down: bool | both: bool] [, draft: angle])
 cut(sketch [, depth: length] [, from: length] [, outside: bool] [, down: bool | both: bool])
 cut(sketch, depth: length [, from: length] [, down: bool], draft: angle)
-revolve|cut(sketch, axis: x|y|pair [, at: length] [, angle: angle])
+revolve(sketch, axis: x|y|pair [, at: length] [, angle: angle])
+cut(sketch, axis: x|y|pair [, at: length] [, angle: angle] [, outside: bool])
 union|difference|intersection(first, second)
 principal = (xy | xz | yz) [(offset)]
 split(by: principal, half: 0|1)
@@ -134,6 +135,26 @@ part "Additive and subtractive turns" {
 }
 ```
 
+### Keep or remove a major sector
+
+The axis belongs to the cutting sketch. With `axis:x` and no offset, the axis runs along local X through the sketch origin. A positive angle carries the positive local Y radius toward the sketch normal. A negative angle reverses the turn. An angle greater than 180 degrees sweeps the long way around.
+
+**`sector_mask.part`**
+
+```text
+partdown 2
+part "Three quarters" {
+  sketch bar on xy { wall = rect(4,3,center:[0,6.5]) }
+  sleeve = revolve(bar,axis:x)
+  sketch mask on place(origin:[0,0,0],z:[0,-1,0],x:[1,0,0]) {
+    band = rect(6,5,center:[0,6.5])
+  }
+  retained = cut(mask,axis:x,angle:270 deg,outside:true)
+}
+```
+
+Here local X is world +X, local Y is world +Z and the sketch normal is world −Y. Starting at +Z, the cutter passes −Y and −Z before reaching +Y. With `outside:true`, the cut keeps the overlap, a 270 degree sector of volume 117π mm³. Omit `outside:true` to remove that sector and leave the 90 degree quadrant with positive Y and Z, of volume 39π mm³.
+
 ## Vector axis
 
 A nonzero local direction [u,v] defines a line through the sketch origin. A signed offset uses the unit direction parallel to [−v,u]. The example turns half a ring around local X.
@@ -250,6 +271,29 @@ part "Spin a feature" {
   pins = spin(pin,count:3,step:90 deg,about:z)
 }
 ```
+
+### Spin a named depth cut
+
+Pass the cut feature to `spin` to repeat the holes it makes. The count includes the original position. Without an explicit step, four positions are spaced 90 degrees apart.
+
+**`radial_ports.part`**
+
+```text
+partdown 2
+part "Nested frames" {
+  sketch plan on xy {
+    outer = rect(32,32) - rect(26,26)
+    inner = rect(20,20) - rect(14,14)
+    frames = outer + inner
+  }
+  stock = extrude(plan,8)
+  sketch tool on yz(17) { port = circle(r:1,center:[0,4]) }
+  bore = cut(tool,depth:11)
+  ports = spin(bore,count:4,about:z)
+}
+```
+
+The first tool starts at X = 17 mm and travels 11 mm toward −X. It crosses the outer frame from X = 16 to 13 mm, passes through air, then crosses the inner frame from X = 10 to 7 mm. The gap counts toward the depth. Each station cuts two 3 mm walls, giving eight bore walls across the two separate frames. The total removed volume is 24π mm³.
 
 ## Inline sketch placement
 

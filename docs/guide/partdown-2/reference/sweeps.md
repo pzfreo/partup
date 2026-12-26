@@ -3,7 +3,9 @@
 Use a loft to change the cross-section, a sweep to carry a sketch, or a tube to specify a circular section directly. Points along a spatial path are world triples. Leave room for the section to turn without crossing itself.
 
 ```ebnf
-loft([section, section, ...]) | cut(loft: [section, section, ...])
+loft([section, section, ...])
+cut(loft: [section, section, ...] [, outside: bool])
+cut(loft: [section], to: triple [, outside: bool])
 tube|cut(along: path, d: length [, bend: length] [, wall: length])
 path = triples | spline(triples) | helix(d: length, pitch: length, turns: number [, about: place(...)])
 sweep(section, along: triples [, bend: length])
@@ -45,6 +47,29 @@ part "Lofted cut" {
   port = cut(loft:[a,b])
 }
 ```
+
+### Cut from one section to a point
+
+On main, give `loft:` a list containing one sketch and supply `to:` as a world XYZ point off its plane. The sketch placement moves the base. It does not transform the target.
+
+**`point_mask.part`**
+
+```text
+partdown 2
+part "Oblique pyramid" {
+  sketch box on xy(-10) { outline = rect(20,20) }
+  stock = extrude(box,20)
+  sketch base on place(origin:[1,0,-2],z:[0,0.8,0.6],x:[1,0,0]) {
+    foot = rect(6,4)
+  }
+  retained = cut(loft:[base],to:[3,6,0],outside:true)
+}
+```
+
+The base centre is (1, 0, −2) mm. The vector to the apex is (2, 6, 2) mm. Its dot product with the unit normal (0, 0.8, 0.6) gives a perpendicular height of 6 mm. The rectangular pyramid fits inside the stock.
+
+- `cut(loft:[base],to:[3,6,0],outside:true)` keeps the overlap. Its volume is 6 × 4 × 6 / 3 = 48 mm³.
+- `cut(loft:[base],to:[3,6,0])` removes the pyramid, leaving an enclosed cavity and 7952 mm³ of material.
 
 ## Hollow tube
 

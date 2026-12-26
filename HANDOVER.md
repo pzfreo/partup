@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Partdown 2 cut examples (#142, #143, #150)
+
+The Partdown 2 guide now demonstrates an inclined loft cutter with a world apex, a major swept cut and a spun bore across two separate frames. tests/cut_guide.rs reads the named examples directly. The downloadable archive and printable guide cover 124 runnable examples.
+
 ## Post-Build Audit and Design-Stated Checks (post-0.2.8)
 
 - **Geometric & DFM audit (`src/audit.rs`, `src/cli_audit.rs`, `partup audit`)**: Added `AuditOptions`, `AuditReport`, `AuditWarning`, `WallMeasurement`, and `.audit(&AuditOptions)` on `Compiled`, `Assembly`, and `LoadedStep`. Detects B-rep validity issues, self-crossings, disconnected solids, `haecceity` open mesh edges and edge/corner gaps, sliver faces, tiny/self-intersecting fillets, vanished finishes, and thin walls (analytic opposed planes, concentric cylinders, hole-to-plane walls, hole-to-hole webs, and inward raycast with analytic surface refinement). `partup audit` works on `.part`, `.asm`, and `.step` files and exits `0` with warnings unless `--strict` is set.

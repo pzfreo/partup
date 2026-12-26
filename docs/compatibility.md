@@ -8,6 +8,10 @@ Source arguments keep their dimensions through sibling imports, imported tools a
 
 Rust callers can read `ast::Part::version` and `Assembly::version`. Code constructing a `Part` using a struct literal must now provide its language version.
 
+## Partdown 2 cut examples (#142, #143, #150)
+
+The [single-section loft cut](guide/partdown-2/reference/sweeps.md#cut-from-one-section-to-a-point) uses a world-space apex. For [partial turns](guide/partdown-2/reference/features.md#keep-or-remove-a-major-sector), the angle is measured in the placed sketch frame. In both cases `outside:true` keeps the intersection. The [spun depth cut](guide/partdown-2/reference/features.md#spin-a-named-depth-cut) counts the original station and traverses the full depth, including gaps between walls.
+
 ## Partdown 2 profile examples (#157, #158)
 
 The [four-station path](guide/partdown-2/reference/paths.md#four-stations-between-lines) uses the preceding endpoint and three supplied pairs. The [signed offsets](guide/partdown-2/reference/profiles.md#convex-arcs-and-inward-corners) illustrate surviving convex arcs and an inset at a sharp reentrant corner. These examples cover planar regions without vanishing edges. They do not establish rules for smoothing constraints or general solid offsets.
