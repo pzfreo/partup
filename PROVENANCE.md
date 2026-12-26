@@ -1178,3 +1178,7 @@ The [rover assembly](https://github.com/letazancode/claude-3d-builds/blob/fa2d53
 The MIT [dragon assembly STEP](https://github.com/letazancode/claude-3d-builds/blob/fa2d53449a3dfe7c8356695c60f2af1f716740a7/builds/city-stomping-dragon/city-stomping-dragon.step) at the same revision as the [torso source](https://github.com/letazancode/claude-3d-builds/blob/fa2d53449a3dfe7c8356695c60f2af1f716740a7/builds/city-stomping-dragon/source/torso.part.txt) contains 25 product records and 24 manifold solid definitions. None of the product names identifies the torso. No isolated slab or radius convention could be established from that inventory. Keep the half-thickness check.
 
 The [pinned public gear revision](https://github.com/rjbarbour/aprilia-450/tree/16dd17da084a10324cf8bce4050a8233ef8d1dce) for #51 had no STEP or STP files in the complete tree inventory on 2026-12-26. The arc construction remains open.
+
+### Outline and qualified drilling controls (#53, 2026-12-26)
+
+The warning corner and hood entries in the [public evidence recheck](#public-evidence-recheck-2026-12-26) establish a supported XZ cap intersection and a point qualifier on a named drilling cap. Only design syntax was used. Reusing the section of a single-loop unmodified extrusion, requiring a world point in the cap interior and constraining all drill centres to that fragment are conservative local rules. The triangle integral and split-deck controls are original.

@@ -651,6 +651,7 @@ fn union(mut regions: Vec<Region>) -> R<Region> {
     Ok(regions.pop().unwrap())
 }
 struct SketchEval<'a> {
+    support: Option<&'a Section>,
     profiles: &'a [(String, Profile)],
     env: &'a Env,
     formulas: &'a super::Formulas<'a>,
@@ -1073,6 +1074,7 @@ impl SketchEval<'_> {
                     local.insert(name.clone(), eval(e, self.env)?);
                 }
                 SketchEval {
+                    support: self.support,
                     profiles: &[],
                     env: &local,
                     names: Default::default(),
@@ -1105,6 +1107,27 @@ impl SketchEval<'_> {
                     .transpose()?
                     .unwrap_or(0.),
             ),
+            Profile::Outline => {
+                let boundary = match self.support {
+                    Some(Section::Rectangle {
+                        width,
+                        depth,
+                        bore: None,
+                    }) => Native::rect(V::ZERO, *width, *depth),
+                    Some(Section::Circle { diameter }) => Native::circle(V::ZERO, *diameter),
+                    Some(Section::Contours(islands))
+                        if islands.len() == 1 && islands[0].len() == 1 =>
+                    {
+                        crate::step::profile(&islands[0])
+                    }
+                    _ => {
+                        return Err(
+                            "outline() requires one unmodified linear cap without holes".into()
+                        );
+                    }
+                };
+                Region::of(&boundary).map_err(error)
+            }
             Profile::Reference(name) => self
                 .names
                 .get(name)
@@ -1352,8 +1375,18 @@ fn ellipse_instances(ctx: &SketchEval, p: &Profile) -> R<Option<Vec<(crate::ir::
 }
 
 pub(super) fn section(sketch: &Sketch, env: &Env, formulas: &super::Formulas) -> R<Section> {
+    supported_section(sketch, env, formulas, None)
+}
+
+pub(super) fn supported_section(
+    sketch: &Sketch,
+    env: &Env,
+    formulas: &super::Formulas,
+    support: Option<&Section>,
+) -> R<Section> {
     let budget = std::cell::Cell::new(1024);
     let mut ctx = SketchEval {
+        support,
         profiles: &sketch.profiles,
         formulas,
         budget: &budget,
@@ -1576,6 +1609,7 @@ fn contours(region: Region) -> R<Section> {
 
 pub(super) fn centers(t: &Transform, env: &Env) -> R<Vec<[f64; 2]>> {
     let ctx = SketchEval {
+        support: None,
         profiles: &[],
         env,
         names: Default::default(),
@@ -1798,6 +1832,7 @@ fn boundary_index(
     label: usize,
 ) -> R<usize> {
     let ctx = SketchEval {
+        support: None,
         profiles: &sketch.profiles,
         formulas,
         budget: &std::cell::Cell::new(1024),

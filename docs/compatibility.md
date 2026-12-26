@@ -723,9 +723,7 @@ The [read-only follow-up](../PROVENANCE.md#public-evidence-recheck-2026-12-26) c
 | --- | --- |
 | Standalone spline region | How the boundary closes and which endpoint tangents apply |
 | Spline in a stroke | A parallel curve with measured width through a bend and defined end caps |
-| Profile intersection using `outline()` | Which loops survive on an input with a hole and a second island |
 | SVG import | View-box transform and fill rule for the observed width and placement |
-| Qualified cap near a point | The candidate faces and tie rule on a split cap before drilling |
 | Indexed counterbore floor | Which step the index denotes and the resulting frame origin and normal |
 | Rib on an offset plane | Which side grows and where the rib terminates against stock |
 | Wrapped cut | Mapping and depth direction on the observed revolved support |
@@ -774,3 +772,11 @@ In `joint crank = revolute(hub.tip, lever.pivot, motor:hub)`, the motor identifi
 PartUp recognises a through slot with two straight walls and two semicircular ends joining the same pair of parallel faces. The pin must overlap the plate axially and stay on the centreline. Beyond an end centre the extra travel is at most the slot radius minus the pin radius. For example, a Ø3 pin in a 4 mm wide slot with ends at ±5 mm can reach ±5.5 mm. These are static checks. They do not position disconnected components, solve a mechanism, animate motion or check unrelated collisions. Ambiguous geometry and unsupported slots fail explicitly.
 
 Rust callers can inspect `Assembly.relationships` by declaration name, including qualified names in nested assemblies. The flat STEP snapshot carries geometry only. See [the original controls](https://github.com/pzfreo/partup/blob/main/tests/relationships.rs).
+
+### Supported outlines and drilling witnesses
+
+In a sketch on the unmodified cap of the first linear extrusion, `mark = band & outline()` clips a region to the cap in sketch coordinates. The section must have one boundary of lines and circular arcs or be a disk. A matching principal face such as `front` on an XZ extrusion also works. A side wall, previously edited stock, islands or holes need separate projection or loop-selection rules and give an error.
+
+For `hole(base.top.near([-8,0,5]), at:[[-6,3],[-6,-3]], d:2)`, the 3D witness must be inside the named cap on the solid immediately before drilling. The point selects a single surviving fragment. All drilling centres must project onto the interior of that same fragment. Edges, witnesses away from the surface and patterns spanning fragments fail. The same check applies to `bottom`, `start` and `end` on ascending linear supports.
+
+The [independent tests](https://github.com/pzfreo/partup/blob/main/tests/support_outline.rs) integrate a band across a triangle, repeat the integral with corner rounds and measure two cylindrical bores on a grooved deck after STEP transfer.

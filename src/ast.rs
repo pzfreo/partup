@@ -94,6 +94,7 @@ pub struct Sketch {
 }
 #[derive(Debug, PartialEq)]
 pub enum Profile {
+    Outline,
     SculptGroup(Box<SculptItem>),
     Text {
         value: String,
@@ -273,6 +274,7 @@ pub enum Statement {
         step: Option<Expr>,
     },
     Drill {
+        witness: Option<Box<[Expr; 3]>>,
         station: Option<Expr>,
         name: String,
         support: FaceRef,

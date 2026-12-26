@@ -266,6 +266,8 @@ pub struct SweepFeature {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct DrillPattern {
+    /// Interior world point selecting a single cap fragment before drilling.
+    pub witness: Option<[f64; 3]>,
     /// Explicit entry plane for local centres, otherwise use the named cap.
     pub placement: Option<Frame>,
     pub name: String,

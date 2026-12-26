@@ -997,6 +997,7 @@ fn history<'a>(
                 }
             }
             Statement::Drill {
+                witness,
                 station,
                 name,
                 support,
@@ -1160,6 +1161,7 @@ fn history<'a>(
                     }
                 }
                 following.push(Operation::Drill(DrillPattern {
+                    witness: witness.as_ref().map(|p| xyz(p, env)).transpose()?,
                     name: name.clone(),
                     support: key,
                     plane,
@@ -1209,6 +1211,19 @@ fn history<'a>(
                         )
                     }
                 };
+                // Only an untouched linear cap has exactly the original section
+                // in these sketch coordinates. A side face needs another projection.
+                let boundary = match (&s.support, &first) {
+                    (Support::Face(face), Some(stock))
+                        if following.is_empty()
+                            && face.feature == stock.feature
+                            && stock.motion == Motion::Linear
+                            && stock.plane == plane =>
+                    {
+                        Some(&stock.section)
+                    }
+                    _ => None,
+                };
                 if sketches
                     .insert(
                         s.name.clone(),
@@ -1218,7 +1233,7 @@ fn history<'a>(
                             offset,
                             sign,
                             support,
-                            planar::section(s, env, &special.formulas)?,
+                            planar::supported_section(s, env, &special.formulas, boundary)?,
                         ),
                     )
                     .is_some()

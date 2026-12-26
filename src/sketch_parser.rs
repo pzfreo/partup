@@ -403,6 +403,7 @@ impl Reader<'_> {
                             turn,
                         }
                     }
+                    "outline" => Profile::Outline,
                     "rect" => {
                         let w = self.expr()?;
                         self.expect(",")?;

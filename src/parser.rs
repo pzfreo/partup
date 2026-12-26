@@ -1164,6 +1164,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
             // Only a terminal single hole needs the dedicated PMI representation.
             // Emit an earlier one in order, then revisit the unconsumed statement.
             history.push(Statement::Drill {
+                witness: None,
                 station: None,
                 name: pending.name,
                 support: pending.support,
@@ -2130,6 +2131,17 @@ pub fn parse(source: &str) -> Result<Part, String> {
                     } else {
                         String::new()
                     };
+                    let witness = if matches!(role.as_str(), "top" | "bottom" | "start" | "end")
+                        && r.take(".")
+                    {
+                        r.expect("near")?;
+                        r.expect("(")?;
+                        let point = r.triple()?;
+                        r.expect(")")?;
+                        Some(point)
+                    } else {
+                        None
+                    };
                     let support = FaceRef { feature, role };
                     let before = r.rest;
                     for t in [",", "at", ":"] {
@@ -2201,6 +2213,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         _ => return Err(r.error("expected counterbore diameter and depth")),
                     };
                     if simple
+                        && witness.is_none()
                         && bore.is_none()
                         && depth.is_none()
                         && sink.is_none()
@@ -2217,6 +2230,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         });
                     } else {
                         history.push(Statement::Drill {
+                            witness,
                             station,
                             name,
                             support,

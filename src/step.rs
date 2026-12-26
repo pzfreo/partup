@@ -1573,6 +1573,9 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 if p.placement.is_none() && !topology(&solid, m).faces.contains_key(&p.support) {
                     return Err(format!("missing hole support {}", p.support).into());
                 }
+                if let Some(point) = p.witness {
+                    verify_drill_cap(&solid, p, point)?;
+                }
                 feature_kinds.insert(p.name.clone(), Boolean::Cut);
                 let mut result = solid;
                 let mut tools = Brep::new();
@@ -2107,6 +2110,40 @@ fn direction([x, y, _]: [f64; 3]) -> Option<&'static str> {
         None
     }
 }
+/// Resolve the whole pattern on the pre-drill solid. A preceding hole in
+/// this same pattern must not change the face selected for later centres.
+fn verify_drill_cap(b: &Brep, drill: &crate::ir::DrillPattern, point: [f64; 3]) -> Result6<()> {
+    use springrep::tol::LINEAR;
+    let interior = |p: Vec3| {
+        let (id, d) = measure::face_at(b, p)?;
+        if d > LINEAR || measure::edge_at(b, p).is_some_and(|(_, gap)| gap <= LINEAR) {
+            return None;
+        }
+        Some(id)
+    };
+    let selected = interior(vector(point)).ok_or("expected an interior cap witness")?;
+    let (feature, role) = drill
+        .support
+        .rsplit_once('.')
+        .ok_or("expected a cap support")?;
+    let alias = if drill.top { "end" } else { "start" };
+    let face = b.face(selected);
+    if !matches!(face.surface, Surface::Plane(_))
+        || !face
+            .names
+            .iter()
+            .any(|n| n.feature == feature && (n.face == role || n.face == alias))
+    {
+        return Err("witness is outside the named cap".into());
+    }
+    for &center in &drill.centers {
+        if interior(vector(drill.plane.world(center, drill.start))) != Some(selected) {
+            return Err("drill centre is outside the selected cap fragment".into());
+        }
+    }
+    Ok(())
+}
+
 fn topology(b: &Brep, m: &Model) -> Topology {
     let mut t = Topology::default();
     let mut labels = BTreeMap::new();
