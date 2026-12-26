@@ -206,3 +206,32 @@ fn coincident_spline_endpoints_do_not_request_periodic_interpolation() {
     let m = panel("spline([[0,2],[-3,0]]),spline([[0,-2],[3,0]])").unwrap();
     check(&m, 48., [0., 0., 1.5]);
 }
+
+#[test]
+fn standalone_spline_region() {
+    // Equal chords interpolate y=3(1-x²/4), area 8, centroid y=6/5.
+    let samples = "[[-2,0],[0,3],[2,0]]";
+    for profile in [
+        "spline(stations)",
+        "spline([[2,0],[0,3],[-2,0]])",
+        "path([-2,0],spline([[0,3],[2,0]]))",
+    ] {
+        let m = model(&format!(
+            "let stations={samples} sketch s on xy {{a={profile}}} plate=extrude(s,4)"
+        ))
+        .unwrap();
+        check(&m, 32., [0., 1.2, 2.]);
+    }
+    for points in [
+        "[[0,0],[1,1]]",
+        "[[0,0],[1,1],[0,0]]",
+        "[[0,0],[2,1],[2,1],[3,0]]",
+    ] {
+        assert!(
+            model(&format!(
+                "sketch s on xy {{a=spline({points})}} plate=extrude(s,4)"
+            ))
+            .is_err()
+        );
+    }
+}

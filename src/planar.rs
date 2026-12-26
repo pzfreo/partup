@@ -1092,6 +1092,7 @@ impl SketchEval<'_> {
         }
         let child = |p| self.region(p, depth + 1);
         match profile {
+            Profile::SplineRegion(_) => Err("spline region requires a standalone outline".into()),
             Profile::SculptGroup(_) => Err("sculpt group cannot be used as a planar region".into()),
             Profile::Text {
                 value,
@@ -1457,6 +1458,29 @@ pub(super) fn supported_section(
                 if let Some(section) = touching_islands(&points, &radii)? {
                     return Ok(section);
                 }
+            }
+            Profile::SplineRegion(samples) => {
+                let points = ctx.positions(samples)?;
+                if points.len() < 3 || points.windows(2).any(|w| w[0].dist(w[1]) < 1e-9) {
+                    return Err(
+                        "spline region requires at least three samples without repeated neighbours"
+                            .into(),
+                    );
+                }
+                let first = points[0];
+                let last = points[points.len() - 1];
+                if first.dist(last) <= 1e-9 {
+                    return Err("single-spline loop requires a periodic curve".into());
+                }
+                let run = |points| crate::ir::PathRun {
+                    points,
+                    smooth_start: false,
+                    smooth_end: false,
+                };
+                return Ok(Section::SplinePath(vec![
+                    run(points.into_iter().map(array).collect()),
+                    run(vec![array(last), array(first)]),
+                ]));
             }
             Profile::Path(start, steps, None)
                 if steps.iter().any(|s| matches!(s, Step::Spline(..))) =>

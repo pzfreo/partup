@@ -127,6 +127,14 @@ impl Reader<'_> {
             Ok(false)
         }
     }
+    fn spline_samples(&mut self) -> R<Transform> {
+        self.skip();
+        if self.rest.starts_with('[') {
+            Ok(Transform::Repeat(self.points()?))
+        } else {
+            Ok(Transform::Named(self.ident()?.to_owned()))
+        }
+    }
     fn path2d(&mut self, stroke: bool) -> R<Profile> {
         self.skip();
         if stroke && !self.rest.starts_with('[') {
@@ -163,12 +171,7 @@ impl Reader<'_> {
             let kind = self.ident()?;
             self.expect("(")?;
             if kind == "spline" {
-                self.skip();
-                let points = if self.rest.starts_with('[') {
-                    Transform::Repeat(self.points()?)
-                } else {
-                    Transform::Named(self.ident()?.to_owned())
-                };
+                let points = self.spline_samples()?;
                 let (start, end) = if self.take(",") {
                     self.expect("smooth")?;
                     self.expect(":")?;
@@ -473,6 +476,7 @@ impl Reader<'_> {
                         self.expect(",")?;
                         Profile::Round(Box::new(child), self.expr()?)
                     }
+                    "spline" => Profile::SplineRegion(Box::new(self.spline_samples()?)),
                     "path" | "stroke" => self.path2d(kind == "stroke")?,
                     "slot" => {
                         self.expect("from")?;

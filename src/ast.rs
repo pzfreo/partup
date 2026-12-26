@@ -54,8 +54,8 @@ pub enum SculptItem {
     Slab(Box<Slab>),
     Cut(Vec<SlabTool>, Expr),
     Shape(Box<Brush>),
-    Group(Vec<SculptItem>, bool, Option<Expr>),
-    Call(String),
+    Group(Vec<SculptItem>, bool, Option<Expr>, Option<Box<[Expr; 3]>>),
+    Call(String, Vec<Expr>),
 }
 #[derive(Debug, PartialEq)]
 pub struct Brush {
@@ -126,6 +126,7 @@ pub enum Profile {
     BoundPolygon(Box<Transform>, Options),
     BoundStroke(Box<Transform>, Expr),
     Ngon(Expr, Expr, Options),
+    SplineRegion(Box<Transform>),
     Path(Coord, Vec<Step>, Option<Expr>),
     Slot(Coord, Coord, Expr, Option<Expr>),
     Combine(Box<Profile>, Op, Box<Profile>),

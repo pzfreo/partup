@@ -231,9 +231,39 @@ type P = [f64; 3];
 fn union_distance(d: f64, shape: f64, blend: f64) -> f64 {
     d.min(shape) - (blend - (d - shape).abs()).max(0.).powi(2) / (4. * blend.max(1e-9))
 }
-fn brush(b: &crate::ir::Brush, p: P) -> f64 {
+// Build each planar distance field once, even for paired or nested groups.
+struct Prepared<'a> {
+    source: &'a crate::ir::Brush,
+    slab: Option<SlabField>,
+    sampled: std::cell::Cell<bool>,
+    children: Vec<Prepared<'a>>,
+}
+impl<'a> Prepared<'a> {
+    fn new(source: &'a crate::ir::Brush) -> Result6<Self> {
+        let slab = source
+            .slab
+            .as_ref()
+            .map(|s| SlabField::new(&s.section, s.plane, s.height, s.radius, source.blend))
+            .transpose()?;
+        let children = source
+            .children
+            .iter()
+            .map(Self::new)
+            .collect::<Result6<_>>()?;
+        Ok(Self {
+            source,
+            slab,
+            children,
+            sampled: Default::default(),
+        })
+    }
+    fn complete(&self) -> bool {
+        (self.slab.is_none() || self.sampled.get()) && self.children.iter().all(Self::complete)
+    }
+}
+fn brush(b: &Prepared, p: P) -> f64 {
     let d = single(b, p);
-    if b.pair {
+    if b.source.pair {
         d.min(single(b, [-p[0], p[1], p[2]]))
     } else {
         d
@@ -249,11 +279,24 @@ fn local_point(mut p: P, turn: P) -> P {
 
     p
 }
-fn single(b: &crate::ir::Brush, mut p: P) -> f64 {
-    if !b.children.is_empty() {
-        return b.children.iter().fold(f64::INFINITY, |d, c| {
-            union_distance(d, brush(c, p), c.blend)
+fn single(node: &Prepared, mut p: P) -> f64 {
+    let b = node.source;
+    if !node.children.is_empty() {
+        for (x, t) in p.iter_mut().zip(b.origin) {
+            *x -= t;
+        }
+        return node.children.iter().fold(f64::INFINITY, |d, c| {
+            union_distance(d, brush(c, p), c.source.blend)
         });
+    }
+    if let Some(s) = &node.slab {
+        let [u, v, w] = s.axes;
+        let d = distance(&s.shapes, Vec2::new(p[u], p[v])) + s.radius;
+        let field = box_distance(d, p[w].abs() - s.half + s.radius) - s.radius;
+        if field < 0. {
+            node.sampled.set(true);
+        }
+        return field;
     }
     let mut best = f64::INFINITY;
     if b.stations.len() == 1 {
@@ -289,7 +332,8 @@ fn ellipsoid(p: P, r: P) -> f64 {
     }
     n * (n - 1.) / vector(std::array::from_fn(|i| p[i] / (r[i] * r[i]))).norm()
 }
-fn bounds(b: &crate::ir::Brush) -> (P, P) {
+fn bounds(node: &Prepared) -> (P, P) {
+    let b = node.source;
     let mut low = [f64::INFINITY; 3];
     let mut high = [f64::NEG_INFINITY; 3];
     for (c, r) in &b.stations {
@@ -304,12 +348,19 @@ fn bounds(b: &crate::ir::Brush) -> (P, P) {
             high[k] = high[k].max(c[k] + pad);
         }
     }
-    for child in &b.children {
+    if let Some(s) = &node.slab {
+        s.extend(&mut low, &mut high);
+    }
+    for child in &node.children {
         let (a, c) = bounds(child);
         for k in 0..3 {
             low[k] = low[k].min(a[k] - b.blend);
             high[k] = high[k].max(c[k] + b.blend);
         }
+    }
+    for k in 0..3 {
+        low[k] += b.origin[k];
+        high[k] += b.origin[k];
     }
     if b.pair {
         high[0] = high[0].max(-low[0]);
@@ -406,15 +457,16 @@ impl Grid {
         (((a - self.lo[k]) / self.h) as usize)
             ..(((b - self.lo[k]) / self.h + 2.) as usize).min(self.size[k])
     }
-    fn paint(&mut self, b: &crate::ir::Brush) {
-        let (a, c) = bounds(b);
+    fn paint(&mut self, node: &Prepared) -> Result6<()> {
+        let b = node.source;
+        let (a, c) = bounds(node);
         let [nx, ny, _] = self.size;
         for z in self.range(2, a[2], c[2]) {
             for y in self.range(1, a[1], c[1]) {
                 for x in self.range(0, a[0], c[0]) {
                     let p = std::array::from_fn(|i| self.lo[i] + [x, y, z][i] as f64 * self.h);
                     let d = &mut self.v[x + nx * (y + ny * z)];
-                    let shape = brush(b, p);
+                    let shape = brush(node, p);
                     if let Some(by) = b.by {
                         let t = (1. - shape.max(0.) / b.blend.max(1e-9)).clamp(0., 1.);
                         *d -= by * t * t * (3. - 2. * t);
@@ -424,6 +476,10 @@ impl Grid {
                 }
             }
         }
+        if !node.complete() {
+            return Err("no slab interior at this sampling detail".into());
+        }
+        Ok(())
     }
     fn subtract_boxes(&mut self, tools: &[BoxTool], blend: f64) {
         let [nx, ny, _] = self.size;
@@ -548,10 +604,13 @@ pub(super) fn sample(m: &Model) -> Result6<Brep> {
                 s.extend(&mut a, &mut c);
             }
             let mut slabs = Vec::new();
+            let mut brushes = Vec::new();
             for op in ops {
                 match op {
                     SculptOp::Paint(b) => {
-                        let (l, u) = bounds(b);
+                        let prepared = Prepared::new(b)?;
+                        let (l, u) = bounds(&prepared);
+                        brushes.push(prepared);
                         for k in 0..3 {
                             a[k] = a[k].min(l[k]);
                             c[k] = c[k].max(u[k]);
@@ -590,9 +649,12 @@ pub(super) fn sample(m: &Model) -> Result6<Brep> {
                 s.paint(&mut grid)?;
             }
             let mut fields = slabs.into_iter();
+            let mut brushes = brushes.into_iter();
             for op in ops {
                 match op {
-                    SculptOp::Paint(b) => grid.paint(b),
+                    SculptOp::Paint(_) => {
+                        grid.paint(&brushes.next().ok_or("missing brush field")?)?
+                    }
                     SculptOp::Slab { .. } => fields
                         .next()
                         .ok_or("missing slab field")?

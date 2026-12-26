@@ -406,9 +406,6 @@ impl<'a> Reader<'a> {
         }
         self.rest = start_body;
         let body = if head == Some("group") {
-            if !args.is_empty() {
-                return Err(self.error("group formulas require zero parameters"));
-            }
             Profile::SculptGroup(Box::new(self.sculpt_item(0)?))
         } else if self.take("plot") {
             let (var, range) = self.plot_range()?;
@@ -433,6 +430,55 @@ impl<'a> Reader<'a> {
             kind: ExprKind::Formula(args, Box::new(body)),
         })
     }
+    fn placed_sculpt(&mut self, name: &str) -> Result<Sculpt, String> {
+        for k in ["group", "(", "[", "slab", "("] {
+            self.expect(k)?;
+        }
+        let Slab {
+            outline,
+            thickness,
+            radius,
+        } = self.slab(name, true)?;
+        for k in [")", "]", ",", "at", ":"] {
+            self.expect(k)?;
+        }
+        let origin = self.triple()?;
+        for k in [")", ",", "ball", "("] {
+            self.expect(k)?;
+        }
+        let center = self.triple()?;
+        for k in [",", "d", ":"] {
+            self.expect(k)?;
+        }
+        let diameters = self.triple()?;
+        let blend = if self.take(",") {
+            self.expect("blend")?;
+            self.expect(":")?;
+            Some(self.expr()?)
+        } else {
+            None
+        };
+        for k in [")", "]", ",", "blend", ":"] {
+            self.expect(k)?;
+        }
+        let default_blend = self.expr()?;
+        for k in [",", "detail", ":"] {
+            self.expect(k)?;
+        }
+        let detail = self.expr()?;
+        self.expect(")")?;
+        Ok(Sculpt {
+            outline,
+            thickness,
+            radius,
+            origin,
+            center,
+            diameters,
+            blend,
+            default_blend,
+            detail,
+        })
+    }
     fn sculpt_list(&mut self, depth: usize) -> Result<Vec<SculptItem>, String> {
         if depth > 12 {
             return Err(self.error("sculpt nesting limit"));
@@ -450,7 +496,10 @@ impl<'a> Reader<'a> {
         }
         Ok(items)
     }
-    fn sculpt_options(&mut self) -> Result<(bool, Option<Expr>), String> {
+    fn sculpt_options(
+        &mut self,
+        mut origin: Option<&mut Option<Box<[Expr; 3]>>>,
+    ) -> Result<(bool, Option<Expr>), String> {
         let mut pair = None;
         let mut blend = None;
         while self.take(",") {
@@ -466,7 +515,14 @@ impl<'a> Reader<'a> {
                 self.expect(":")?;
                 blend = Some(self.expr()?);
             } else {
-                return Err(self.error("invalid or duplicate sculpt option"));
+                if let Some(slot) = origin.take()
+                    && self.take("at")
+                {
+                    self.expect(":")?;
+                    *slot = Some(self.triple()?);
+                } else {
+                    return Err(self.error("invalid or duplicate sculpt option"));
+                }
             }
         }
         self.expect(")")?;
@@ -494,7 +550,7 @@ impl<'a> Reader<'a> {
                 self.expect(k)?;
             }
             let at = self.triple()?;
-            let (pair, blend) = self.sculpt_options()?;
+            let (pair, blend) = self.sculpt_options(None)?;
             if blend.is_some() {
                 return Err(self.error("set blend on the sculpt cut"));
             }
@@ -516,7 +572,7 @@ impl<'a> Reader<'a> {
         Ok(SculptItem::Cut(tools, blend))
     }
     fn sculpt_item(&mut self, depth: usize) -> Result<SculptItem, String> {
-        if depth == 0 && self.take("slab") {
+        if self.take("slab") {
             self.expect("(")?;
             let slab = self.slab("slab", false)?;
             self.expect(")")?;
@@ -529,15 +585,23 @@ impl<'a> Reader<'a> {
             self.expect("(")?;
             self.expect("[")?;
             let children = self.sculpt_list(depth + 1)?;
-            let (pair, blend) = self.sculpt_options()?;
-            return Ok(SculptItem::Group(children, pair, blend));
+            let mut origin = None;
+            let (pair, blend) = self.sculpt_options(Some(&mut origin))?;
+            return Ok(SculptItem::Group(children, pair, blend, origin));
         }
         let start = self.rest;
         let key = self.ident()?;
         if self.formulas.contains_key(key) && !matches!(key, "ball" | "limb" | "raise") {
             self.expect("(")?;
+            let mut args = vec![];
+            for i in 0..self.formulas[key] {
+                if i != 0 {
+                    self.expect(",")?;
+                }
+                args.push(self.expr()?);
+            }
             self.expect(")")?;
-            return Ok(SculptItem::Call(key.into()));
+            return Ok(SculptItem::Call(key.into(), args));
         }
         self.rest = start;
         let r = self;
@@ -604,7 +668,7 @@ impl<'a> Reader<'a> {
         } else {
             None
         };
-        let (pair, blend) = r.sculpt_options()?;
+        let (pair, blend) = r.sculpt_options(None)?;
         if raised && (pair || depth > 0) {
             return Err(r.error("raise requires the outer sculpt list"));
         }
@@ -1284,11 +1348,11 @@ pub fn parse(source: &str) -> Result<Part, String> {
                 }
                 "sculpt" => {
                     r.expect("[")?;
-                    let start = r.rest;
-                    let placed_slab =
-                        r.take("group") && r.take("(") && r.take("[") && r.take("slab");
-                    r.rest = start;
-                    if !placed_slab {
+                    let mark = (r.rest, r.nodes);
+                    if let Ok(placed) = r.placed_sculpt(&name) {
+                        history.push(Statement::Sculpt(name, Box::new(placed)));
+                    } else {
+                        (r.rest, r.nodes) = mark;
                         let seed = if r.take("slab") {
                             r.expect("(")?;
                             let slab = r.slab(&name, false)?;
@@ -1313,57 +1377,6 @@ pub fn parse(source: &str) -> Result<Part, String> {
                             brushes,
                             Box::new([blend, detail]),
                             seed,
-                        ));
-                    } else {
-                        for k in ["group", "(", "[", "slab", "("] {
-                            r.expect(k)?;
-                        }
-                        let Slab {
-                            outline,
-                            thickness,
-                            radius,
-                        } = r.slab(&name, true)?;
-                        for k in [")", "]", ",", "at", ":"] {
-                            r.expect(k)?;
-                        }
-                        let origin = r.triple()?;
-                        for k in [")", ",", "ball", "("] {
-                            r.expect(k)?;
-                        }
-                        let center = r.triple()?;
-                        for k in [",", "d", ":"] {
-                            r.expect(k)?;
-                        }
-                        let diameters = r.triple()?;
-                        let blend = if r.take(",") {
-                            r.expect("blend")?;
-                            r.expect(":")?;
-                            Some(r.expr()?)
-                        } else {
-                            None
-                        };
-                        for k in [")", "]", ",", "blend", ":"] {
-                            r.expect(k)?;
-                        }
-                        let default_blend = r.expr()?;
-                        for k in [",", "detail", ":"] {
-                            r.expect(k)?;
-                        }
-                        let detail = r.expr()?;
-                        r.expect(")")?;
-                        history.push(Statement::Sculpt(
-                            name,
-                            Box::new(Sculpt {
-                                outline,
-                                thickness,
-                                radius,
-                                origin,
-                                center,
-                                diameters,
-                                blend,
-                                default_blend,
-                                detail,
-                            }),
                         ));
                     }
                 }

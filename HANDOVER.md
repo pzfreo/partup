@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Grouped slabs and spline regions (#52, #53)
+
+See tests/mixed_sculpt.rs for group-local slab fields, formula arguments, nested translations, reflection and the analytic smooth union of identical boxes. Preserve the original sampler for a placed slab and one ellipsoid. The slab radius limit still applies. See tests/profile_forms.rs for standalone open interpolation closed by a chord. A planar Boolean on that curve still needs an exact trimming implementation.
+
 ## Multiple tangent generators (#113)
 
 The original two- and four-contact controls are in tests/m6.rs. Matching the underlying cylinder across distinct face IDs and writing separate shells gave the right volume but failed SpringRep solid validation on readback. Keep the guard until a valid representation is available.

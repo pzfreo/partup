@@ -12,14 +12,14 @@ sculpt([slab(region, thickness, on: xy|xz|yz, round: radius), brush, ...],
        blend: length, detail: length)
 ball(centre, d: length|triple [, pair: bool] [, blend: length])
 limb(centres, d: diameters [, pair: bool] [, blend: length])
-group([brush, ...] [, pair: bool] [, blend: length])
+group([brush, ...] [, at: triple] [, pair: bool] [, blend: length])
 cut([slab(rect(w,d), h, on: xy, turn: triple, at: triple [, pair: bool]), ...],
     blend: length)
 raise(brush, by: length [, blend: length])
 group([slab(region, thickness, on: xy, round: radius)], at: triple)
 ```
 
-The grouped slab form must be followed by one ball. In a raise, put the optional `turn` triple inside the ball call and `by` outside it. These are sampled or interpolated models. The [compatibility notes](https://github.com/pzfreo/partup/blob/main/docs/compatibility.md) describe PartUp’s geometric assumptions.
+A group can mix slabs, balls and limbs. Its `at` translation moves all members together before pairing. In a raise, put the optional `turn` triple inside the ball call and `by` outside it. These are sampled or interpolated models. The [compatibility notes](https://github.com/pzfreo/partup/blob/main/docs/compatibility.md) describe PartUp’s geometric assumptions.
 
 ## Thickened grid
 
@@ -190,7 +190,7 @@ The roof rises with X and has mean height 4 mm. The remaining volume is 192 mm³
 
 ## Mirrored brush group
 
-A zero-argument formula can return a group of balls and limbs. PartUp reflects the whole group across YZ before joining it to the rest. Here the spheres overlap. The group blend also supplies the default for its children. With smoothing, order can matter. Nested pairs and grouped raises are unsupported.
+A group formula can take arguments. For example, `let knob=formula(x,is:group([ball([0,0,0],d:4)],at:[x,0,0]))` places a ball with `knob(3)`. PartUp reflects the whole group across YZ before joining it to the rest. Here the spheres overlap. The group blend also supplies the default for its children. With smoothing, order can matter. Nested pairs and grouped raises are unsupported.
 
 **`paired-spheres.part`**
 

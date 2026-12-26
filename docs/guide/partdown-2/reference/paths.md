@@ -224,7 +224,7 @@ part "Plotted points" {
 
 ## Named spline samples
 
-A spline step accepts a named list. Use a line for a straight closing segment. Here the spline passes through the sampled points before the straight top edge.
+As the sole profile, `p=spline([[-2,0],[0,3],[2,0]])` traces a parabolic arch and closes along its base. The area is 8 mm². Use distinct endpoints and at least three samples. A spline step inside a path also accepts a named list. Use a line for a straight closing segment. Here the spline passes through the sampled points before the straight top edge.
 
 **`sample.part`**
 

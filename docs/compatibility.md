@@ -121,6 +121,7 @@ See the [drilling jig](../examples/jig.part) and [M8 tests](../tests/m8.rs).
 
 See the [fin](../examples/fin.part), [rail](../examples/rail.part) and [M9 tests](../tests/m9.rs).
 
+- As the only profile of a sketch, `spline(samples)` uses the first sample as its start, interpolates the remaining samples and closes with a straight line. This uses the existing open path convention. It requires at least three points with distinct endpoints. Clipping a spline against another region remains unsupported.
 - A path segment `spline(edge)` interpolates the current point and at least two further points from a named list of pairs or an inline list such as `spline([[8,2],[8,4],[8,6]])` with a SpringRep Bessel cubic B-spline. A single line/spline outline closes automatically. Planar boolean operations on these curves are unsupported.
 - `sweep(section, along: [[0,0,0], [0,0,30], [24,0,30]], bend: 8)` accepts a single region bounded by lines and circular arcs. The path has 2 to 256 points. It starts in the section plane and leaves along either normal. Offset sections keep their displacement. A zero bend gives sharp mitres and a positive radius rounds the corners. Ruled lofts also accept sections on successively offset parallel principal planes.
 - A grid, row or ring can be bound with `let`. World-space triples in drilling lists project onto the selected cap.
@@ -626,7 +627,7 @@ A witness must lie on a unique surviving edge. Rounding adjacent edges can short
 
 ### Mixed sculpt brushes
 
-XY, XZ and YZ slabs can interleave with limb and ball brushes in the outer list. Each slab’s midplane is at zero and its round radius may be at most half the thickness. PartUp samples the slab and brushes on the same grid. Reduce `detail` to study sampling error. A zero-argument formula may return nested groups of balls and limbs. Each group folds the smooth union in source order with its blend as the child default. Explicit child blends override it. The group joins its parent with its own blend. PartUp interprets `pair:true` as the union of the entire brush or group and its reflection through YZ before blending into the parent. These are inferred conventions. Only zero blend guarantees order independence. Nested pairing and grouped raises remain unsupported.
+XY, XZ and YZ slabs can interleave with limb and ball brushes in the outer list. Each slab’s midplane is at zero and its round radius may be at most half the thickness. PartUp samples the slab and brushes on the same grid. Reduce `detail` to study sampling error. A formula may return nested groups of slabs, balls and limbs. Arguments evaluate in the caller and the group body uses its captured bindings. A group translation `at:[x,y,z]` applies to the combined children before any group reflection. Nested translations add. For example, `let pad=formula(z,is:group([slab(rect(6,4),2,on:xy,round:0)],at:[0,0,z]))` places a 48 mm³ pad with `pad(3)`. See tests/mixed_sculpt.rs for the volume and first moments of translated groups. Each group folds the smooth union in source order with its blend as the child default. Explicit child blends override it. The group joins its parent with its own blend. PartUp interprets `pair:true` as the union of the entire brush or group and its reflection through YZ before blending into the parent. These are inferred conventions. Only zero blend guarantees order independence. Nested pairing and grouped raises remain unsupported.
 
 An outer sculpt cut subtracts rectangular slabs in list order. PartUp interprets each XY box as centred at the local origin, rotated about fixed X, Y and Z in that order, then translated to `at`. Pairing reflects the placed tool across YZ. The cut blend smooths the difference against the running field. These transform and smoothing rules are inferred. They do not establish how a slab could be rounded beyond half its thickness. The torso example in #52 requests 3 mm on a 5 mm slab and still fails that check. The numerical grid limit remains in effect. The arms and jaw designs in #52 build. After a brush sculpt, independent linear extrusions on XY, XZ and YZ extend the sampling grid in all three dimensions. They are added in source order with no smoothing at the join. As with other sampled operations, inspect small details at the chosen spacing. A slab with no interior grid sample is an error.
 
@@ -723,7 +724,7 @@ The [read-only follow-up](../PROVENANCE.md#public-evidence-recheck-2026-12-26) c
 
 | Form | Missing rule or control |
 | --- | --- |
-| Standalone spline region | How the boundary closes and which endpoint tangents apply |
+| Clipped spline region | A verified intersection rule for a spline and a rectangle |
 | Spline in a stroke | A parallel curve with measured width through a bend and defined end caps |
 | SVG import | View-box transform and fill rule for the observed width and placement |
 | Indexed counterbore floor | Which step the index denotes and the resulting frame origin and normal |

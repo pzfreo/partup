@@ -1200,3 +1200,7 @@ The public STEP inventory at the pinned #53 revisions for the LCD, SVG lid, eart
 ### Multiple tangent walls (2026-12-26)
 
 [PartUp #113](https://github.com/pzfreo/partup/issues/113) supplied an independent reproduction. An original off-centre axial interval of length 4 in a 10 mm prism tests both two and four contacts. Removed volume is 4πr² and the removed centroid is at height 4. With positive clearance the additional area is 2πr(r+4). At exact contact a local trial with two closed shells failed the native self-intersection check. No external geometry was consulted.
+
+### Grouped slabs and standalone splines (2026-12-26)
+
+Reused the [registered #52 beak and #53 LCD observations](#public-evidence-recheck-2026-12-26). No external designs or exports were opened. Group translation follows the existing placed slab. Formula arguments use the same capture and call scopes as profile formulas. Reflection after translation and the blend fold are local interpretations. Independent controls integrate a bored plate and a capsule and check the parallel body of a cube. For a standalone spline PartUp applies the existing open path convention. Three equally spaced chord stations on a symmetric arch give a quadratic with a straight base. This does not establish a clipping convention.

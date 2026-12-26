@@ -182,3 +182,78 @@ fn added_extrusion_expands_the_sculpt_grid() {
     .unwrap_err();
     assert!(error.contains("maximum 2.5 mm"));
 }
+
+#[test]
+fn translated_group_formula() {
+    // A 10 x 6 x 2 plate with a through bore of radius 1 and a
+    // radius-1 post. The post protrudes two units, plus two hemispheres.
+    let plate = "slab(rect(10,6)-circle(r:1,center:[-2,0]),2,on:xy,round:0)";
+    let post = "limb([[2,0,-2],[2,0,2]],d:[2,2])";
+    let expected = 120. + 4. * PI / 3.;
+    let defs = format!("let fixture=formula(dx,is:group([{plate},{post}],at:[dx,-2,1]))");
+    let mut volumes = vec![];
+    for (bindings, items) in [
+        (defs.clone(), "fixture(diameter)".to_string()),
+        (
+            String::new(),
+            format!("group([{post},{plate}],at:[4,-2,1])"),
+        ),
+        (
+            String::new(),
+            format!("group([group([{plate},{post}],at:[1,0,0])],at:[3,-2,1])"),
+        ),
+    ] {
+        let m = sculpt(&bindings, &items, 0.16).unwrap();
+        let q = m.measurements();
+        assert_eq!(q.solids, 1);
+        assert!((q.volume / expected - 1.).abs() < 0.01, "{}", q.volume);
+        let moment = 2. * (2. * PI + 2. * PI + 4. * PI / 3.);
+        for (a, b) in q
+            .centroid
+            .into_iter()
+            .zip([4. + moment / expected, -2., 1.])
+        {
+            assert!((a - b).abs() < 0.02, "{a} vs {b}");
+        }
+        volumes.push(q.volume);
+    }
+    assert!(volumes.iter().all(|v| (v - volumes[0]).abs() < 1e-7));
+    for bad in ["fixture()", "fixture(1,2)", "fixture(10 deg)"] {
+        assert!(sculpt(&defs, bad, 0.2).is_err());
+    }
+}
+
+#[test]
+fn paired_placed_slabs() {
+    let slab = "slab(rect(4,6),2,on:yz,round:0)";
+    let pair = format!("group([{slab}],at:[0.5,1,2],pair:true)");
+    let m = sculpt("", &pair, 0.15).unwrap().measurements();
+    assert!((m.volume / 72. - 1.).abs() < 0.01);
+    for (a, b) in m.centroid.into_iter().zip([0., 1., 2.]) {
+        assert!((a - b).abs() < 0.01);
+    }
+    assert!(sculpt("", &pair.replace("round:0", "round:1.1"), 0.2).is_err());
+    assert!(sculpt("", &pair.replace("pair:true", "at:[0,0,0]"), 0.2).is_err());
+    let tiny = "group([slab(rect(1,1),0.000001,on:xy,round:0),ball([0,0,0],d:2)])";
+    assert!(
+        sculpt("", tiny, 0.2)
+            .err()
+            .unwrap()
+            .contains("no slab interior")
+    );
+}
+
+#[test]
+fn grouped_slab_blend_stays_local() {
+    // Two identical slabs at blend 0.8 give d - 0.8/4 everywhere.
+    // The result is a box dilated by a ball of radius 0.2.
+    let s = "slab(rect(4,4),4,on:xy,round:0)";
+    let shape = format!("group([{s},{s}],blend:0.8,at:[-3,4,2])");
+    let q = sculpt("", &shape, 0.12).unwrap().measurements();
+    let r = 0.2;
+    let expected = 64. + 96. * r + 12. * PI * r * r + 4. * PI * r * r * r / 3.;
+    assert!((q.volume / expected - 1.).abs() < 0.01, "{}", q.volume);
+    for (actual, want) in q.centroid.into_iter().zip([-3., 4., 2.]) {
+        assert!((actual - want).abs() < 0.01);
+    }
+}

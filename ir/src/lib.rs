@@ -179,7 +179,16 @@ pub enum SculptOp {
     Cut(Vec<BoxTool>, f64),
 }
 #[derive(Debug, Clone, PartialEq)]
+pub struct BrushSlab {
+    pub section: Section,
+    pub plane: Plane,
+    pub height: f64,
+    pub radius: f64,
+}
+#[derive(Debug, Clone, PartialEq)]
 pub struct Brush {
+    pub origin: [f64; 3],
+    pub slab: Option<Box<BrushSlab>>,
     pub pair: bool,
     pub children: Vec<Brush>,
     pub stations: Vec<([f64; 3], [f64; 3])>,

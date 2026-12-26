@@ -438,16 +438,39 @@ fn resolve_brush(
     }
     *budget -= 1;
     let b = match item {
-        SculptItem::Slab(..) | SculptItem::Cut(..) => {
-            return Err("slabs and cuts require the outer sculpt list".into());
+        SculptItem::Cut(..) => return Err("cuts require the outer sculpt list".into()),
+        SculptItem::Slab(slab) => {
+            let (section, height, radius, plane) = slab_geometry(slab, env, formulas)?;
+            return Ok(crate::ir::Brush {
+                slab: Some(Box::new(BrushSlab {
+                    section,
+                    height,
+                    radius,
+                    plane,
+                })),
+                origin: [0.; 3],
+                stations: vec![],
+                children: vec![],
+                turn: [0.; 3],
+                by: None,
+                pair: false,
+                blend: default,
+            });
         }
-        SculptItem::Call(id) => {
-            let Some(([], Profile::SculptGroup(group), captured)) = formulas.get(id) else {
+        SculptItem::Call(id, args) => {
+            let Some((params, Profile::SculptGroup(group), captured)) = formulas.get(id) else {
                 return Err(format!("expected sculpt group formula {id}"));
             };
-            return resolve_brush(group, captured, formulas, default, depth + 1, budget);
+            if params.len() != args.len() {
+                return Err("invalid sculpt formula arity".into());
+            }
+            let mut local = captured.clone();
+            for (param, arg) in params.iter().zip(args) {
+                local.insert(param.clone(), eval(arg, env)?);
+            }
+            return resolve_brush(group, &local, formulas, default, depth + 1, budget);
         }
-        SculptItem::Group(items, pair, value) => {
+        SculptItem::Group(items, pair, value, at) => {
             let blend = value
                 .as_ref()
                 .map(|e| length(e, env))
@@ -464,6 +487,12 @@ fn resolve_brush(
                 return Err("nested sculpt pairs unsupported".into());
             }
             return Ok(crate::ir::Brush {
+                origin: at
+                    .as_ref()
+                    .map(|p| xyz(p, env))
+                    .transpose()?
+                    .unwrap_or_default(),
+                slab: None,
                 children,
                 pair: *pair,
                 blend,
@@ -516,6 +545,8 @@ fn resolve_brush(
         stations.push((xyz(c, env)?, radii));
     }
     Ok(crate::ir::Brush {
+        origin: [0.; 3],
+        slab: None,
         stations,
         turn,
         by,

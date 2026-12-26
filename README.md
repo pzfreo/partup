@@ -169,7 +169,8 @@ AP242 includes stable identifiers by default. Use `--no-uuids` to omit them. Sup
 - Round sharp ridges of a 45° end bevel where they meet two planar walls. This includes inward corners on stepped plates. See [trim geometry and limits](docs/compatibility.md#bevel-ridges-on-stepped-plates).
 - Round the complete wall rim or both rims of a single end chamfer on a convex extrusion with tangent straight and circular sides. The two rounds need room for a flat bevel between them.
 - On main after 0.2.5, named Boolean chains may pass through an empty set. Shell openings accept interior points on planar faces with circular trims.
-- Sculpt with XY, XZ or YZ slabs, balls and limbs. On main after 0.2.5, interleave slabs, use rotated rectangular cutting tools and add extrusions on principal planes after a brush sculpt. A zero-argument formula can return a brush group. PartUp interprets `pair:true` as reflection across YZ.
+- Sculpt with XY, XZ or YZ slabs, balls and limbs. On main after 0.2.5, interleave slabs, use rotated rectangular cutting tools and add extrusions on principal planes after a brush sculpt. A formula can return a translated group of slabs and brushes. PartUp interprets `pair:true` as reflection across YZ.
+- A standalone `spline(samples)` closes with a straight chord between distinct endpoints. See [spline samples](docs/guide/partdown-2/reference/paths.md#named-spline-samples).
 - Colour targets such as `color hub.near([4,0,h]) "#408080"` retain evaluated world coordinates in metadata.
 - Materials, colours, manufacturing routes and frames remain in the intermediate representation. Check export warnings. Inspect critical fits separately, especially for sculpted surfaces, reconstructed meshes and approximated ellipse offsets.
 - Imported cuts expose their local feature name to [shared-edge selectors](docs/compatibility.md#imported-cutters-and-selectors).
