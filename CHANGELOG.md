@@ -1,5 +1,15 @@
 # PartUp releases
 
+## 0.2.6
+
+- Check collisions and clearance in static assemblies, validate pin travel in straight slots and retain threaded fits and revolute motor references.
+- Clip sketches to intact caps with `outline()`, select drilling fragments by point and add straight ribs at right-angle corners. Standalone spline profiles close with a straight chord.
+- Compose translated sculpt groups with slab, ball and limb brushes. Group formulas now accept arguments. Retain planned materials and route colours separately.
+- Fixed decimal sweep tangency, shell opening selection, empty intermediate Boolean results and several fillet and bevel terminations. Proven interior arc crossings now report invalid input.
+- The Partdown 3 preview adds inch lengths, named cap draft about XY planes and normal offsets for supported planar skins.
+
+The default CLI includes AP242 and keeps experimental features off. Multiple tangent cavity contacts can still prevent STEP export ([#113](https://github.com/pzfreo/partup/issues/113)). Rust clients constructing AST or IR records directly should review the new assembly, sculpt and drilling fields.
+
 ## 0.2.5
 
 - Import a sibling STEP solid with `import("blank.step")` using the native reader. Shell wall exceptions and bounded face offsets support local edits. The [Switch tray](https://github.com/pzfreo/partup/blob/v0.2.5/docs/tray-reader.md) still exceeds the reader’s repair limit.

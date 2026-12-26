@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.6
+
+Patch release from main through dae9654. See CHANGELOG.md for supported geometry, API changes and limitations. The 0.3.0 milestone remains separate.
+
 ## Evidence review (2026-12-26)
 
 Recorded the reported point-grid sewing syntax from #115 in the language audit. No geometry was inferred. During issue triage after 96a943e, restricted material appeared in #114. Work on that topic stopped. Assign it to a fresh isolated contributor with independently sourced evidence and no inherited issue text. No changes in this batch derive from that exposure.
