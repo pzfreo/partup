@@ -1211,3 +1211,192 @@ part "PmiPlate" {
         "E_USAGE"
     );
 }
+
+#[test]
+fn audit_and_design_checks_cli() {
+    let d = Dir::new("audit_checks");
+
+    // 1. Thin-walled part with tiny fillet: `audit` warns and exits 0, `--strict` exits 1,
+    //    direct STEP audit catches the same thin wall.
+    d.write(
+        "thin.part",
+        r#"partdown 2
+part "ThinBracket" {
+  sketch s on xy { p = rect(20, 20) }
+  b = extrude(s, 0.5)
+  f = fillet(edges(b.top, b.sides), 0.1)
+}"#,
+    );
+    d.run(&["build", "thin.part", "-o", "thin.step"], 0);
+
+    let aud = d.run(&["audit", "thin.part"], 0);
+    assert_eq!(aud["ok"], true);
+    assert_eq!(aud["passed"], false);
+    assert_eq!(aud["solid_valid"], true);
+    assert!((aud["min_wall"]["min_thickness_mm"].as_f64().unwrap() - 0.5).abs() < 1e-4);
+    let codes: Vec<&str> = aud["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w["code"].as_str())
+        .collect();
+    assert!(codes.contains(&"thin_wall"), "missing thin_wall: {codes:?}");
+    assert!(
+        codes.contains(&"suspect_fillet"),
+        "missing suspect_fillet: {codes:?}"
+    );
+
+    let aud_strict = d.run(&["audit", "thin.part", "--strict"], 1);
+    assert_eq!(aud_strict["ok"], false);
+    assert!(!aud_strict["errors"].as_array().unwrap().is_empty());
+
+    let aud_step = d.run(&["audit", "thin.step"], 0);
+    assert_eq!(aud_step["ok"], true);
+    assert_eq!(aud_step["passed"], false);
+    assert!((aud_step["min_wall"]["min_thickness_mm"].as_f64().unwrap() - 0.5).abs() < 1e-4);
+
+    // Relaxed thresholds make `audit --strict` pass cleanly.
+    let aud_relaxed = d.run(
+        &[
+            "audit",
+            "thin.part",
+            "--min-wall",
+            "0.4",
+            "--min-fillet",
+            "0.05",
+            "--strict",
+        ],
+        0,
+    );
+    assert_eq!(aud_relaxed["ok"], true);
+    assert_eq!(aud_relaxed["passed"], true);
+
+    // 2. Design-stated checks: `check size.x <= ...`, `check size.y <= ...`, `check min_wall >= ...`.
+    //    `partup check` evaluates ALL checks without short-circuiting and reports exact lines/columns.
+    d.write(
+        "checked.part",
+        r#"partdown 2
+part "CheckedPlate" {
+  param w: length = 30
+  param t: length = 1.0
+  sketch s on xy { p = rect(w, 20) }
+  plate = extrude(s, t)
+  check size.x <= 40
+  check size.y <= 15
+  check min_wall >= 1.5
+}"#,
+    );
+    let chk_fail = d.run(&["check", "checked.part"], 1);
+    assert_eq!(chk_fail["ok"], false);
+    let checks = chk_fail["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 3, "must evaluate all 3 checks: {checks:?}");
+    assert_eq!(checks[0]["passed"], true);
+    assert_eq!(checks[0]["kind"], "size_max");
+    assert_eq!(checks[1]["passed"], false);
+    assert_eq!(checks[1]["line"], 8);
+    assert_eq!(checks[2]["passed"], false);
+    assert_eq!(checks[2]["kind"], "min_wall");
+    assert_eq!(checks[2]["line"], 9);
+    assert!((checks[2]["measured"].as_f64().unwrap() - 1.0).abs() < 1e-4);
+    assert_eq!(chk_fail["errors"].as_array().unwrap().len(), 2);
+
+    // `build` still rejects a failing `check min_wall >= ...` with E_MODEL.
+    let build_fail = d.run(&["build", "checked.part", "-o", "checked.step"], 1);
+    assert_eq!(build_fail["errors"][0]["code"], "E_MODEL");
+
+    // Passing parameter override satisfies all checks (with --set and --audit).
+    d.write(
+        "passing.part",
+        r#"partdown 2
+part "PassingPlate" {
+  param t: length = 2.0
+  sketch s on xy { p = rect(30, 12) }
+  plate = extrude(s, t)
+  check size.x <= 40
+  check min_wall >= 1.5
+}"#,
+    );
+    let chk_pass = d.run(
+        &[
+            "check",
+            "passing.part",
+            "--min-wall",
+            "1.8",
+            "--max-solids",
+            "1",
+            "--audit",
+        ],
+        0,
+    );
+    assert_eq!(chk_pass["ok"], true);
+    assert_eq!(chk_pass["checks"].as_array().unwrap().len(), 4);
+    assert!(
+        chk_pass["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["passed"] == true)
+    );
+    assert_eq!(chk_pass["audit"]["passed"], true);
+
+    // 3. Assembly checks evaluate all declared checks without short-circuiting.
+    d.write(
+        "block.part",
+        r#"partdown 2 part "Block" {
+  sketch s on xy { p = rect(10, 10) }
+  b = extrude(s, 10)
+  frame a = place(origin: [0, 0, 0], z: [0, 0, 1])
+}"#,
+    );
+    d.write(
+        "pair.asm",
+        r#"partdown 2 assembly "Pair" {
+  use b1 = part("block.part")
+  use b2 = part("block.part")
+  frame f1 = place(origin: [0, 0, 0], z: [0, 0, 1])
+  frame f2 = place(origin: [11, 0, 0], z: [0, 0, 1])
+  joint j1 = fixed(f1, b1.a)
+  joint j2 = fixed(f2, b2.a)
+  check no_collisions()
+  check clearance(b1, b2) >= 2
+}"#,
+    );
+    let asm_chk = d.run(&["check", "pair.asm"], 1);
+    assert_eq!(asm_chk["ok"], false);
+    let asm_checks = asm_chk["checks"].as_array().unwrap();
+    assert_eq!(asm_checks.len(), 2);
+    assert_eq!(asm_checks[0]["kind"], "no_collisions");
+    assert_eq!(asm_checks[0]["passed"], true);
+    assert_eq!(asm_checks[1]["kind"], "clearance");
+    assert_eq!(asm_checks[1]["passed"], false);
+    assert!((asm_checks[1]["measured"].as_f64().unwrap() - 1.0).abs() < 1e-4);
+
+    // Auditing a multi-solid assembly validates each solid independently without false
+    // disconnected_solids warnings, and reflects failing declared checks in `passed`.
+    let asm_aud = d.run(&["audit", "pair.asm"], 0);
+    assert_eq!(asm_aud["ok"], true);
+    assert_eq!(asm_aud["solid_valid"], true);
+    assert_eq!(asm_aud["passed"], false);
+    assert!(
+        asm_aud["warnings"].as_array().unwrap().is_empty(),
+        "expected no false assembly audit warnings, got: {:?}",
+        asm_aud["warnings"]
+    );
+    let asm_aud_strict = d.run(&["audit", "pair.asm", "--strict"], 1);
+    assert_eq!(asm_aud_strict["ok"], false);
+    assert_eq!(asm_aud_strict["passed"], false);
+
+    // Usage errors on bad audit/check flags and --set on STEP input.
+    assert_eq!(
+        d.run(&["check", "passing.part", "--min-fillet", "0.2"], 2)["errors"][0]["code"],
+        "E_USAGE"
+    );
+    assert_eq!(
+        d.run(&["audit", "passing.part", "--min-wall", "-1"], 2)["errors"][0]["code"],
+        "E_USAGE"
+    );
+    assert_eq!(
+        d.run(&["audit", "thin.step", "--set", "x=1"], 2)["errors"][0]["code"],
+        "E_USAGE"
+    );
+}

@@ -1,6 +1,6 @@
 //! Independent Partdown front end with per-file language selection.
 
-pub use ir::{Model, Parameter, Requirements, Section};
+pub use ir::{CheckResult, Model, Parameter, Requirements, Section};
 pub use partup_ir as ir;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Blank {
@@ -14,13 +14,20 @@ const EXPERIMENTAL_DISABLED: &str = "PartUp extension requires the Cargo feature
 
 mod assembly;
 pub mod ast;
+mod audit;
 mod error;
 mod eval;
 mod parser;
 mod step;
-pub use assembly::{Assembly, Relationship, compile_assembly, compile_assembly_with, is_assembly};
+pub use assembly::{
+    Assembly, Relationship, compile_assembly, compile_assembly_report, compile_assembly_with,
+    is_assembly,
+};
+pub use audit::{AuditOptions, AuditReport, AuditSeverity, AuditWarning, WallMeasurement};
 pub use error::{Error, ErrorKind, Location, Result};
-pub use eval::{check_preamble, compile, compile_at, evaluate, evaluate_at};
+pub use eval::{
+    check_preamble, compile, compile_at, compile_at_report, compile_report, evaluate, evaluate_at,
+};
 pub use parser::{DocumentHeader, DocumentKind, LanguageVersion, document_header, parse};
 pub use step::{UuidPolicy, export_ap242, export_ap242_with_uuids, export_step};
 #[cfg(feature = "ap242")]
@@ -117,6 +124,26 @@ impl Compiled {
     /// Inspect analytic surfaces (planes, cylinders, cones, tori) of the cached B-rep.
     pub fn inspect(&self, options: &InspectOptions) -> InspectReport {
         inspect::inspect_brep(&self.solid, options)
+    }
+
+    /// Measure minimum solid wall thickness without running a full audit or STEP export.
+    pub fn measure_min_wall(&self) -> Option<WallMeasurement> {
+        audit::measure_min_wall(&self.solid)
+    }
+
+    /// Audit the compiled solid for validity, thin walls, suspect fillets,
+    /// sliver faces, vanished finishes, and mesh/edge gaps.
+    pub fn audit(&self, options: &AuditOptions) -> AuditReport {
+        #[cfg(any(feature = "ap242", feature = "survey"))]
+        let step_bytes = self.export_step().ok().map(String::into_bytes);
+        #[cfg(not(any(feature = "ap242", feature = "survey")))]
+        let step_bytes: Option<Vec<u8>> = None;
+        audit::audit_brep(
+            &self.solid,
+            Some(&self.model),
+            step_bytes.as_deref(),
+            options,
+        )
     }
 
     /// Survey recognized manufacturing features, repeated patterns, and AP242 PMI

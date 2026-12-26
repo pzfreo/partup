@@ -84,6 +84,7 @@ fn support_model(first: &SweepFeature, following: &[Operation]) -> Model {
         topology: Default::default(),
         evaluated: None,
         pmi: Default::default(),
+        checks: Vec::new(),
     }
 }
 /// Caches the intermediate B-rep (and lazily its topology) at a given

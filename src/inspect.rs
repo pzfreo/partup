@@ -180,6 +180,12 @@ impl LoadedStep {
         inspect_brep(&self.solid, options)
     }
 
+    /// Audit the loaded STEP solid for validity, thin walls, suspect fillets,
+    /// sliver faces, and mesh/edge gaps.
+    pub fn audit(&self, options: &crate::AuditOptions) -> crate::AuditReport {
+        crate::audit::audit_brep(&self.solid, None, Some(&self.raw_step), options)
+    }
+
     pub(crate) fn solid(&self) -> &Brep {
         &self.solid
     }
