@@ -436,8 +436,7 @@ dependencies = [
 [[package]]
 name = "springrep"
 version = "2.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "492a14fd0cd6528f430eaff9c80067c4f86f1c549cd4434722d75b4eb05092a9"
+source = "git+https://github.com/pzfreo/springrep.git?rev=d644ab3047b47d040fddec58713b426a3087832f#d644ab3047b47d040fddec58713b426a3087832f"
 
 [[package]]
 name = "step-io"

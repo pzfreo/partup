@@ -53,3 +53,6 @@ opt-level = 2
 # step-io can overflow rustc's Windows worker stack when optimized (see wheels.yml).
 [profile.dev.package.step-io]
 opt-level = 0
+
+[patch.crates-io]
+springrep = { git = "https://github.com/pzfreo/springrep.git", rev = "d644ab3047b47d040fddec58713b426a3087832f" }
