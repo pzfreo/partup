@@ -647,7 +647,8 @@ pub(super) fn bevel_base(m: &Model, index: usize, radius: f64) -> StepResult<Bre
             vector(m.first.plane.world([1., 0.], 0.)),
         )
     };
-    let band = springrep::loft::loft(
+    let finish_name = m.following[index].feature_name().to_owned();
+    let mut band = springrep::loft::loft(
         &[
             springrep::loft::Section::new(inner.remove(0), frame(m.first.base)?),
             springrep::loft::Section::new(outer, frame(m.first.base + radius)?),
@@ -655,6 +656,18 @@ pub(super) fn bevel_base(m: &Model, index: usize, radius: f64) -> StepResult<Bre
         true,
         &m.first.feature,
     )?;
+    if !finish_name.is_empty() {
+        band.rename_faces(|n| {
+            if n.feature == m.first.feature && !matches!(n.face.as_str(), "start" | "end") {
+                vec![
+                    n.clone(),
+                    springrep::topo::FaceName::new(&finish_name, "side"),
+                ]
+            } else {
+                vec![n.clone()]
+            }
+        });
+    }
     combine(&build(&rest)?, &band, Boolean::Add)
 }
 

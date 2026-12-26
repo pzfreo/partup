@@ -65,7 +65,8 @@ Repeat `--set NAME=VALUE` for multiple parameters. Use millimetres for lengths a
 These commands require PartUp 0.2.5 or later. Check `partup build --help` for `--force`.
 
 ```sh
-partup check jig.part --json
+partup check jig.part --audit --min-wall 1.2 --json
+partup audit jig.step --min-wall 0.8 --min-fillet 0.15 --json
 partup info jig.part --slices z:11 --json
 partup inspect jig.step --planes --cylinders --near 0,0,3 --radius 15 --json
 partup survey jig.step --json
@@ -74,8 +75,10 @@ partup build jig.part --json -o jig.step --render jig.png --view sheet
 partup render jig.step --view bottom --clip z=3 --json -o cut.png --force
 ```
 
-Read one JSON object from stdout. On success, `ok` is true, `errors` is empty and the result includes `dimensions_mm`, `bbox_min_mm`, `bbox_max_mm`, `centroid_mm`, `volume_mm3`, `solids`, `faces`, output paths and warnings. On failure, read every entry in `errors`. Each has `file`, one-based `line` and `column` (including `E_MODEL` statement and kernel failures), `code` and `message`. Missing locations are null. Codes are `E_USAGE`, `E_INPUT`, `E_SYNTAX`, `E_MODEL`, `E_EXISTS`, `E_OUTPUT`, `E_EXPORT` and `E_RENDER`. Independent one-line syntax errors or unknown parameter names can yield up to 16 diagnostics. Evaluation stops at the first modelling failure.
+Read one JSON object from stdout. On success, `ok` is true, `errors` is empty and the result includes `dimensions_mm`, `bbox_min_mm`, `bbox_max_mm`, `centroid_mm`, `volume_mm3`, `solids`, `faces`, output paths and warnings. On failure, read every entry in `errors`. Each has `file`, one-based `line` and `column` (including `E_MODEL` statement and kernel failures), `code` and `message`. Missing locations are null. Codes are `E_USAGE`, `E_INPUT`, `E_SYNTAX`, `E_MODEL`, `E_EXISTS`, `E_OUTPUT`, `E_EXPORT`, `E_RENDER` and `E_AUDIT`. Independent one-line syntax errors or unknown parameter names can yield up to 16 diagnostics. Evaluation stops at the first modelling failure.
 
+- **`check`** evaluates all design-stated checks (`check size.x|y|z <= <length>`, `check min_wall >= <length>`, assembly `check no_collisions()` and `check clearance(a, b) >= <length>`) plus optional CLI checks (`--min-wall MM`, `--max-solids N`) without short-circuiting, reporting every check's pass/fail status, measured value, limit, and source line/column in `checks[]` (and optional `--audit` warnings).
+- **`audit`** inspects a `.part`, `.asm`, or `.step` solid for B-rep/mesh validity, open boundary edges, edge/corner gaps, disconnected solids, sliver faces, tiny or self-intersecting fillets, vanished finishes, and thin walls (`--min-wall`, `--min-fillet`, `--max-solids`), exiting `0` with warnings unless `--strict` is passed.
 - **`info`** accepts `.part`, `.asm`, or direct `.step`/`.stp` inputs. It adds `bbox_min_mm` and `bbox_max_mm` to the existing JSON schema and supports optional `--slices AXIS[:COUNT]` cross-section area profiles along `x`, `y`, or `z`.
 - **`inspect`** summarizes analytic B-rep surfaces (`--planes`, `--cylinders`, `--cones`, `--tori`) with trimmed bounds, axial spans, and `convex`/`concave` sense, plus optional spatial filtering (`--near X,Y,Z --radius R`), for `.step`, `.part`, and `.asm` files.
 - **`survey`** uses `quiddity` (`recognition/7`) and `haecceity` AP242 PMI to list holes, bosses, pockets, slots, fillets, chamfers, repeated patterns, face accounting, and attached datums/fits/tolerances/notes in plain terms for `.step`, `.part`, and `.asm` files (`--part N` selects a part definition in multi-part STEPs).

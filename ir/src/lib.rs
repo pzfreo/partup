@@ -151,6 +151,20 @@ pub enum Section {
         diameter: f64,
     },
 }
+/// Outcome of a single design-stated or CLI-requested verification check.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckResult {
+    pub name: String,
+    pub kind: String,
+    pub passed: bool,
+    pub measured: Option<f64>,
+    pub limit: Option<f64>,
+    pub unit: Option<String>,
+    pub detail: String,
+    pub location_mm: Option<[f64; 3]>,
+    pub byte: Option<usize>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Model {
     pub metadata: Metadata,
@@ -164,6 +178,7 @@ pub struct Model {
     pub following: Vec<Operation>,
     pub topology: Topology,
     pub evaluated: Option<Measurements>,
+    pub checks: Vec<CheckResult>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Boolean {
@@ -813,6 +828,7 @@ mod tests {
             following: vec![],
             topology: Topology::default(),
             evaluated: None,
+            checks: Vec::new(),
         }
     }
 

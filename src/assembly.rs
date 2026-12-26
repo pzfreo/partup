@@ -65,6 +65,7 @@ pub struct Assembly {
     pub uses_facets: bool,
     pub faces: usize,
     pub cylinders: Vec<[f64; 7]>,
+    pub checks: Vec<crate::ir::CheckResult>,
     solid: Brep,
 }
 impl Assembly {
@@ -99,6 +100,16 @@ impl Assembly {
     }
     pub fn inspect(&self, options: &crate::InspectOptions) -> crate::InspectReport {
         crate::inspect::inspect_brep(&self.solid, options)
+    }
+    pub fn measure_min_wall(&self) -> Option<crate::WallMeasurement> {
+        crate::audit::measure_min_wall(&self.solid)
+    }
+    pub fn audit(&self, options: &crate::AuditOptions) -> crate::AuditReport {
+        #[cfg(any(feature = "ap242", feature = "survey"))]
+        let step_bytes = self.export_step().ok().map(String::into_bytes);
+        #[cfg(not(any(feature = "ap242", feature = "survey")))]
+        let step_bytes: Option<Vec<u8>> = None;
+        crate::audit::audit_brep(&self.solid, None, step_bytes.as_deref(), options)
     }
     pub(crate) fn solid(&self) -> &Brep {
         &self.solid
@@ -142,7 +153,10 @@ enum Check {
     Clearance(String, String, f64, usize),
 }
 
-fn verify_pose(checks: &[Check], placed: &BTreeMap<String, Brep>) -> Result<()> {
+fn verify_pose(
+    checks: &[Check],
+    placed: &BTreeMap<String, Brep>,
+) -> Result<Vec<crate::ir::CheckResult>> {
     use springrep::overlap::{Meeting, between};
     let meeting = |a: &str, b: &str| {
         let body = |id: &str| {
@@ -153,6 +167,7 @@ fn verify_pose(checks: &[Check], placed: &BTreeMap<String, Brep>) -> Result<()> 
         between(body(a)?, body(b)?)
             .map_err(|e| Error::kernel(format!("cannot check {a} and {b}: {e}")))
     };
+    let mut results = Vec::with_capacity(checks.len());
     for check in checks {
         match check {
             Check::NoCollisions(span) => {
@@ -160,7 +175,8 @@ fn verify_pose(checks: &[Check], placed: &BTreeMap<String, Brep>) -> Result<()> 
                     .iter()
                     .map(|(id, b)| (id, measure::bbox(b)))
                     .collect();
-                for (i, (a, x)) in boxes.iter().enumerate() {
+                let mut collision: Option<(String, String)> = None;
+                'pairs: for (i, (a, x)) in boxes.iter().enumerate() {
                     for (b, y) in &boxes[i + 1..] {
                         // Strict separation proves absence of shared material.
                         if x.max.x < y.min.x
@@ -176,35 +192,77 @@ fn verify_pose(checks: &[Check], placed: &BTreeMap<String, Brep>) -> Result<()> 
                             meeting(a, b).map_err(|e| e.with_byte(*span))?,
                             Meeting::Shared(_)
                         ) {
-                            return Err(Error::model(format!(
-                                "no_collisions failed: {a} and {b} share material"
-                            ))
-                            .with_byte(*span));
+                            collision = Some(((*a).clone(), (*b).clone()));
+                            break 'pairs;
                         }
                     }
                 }
+                let (passed, detail) = match collision {
+                    None => (true, "no component collisions detected".into()),
+                    Some((a, b)) => (
+                        false,
+                        format!("no_collisions failed: {a} and {b} share material"),
+                    ),
+                };
+                results.push(crate::ir::CheckResult {
+                    name: "no_collisions()".into(),
+                    kind: "no_collisions".into(),
+                    passed,
+                    measured: None,
+                    limit: None,
+                    unit: None,
+                    detail,
+                    location_mm: None,
+                    byte: Some(*span),
+                });
             }
             Check::Clearance(a, b, min, span) => {
-                let gap = match meeting(a, b).map_err(|e| e.with_byte(*span))? {
-                    Meeting::Shared(_) => {
-                        return Err(Error::model(format!(
-                            "clearance failed: {a} and {b} share material"
-                        ))
-                        .with_byte(*span));
+                let (passed, measured, detail) = match meeting(a, b)
+                    .map_err(|e| e.with_byte(*span))?
+                {
+                    Meeting::Shared(_) => (
+                        false,
+                        Some(0.0),
+                        format!("clearance failed: {a} and {b} share material"),
+                    ),
+                    Meeting::Touching => {
+                        let ok = 0.0 >= *min;
+                        let msg = if ok {
+                            format!("clearance({a}, {b}) is 0 mm (>= {min} mm)")
+                        } else {
+                            format!(
+                                "clearance failed: {a} and {b} have 0 mm, need at least {min} mm"
+                            )
+                        };
+                        (ok, Some(0.0), msg)
                     }
-                    Meeting::Touching => 0.,
-                    Meeting::Apart(d) => d,
+                    Meeting::Apart(d) => {
+                        let ok = d >= *min;
+                        let msg = if ok {
+                            format!("clearance({a}, {b}) is {d:.4} mm (>= {min} mm)")
+                        } else {
+                            format!(
+                                "clearance failed: {a} and {b} have {d} mm, need at least {min} mm"
+                            )
+                        };
+                        (ok, Some(d), msg)
+                    }
                 };
-                if gap < *min {
-                    return Err(Error::model(format!(
-                        "clearance failed: {a} and {b} have {gap} mm, need at least {min} mm"
-                    ))
-                    .with_byte(*span));
-                }
+                results.push(crate::ir::CheckResult {
+                    name: format!("clearance({a}, {b}) >= {min} mm"),
+                    kind: "clearance".into(),
+                    passed,
+                    measured,
+                    limit: Some(*min),
+                    unit: Some("mm".into()),
+                    detail,
+                    location_mm: None,
+                    byte: Some(*span),
+                });
             }
         }
     }
-    Ok(())
+    Ok(results)
 }
 
 struct Plan {
@@ -662,6 +720,7 @@ struct Instance {
     sets: BTreeMap<String, Vec<Frame>>,
     solid: Brep,
     frames: Frames,
+    checks: Vec<crate::ir::CheckResult>,
 }
 fn compose(base: &Frame, offset: Option<&Frame>) -> Frame {
     let Some(f) = offset else { return base.clone() };
@@ -739,7 +798,13 @@ impl Loader<'_> {
         let text = fs::read_to_string(&path).map_err(|e| Error::from(e).with_file(&u.file))?;
         let mut result = if u.nested {
             let sub = parse(&text, &u.params).map_err(|e| e.in_file(&u.file, &text))?;
-            self.solve(sub).map_err(|e| e.in_file(&u.file, &text))?
+            let inst = self.solve(sub).map_err(|e| e.in_file(&u.file, &text))?;
+            if let Some(failed) = inst.checks.iter().find(|c| !c.passed) {
+                return Err(Error::model(failed.detail.clone())
+                    .with_byte_opt(failed.byte)
+                    .in_file(&u.file, &text));
+            }
+            inst
         } else {
             let part = crate::parse(&text).map_err(|e| e.in_file(&u.file, &text))?;
             let compiled = compile_component(&part, &u.params, &path)
@@ -754,6 +819,7 @@ impl Loader<'_> {
                 solid,
                 frames: m.frames,
                 sets: m.frame_sets,
+                checks: Vec::new(),
             }
         };
         if let Some(plane) = u.mirror {
@@ -955,13 +1021,14 @@ impl Loader<'_> {
             }
             relationships.insert(name, rel);
         }
-        verify_pose(&plan.checks, &placed)?;
+        let checks = verify_pose(&plan.checks, &placed)?;
         Ok(Instance {
             relationships,
             uses_facets,
             solid,
             frames,
             sets,
+            checks,
         })
     }
 }
@@ -973,13 +1040,24 @@ pub fn compile_assembly_with(
     path: &Path,
     overrides: &BTreeMap<String, f64>,
 ) -> Result<Assembly> {
-    compile_assembly_inner(source, path, overrides).map_err(|e| e.resolve_byte(source))
+    compile_assembly_inner(source, path, overrides, true).map_err(|e| e.resolve_byte(source))
+}
+
+/// Compile an assembly without short-circuiting on failing `check` statements
+/// so callers can inspect all pass/fail results in `assembly.checks`.
+pub fn compile_assembly_report(
+    source: &str,
+    path: &Path,
+    overrides: &BTreeMap<String, f64>,
+) -> Result<Assembly> {
+    compile_assembly_inner(source, path, overrides, false).map_err(|e| e.resolve_byte(source))
 }
 
 fn compile_assembly_inner(
     source: &str,
     path: &Path,
     overrides: &BTreeMap<String, f64>,
+    enforce_checks: bool,
 ) -> Result<Assembly> {
     let plan = parse(source, &numeric_overrides(overrides))?;
     let version = plan.version;
@@ -994,6 +1072,7 @@ fn compile_assembly_inner(
         solid,
         frames,
         uses_facets,
+        checks,
         ..
     } = Loader {
         root,
@@ -1001,6 +1080,9 @@ fn compile_assembly_inner(
         remaining: 128,
     }
     .solve(plan)?;
+    if enforce_checks && let Some(failed) = checks.iter().find(|c| !c.passed) {
+        return Err(Error::model(failed.detail.clone()).with_byte_opt(failed.byte));
+    }
     let bb = measure::bbox(&solid);
     let mass = measure::mass_properties(&solid);
     let measurements = Measurements {
@@ -1036,5 +1118,6 @@ fn compile_assembly_inner(
         faces,
         cylinders,
         measurements,
+        checks,
     })
 }

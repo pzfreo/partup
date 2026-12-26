@@ -38,6 +38,10 @@ pub struct Part {
     pub hole: Option<Hole>,
     pub requirements: Vec<Requirement>,
     pub size_limits: Vec<(usize, Expr)>,
+    /// Zero-based UTF-8 byte offset of each entry in `size_limits`.
+    pub size_limit_spans: Vec<usize>,
+    /// Declared `check min_wall >= <expr>` rules paired with their byte offsets.
+    pub min_wall_limits: Vec<(Expr, usize)>,
 }
 #[derive(Debug, PartialEq)]
 pub struct Binding {

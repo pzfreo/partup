@@ -12,7 +12,8 @@ const USAGE: &str = "PartUp  |  Partdown 2 and Partdown 3 preview to STEP
 Usage: partup <command> [options]
 
   example  List bundled designs or print their source
-  check    Validate a design and show dimensions
+  check    Validate a design, run declared checks, and show dimensions
+  audit    Warn about thin walls, suspect fillets, slivers, and solid gaps (.part, .asm, .step)
   info     Inspect parameters, ranges, bounds and geometry
   inspect  Summarize analytic B-rep surfaces (.step, .part, .asm)
   survey   Survey recognized features, patterns and AP242 PMI (.step, .part, .asm)
@@ -46,7 +47,10 @@ const EXAMPLES: &[(&str, &str)] = &[
 fn help(cmd: &str) -> Result<(), String> {
     match cmd {
         "check" => println!(
-            "Usage: partup check FILE [--json] [--set NAME=VALUE]...\n\nBuild the model in memory and print dimensions in mm. No file is written."
+            "Usage: partup check FILE [--min-wall MM] [--max-solids N] [--audit] [--min-fillet MM] [--json] [--set NAME=VALUE]...\n\nBuild the model in memory, evaluate all declared and CLI checks, and print dimensions in mm. No file is written.\n  --min-wall MM        Require minimum wall thickness >= MM\n  --max-solids N       Require at most N disconnected solids\n  --audit              Also run geometric quality audit and include warnings\n  --min-fillet MM      Minimum fillet radius threshold when --audit is set (default 0.15)"
+        ),
+        "audit" => println!(
+            "Usage: partup audit FILE [--min-wall MM] [--min-fillet MM] [--max-solids N] [--strict] [--json] [--set NAME=VALUE]...\n\nAudit a .part, .asm, or .step solid for B-rep/mesh validity, thin walls, tiny/suspect fillets, sliver faces, and vanished finishes.\n  --min-wall MM        Warn when minimum wall thickness < MM (default 0.8; 0 disables)\n  --min-fillet MM      Warn when fillet/blend radius < MM (default 0.15; 0 disables)\n  --max-solids N       Warn when solid count exceeds N (default 1)\n  --strict             Exit non-zero if any audit warning or check failure is found"
         ),
         "render" => println!(
             "Usage: partup render FILE [-o OUTPUT.png] [--view VIEW] [--clip SPEC]... [--json] [--force] [--set NAME=VALUE]...\n\nWrite a 768 × 768 orthographic preview for a .part, .asm, or .step file. Use --force to replace an existing output.\n  --view VIEW          Camera preset: iso (default), iso-back, iso-bottom, front, back, right, left, top, bottom, sheet\n  --clip SPEC          Section half-space clip [+-]x|y|z[=<mm>] (repeatable; defaults to keeping <= offset)"
@@ -99,6 +103,11 @@ struct Options {
     near_point: Option<[f64; 3]>,
     near_radius: Option<f64>,
     part_index: Option<usize>,
+    audit: bool,
+    strict: bool,
+    min_wall: Option<f64>,
+    min_fillet: Option<f64>,
+    max_solids: Option<usize>,
     input: PathBuf,
     input_b: Option<PathBuf>,
     output: Option<PathBuf>,
@@ -164,7 +173,8 @@ fn options() -> Result<Option<Options>, String> {
             }
             return Ok(None);
         }
-        "example" | "render" | "build" | "check" | "info" | "inspect" | "survey" | "diff" => {}
+        "example" | "render" | "build" | "check" | "audit" | "info" | "inspect" | "survey"
+        | "diff" => {}
         _ => return Err(format!("unknown command '{cmd}'")),
     }
     let mut o = Options {
@@ -248,6 +258,62 @@ fn options() -> Result<Option<Options>, String> {
                 })?;
                 o.part_index = Some(idx);
             }
+            "--audit" if o.cmd == "check" && !o.audit => o.audit = true,
+            "--strict" if o.cmd == "audit" && !o.strict => o.strict = true,
+            "--min-wall" if matches!(o.cmd.as_str(), "audit" | "check") && o.min_wall.is_none() => {
+                let value = args
+                    .next()
+                    .ok_or("expected length in mm after --min-wall")?;
+                let spec = value.to_str().ok_or("invalid --min-wall value")?;
+                let v = spec
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite() && *n >= 0.0)
+                    .ok_or_else(|| {
+                        format!("expected nonnegative finite length after --min-wall, got '{spec}'")
+                    })?;
+                if o.cmd == "check" && v <= 0.0 {
+                    return Err("expected positive length after --min-wall for check".into());
+                }
+                o.min_wall = Some(v);
+            }
+            "--min-fillet"
+                if matches!(o.cmd.as_str(), "audit" | "check") && o.min_fillet.is_none() =>
+            {
+                let value = args
+                    .next()
+                    .ok_or("expected radius in mm after --min-fillet")?;
+                let spec = value.to_str().ok_or("invalid --min-fillet value")?;
+                let v = spec
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite() && *n >= 0.0)
+                    .ok_or_else(|| {
+                        format!(
+                            "expected nonnegative finite radius after --min-fillet, got '{spec}'"
+                        )
+                    })?;
+                o.min_fillet = Some(v);
+            }
+            "--max-solids"
+                if matches!(o.cmd.as_str(), "audit" | "check") && o.max_solids.is_none() =>
+            {
+                let value = args
+                    .next()
+                    .ok_or("expected positive integer after --max-solids")?;
+                let spec = value.to_str().ok_or("invalid --max-solids value")?;
+                let n = spec
+                    .trim()
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&n| n >= 1)
+                    .ok_or_else(|| {
+                        format!("expected positive integer after --max-solids, got '{spec}'")
+                    })?;
+                o.max_solids = Some(n);
+            }
             "--json" if o.cmd != "example" && !o.json => o.json = true,
             "-o" | "--output"
                 if matches!(o.cmd.as_str(), "build" | "render") && o.output.is_none() =>
@@ -309,8 +375,13 @@ fn options() -> Result<Option<Options>, String> {
     if o.cmd == "survey" && o.part_index.is_some() && !is_step_path(&o.input) {
         return Err("--part requires a .step or .stp input".into());
     }
-    if matches!(o.cmd.as_str(), "info" | "render" | "inspect" | "survey")
-        && is_step_path(&o.input)
+    if o.cmd == "check" && o.min_fillet.is_some() && !o.audit {
+        return Err("--min-fillet on check requires --audit".into());
+    }
+    if matches!(
+        o.cmd.as_str(),
+        "info" | "render" | "inspect" | "survey" | "audit"
+    ) && is_step_path(&o.input)
         && !o.overrides.is_empty()
     {
         return Err("--set overrides require a .part or .asm input".into());
@@ -817,13 +888,103 @@ fn load_any(
     }
 }
 
+mod cli_audit;
 #[cfg(feature = "survey")]
 mod cli_survey;
 mod diagnostics;
 mod output;
 use diagnostics::{Failure, diagnostic};
 
-fn run(o: &Options) -> Result<(), Failure> {
+fn audit_options_from(o: &Options, is_assembly: bool) -> partup::AuditOptions {
+    let mut ao = if is_assembly {
+        partup::AuditOptions::for_assembly()
+    } else {
+        partup::AuditOptions::default()
+    };
+    if let Some(w) = o.min_wall {
+        ao.min_wall_mm = w;
+    }
+    if let Some(f) = o.min_fillet {
+        ao.min_fillet_mm = f;
+    }
+    if let Some(s) = o.max_solids {
+        ao.max_solids = Some(s);
+    }
+    ao
+}
+
+fn run(o: &Options) -> Result<bool, Failure> {
+    if o.cmd == "audit" {
+        let mut load_warnings = Vec::new();
+        if is_step_path(&o.input) {
+            let ao = audit_options_from(o, false);
+            let bytes = fs::read(&o.input).map_err(|e| diagnostic(&o.input, "E_INPUT", e))?;
+            let name = o
+                .input
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("step");
+            let loaded =
+                partup::load_step(&bytes, name).map_err(|e| diagnostic(&o.input, "E_MODEL", e))?;
+            for w in loaded.warnings() {
+                if !o.json {
+                    eprintln!("warning: {w}");
+                }
+                load_warnings.push(w.clone());
+            }
+            let report = loaded.audit(&ao);
+            return Ok(cli_audit::print_audit(&cli_audit::AuditView {
+                file: &o.input,
+                name: loaded.name(),
+                report: &report,
+                checks: &[],
+                source: None,
+                load_warnings: &load_warnings,
+                strict: o.strict,
+                as_json: o.json,
+            }));
+        }
+        let source =
+            fs::read_to_string(&o.input).map_err(|e| diagnostic(&o.input, "E_INPUT", e))?;
+        let doc = partup::document_header(&source)
+            .map_err(|e| diagnostics::syntax(&o.input, &source, &e, false))?;
+        let geometry = |e: partup::Error| diagnostics::model(&o.input, &source, &e);
+        if doc.kind == partup::DocumentKind::Assembly {
+            let ao = audit_options_from(o, true);
+            let a = partup::compile_assembly_report(&source, &o.input, &o.overrides)
+                .map_err(geometry)?;
+            let report = a.audit(&ao);
+            return Ok(cli_audit::print_audit(&cli_audit::AuditView {
+                file: &o.input,
+                name: &a.name,
+                report: &report,
+                checks: &a.checks,
+                source: Some(&source),
+                load_warnings: &load_warnings,
+                strict: o.strict,
+                as_json: o.json,
+            }));
+        }
+        let ao = audit_options_from(o, false);
+        let part =
+            partup::parse(&source).map_err(|e| diagnostics::syntax(&o.input, &source, &e, true))?;
+        if !o.overrides.is_empty() {
+            diagnostics::check_names(&part, o)?;
+        }
+        let compiled =
+            partup::compile_at_report(&part, &o.overrides, &o.input).map_err(geometry)?;
+        let report = compiled.audit(&ao);
+        return Ok(cli_audit::print_audit(&cli_audit::AuditView {
+            file: &o.input,
+            name: &compiled.model().name,
+            report: &report,
+            checks: &compiled.model().checks,
+            source: Some(&source),
+            load_warnings: &load_warnings,
+            strict: o.strict,
+            as_json: o.json,
+        }));
+    }
     if o.cmd == "survey" {
         #[cfg(not(feature = "survey"))]
         {
@@ -854,7 +1015,7 @@ fn run(o: &Options) -> Result<(), Failure> {
                     .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?
             };
             cli_survey::print_survey(&o.input, &report, &warnings, o.json);
-            return Ok(());
+            return Ok(true);
         }
     }
     if o.cmd == "diff" {
@@ -895,7 +1056,7 @@ fn run(o: &Options) -> Result<(), Failure> {
             &warnings,
             o.json,
         );
-        return Ok(());
+        return Ok(true);
     }
     if o.cmd == "inspect" {
         let mut warnings = Vec::new();
@@ -903,14 +1064,14 @@ fn run(o: &Options) -> Result<(), Failure> {
         let g = loaded.measurements();
         let report = loaded.inspect(&o.inspect);
         print_inspect(&o.input, loaded.name(), &g, &report, &warnings, o.json);
-        return Ok(());
+        return Ok(true);
     }
     if is_step_path(&o.input) && !matches!(o.cmd.as_str(), "info" | "render") {
         return Err(diagnostic(
             &o.input,
             "E_INPUT",
             format!(
-                "direct STEP input is supported for info, inspect, survey, render, and diff (not {})",
+                "direct STEP input is supported for info, inspect, audit, survey, render, and diff (not {})",
                 o.cmd
             ),
         ));
@@ -975,7 +1136,7 @@ fn run(o: &Options) -> Result<(), Failure> {
                 slices: sliced.as_ref().map(|(ax, s)| (*ax, s.as_slice())),
                 as_json: o.json,
             });
-            return Ok(());
+            return Ok(true);
         }
         if let Some(out) = output {
             let rendered = loaded.render_png_report(&ro).map_err(render_err)?;
@@ -1013,7 +1174,7 @@ fn run(o: &Options) -> Result<(), Failure> {
         } else if let Some(path) = &o.output {
             println!("Wrote {}", path.display());
         }
-        return Ok(());
+        return Ok(true);
     }
 
     let source = fs::read_to_string(&o.input).map_err(|e| diagnostic(&o.input, "E_INPUT", e))?;
@@ -1024,6 +1185,9 @@ fn run(o: &Options) -> Result<(), Failure> {
     let geometry = |e: partup::Error| diagnostics::model(&o.input, &source, &e);
     let export = |e: partup::Error| diagnostic(&o.input, "E_EXPORT", e);
 
+    let mut design_checks: Vec<partup::CheckResult> = Vec::new();
+    let mut audit_report: Option<partup::AuditReport> = None;
+
     let (name, g, faces, version) = if doc.kind == partup::DocumentKind::Assembly {
         if ap242 {
             return Err(diagnostic(
@@ -1032,9 +1196,39 @@ fn run(o: &Options) -> Result<(), Failure> {
                 "assembly export supports the declared pose and AP214 only",
             ));
         }
-        let a = partup::compile_assembly_with(&source, &o.input, &o.overrides).map_err(geometry)?;
+        let a = if o.cmd == "check" {
+            partup::compile_assembly_report(&source, &o.input, &o.overrides).map_err(geometry)?
+        } else {
+            partup::compile_assembly_with(&source, &o.input, &o.overrides).map_err(geometry)?
+        };
         if a.uses_facets {
             warn(facets)
+        }
+        if o.cmd == "check" {
+            design_checks = a.checks.clone();
+            if o.audit {
+                let rep = a.audit(&audit_options_from(o, true));
+                for w in &rep.warnings {
+                    warn(&format!("[{}] {}", w.code, w.message));
+                }
+                cli_audit::append_cli_checks(
+                    &mut design_checks,
+                    a.measurements.solids,
+                    rep.min_wall.as_ref(),
+                    o.min_wall,
+                    o.max_solids,
+                );
+                audit_report = Some(rep);
+            } else {
+                let wall = o.min_wall.and_then(|_| a.measure_min_wall());
+                cli_audit::append_cli_checks(
+                    &mut design_checks,
+                    a.measurements.solids,
+                    wall.as_ref(),
+                    o.min_wall,
+                    o.max_solids,
+                );
+            }
         }
         if o.cmd == "info" {
             let sliced = o
@@ -1059,7 +1253,7 @@ fn run(o: &Options) -> Result<(), Failure> {
                 slices: sliced.as_ref().map(|(ax, s)| (*ax, s.as_slice())),
                 as_json: o.json,
             });
-            return Ok(());
+            return Ok(true);
         }
         if let Some(mut out) = output {
             if o.cmd == "render" {
@@ -1099,10 +1293,41 @@ fn run(o: &Options) -> Result<(), Failure> {
         if o.cmd != "info" && !o.overrides.is_empty() {
             diagnostics::check_names(&part, o)?;
         }
-        let compiled = partup::compile_at(&part, &o.overrides, &o.input).map_err(geometry)?;
+        let compiled = if o.cmd == "check" {
+            partup::compile_at_report(&part, &o.overrides, &o.input).map_err(geometry)?
+        } else {
+            partup::compile_at(&part, &o.overrides, &o.input).map_err(geometry)?
+        };
         let model = compiled.model();
         if model.uses_facets() {
             warn(facets)
+        }
+        if o.cmd == "check" {
+            design_checks = model.checks.clone();
+            let m = model.measurements();
+            if o.audit {
+                let rep = compiled.audit(&audit_options_from(o, false));
+                for w in &rep.warnings {
+                    warn(&format!("[{}] {}", w.code, w.message));
+                }
+                cli_audit::append_cli_checks(
+                    &mut design_checks,
+                    m.solids,
+                    rep.min_wall.as_ref(),
+                    o.min_wall,
+                    o.max_solids,
+                );
+                audit_report = Some(rep);
+            } else {
+                let wall = o.min_wall.and_then(|_| compiled.measure_min_wall());
+                cli_audit::append_cli_checks(
+                    &mut design_checks,
+                    m.solids,
+                    wall.as_ref(),
+                    o.min_wall,
+                    o.max_solids,
+                );
+            }
         }
         if o.cmd == "info" {
             let sliced = o
@@ -1128,7 +1353,7 @@ fn run(o: &Options) -> Result<(), Failure> {
                 slices: sliced.as_ref().map(|(ax, s)| (*ax, s.as_slice())),
                 as_json: o.json,
             });
-            return Ok(());
+            return Ok(true);
         }
         if let Some(mut out) = output {
             if o.cmd == "render" {
@@ -1179,9 +1404,12 @@ fn run(o: &Options) -> Result<(), Failure> {
             part.version,
         )
     };
+    let failed_checks =
+        cli_audit::failed_check_diagnostics(&o.input, Some(&source), &design_checks);
+    let checks_ok = failed_checks.is_empty();
     if o.json {
         let mut payload = json!({
-            "ok": true,
+            "ok": checks_ok,
             "command": o.cmd,
             "file": o.input.to_string_lossy(),
             "partdown_version": version as u8,
@@ -1195,9 +1423,23 @@ fn run(o: &Options) -> Result<(), Failure> {
             "faces": faces,
             "output": o.output.as_ref().map(|p| p.to_string_lossy()),
             "warnings": warnings,
-            "errors": [],
+            "errors": failed_checks,
         });
         let map = payload.as_object_mut().unwrap();
+        if !design_checks.is_empty() {
+            map.insert(
+                "checks".into(),
+                json!(
+                    design_checks
+                        .iter()
+                        .map(|c| cli_audit::check_result_json(c, Some(&source)))
+                        .collect::<Vec<_>>()
+                ),
+            );
+        }
+        if let Some(ref rep) = audit_report {
+            map.insert("audit".into(), cli_audit::audit_report_json(rep));
+        }
         if o.cmd == "render" || o.render_output.is_some() {
             if let Some(rp) = &o.render_output {
                 map.insert("render_output".into(), json!(rp.to_string_lossy()));
@@ -1220,8 +1462,20 @@ fn run(o: &Options) -> Result<(), Failure> {
     } else {
         let [w, d, h] = g.dimensions;
         println!("{name}: {w} x {d} x {h} mm");
+        cli_audit::print_checks_human(&design_checks, Some(&source));
+        if !checks_ok {
+            for d in &failed_checks {
+                let file = d["file"].as_str().unwrap_or_default();
+                let message = d["message"].as_str().unwrap_or_default();
+                if d["line"].is_null() {
+                    eprintln!("error: {file}: {message}");
+                } else {
+                    eprintln!("error: {file}:{}:{}: {message}", d["line"], d["column"]);
+                }
+            }
+        }
     }
-    Ok(())
+    Ok(checks_ok)
 }
 
 fn main() -> ExitCode {
@@ -1232,7 +1486,7 @@ fn main() -> ExitCode {
             let cmd = env::args_os().nth(1).unwrap_or_default();
             if matches!(
                 cmd.to_str(),
-                Some("check" | "build" | "render" | "inspect" | "survey" | "diff")
+                Some("check" | "audit" | "build" | "render" | "inspect" | "survey" | "diff")
             ) && env::args_os()
                 .skip(2)
                 .take_while(|x| x != "--")
@@ -1249,7 +1503,8 @@ fn main() -> ExitCode {
         }
     };
     match run(&o) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
         Err(errors) => {
             if o.json && o.cmd != "info" {
                 println!(

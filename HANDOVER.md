@@ -1,5 +1,10 @@
 # PartUp and partdown-conformance handover
 
+## Post-Build Audit and Design-Stated Checks (post-0.2.8)
+
+- **Geometric & DFM audit (`src/audit.rs`, `src/cli_audit.rs`, `partup audit`)**: Added `AuditOptions`, `AuditReport`, `AuditWarning`, `WallMeasurement`, and `.audit(&AuditOptions)` on `Compiled`, `Assembly`, and `LoadedStep`. Detects B-rep validity issues, self-crossings, disconnected solids, `haecceity` open mesh edges and edge/corner gaps, sliver faces, tiny/self-intersecting fillets, vanished finishes, and thin walls (analytic opposed planes, concentric cylinders, hole-to-plane walls, hole-to-hole webs, and inward raycast with analytic surface refinement). `partup audit` works on `.part`, `.asm`, and `.step` files and exits `0` with warnings unless `--strict` is set.
+- **Design-stated checks & structured reporting (`check min_wall >= <expr>`, `partup check`)**: Added `check min_wall >= <length>` (MIT evidence `hub.part.txt#L63`), `ir::CheckResult`, `Model.checks`, `Assembly.checks`, `compile_report`, `compile_at_report`, and `compile_assembly_report`. `partup check` evaluates all declared checks (plus optional `--min-wall`, `--max-solids`, `--audit`) without short-circuiting and emits structured `checks[]` with line/column spans in `--json` and `PASS`/`FAIL` summaries in human output while `evaluate`/`compile`/`build` remain strictly enforcing. See `src/audit.rs` and `tests/agent_cli.rs`.
+
 ## Imported Overlaps, Point-Apex Loft Cuts, and Conformance Regressions (post-0.2.8)
 
 - **Imported overlap cuts (`#141`)**: Added `outside: true|false` option (combinable with `origin: place(...)` in either order) to `cut(import: ...)` across `src/ast.rs`, `ir/src/lib.rs` (`Operation::CutTool.op`), `src/parser.rs`, `src/eval.rs`, and `src/step.rs` (`Boolean::Intersect` retaining overlap and rejecting disjoint tools).

@@ -40,7 +40,7 @@ solid  = id "=" ( "extrude" "(" id "," expr options ")" | ("revolve" | "cut") "(
 drill = "hole" "(" (cap | id | ("xy" | "yz" | "xz") "(" expr ")") "," "at" ":" pattern "," "d" ":" expr { "," ("depth" | "countersink_d" | "counterbore_d" | "counterbore_depth") ":" expr } ")" ;
 spin = "spin" "(" id { "+" id } "," "count" ":" expr "," [ "step" ":" expr "," ] "about" ":" ("x" | "y" | "z") [ "," "step" ":" expr ] ")" ;
 repeat = "repeat" "(" id { "+" id } "," "count" ":" expr "," "by" ":" triple ")" ;
-sizecheck = "check" "size" "." ("x" | "y" | "z") "<=" expr ;
+sizecheck = "check" ( "size" "." ("x" | "y" | "z") "<=" expr | "min_wall" ">=" expr ) ;
 placement = "place" "(" "origin" ":" triple "," "z" ":" triple [ "," "x" ":" triple ] ")" ;
 finish = ("fillet" | "chamfer") "(" "edges" "(" selector ")" "," expr ")" ;
 selector = cap | id "," "circular" | cap { "+" cap } "," id "." "sides" | id | "near" ":" triple | id "." "floor" "," id "." "walls" | (id "," id | id "." "sides" "," id "." "walls") [ "," ("convex" | "concave") ] ;
@@ -831,3 +831,9 @@ When a ruled `loft([...])` repeats an identical section on parallel frames trans
 ### Exterior line-contact unions
 
 When `union(a, b)` combines individually valid solids that touch only externally along a zero-area line or point (`Meeting::Touching` with `area(union) == area(a) + area(b)` and `volume(union) == volume(a) + volume(b)`) and the Boolean union introduces a retraced planar inner wire, PartUp preserves the closed shells directly so the exported STEP contains no self-intersecting trimming wires and retains exact total volume and area. Chained exterior line-contact unions and follow-on cuts touching one shell work on the preserved multi-shell body; follow-on blends or cuts spanning both tangent shells still depend on SpringRep's cross-shell validity checks. Enclosed multi-wall tangent cavities remain guarded against invalid inner wires. See `tests/m6.rs`.
+
+### Design-stated checks and post-build audit
+
+- Parts accept `check size.x|y|z <= <length>` and `check min_wall >= <length>`. Assemblies accept `check no_collisions()` and `check clearance(a, b) >= <length>`.
+- `partup check` evaluates every declared check (and optional CLI `--min-wall MM`, `--max-solids N`, `--audit` checks) without short-circuiting, reporting each check's pass/fail status, measured value, limit, and source line/column in human output and `--json` (`checks[]`). `partup build` continues to reject any failing declared check with `E_MODEL`.
+- `partup audit <FILE.part | FILE.asm | FILE.step>` reports non-fatal warnings (or exits non-zero with `--strict`) for B-rep validity issues, self-intersections, open mesh edges, edge/corner gaps, disconnected solids, sliver faces, tiny or self-intersecting fillets, vanished finishes, and thin walls. See `src/audit.rs` and `tests/agent_cli.rs`.

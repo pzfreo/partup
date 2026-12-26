@@ -2169,16 +2169,27 @@ pub fn compile(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<crate::
             "imports require compile_at with a source path",
         ));
     }
-    resolve(part, &numeric_overrides(overrides), Env::new(), None)
+    resolve(part, &numeric_overrides(overrides), Env::new(), None, true)
+}
+/// Compile a part without short-circuiting on failing design-stated checks so
+/// callers can inspect all pass/fail results in `compiled.model().checks`.
+pub fn compile_report(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<crate::Compiled> {
+    if !part.imports.is_empty() {
+        return Err(Error::model(
+            "imports require compile_at_report with a source path",
+        ));
+    }
+    resolve(part, &numeric_overrides(overrides), Env::new(), None, false)
 }
 mod imports;
-pub use imports::{compile_at, evaluate_at};
+pub use imports::{compile_at, compile_at_report, evaluate_at};
 pub(crate) use imports::{compile_component, resolve_sibling_file, validate_sibling_name};
 fn resolve(
     part: &Part,
     overrides: &Overrides,
     env: Env,
     loader: Option<&mut imports::Loader<'_>>,
+    enforce_checks: bool,
 ) -> Result<crate::Compiled> {
     let early = overrides
         .iter()
@@ -2358,6 +2369,7 @@ fn resolve(
         following,
         topology: Topology::default(),
         evaluated: None,
+        checks: Vec::new(),
         frames: Default::default(),
         frame_sets: Default::default(),
         metadata,
@@ -2392,16 +2404,87 @@ fn resolve(
         };
         err.error.with_byte_opt(span)
     })?;
-    for (axis, e) in &part.size_limits {
+    let mut checks = Vec::new();
+    for (idx, (axis, e)) in part.size_limits.iter().enumerate() {
         let limit = length(e, &env)?;
         let actual = model.measurements().dimensions[*axis];
-        if actual > limit {
-            return Err(Error::model(format!(
-                "size.{} is {actual} above {limit}",
-                ["x", "y", "z"][*axis]
-            ))
-            .with_byte(e.span.start));
+        let axis_name = ["x", "y", "z"][*axis];
+        let passed = actual <= limit;
+        let detail = if passed {
+            format!("size.{axis_name} is {actual:.4} mm (<= {limit:.4} mm)")
+        } else {
+            format!("size.{axis_name} is {actual} above {limit}")
+        };
+        let byte = Some(
+            part.size_limit_spans
+                .get(idx)
+                .copied()
+                .unwrap_or(e.span.start),
+        );
+        checks.push(crate::ir::CheckResult {
+            name: format!("size.{axis_name} <= {limit} mm"),
+            kind: "size_max".into(),
+            passed,
+            measured: Some(actual),
+            limit: Some(limit),
+            unit: Some("mm".into()),
+            detail,
+            location_mm: None,
+            byte,
+        });
+    }
+    if !part.min_wall_limits.is_empty() {
+        let wall = crate::audit::measure_min_wall(&solid);
+        for (e, span) in &part.min_wall_limits {
+            let limit = length(e, &env)?;
+            if !limit.is_finite() || limit <= 0. {
+                return Err(Error::model("expected positive minimum wall thickness")
+                    .with_byte(e.span.start));
+            }
+            let (passed, measured, location_mm, detail) = match &wall {
+                Some(w) => {
+                    let mid = [
+                        0.5 * (w.points_mm[0][0] + w.points_mm[1][0]),
+                        0.5 * (w.points_mm[0][1] + w.points_mm[1][1]),
+                        0.5 * (w.points_mm[0][2] + w.points_mm[1][2]),
+                    ];
+                    let ok = w.min_thickness_mm + 1e-6 >= limit;
+                    let msg = if ok {
+                        format!(
+                            "min_wall is {:.4} mm (>= {:.4} mm)",
+                            w.min_thickness_mm, limit
+                        )
+                    } else {
+                        format!(
+                            "min_wall is {:.4} mm below {:.4} mm between faces #{} and #{}",
+                            w.min_thickness_mm, limit, w.faces[0], w.faces[1]
+                        )
+                    };
+                    (ok, Some(w.min_thickness_mm), Some(mid), msg)
+                }
+                None => (
+                    false,
+                    None,
+                    None,
+                    format!("min_wall could not be measured (need at least {limit} mm)"),
+                ),
+            };
+            checks.push(crate::ir::CheckResult {
+                name: format!("min_wall >= {limit} mm"),
+                kind: "min_wall".into(),
+                passed,
+                measured,
+                limit: Some(limit),
+                unit: Some("mm".into()),
+                detail,
+                location_mm,
+                byte: Some(*span),
+            });
         }
+    }
+    model.checks = checks;
+    if enforce_checks && let Some(failed) = model.checks.iter().find(|c| !c.passed) {
+        return Err(Error::model(failed.detail.clone()).with_byte_opt(failed.byte));
     }
     for (datum, &span) in model.pmi.datums.iter().zip(&datum_spans) {
         let role = if datum.cap == Cap::Top {

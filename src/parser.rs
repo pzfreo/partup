@@ -744,6 +744,8 @@ pub fn parse(source: &str) -> Result<Part> {
     let mut requirements = vec![];
     let mut requirement_spans = vec![];
     let mut size_limits = vec![];
+    let mut size_limit_spans = vec![];
+    let mut min_wall_limits = vec![];
     const HISTORY_LIMIT: usize = 1024;
     loop {
         if history.len() > HISTORY_LIMIT {
@@ -778,16 +780,22 @@ pub fn parse(source: &str) -> Result<Part> {
             } else if r.metadata(&mut metadata, &mut color_points, &mut center_of_mass)? {
                 break 'stmt;
             } else if r.take("check") {
-                r.expect("size")?;
-                r.expect(".")?;
-                let axis = match r.ident()? {
-                    "x" => 0,
-                    "y" => 1,
-                    "z" => 2,
-                    _ => return Err(r.error("expected size axis")),
-                };
-                r.expect("<=")?;
-                size_limits.push((axis, r.expr()?));
+                if r.take("min_wall") {
+                    r.expect(">=")?;
+                    min_wall_limits.push((r.expr()?, stmt_start));
+                } else {
+                    r.expect("size")?;
+                    r.expect(".")?;
+                    let axis = match r.ident()? {
+                        "x" => 0,
+                        "y" => 1,
+                        "z" => 2,
+                        _ => return Err(r.error("expected size axis")),
+                    };
+                    r.expect("<=")?;
+                    size_limits.push((axis, r.expr()?));
+                    size_limit_spans.push(stmt_start);
+                }
             } else if r.take("datum") {
                 requirements.push(r.requirement(true)?);
                 requirement_spans.push(stmt_start);
@@ -1972,6 +1980,8 @@ pub fn parse(source: &str) -> Result<Part> {
         requirements,
         requirement_spans,
         size_limits,
+        size_limit_spans,
+        min_wall_limits,
     })
 }
 

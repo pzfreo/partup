@@ -13,13 +13,32 @@ pub fn compile_at(
     overrides: &BTreeMap<String, f64>,
     source: &Path,
 ) -> Result<crate::Compiled> {
-    compile_component(part, &numeric_overrides(overrides), source)
+    compile_component_inner(part, &numeric_overrides(overrides), source, true)
+}
+
+/// Evaluate a part with sibling imports without short-circuiting on failing
+/// design-stated checks so callers can inspect `compiled.model().checks`.
+pub fn compile_at_report(
+    part: &Part,
+    overrides: &BTreeMap<String, f64>,
+    source: &Path,
+) -> Result<crate::Compiled> {
+    compile_component_inner(part, &numeric_overrides(overrides), source, false)
 }
 
 pub(crate) fn compile_component(
     part: &Part,
     overrides: &Overrides,
     source: &Path,
+) -> Result<crate::Compiled> {
+    compile_component_inner(part, overrides, source, true)
+}
+
+fn compile_component_inner(
+    part: &Part,
+    overrides: &Overrides,
+    source: &Path,
+    enforce_checks: bool,
 ) -> Result<crate::Compiled> {
     if part.imports.is_empty()
         && !part.history.iter().any(|s| match s {
@@ -36,7 +55,7 @@ pub(crate) fn compile_component(
             _ => false,
         })
     {
-        return resolve(part, overrides, Env::new(), None);
+        return resolve(part, overrides, Env::new(), None, enforce_checks);
     }
     let src = source.canonicalize()?;
     let root = src
@@ -47,7 +66,7 @@ pub(crate) fn compile_component(
         stack: BTreeSet::from([src.clone()]),
         remaining: 64,
     };
-    loader.compiled(part, overrides)
+    loader.compiled_inner(part, overrides, enforce_checks)
 }
 pub(crate) fn validate_sibling_name(file: &str, extensions: &[&str]) -> bool {
     !file.contains(['/', '\\', ':']) && extensions.iter().any(|ext| file.ends_with(ext))
@@ -106,16 +125,21 @@ impl Loader<'_> {
         Ok((path, text))
     }
 
-    fn compiled(&mut self, part: &Part, overrides: &Overrides) -> Result<crate::Compiled> {
+    fn compiled_inner(
+        &mut self,
+        part: &Part,
+        overrides: &Overrides,
+        enforce_checks: bool,
+    ) -> Result<crate::Compiled> {
         let env = self.imports(&part.imports, &part.import_spans, &part.bindings, overrides)?;
-        resolve(part, overrides, env, Some(self))
+        resolve(part, overrides, env, Some(self), enforce_checks)
     }
 
     pub(super) fn geometry(&mut self, file: &str, overrides: &Overrides) -> Result<Model> {
         let (path, text) = self.open(file)?;
         let part = crate::parse(&text).map_err(|e| e.in_file(file, &text))?;
         let result = self
-            .compiled(&part, overrides)
+            .compiled_inner(&part, overrides, true)
             .map(crate::Compiled::into_model);
         self.stack.remove(&path);
         result.map_err(|e| e.in_file(file, &text))
