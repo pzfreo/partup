@@ -440,10 +440,16 @@ struct Grid {
 }
 impl Grid {
     fn new(low: P, high: P, h: f64) -> Result6<Self> {
+        // Bound peak voxel memory tightly on 32-bit WASM targets.
+        const MAX_VOXELS: usize = if cfg!(target_arch = "wasm32") {
+            4_000_000
+        } else {
+            48_000_000
+        };
         let lo = low.map(|x| x - 3.317 * h);
         let size = std::array::from_fn(|k| ((high[k] - lo[k]) / h + 6.) as usize);
         let n = size.into_iter().fold(1usize, usize::saturating_mul);
-        if n > 48_000_000 || size.iter().any(|s| *s < 5) {
+        if n > MAX_VOXELS || size.iter().any(|s| *s < 5) {
             return Err("sampling limit".into());
         }
         Ok(Self {
@@ -690,7 +696,12 @@ fn raster(facets: &[[P; 3]]) -> Result6<Grid> {
             hi[k] = hi[k].max(p[k]);
         }
     }
-    let h = (vector(hi) - vector(lo)).norm() / 450.;
+    const RASTER_STEPS: f64 = if cfg!(target_arch = "wasm32") {
+        190.
+    } else {
+        450.
+    };
+    let h = (vector(hi) - vector(lo)).norm() / RASTER_STEPS;
     let mut g = Grid::new(lo, hi, h)?;
     let [nx, ny, nz] = g.size;
     let mut rays = vec![vec![]; nx * nz];

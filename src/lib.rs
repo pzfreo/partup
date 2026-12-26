@@ -16,13 +16,71 @@ pub mod ast;
 mod eval;
 mod parser;
 mod step;
-pub use eval::{evaluate, evaluate_at};
+pub use eval::{compile, compile_at, evaluate, evaluate_at};
 pub use parser::{
     DocumentHeader, DocumentKind, LanguageVersion, check_preamble, document_header, parse,
 };
 pub use step::{UuidPolicy, export_ap242, export_ap242_with_uuids, export_step};
 #[cfg(feature = "ap242")]
 mod ap242;
+
+/// An evaluated Partdown model paired with its built B-rep solid so callers can
+/// inspect, render, and export without rebuilding geometry from scratch.
+pub struct Compiled {
+    model: Model,
+    solid: springrep::topo::Brep,
+}
+
+impl std::fmt::Debug for Compiled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Compiled")
+            .field("model", &self.model)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Compiled {
+    pub(crate) fn new(model: Model, solid: springrep::topo::Brep) -> Self {
+        Self { model, solid }
+    }
+
+    /// Borrow the evaluated Partdown IR model.
+    pub fn model(&self) -> &Model {
+        &self.model
+    }
+
+    /// Consume the compiled result and return only the evaluated IR model.
+    pub fn into_model(self) -> Model {
+        self.model
+    }
+
+    pub(crate) fn into_parts(self) -> (Model, springrep::topo::Brep) {
+        (self.model, self.solid)
+    }
+
+    /// Export STEP (or AP242 when semantic PMI is present) from the cached B-rep.
+    pub fn export_step(&self) -> Result<String, Box<dyn std::error::Error>> {
+        step::export_step_from(&self.model, &self.solid)
+    }
+
+    /// Export AP242 STEP with the default UUID policy from the cached B-rep.
+    pub fn export_ap242(&self) -> Result<String, Box<dyn std::error::Error>> {
+        step::export_ap242_from(&self.model, &self.solid, &UuidPolicy::default())
+    }
+
+    /// Export AP242 STEP with an explicit UUID policy from the cached B-rep.
+    pub fn export_ap242_with_uuids(
+        &self,
+        policy: &UuidPolicy,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        step::export_ap242_from(&self.model, &self.solid, policy)
+    }
+
+    /// Render a deterministic orthographic PNG preview from the cached B-rep.
+    pub fn render_png(&self) -> Result<Vec<u8>, String> {
+        render::render(&self.solid)
+    }
+}
 
 pub fn parse_blank(source: &str) -> Result<Blank, String> {
     let model = evaluate(&parse(source)?, &Default::default())?;

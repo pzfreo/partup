@@ -387,6 +387,7 @@ fn support_position(
     following: &[Operation],
     reversed: &BTreeSet<String>,
     drills: Option<&[[f64; 2]]>,
+    cache: &mut crate::step::SupportCache,
 ) -> Result<(String, Plane, f64, bool), String> {
     let first = first.ok_or("missing stock for support")?;
     let key = if face.role == "floor" {
@@ -394,7 +395,7 @@ fn support_position(
     } else {
         format!("{}.{}", face.feature, face.role)
     };
-    let f = crate::step::support_plane(first, following, &key, drills)?;
+    let f = cache.plane(first, following, &key, drills)?;
     for plane in [Plane::Xy, Plane::Xz, Plane::Yz] {
         let [x, y, z] = plane.local(f.z);
         if x.hypot(y) < 1e-10 {
@@ -558,6 +559,13 @@ fn resolve_brush(
 fn has_pair(b: &crate::ir::Brush) -> bool {
     b.pair || b.children.iter().any(has_pair)
 }
+struct HistoryResult {
+    first: SweepFeature,
+    following: Vec<Operation>,
+    metadata: crate::ir::Metadata,
+    reversed: BTreeSet<String>,
+    cache: crate::step::SupportCache,
+}
 fn history<'a>(
     part: &'a Part,
     env: &mut Env,
@@ -565,8 +573,9 @@ fn history<'a>(
     overrides: &Overrides,
     parameters: &mut Vec<Parameter>,
     loader: Option<&mut imports::Loader<'_>>,
-    reversed: &mut BTreeSet<String>,
-) -> Result<(SweepFeature, Vec<Operation>, crate::ir::Metadata), String> {
+) -> Result<HistoryResult, String> {
+    let mut reversed = BTreeSet::new();
+    let mut cache = crate::step::SupportCache::default();
     let mut loader = loader;
     let root = loader.as_ref().map(|l| l.root);
     let defaults = BTreeMap::new();
@@ -612,12 +621,9 @@ fn history<'a>(
                 let point = |a: &Coord| -> Result<[f64; 2], String> {
                     Ok([length(&a[0], env)?, length(&a[1], env)?])
                 };
-                let stock = crate::step::support_solid(
+                let section = cache.rib_section(
                     first.as_ref().ok_or("rib needs stock")?,
                     &following,
-                )?;
-                let section = crate::step::rib::section(
-                    &stock,
                     *plane,
                     mid,
                     width,
@@ -1175,12 +1181,13 @@ fn history<'a>(
                         support,
                         first.as_ref(),
                         &following,
-                        reversed,
+                        &reversed,
                         floor_points.as_deref(),
+                        &mut cache,
                     )?;
                     (key, plane, w, top, None)
                 } else {
-                    let (key, top) = cap_key(support, reversed)?;
+                    let (key, top) = cap_key(support, &reversed)?;
                     let &(plane, base, height) = features
                         .get(&support.feature)
                         .ok_or("unknown hole support")?;
@@ -1262,13 +1269,19 @@ fn history<'a>(
                     }
                     Support::Plane(p) => (*p, len(&s.offset, env)?, 1., None),
                     Support::Face(face) if transverse(face) => {
-                        let (key, plane, w, top) =
-                            support_position(face, first.as_ref(), &following, reversed, None)?;
+                        let (key, plane, w, top) = support_position(
+                            face,
+                            first.as_ref(),
+                            &following,
+                            &reversed,
+                            None,
+                            &mut cache,
+                        )?;
                         let sign = if top { 1. } else { -1. };
                         (plane, w + sign * len(&s.offset, env)?, sign, Some(key))
                     }
                     Support::Face(face) => {
-                        let (key, top) = cap_key(face, reversed)?;
+                        let (key, top) = cap_key(face, &reversed)?;
                         let &(plane, base, h) = features
                             .get(&face.feature)
                             .ok_or_else(|| format!("unknown linear support {key}"))?;
@@ -1531,7 +1544,7 @@ fn history<'a>(
                 let role = |open: &FaceRef| -> Result<String, String> {
                     let cap = if transverse(open) && open.role != "floor" {
                         open.role.clone()
-                    } else if cap_key(open, reversed)?.1 {
+                    } else if cap_key(open, &reversed)?.1 {
                         "end".into()
                     } else {
                         "start".into()
@@ -2222,24 +2235,36 @@ fn history<'a>(
             },
         );
     }
-    Ok((first.ok_or("missing solid operation")?, following, metadata))
+    Ok(HistoryResult {
+        first: first.ok_or("missing solid operation")?,
+        following,
+        metadata,
+        reversed,
+        cache,
+    })
 }
 pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model, String> {
     if !part.imports.is_empty() {
         return Err("imports require evaluate_at with a source path".into());
     }
+    compile(part, overrides).map(crate::Compiled::into_model)
+}
+pub fn compile(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<crate::Compiled, String> {
+    if !part.imports.is_empty() {
+        return Err("imports require compile_at with a source path".into());
+    }
     resolve(part, &numeric_overrides(overrides), Env::new(), None)
 }
 #[path = "imports.rs"]
 mod imports;
-pub use imports::evaluate_at;
-pub(crate) use imports::evaluate_component;
+pub(crate) use imports::compile_component;
+pub use imports::{compile_at, evaluate_at};
 fn resolve(
     part: &Part,
     overrides: &Overrides,
     env: Env,
     loader: Option<&mut imports::Loader<'_>>,
-) -> Result<Model, String> {
+) -> Result<crate::Compiled, String> {
     let early = overrides
         .iter()
         .filter(|(id, _)| {
@@ -2251,16 +2276,13 @@ fn resolve(
         .map(|(k, v)| (k.clone(), *v))
         .collect();
     let (mut env, mut parameters, special) = bindings(&part.bindings, &early, env)?;
-    let mut reversed = BTreeSet::new();
-    let (first, mut following, metadata) = history(
-        part,
-        &mut env,
-        special,
-        overrides,
-        &mut parameters,
-        loader,
-        &mut reversed,
-    )?;
+    let HistoryResult {
+        first,
+        mut following,
+        metadata,
+        reversed,
+        cache,
+    } = history(part, &mut env, special, overrides, &mut parameters, loader)?;
     let section = &first.section;
     let dim = |e: &Expr| {
         let n = length(e, &env)?;
@@ -2434,7 +2456,7 @@ fn resolve(
             .color_points_mm
             .insert(index, xyz(point, &env)?);
     }
-    crate::step::inspect(&mut model)?;
+    let solid = crate::step::inspect(&mut model, cache)?;
     for (axis, e) in &part.size_limits {
         let limit = length(e, &env)?;
         let actual = model.measurements().dimensions[*axis];
@@ -2471,7 +2493,7 @@ fn resolve(
     {
         return Err("invalid sketch measurements".into());
     }
-    Ok(model)
+    Ok(crate::Compiled::new(model, solid))
 }
 
 fn unit(v: [f64; 3]) -> Result<[f64; 3], String> {

@@ -8,14 +8,23 @@ pub fn evaluate_at(
     overrides: &BTreeMap<String, f64>,
     source: &Path,
 ) -> Result<Model, String> {
-    evaluate_component(part, &numeric_overrides(overrides), source)
+    compile_at(part, overrides, source).map(crate::Compiled::into_model)
 }
 
-pub(crate) fn evaluate_component(
+/// Evaluate a part with sibling imports and retain its built B-rep solid.
+pub fn compile_at(
+    part: &Part,
+    overrides: &BTreeMap<String, f64>,
+    source: &Path,
+) -> Result<crate::Compiled, String> {
+    compile_component(part, &numeric_overrides(overrides), source)
+}
+
+pub(crate) fn compile_component(
     part: &Part,
     overrides: &Overrides,
     source: &Path,
-) -> Result<Model, String> {
+) -> Result<crate::Compiled, String> {
     if part.imports.is_empty()
         && !part.history.iter().any(|s| match s {
             Statement::Tool(..)
@@ -37,7 +46,7 @@ pub(crate) fn evaluate_component(
         stack: BTreeSet::from([src.clone()]),
         remaining: 64,
     };
-    loader.model(part, overrides)
+    loader.compiled(part, overrides)
 }
 pub(super) fn sibling(root: &Path, file: &str) -> Result<std::path::PathBuf, String> {
     if file.contains(['/', '\\', ':']) || !file.ends_with(".part") {
@@ -75,7 +84,7 @@ impl Loader<'_> {
         Ok((path, text))
     }
 
-    fn model(&mut self, part: &Part, overrides: &Overrides) -> Result<Model, String> {
+    fn compiled(&mut self, part: &Part, overrides: &Overrides) -> Result<crate::Compiled, String> {
         let env = self.imports(&part.imports, &part.bindings, overrides)?;
         resolve(part, overrides, env, Some(self))
     }
@@ -83,7 +92,9 @@ impl Loader<'_> {
     pub(super) fn geometry(&mut self, file: &str, overrides: &Overrides) -> Result<Model, String> {
         let (path, text) = self.open(file)?;
         let part = crate::parse(&text).map_err(|e| format!("{file}: {e}"))?;
-        let result = self.model(&part, overrides);
+        let result = self
+            .compiled(&part, overrides)
+            .map(crate::Compiled::into_model);
         self.stack.remove(&path);
         result.map_err(|e| format!("{file}: {e}"))
     }
