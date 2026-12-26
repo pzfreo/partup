@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Cross-section profiles
+
+For #154, slice profiles visit triangles in mesh order and accumulate only the stations in their axial range. The hollow-box regression checks coincident faces, a sealed void, duplicate stations and all three axes against analytic areas and the clipping scan.
+
 ## Preview rendering performance
 
 The preview renderer indexes cut segments by vertical interval and narrows raster rows conservatively (#152 and #153). The winding and barycentric tests still determine coverage. See the renderer tests for full-scan controls.

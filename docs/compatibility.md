@@ -8,6 +8,10 @@ Source arguments keep their dimensions through sibling imports, imported tools a
 
 Rust callers can read `ast::Part::version` and `Assembly::version`. Code constructing a `Part` using a struct literal must now provide its language version.
 
+## Cross-section profiles
+
+For `info --slices`, a triangle contributes only at stations strictly above its minimum and at or below its maximum along the chosen axis. This preserves the limit from the negative side at steps and coincident faces. Measurements still use the preview mesh and retain its approximation warnings.
+
 ## Preview rendering performance
 
 Preview rendering uses conservative triangle row bounds and a bounded section index. These only skip candidates. Sample positions, depth tests, winding, clipping and tessellation settings remain unchanged.

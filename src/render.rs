@@ -203,7 +203,7 @@ pub(crate) fn slice_profile_report(
         );
     }
     let eps = span * 1e-4;
-    let mut out = Vec::with_capacity(count);
+    let mut stations = Vec::with_capacity(count);
     for i in 0..count {
         let station = if count == 1 {
             (lo + hi) * 0.5
@@ -211,39 +211,82 @@ pub(crate) fn slice_profile_report(
             let t = i as f64 / (count - 1) as f64;
             (lo + eps) + t * (span - 2. * eps)
         };
-        let plane = ClipPlane {
-            axis,
-            offset: station,
-            keep_negative: true,
-        };
-        let (segments, points_3d) = slice_plane_segments(&vertices, &triangles, plane);
-        let signed_area: f64 = segments
-            .iter()
-            .map(|&(a, b)| a[0] * b[1] - a[1] * b[0])
-            .sum::<f64>()
-            * 0.5;
-        let area_mm2 = if signed_area > 0. { signed_area } else { 0. };
-        let extents_mm = if points_3d.is_empty() {
-            [0., 0.]
-        } else {
-            let mut min_uv = [f64::INFINITY; 2];
-            let mut max_uv = [f64::NEG_INFINITY; 2];
-            for &p in &points_3d {
-                let uv = axis.cross_coords(p);
-                for k in 0..2 {
-                    min_uv[k] = min_uv[k].min(uv[k]);
-                    max_uv[k] = max_uv[k].max(uv[k]);
-                }
-            }
-            [max_uv[0] - min_uv[0], max_uv[1] - min_uv[1]]
-        };
-        out.push(CrossSection {
-            station_mm: station,
-            area_mm2,
-            extents_mm,
-        });
+        stations.push(station);
     }
-    Ok((out, warnings))
+    Ok((
+        mesh_sections(&vertices, &triangles, axis, &stations),
+        warnings,
+    ))
+}
+
+// Visit each triangle in mesh order so each station retains the full scan's
+// summation order. Only the accumulators scale with the number of stations.
+fn mesh_sections(
+    vertices: &[Vec3],
+    triangles: &[[u32; 3]],
+    axis: ClipAxis,
+    stations: &[f64],
+) -> Vec<CrossSection> {
+    let mut plane = ClipPlane {
+        axis,
+        offset: 0.,
+        keep_negative: true,
+    };
+    let basis = plane.plane_basis();
+    let mut sections = vec![SectionSum::default(); stations.len()];
+    for tri in triangles {
+        let v = tri.map(|i| vertices[i as usize]);
+        let [a, b, c] = v.map(|p| axis.coord(p));
+        // Strictly negative distances are inside. A crossing therefore
+        // needs min < station <= max, including duplicate rounded stations.
+        let low = a.min(b).min(c);
+        let high = a.max(b).max(c);
+        if low == high {
+            continue;
+        }
+        let start = stations.partition_point(|&s| s <= low);
+        let end = stations.partition_point(|&s| s <= high);
+        for i in start..end {
+            plane.offset = stations[i];
+            if let Some((segment, points)) = slice_triangle(v, plane, basis) {
+                sections[i].add(axis, segment, points);
+            }
+        }
+    }
+    sections
+        .into_iter()
+        .zip(stations)
+        .map(|(sum, &station)| sum.finish(station))
+        .collect()
+}
+
+#[derive(Clone, Default)]
+struct SectionSum {
+    twice_area: f64,
+    bounds: Option<([f64; 2], [f64; 2])>,
+}
+impl SectionSum {
+    fn add(&mut self, axis: ClipAxis, (a, b): Segment2, points: [Vec3; 2]) {
+        self.twice_area += a[0] * b[1] - a[1] * b[0];
+        for p in points {
+            let uv = axis.cross_coords(p);
+            let (lo, hi) = self.bounds.get_or_insert((uv, uv));
+            for k in 0..2 {
+                lo[k] = lo[k].min(uv[k]);
+                hi[k] = hi[k].max(uv[k]);
+            }
+        }
+    }
+    fn finish(self, station_mm: f64) -> CrossSection {
+        let area = self.twice_area * 0.5;
+        CrossSection {
+            station_mm,
+            area_mm2: if area > 0. { area } else { 0. },
+            extents_mm: self
+                .bounds
+                .map_or([0.; 2], |(lo, hi)| [hi[0] - lo[0], hi[1] - lo[1]]),
+        }
+    }
 }
 
 /// Half-space section clipping plane along a world axis.
@@ -944,77 +987,80 @@ pub(crate) fn slice_plane_segments(
     triangles: &[[u32; 3]],
     plane: ClipPlane,
 ) -> (Vec<Segment2>, Vec<Vec3>) {
-    let (e1, e2) = plane.plane_basis();
-    let project_2d = |p: Vec3| [p.dot(e1), p.dot(e2)];
+    let basis = plane.plane_basis();
     let mut segments = Vec::new();
     let mut points_3d = Vec::new();
-
-    for &[i0, i1, i2] in triangles {
-        let v = [
-            vertices[i0 as usize],
-            vertices[i1 as usize],
-            vertices[i2 as usize],
-        ];
-        let d = [
-            plane.signed_distance(v[0]),
-            plane.signed_distance(v[1]),
-            plane.signed_distance(v[2]),
-        ];
-        // Classify strictly on the kept side (`d < 0`) so boundary/step faces
-        // on the discarded side never produce phantom cut caps.
-        let inside = [d[0] < 0., d[1] < 0., d[2] < 0.];
-        let count = inside.iter().filter(|&&b| b).count();
-        if count == 0 || count == 3 {
-            continue;
-        }
-        let (a, b, c, da, db, dc, one_inside) = if count == 1 {
-            let k = inside.iter().position(|&b| b).unwrap();
-            (
-                v[k],
-                v[(k + 1) % 3],
-                v[(k + 2) % 3],
-                d[k],
-                d[(k + 1) % 3],
-                d[(k + 2) % 3],
-                true,
-            )
-        } else {
-            let k = inside.iter().position(|&b| !b).unwrap();
-            (
-                v[k],
-                v[(k + 1) % 3],
-                v[(k + 2) % 3],
-                d[k],
-                d[(k + 1) % 3],
-                d[(k + 2) % 3],
-                false,
-            )
-        };
-        let lerp = |p0: Vec3, p1: Vec3, d0: f64, d1: f64| {
-            let denom = d0 - d1;
-            let t = if denom.abs() > 0. {
-                (d0 / denom).clamp(0., 1.)
-            } else {
-                0.5
-            };
-            p0 + (p1 - p0) * t
-        };
-        // Entering edge (outside -> inside) to exiting edge (inside -> outside)
-        // yields a CCW loop when viewed from +plane.normal().
-        let (enter, exit) = if one_inside {
-            (lerp(c, a, dc, da), lerp(a, b, da, db))
-        } else {
-            (lerp(a, b, da, db), lerp(c, a, dc, da))
-        };
-        let p0 = project_2d(enter);
-        let p1 = project_2d(exit);
-        if (p1[0] - p0[0]).hypot(p1[1] - p0[1]) > 1e-12 {
-            segments.push((p0, p1));
-            points_3d.push(enter);
-            points_3d.push(exit);
+    for tri in triangles {
+        if let Some((segment, points)) =
+            slice_triangle(tri.map(|i| vertices[i as usize]), plane, basis)
+        {
+            segments.push(segment);
+            points_3d.extend(points);
         }
     }
     (segments, points_3d)
+}
+
+fn slice_triangle(
+    v: [Vec3; 3],
+    plane: ClipPlane,
+    (e1, e2): (Vec3, Vec3),
+) -> Option<(Segment2, [Vec3; 2])> {
+    let project_2d = |p: Vec3| [p.dot(e1), p.dot(e2)];
+    let d = [
+        plane.signed_distance(v[0]),
+        plane.signed_distance(v[1]),
+        plane.signed_distance(v[2]),
+    ];
+    // Classify strictly on the kept side (`d < 0`) so boundary/step faces
+    // on the discarded side never produce phantom cut caps.
+    let inside = [d[0] < 0., d[1] < 0., d[2] < 0.];
+    let count = inside.iter().filter(|&&b| b).count();
+    if count == 0 || count == 3 {
+        return None;
+    }
+    let (a, b, c, da, db, dc, one_inside) = if count == 1 {
+        let k = inside.iter().position(|&b| b).unwrap();
+        (
+            v[k],
+            v[(k + 1) % 3],
+            v[(k + 2) % 3],
+            d[k],
+            d[(k + 1) % 3],
+            d[(k + 2) % 3],
+            true,
+        )
+    } else {
+        let k = inside.iter().position(|&b| !b).unwrap();
+        (
+            v[k],
+            v[(k + 1) % 3],
+            v[(k + 2) % 3],
+            d[k],
+            d[(k + 1) % 3],
+            d[(k + 2) % 3],
+            false,
+        )
+    };
+    let lerp = |p0: Vec3, p1: Vec3, d0: f64, d1: f64| {
+        let denom = d0 - d1;
+        let t = if denom.abs() > 0. {
+            (d0 / denom).clamp(0., 1.)
+        } else {
+            0.5
+        };
+        p0 + (p1 - p0) * t
+    };
+    // Entering edge (outside -> inside) to exiting edge (inside -> outside)
+    // yields a CCW loop when viewed from +plane.normal().
+    let (enter, exit) = if one_inside {
+        (lerp(c, a, dc, da), lerp(a, b, da, db))
+    } else {
+        (lerp(a, b, da, db), lerp(c, a, dc, da))
+    };
+    let p0 = project_2d(enter);
+    let p1 = project_2d(exit);
+    ((p1[0] - p0[0]).hypot(p1[1] - p0[1]) > 1e-12).then_some(((p0, p1), [enter, exit]))
 }
 
 fn clip_mesh(
@@ -1517,6 +1563,84 @@ mod tests {
     };
     use crate::{evaluate, parse};
     use std::{collections::BTreeMap, io::Read};
+
+    #[test]
+    fn station_ranges_match_hollow_box_and_full_scan() {
+        use super::{ClipPlane, Vec3, mesh_sections, slice_plane_segments};
+        // A 6 x 8 x 10 box with a concentric 2 x 4 x 6 sealed void.
+        let mut vertices = Vec::new();
+        let mut triangles = Vec::new();
+        for inset in [0., 2.] {
+            let base = vertices.len() as u32;
+            for i in 0..8 {
+                let coord = |bit, len| if i & bit == 0 { inset } else { len - inset };
+                vertices.push(Vec3::new(coord(1, 6.), coord(2, 8.), coord(4, 10.)));
+            }
+            for [a, b, c, d] in [
+                [0, 2, 3, 1],
+                [4, 5, 7, 6],
+                [0, 1, 5, 4],
+                [2, 6, 7, 3],
+                [0, 4, 6, 2],
+                [1, 3, 7, 5],
+            ] {
+                for mut tri in [[a, b, c], [a, c, d]] {
+                    if base != 0 {
+                        tri.reverse();
+                    }
+                    triangles.push(tri.map(|i| i + base));
+                }
+            }
+        }
+        for (axis, len, [w, h]) in [
+            (ClipAxis::X, 6., [8., 10.]),
+            (ClipAxis::Y, 8., [6., 10.]),
+            (ClipAxis::Z, 10., [6., 8.]),
+        ] {
+            let many = [
+                -1.,
+                0.,
+                1.,
+                2.,
+                2.,
+                len / 2.,
+                len - 2.,
+                len - 1.,
+                len,
+                len + 1.,
+            ];
+            for stations in [&many[..], &[len / 2.][..]] {
+                let sections = mesh_sections(&vertices, &triangles, axis, stations);
+                assert_eq!(sections.len(), stations.len());
+                for (section, &s) in sections.iter().zip(stations) {
+                    let inside = s > 0. && s <= len;
+                    let cavity = s > 2. && s <= len - 2.;
+                    let area = if !inside {
+                        0.
+                    } else if cavity {
+                        w * h - (w - 4.) * (h - 4.)
+                    } else {
+                        w * h
+                    };
+                    assert_eq!(section.station_mm, s);
+                    assert!((section.area_mm2 - area).abs() < 1e-12);
+                    assert_eq!(section.extents_mm, if inside { [w, h] } else { [0., 0.] });
+                    let plane = ClipPlane {
+                        axis,
+                        offset: s,
+                        keep_negative: true,
+                    };
+                    let (segments, _) = slice_plane_segments(&vertices, &triangles, plane);
+                    let full = segments
+                        .iter()
+                        .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
+                        .sum::<f64>()
+                        * 0.5;
+                    assert_eq!(section.area_mm2, full);
+                }
+            }
+        }
+    }
 
     #[test]
     fn indexed_winding_matches_full_scan() {
