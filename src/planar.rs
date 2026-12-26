@@ -93,15 +93,28 @@ fn crossing(first: &Geom, second: &Geom) -> Option<V> {
                         .sqrt()
                         / (2. * distance);
                 let sine = distance * half / (r * q);
-                if sine <= TANGENT {
-                    return None;
-                }
                 let offset = V::new(-u.y, u.x) * half;
                 return [foot + offset, foot - offset].into_iter().find(|&p| {
-                    [first, second].iter().all(|arc| {
-                        let t = arc.param(p);
-                        t.min(1. - t) * arc.len() * sine > LINEAR && arc.at(t).dist(p) <= LINEAR
-                    })
+                    [(first, d, q), (second, c, r)]
+                        .into_iter()
+                        .all(|(arc, centre, radius)| {
+                            let t = arc.param(p);
+                            let span = t.min(1. - t);
+                            if span * arc.len() * sine <= LINEAR || arc.at(t).dist(p) > LINEAR {
+                                return false;
+                            }
+                            if sine > TANGENT {
+                                return true;
+                            }
+                            // At shallow angles require an independent side change.
+                            // Probe within each trimmed arc. The probes travel at
+                            // most half the chord length, so the other intersection
+                            // cannot be responsible for a sign change.
+                            let step = (span * 0.5).min(half / arc.len());
+                            let gap = |s| arc.at(s).dist(centre) - radius;
+                            let (a, b) = (gap(t - step), gap(t + step));
+                            a.min(b) < -LINEAR && a.max(b) > LINEAR
+                        })
                 });
             }
             // Identical carriers: lift the second interval across the seam.

@@ -636,7 +636,7 @@ Colour declarations accept a feature's `near([x,y,z])` target (#53). The IR stor
 
 When a single sketch outline fails the simplicity check, PartUp reports `invalid input` for a strict interior crossing between two lines, a line and a circular arc, or arcs on distinct circles. For distinct circles, PartUp checks both ends of the common chord against both finite arcs. The chord must be transverse and the intersection must lie clear of the endpoints of both segments. For two arcs on the same circle, a shared angular interval longer than twice the linear tolerance also proves invalid input. The reported point lies inside the overlap.
 
-Tangencies, near contacts and unresolved cases retain the kernel diagnostic. Both categories fail the build without writing a solid. In JSON, both retain the model error code. The message distinguishes `invalid input:` from `unsupported:`.
+For shallow crossings, each finite arc must also pass from strictly inside to strictly outside the other circle or vice versa. Both radial gaps must exceed the kernel linear tolerance. Tangencies, near contacts and unresolved cases retain the kernel diagnostic. Both categories fail the build without writing a solid. In JSON, both retain the model error code. The message distinguishes `invalid input:` from `unsupported:`.
 
 ### Straight spline stations and ruled loft rims
 

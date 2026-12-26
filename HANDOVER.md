@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Shallow arc crossings (#112)
+
+At shallow angles, check opposite signed radial gaps on each trimmed arc within half the chord length of the candidate. Keep unresolved contacts unsupported. See shallow_arcs_must_change_sides.
+
 ## Decimal sweep endpoints and distinct circular arcs (#110, #111)
 
 Use the same residual calculation at both ends of each bend. Keep the roundoff allowance local to changing station coordinates and the setback. For a failed simplicity check, test both common chord endpoints for transverse interior crossings. See tests/evidence_controls.rs and src/planar.rs for negative controls. Neither change alters kernel tolerances.

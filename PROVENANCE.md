@@ -1192,3 +1192,7 @@ The public STEP inventory at the pinned #53 revisions for the LCD, SVG lid, eart
 ### Decimal terminal bends and transverse circular arcs (2026-12-26)
 
 [PartUp #110](https://github.com/pzfreo/partup/issues/110) and [PartUp #111](https://github.com/pzfreo/partup/issues/111) provide independent reductions against 30aa4c30c5a099101f3ab23a4dbec81b8f5b87d6. Reproduced locally. No external files or results were used. In the original reflected sweep control the centroid travels a circular arc with half-angle tangent 1/2. Multiplying the total travel by 0.48 mm² gives the volume. For the arc control, subtracting the equations of the two radius-5 circles centred at (0, ±3) gives y = 0 and x = ±4. The shared endpoint is excluded. Tangencies, unresolved contacts and intersections outside the trimmed arc are separate negative controls.
+
+### Shallow crossings (2026-12-26)
+
+[PartUp #112](https://github.com/pzfreo/partup/issues/112) supplied a standalone diagnostic reduction reproduced locally on 2e65acf43ad71f5e08e0094afd1f70b7ebc0b0c5. The independent test uses 6-8-10 endpoints and centres at (a, ±2a). The second intersection lies at x = 2a − 10. Each probe stays within half the distance to the other intersection and within the finite arc. Opposite signed radial gaps beyond the linear tolerance therefore prove passage across the circle at the candidate. No external geometry was used.

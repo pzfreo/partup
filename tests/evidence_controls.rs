@@ -231,3 +231,29 @@ fn crossing_distinct_circles() {
         );
     }
 }
+
+#[test]
+fn shallow_arcs_must_change_sides() {
+    // The centres are (a, ±2a) from the 6-8-10 endpoints. Subtract
+    // squared distances at the upper witness and start to obtain a.
+    let classify = |y: f64| {
+        let path = format!(
+            "path([10,0],arc([-6,-8],through:[0,{y}]),arc([-6,8],through:[-10,0]),arc([10,0],through:[0,-{y}]))"
+        );
+        solid(2, &format!("sketch s on xy {{p={path}}} body=extrude(s,1)"))
+            .err()
+            .unwrap()
+    };
+    let y = 9.999998;
+    let a = (100. - y * y) / (2. * (10. + 2. * y));
+    let e = classify(y);
+    assert!(
+        e.contains(&format!(
+            "invalid input: the region crosses itself near ({:.6},",
+            2. * a - 10.
+        )),
+        "{e}"
+    );
+    let unresolved = classify(9.999999999);
+    assert!(unresolved.contains("unsupported:"), "{unresolved}");
+}
