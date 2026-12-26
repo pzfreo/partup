@@ -12,6 +12,10 @@
   - Stock dimension edit: `2.79 ms` | `ops=5/5`, `reused=0`, `retained_bytes=967,592`
   - Imported sibling edit: `3.61 ms` | `ops=4/5`, `reused=1`, `retained_bytes=1,110,808`
 
+## Separated spline prisms (#167)
+
+The standalone #167 pair failed during implicit addition before named subtraction. A failed Boolean can now recover when the skew prism projections prove clearance. The reported difference builds as one solid of 17.555596637450503 mm³. Original tests cover all three set operations, contact, a spline bulge and named subtraction with STEP readback.
+
 ## Partdown 2 cut examples (#142, #143, #150)
 
 The Partdown 2 guide now demonstrates an inclined loft cutter with a world apex, a major swept cut and a spun bore across two separate frames. tests/cut_guide.rs reads the named examples directly. The downloadable archive and printable guide cover 124 runnable examples.

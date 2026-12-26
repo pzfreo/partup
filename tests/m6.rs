@@ -677,3 +677,22 @@ fn exterior_line_contact_union_avoids_retraced_planar_wire() {
     assert!(springrep::check::check(&fused_read.brep).is_empty());
     assert_eq!(fused_read.brep.solid_ids().count(), 1);
 }
+
+#[test]
+fn named_difference_keeps_disjoint_spline_stock() {
+    let m = model(
+        "sketch p on place(origin:[0,0,0],z:[-0.8,0.6,0],x:[0.6,0.8,0]) {
+        a=path([-1.5,0],spline([[-0.5,1],[0.5,2],[1.5,1]]),line([1.5,-2]),line([-1.5,-2])) }
+        stock=extrude(p,12,both:true)
+        sketch q on place(origin:[3,4,0],z:[0,0,1],x:[0.6,0.8,0]) {
+        b=path([-1.5,0],spline([[-0.5,1],[0.5,0],[1.5,1]]),line([1.5,-4]),line([-1.5,-4])) }
+        tool=extrude(q,12,both:true)
+        result=difference(stock,tool)",
+    )
+    .unwrap();
+    // The common local x intervals are [-1.5,1.5] and [3.5,6.5].
+    // Integrate the stock cubic at its four equally spaced stations.
+    let area = 3. * (2. + 3. * 3. + 3. * 4. + 3.) / 8.;
+    let read = common::verify_step_volume(&m, 12. * area, 1e-7);
+    assert_eq!(read.solid_ids().count(), 1);
+}

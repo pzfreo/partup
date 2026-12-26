@@ -8,6 +8,10 @@ Source arguments keep their dimensions through sibling imports, imported tools a
 
 Rust callers can read `ast::Part::version` and `Assembly::version`. Code constructing a `Part` using a struct literal must now provide its language version.
 
+## Separated spline prisms (#167)
+
+If a Boolean fails on skew spline prisms, PartUp checks for a separating plane parallel to both extrusion directions. It bounds the projections of both solids using vertices and all spline control points. With a proven gap beyond the linear tolerance, addition keeps both bodies, subtraction keeps the stock and intersection is empty. Touching or overlapping intervals leave the original diagnostic intact.
+
 ## Partdown 2 cut examples (#142, #143, #150)
 
 The [single-section loft cut](guide/partdown-2/reference/sweeps.md#cut-from-one-section-to-a-point) uses a world-space apex. For [partial turns](guide/partdown-2/reference/features.md#keep-or-remove-a-major-sector), the angle is measured in the placed sketch frame. In both cases `outside:true` keeps the intersection. The [spun depth cut](guide/partdown-2/reference/features.md#spin-a-named-depth-cut) counts the original station and traverses the full depth, including gaps between walls.

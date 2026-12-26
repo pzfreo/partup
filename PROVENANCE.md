@@ -13,6 +13,10 @@ Evidence for this milestone, linked by revision:
 
 These larger source files are outside the current subset. Only their structural observations inform this milestone. Future entries should identify the source revision, observed rule, local assumptions and independent test.
 
+## Separated spline prisms (#167)
+
+[Issue #167](https://github.com/pzfreo/partup/issues/167) supplies a standalone Partdown 2 report. For finite planar and extrusion patches, a straight ruling through an interior point reaches the trimmed boundary in both directions. Linear projections therefore attain their extrema on the boundary. The convex hull of the B-spline poles bounds each in-domain curve. The original test prisms use equal chord lengths so the cubic 3/8 quadrature rule integrates their profile areas exactly.
+
 ## Partdown 2 cut examples (#142, #143, #150)
 
 PartUp issues #142, #143 and #150 and the operations already covered by tests/public_forms.rs motivate three original Partdown 2 examples. A translated pyramid uses perpendicular height and its first moment about the stock centre. An annular sector uses a quarter-annulus integral to distinguish the two possible sweep directions at equal volume. A radial tool removes cylinders from two disjoint straight walls. The examples describe geometry only and make no assumption about Boolean evaluation order.

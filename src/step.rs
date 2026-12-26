@@ -17,6 +17,7 @@ mod ridge;
 mod rolling;
 mod scallop;
 mod select;
+mod separated;
 mod smooth;
 mod support;
 mod transition;
@@ -868,6 +869,10 @@ fn each_solid_valid(body: &Brep) -> bool {
 
 // Empty is a valid intermediate set for independent sweep operations.
 fn boolean_result(a: &Brep, b: &Brep, op: Boolean) -> StepResult<Brep> {
+    try_boolean(a, b, op).or_else(|err| separated::recover(a, b, op).ok_or(err))
+}
+
+fn try_boolean(a: &Brep, b: &Brep, op: Boolean) -> StepResult<Brep> {
     if a.solid_ids().next().is_none() {
         return Ok(match op {
             Boolean::Add => b.clone(),
