@@ -9,8 +9,8 @@ fn face(font: &str) -> R<&'static Face> {
     static BOLD: OnceLock<Face> = OnceLock::new();
     static SERIF: OnceLock<Face> = OnceLock::new();
     let (cell, data) = match font {
-        "bold" => (&BOLD, include_str!("../fonts/bold.json")),
-        "serif" => (&SERIF, include_str!("../fonts/serif.json")),
+        "bold" => (&BOLD, include_str!("../../../fonts/bold.json")),
+        "serif" => (&SERIF, include_str!("../../../fonts/serif.json")),
         _ => return Err(format!("unavailable text font {font} (use bold or serif)")),
     };
     Ok(cell.get_or_init(|| serde_json::from_str(data).expect("invalid embedded font")))

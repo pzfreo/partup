@@ -12,14 +12,14 @@ pub struct Blank {
 
 const EXPERIMENTAL_DISABLED: &str = "PartUp extension requires the Cargo feature `experimental`";
 
+mod assembly;
 pub mod ast;
 mod eval;
 mod parser;
 mod step;
-pub use eval::{compile, compile_at, evaluate, evaluate_at};
-pub use parser::{
-    DocumentHeader, DocumentKind, LanguageVersion, check_preamble, document_header, parse,
-};
+pub use assembly::{Assembly, Relationship, compile_assembly, compile_assembly_with, is_assembly};
+pub use eval::{check_preamble, compile, compile_at, evaluate, evaluate_at};
+pub use parser::{DocumentHeader, DocumentKind, LanguageVersion, document_header, parse};
 pub use step::{UuidPolicy, export_ap242, export_ap242_with_uuids, export_step};
 #[cfg(feature = "ap242")]
 mod ap242;
@@ -131,9 +131,6 @@ pub fn parse_blank(source: &str) -> Result<Blank, String> {
         dimensions: model.dimensions(),
     })
 }
-pub use parser::assembly::{
-    Assembly, Relationship, compile_assembly, compile_assembly_with, is_assembly,
-};
 mod inspect;
 pub use inspect::{
     ConeInfo, CylinderInfo, DiffReport, InspectOptions, InspectReport, LoadedStep, PlaneGroup,

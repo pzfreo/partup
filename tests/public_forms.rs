@@ -173,6 +173,51 @@ fn plotted_stroke_and_metadata() {
     );
 }
 #[test]
+fn center_of_mass_defers_evaluation_to_eval_layer() {
+    let src = r#"partdown 2 part "Balanced" {
+        param cx: length = 5 mm
+        com [cx, 1 mm, 2 mm]
+        sketch p on xy { a = rect(10, 10) }
+        body = extrude(p, 4)
+    }"#;
+    partup::check_preamble(src).unwrap();
+    let parsed = partup::parse(src).unwrap();
+    assert!(parsed.center_of_mass.is_some());
+    assert_eq!(parsed.metadata.center_of_mass_mm, None);
+    let evaluated = partup::evaluate(&parsed, &Default::default()).unwrap();
+    assert_eq!(evaluated.metadata.center_of_mass_mm, Some([5., 1., 2.]));
+
+    let overridden = partup::evaluate(&parsed, &BTreeMap::from([("cx".into(), 9.)])).unwrap();
+    assert_eq!(overridden.metadata.center_of_mass_mm, Some([9., 1., 2.]));
+
+    let bad_unit = src.replace("1 mm", "1 deg");
+    let bad_parsed = partup::parse(&bad_unit).unwrap();
+    assert!(partup::check_preamble(&bad_unit).is_err());
+    assert!(partup::evaluate(&bad_parsed, &Default::default()).is_err());
+
+    let late_com = r#"partdown 2 part "LateCom" {
+        sketch p on xy { a = rect(10, 10) }
+        body = extrude(p, 4)
+        let cz = 3 mm
+        com [1 mm, 2 mm, cz]
+    }"#;
+    let late_eval =
+        partup::evaluate(&partup::parse(late_com).unwrap(), &Default::default()).unwrap();
+    assert_eq!(late_eval.metadata.center_of_mass_mm, Some([1., 2., 3.]));
+
+    let duplicate = src.replace(
+        "com [cx, 1 mm, 2 mm]",
+        "com [cx, 1 mm, 2 mm]\n        com [0, 0, 0]",
+    );
+    assert!(partup::parse(&duplicate).is_err());
+
+    let split_duplicate = src.replace(
+        "body = extrude(p, 4)",
+        "body = extrude(p, 4)\n        com [0, 0, 0]",
+    );
+    assert!(partup::parse(&split_duplicate).is_err());
+}
+#[test]
 fn paired_coordinates_and_size_constraints() {
     let text = r#"partdown 2 part "Board" {
         let end = formula(n, is: [n*2,0])

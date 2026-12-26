@@ -1,12 +1,10 @@
 //! Static poses. A joint maps a child attachment frame onto an already
 //! positioned parent frame. Solids are never fused at a joint.
-use super::Reader;
-#[path = "pin_slot.rs"]
 mod pin_slot;
-use crate::ir::{Frame, Measurements};
+use crate::parser::{DocumentKind, Reader, binding, document, document_header};
 use crate::{
     eval::{Env, Overrides, compile_component, numeric_overrides},
-    ir::{Parameter, ParameterType, Plane},
+    ir::{Frame, Measurements, Parameter, ParameterType, Plane},
 };
 use springrep::{geom::Surface, math::Vec3, measure, topo::Brep};
 use std::{
@@ -107,7 +105,7 @@ impl Assembly {
     }
 }
 pub fn is_assembly(s: &str) -> bool {
-    super::document_header(s).is_ok_and(|h| h.kind == super::DocumentKind::Assembly)
+    document_header(s).is_ok_and(|h| h.kind == DocumentKind::Assembly)
 }
 #[derive(Clone)]
 struct Use {
@@ -213,188 +211,182 @@ struct Plan {
     frames: Frames,
     joints: Vec<Joint>,
 }
-impl Reader<'_> {
-    fn endpoint(&mut self) -> Result<String> {
-        let mut s = self.ident()?.to_owned();
-        loop {
-            if self.take("[") {
-                let i = self.number()?;
-                if i.fract() != 0. || i > 1023. {
-                    return Err(self.error("invalid frame index"));
-                }
-                self.expect("]")?;
-                s.push_str(&format!("[{i}]"));
+fn endpoint(r: &mut Reader) -> Result<String> {
+    let mut s = r.ident()?.to_owned();
+    loop {
+        if r.take("[") {
+            let i = r.number()?;
+            if i.fract() != 0. || i > 1023. {
+                return Err(r.error("invalid frame index"));
             }
-            if !self.take(".") {
-                break;
-            }
-            s.push('.');
-            s.push_str(self.ident()?);
+            r.expect("]")?;
+            s.push_str(&format!("[{i}]"));
         }
-        Ok(s)
+        if !r.take(".") {
+            break;
+        }
+        s.push('.');
+        s.push_str(r.ident()?);
     }
-    fn joint(
-        &mut self,
-        id: &str,
-        env: &Env,
-        positions: &mut BTreeMap<String, f64>,
-        linear: &mut BTreeSet<String>,
-        ranges: &mut BTreeMap<String, std::ops::RangeInclusive<f64>>,
-    ) -> Result<Joint> {
-        let axial = self.take("cylindrical");
-        let slide = !axial && self.take("prismatic");
-        let (mut offset_a, mut offset_b) = (None, None);
-        let (mut follows, mut ratio, mut per_turn) = (None, None, None);
-        let mut motor = None;
-        let mut pitch = None;
-        let mut travel = 0.;
-        let mut axial_limit = None;
-        let turn = if axial {
-            true
-        } else if slide || self.take("fixed") {
-            false
-        } else {
-            self.expect("revolute")?;
-            true
+    Ok(s)
+}
+fn joint(
+    r: &mut Reader,
+    id: &str,
+    env: &Env,
+    positions: &mut BTreeMap<String, f64>,
+    linear: &mut BTreeSet<String>,
+    ranges: &mut BTreeMap<String, std::ops::RangeInclusive<f64>>,
+) -> Result<Joint> {
+    let axial = r.take("cylindrical");
+    let slide = !axial && r.take("prismatic");
+    let (mut offset_a, mut offset_b) = (None, None);
+    let (mut follows, mut ratio, mut per_turn) = (None, None, None);
+    let mut motor = None;
+    let mut pitch = None;
+    let mut travel = 0.;
+    let mut axial_limit = None;
+    let turn = if axial {
+        true
+    } else if slide || r.take("fixed") {
+        false
+    } else {
+        r.expect("revolute")?;
+        true
+    };
+    r.expect("(")?;
+    let parent = endpoint(r)?;
+    r.expect(",")?;
+    let child = endpoint(r)?;
+    let mut same = false;
+    let mut angle = 0.;
+    let mut limit = None;
+    let mut fields = BTreeSet::new();
+    while r.take(",") {
+        let key = r.ident()?;
+        if !fields.insert(key) {
+            return Err(r.error("duplicate joint option"));
+        }
+        r.expect(":")?;
+        match key {
+            "offset_a" | "offset_b" => {
+                for t in ["place", "(", "origin"] {
+                    r.expect(t)?;
+                }
+                let f = crate::eval::assembly_frame(&r.explicit_place()?, env)?;
+                r.expect(")")?;
+                if key == "offset_a" {
+                    offset_a = Some(f);
+                } else {
+                    offset_b = Some(f);
+                }
+            }
+            "motor" if turn && !axial => motor = Some(endpoint(r)?),
+            "same_way" => {
+                same = r.take("true");
+                if !same {
+                    r.expect("false")?;
+                }
+            }
+            "free" if turn || slide => {
+                if !r.take("true") {
+                    r.expect("false")?;
+                }
+            }
+            "follows" if slide || turn => follows = Some(endpoint(r)?),
+            "ratio" if slide || turn => ratio = Some(env.typed(&r.expr()?, ParameterType::Ratio)?),
+            "per_turn" if slide || turn => {
+                per_turn = Some(env.typed(&r.expr()?, ParameterType::Length)?)
+            }
+            "pitch" if axial => {
+                pitch = Some(env.typed(&r.expr()?, ParameterType::Length)?);
+            }
+            "limit_z" | "limit" if (axial && key == "limit_z") || (slide && key == "limit") => {
+                let a = env.typed(&r.expr()?, ParameterType::Length)?;
+                r.expect("..")?;
+                axial_limit = Some(a..=env.typed(&r.expr()?, ParameterType::Length)?);
+            }
+            "at_z" | "at" if (axial && key == "at_z") || (slide && key == "at") => {
+                travel = env.typed(&r.expr()?, ParameterType::Length)?
+            }
+            "limit" if turn => {
+                let a = env.typed(&r.expr()?, ParameterType::Angle)?;
+                r.expect("..")?;
+                limit = Some(a..=env.typed(&r.expr()?, ParameterType::Angle)?);
+            }
+            "at" if turn => angle = env.typed(&r.expr()?, ParameterType::Angle)?,
+            _ => return Err(r.error("unsupported joint option")),
+        }
+    }
+    r.expect(")")?;
+    if let Some(driver) = follows {
+        let value = positions
+            .get(&driver)
+            .ok_or("expected earlier driver joint")?;
+        let driven = match (ratio, per_turn, linear.contains(&driver)) {
+            (Some(scale), None, is_slide) if slide == is_slide => value * scale,
+            (None, Some(p), true) if turn && p != 0. => value / p * 360.,
+            (None, Some(p), false) if slide && p != 0. => value / 360. * p,
+            _ => return Err(r.error("invalid follower conversion")),
         };
-        self.expect("(")?;
-        let parent = self.endpoint()?;
-        self.expect(",")?;
-        let child = self.endpoint()?;
-        let mut same = false;
-        let mut angle = 0.;
-        let mut limit = None;
-        let mut fields = BTreeSet::new();
-        while self.take(",") {
-            let key = self.ident()?;
-            if !fields.insert(key) {
-                return Err(self.error("duplicate joint option"));
-            }
-            self.expect(":")?;
-            match key {
-                "offset_a" | "offset_b" => {
-                    for t in ["place", "(", "origin"] {
-                        self.expect(t)?;
-                    }
-                    let f = crate::eval::assembly_frame(&self.explicit_place()?, env)?;
-                    self.expect(")")?;
-                    if key == "offset_a" {
-                        offset_a = Some(f);
-                    } else {
-                        offset_b = Some(f);
-                    }
-                }
-                "motor" if turn && !axial => motor = Some(self.endpoint()?),
-                "same_way" => {
-                    same = self.take("true");
-                    if !same {
-                        self.expect("false")?;
-                    }
-                }
-                "free" if turn || slide => {
-                    if !self.take("true") {
-                        self.expect("false")?;
-                    }
-                }
-                "follows" if slide || turn => follows = Some(self.endpoint()?),
-                "ratio" if slide || turn => {
-                    ratio = Some(env.typed(&self.expr()?, ParameterType::Ratio)?)
-                }
-                "per_turn" if slide || turn => {
-                    per_turn = Some(env.typed(&self.expr()?, ParameterType::Length)?)
-                }
-                "pitch" if axial => {
-                    pitch = Some(env.typed(&self.expr()?, ParameterType::Length)?);
-                }
-                "limit_z" | "limit" if (axial && key == "limit_z") || (slide && key == "limit") => {
-                    let a = env.typed(&self.expr()?, ParameterType::Length)?;
-                    self.expect("..")?;
-                    axial_limit = Some(a..=env.typed(&self.expr()?, ParameterType::Length)?);
-                }
-                "at_z" | "at" if (axial && key == "at_z") || (slide && key == "at") => {
-                    travel = env.typed(&self.expr()?, ParameterType::Length)?
-                }
-                "limit" if turn => {
-                    let a = env.typed(&self.expr()?, ParameterType::Angle)?;
-                    self.expect("..")?;
-                    limit = Some(a..=env.typed(&self.expr()?, ParameterType::Angle)?);
-                }
-                "at" if turn => angle = env.typed(&self.expr()?, ParameterType::Angle)?,
-                _ => return Err(self.error("unsupported joint option")),
-            }
+        let at = if slide { &mut travel } else { &mut angle };
+        let tol = if slide {
+            springrep::tol::LINEAR
+        } else {
+            springrep::tol::ANGULAR.to_degrees()
+        };
+        if !driven.is_finite() || (fields.contains("at") && (*at - driven).abs() > tol) {
+            return Err(r.error("inconsistent follower position"));
         }
-        self.expect(")")?;
-        if let Some(driver) = follows {
-            let value = positions
-                .get(&driver)
-                .ok_or("expected earlier driver joint")?;
-            let driven = match (ratio, per_turn, linear.contains(&driver)) {
-                (Some(r), None, is_slide) if slide == is_slide => value * r,
-                (None, Some(p), true) if turn && p != 0. => value / p * 360.,
-                (None, Some(p), false) if slide && p != 0. => value / 360. * p,
-                _ => return Err(self.error("invalid follower conversion")),
-            };
-            let at = if slide { &mut travel } else { &mut angle };
-            let tol = if slide {
-                springrep::tol::LINEAR
-            } else {
-                springrep::tol::ANGULAR.to_degrees()
-            };
-            if !driven.is_finite() || (fields.contains("at") && (*at - driven).abs() > tol) {
-                return Err(self.error("inconsistent follower position"));
-            }
-            *at = driven;
-        } else if ratio.is_some() || per_turn.is_some() {
-            return Err(self.error("missing driver joint"));
-        }
-        let free = || f64::NEG_INFINITY..=f64::INFINITY;
-        if turn {
-            positions.insert(id.into(), angle);
-            ranges.insert(id.into(), limit.clone().unwrap_or_else(free));
-        }
-        if let Some(p) = pitch {
-            if fields.contains("at_z") || p == 0. {
-                return Err(self.error("invalid screw travel"));
-            }
-            travel = angle * p / 360.;
-            if !travel.is_finite() {
-                return Err(self.error("invalid screw travel"));
-            }
-        } else if axial || slide {
-            let key = if axial { format!("{id}.z") } else { id.into() };
-            positions.insert(key.clone(), travel);
-            linear.insert(key.clone());
-            ranges.insert(key, axial_limit.clone().unwrap_or_else(free));
-        }
-        if axial_limit.is_some_and(|r| !r.contains(&travel))
-            || limit.is_some_and(|range| !range.contains(&angle))
-        {
-            return Err(self.error("joint outside limits"));
-        }
-        if let Some(drive) = &motor
-            && (parent.split_once('.').map(|e| e.0) != Some(drive.as_str())
-                || fields.contains("follows"))
-        {
-            return Err(
-                self.error("expected motor on the driving parent component without follows")
-            );
-        }
-        Ok(Joint {
-            motor,
-            offset_a,
-            offset_b,
-            parent,
-            child,
-            same,
-            angle,
-            travel,
-            span: 0,
-        })
+        *at = driven;
+    } else if ratio.is_some() || per_turn.is_some() {
+        return Err(r.error("missing driver joint"));
     }
+    let free = || f64::NEG_INFINITY..=f64::INFINITY;
+    if turn {
+        positions.insert(id.into(), angle);
+        ranges.insert(id.into(), limit.clone().unwrap_or_else(free));
+    }
+    if let Some(p) = pitch {
+        if fields.contains("at_z") || p == 0. {
+            return Err(r.error("invalid screw travel"));
+        }
+        travel = angle * p / 360.;
+        if !travel.is_finite() {
+            return Err(r.error("invalid screw travel"));
+        }
+    } else if axial || slide {
+        let key = if axial { format!("{id}.z") } else { id.into() };
+        positions.insert(key.clone(), travel);
+        linear.insert(key.clone());
+        ranges.insert(key, axial_limit.clone().unwrap_or_else(free));
+    }
+    if axial_limit.is_some_and(|range| !range.contains(&travel))
+        || limit.is_some_and(|range| !range.contains(&angle))
+    {
+        return Err(r.error("joint outside limits"));
+    }
+    if let Some(drive) = &motor
+        && (parent.split_once('.').map(|e| e.0) != Some(drive.as_str())
+            || fields.contains("follows"))
+    {
+        return Err(r.error("expected motor on the driving parent component without follows"));
+    }
+    Ok(Joint {
+        motor,
+        offset_a,
+        offset_b,
+        parent,
+        child,
+        same,
+        angle,
+        travel,
+        span: 0,
+    })
 }
 fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
-    let (doc, mut r) = super::version::document(s)?;
-    if doc.kind != super::DocumentKind::Assembly {
+    let (doc, mut r) = document(s)?;
+    if doc.kind != DocumentKind::Assembly {
         return Err(r.error("expected assembly, found part"));
     }
     let name = r.string()?;
@@ -438,9 +430,9 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
                     Check::NoCollisions(stmt_start)
                 }
                 "clearance" => {
-                    let a = r.endpoint()?;
+                    let a = endpoint(&mut r)?;
                     r.expect(",")?;
-                    let b = r.endpoint()?;
+                    let b = endpoint(&mut r)?;
                     r.expect(")")?;
                     r.expect(">=")?;
                     let min = env.typed(&r.expr()?, ParameterType::Length)?;
@@ -456,7 +448,7 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
             continue;
         }
         let id = if matches!(kind, "param" | "let") {
-            let b = super::binding(&mut r, doc.version, kind == "param")?;
+            let b = binding(&mut r, doc.version, kind == "param")?;
             if let Some(p) = crate::eval::assembly_binding(&mut env, &b, overrides)
                 .map_err(|e| crate::eval::prefix_byte(e, Some(stmt_start)))?
             {
@@ -482,9 +474,9 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
                         "pin_slot"
                     })?;
                     r.expect("(")?;
-                    let a = r.endpoint()?;
+                    let a = endpoint(&mut r)?;
                     r.expect(",")?;
-                    let b = r.endpoint()?;
+                    let b = endpoint(&mut r)?;
                     let relation = if kind == "fit" {
                         Relationship::Threaded {
                             fastener: a,
@@ -556,7 +548,8 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
                     });
                 }
                 "joint" => {
-                    let mut joint = r.joint(&id, &env, &mut positions, &mut linear, &mut ranges)?;
+                    let mut joint =
+                        joint(&mut r, &id, &env, &mut positions, &mut linear, &mut ranges)?;
                     joint.span = stmt_start;
                     if let Some(drive) = &joint.motor {
                         let (child, _) = joint.child.split_once('.').ok_or_else(|| {
@@ -580,7 +573,7 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
                     r.expect("[")?;
                     let mut axes = BTreeSet::new();
                     loop {
-                        let axis = r.endpoint()?;
+                        let axis = endpoint(&mut r)?;
                         r.expect(":")?;
                         let n = env.typed(
                             &r.expr()?,
@@ -609,7 +602,7 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
         }
     }
     r.skip();
-    if !r.rest.is_empty() || uses.iter().all(|u| u.copies == 0) {
+    if !r.is_empty() || uses.iter().all(|u| u.copies == 0) {
         return Err(r.error("expected nonempty complete assembly"));
     }
     if overrides

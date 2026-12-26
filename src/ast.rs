@@ -19,6 +19,8 @@ pub struct Part {
     pub imports: Vec<Import>,
     pub name: String,
     pub metadata: crate::ir::Metadata,
+    /// Unevaluated `com` declaration; resolved into `Model::metadata.center_of_mass_mm` during evaluation.
+    pub center_of_mass: Option<Box<[Expr; 3]>>,
     pub color_points: std::collections::BTreeMap<(usize, usize), [Expr; 3]>,
     pub frames: Vec<FrameDecl>,
     pub bindings: Vec<Binding>,

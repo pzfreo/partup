@@ -1,4 +1,4 @@
-//! Part-level declarations. Numeric manufacturing properties are literals.
+//! Part-level declarations.
 use super::Reader;
 use crate::{ast::*, ir::*};
 
@@ -176,6 +176,7 @@ impl Reader<'_> {
         &mut self,
         m: &mut Metadata,
         points: &mut std::collections::BTreeMap<(usize, usize), [Expr; 3]>,
+        com: &mut Option<Box<[Expr; 3]>>,
     ) -> Result<bool, String> {
         if self.take("material") {
             {
@@ -188,11 +189,7 @@ impl Reader<'_> {
             self.set(&mut m.planned_material, value)?;
         } else if self.take("com") {
             let values = self.triple()?;
-            let mut p = [0.; 3];
-            for (i, e) in values.iter().enumerate() {
-                p[i] = crate::eval::Env::default().typed(e, crate::ir::ParameterType::Length)?;
-            }
-            self.set(&mut m.center_of_mass_mm, p)?;
+            self.set(com, values)?;
         } else if self.take("mass") {
             let n = self.positive()?;
             let g = if self.take("kg") {
@@ -293,7 +290,7 @@ impl Reader<'_> {
             .map(Box::new)
             .map_err(|_| self.error("expected three coordinates"))
     }
-    pub(super) fn explicit_place(&mut self) -> Result<Placement, String> {
+    pub(crate) fn explicit_place(&mut self) -> Result<Placement, String> {
         self.expect(":")?;
         let origin = self.triple()?;
         for token in [",", "z", ":"] {
@@ -309,7 +306,7 @@ impl Reader<'_> {
         };
         Ok(Placement::Explicit { origin, z, x })
     }
-    pub(super) fn frame(&mut self) -> Result<FrameDecl, String> {
+    pub(crate) fn frame(&mut self) -> Result<FrameDecl, String> {
         let name = self.ident()?.into();
         self.expect("=")?;
         let definition = if self.take("track") {

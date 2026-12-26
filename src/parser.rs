@@ -1,16 +1,13 @@
-#[path = "version.rs"]
 mod version;
+pub(crate) use version::document;
 pub use version::{DocumentHeader, DocumentKind, LanguageVersion, document_header};
-#[path = "declarations.rs"]
 mod declarations;
 #[cfg(feature = "experimental")]
-#[path = "precision_parser.rs"]
-mod precision_parser;
-#[path = "sketch_parser.rs"]
-mod sketch_parser;
+mod precision;
+mod sketch;
 use crate::ast::*;
 use crate::ir::{Metadata, ParameterType};
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     version: LanguageVersion,
     nodes: usize,
     formulas: std::collections::BTreeMap<String, usize>,
@@ -91,8 +88,12 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn byte_offset(&self) -> usize {
+    pub(crate) fn byte_offset(&self) -> usize {
         self.source.len() - self.rest.len()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.rest.is_empty()
     }
 
     fn face_group(&mut self, id: &str) -> Result<crate::ir::FaceGroup, String> {
@@ -758,7 +759,7 @@ impl<'a> Reader<'a> {
         self.expect(")")?;
         Ok(Requirement { name, target, kind })
     }
-    fn skip(&mut self) {
+    pub(crate) fn skip(&mut self) {
         loop {
             self.rest = self.rest.trim_start();
             if !self.rest.starts_with("//") {
@@ -768,7 +769,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn error(&self, message: &str) -> String {
+    pub(crate) fn error(&self, message: &str) -> String {
         self.error_at(self.offset(), message)
     }
     fn error_at(&self, offset: usize, message: &str) -> String {
@@ -786,7 +787,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn take(&mut self, token: &str) -> bool {
+    pub(crate) fn take(&mut self, token: &str) -> bool {
         self.skip();
         let Some(tail) = self.rest.strip_prefix(token) else {
             return false;
@@ -797,12 +798,12 @@ impl<'a> Reader<'a> {
         self.rest = tail;
         true
     }
-    fn expect(&mut self, token: &str) -> Result<(), String> {
+    pub(crate) fn expect(&mut self, token: &str) -> Result<(), String> {
         self.take(token)
             .then_some(())
             .ok_or_else(|| self.error(&format!("expected {token:?}")))
     }
-    fn ident(&mut self) -> Result<&'a str, String> {
+    pub(crate) fn ident(&mut self) -> Result<&'a str, String> {
         self.skip();
         if !self
             .rest
@@ -826,7 +827,7 @@ impl<'a> Reader<'a> {
             Ok(PartRef::Alias(self.ident()?.to_owned()))
         }
     }
-    fn string(&mut self) -> Result<String, String> {
+    pub(crate) fn string(&mut self) -> Result<String, String> {
         self.expect("\"")?;
         let mut text = String::new();
         loop {
@@ -847,7 +848,7 @@ impl<'a> Reader<'a> {
             text.push('"');
         }
     }
-    fn number(&mut self) -> Result<f64, String> {
+    pub(crate) fn number(&mut self) -> Result<f64, String> {
         self.skip();
         let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
         let mut n = digits(self.rest);
@@ -892,7 +893,7 @@ impl<'a> Reader<'a> {
     fn offset(&self) -> usize {
         self.source.len() - self.rest.len()
     }
-    fn expr(&mut self) -> Result<Expr, String> {
+    pub(crate) fn expr(&mut self) -> Result<Expr, String> {
         self.binary(0, 0)
     }
     fn binary(&mut self, min: u8, depth: usize) -> Result<Expr, String> {
@@ -1059,12 +1060,17 @@ struct Header {
     import_spans: Vec<usize>,
     name: String,
     metadata: Metadata,
+    center_of_mass: Option<Box<[Expr; 3]>>,
     color_points: std::collections::BTreeMap<(usize, usize), [Expr; 3]>,
     bindings: Vec<Binding>,
     frames: Vec<FrameDecl>,
     frame_spans: Vec<usize>,
 }
-fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> Result<Binding, String> {
+pub(crate) fn binding(
+    r: &mut Reader,
+    version: LanguageVersion,
+    param: bool,
+) -> Result<Binding, String> {
     let id = r.ident()?.to_owned();
     r.skip();
     let ty = if param && (version.requires_parameter_type() || !r.rest.starts_with('=')) {
@@ -1129,13 +1135,14 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>),
     let mut imports = vec![];
     let mut import_spans = vec![];
     let mut metadata = Metadata::default();
+    let mut center_of_mass = None;
     let mut color_points = Default::default();
     let mut frames = vec![];
     let mut frame_spans = vec![];
     loop {
         r.skip();
         let stmt_start = r.byte_offset();
-        if r.metadata(&mut metadata, &mut color_points)? {
+        if r.metadata(&mut metadata, &mut color_points, &mut center_of_mass)? {
             continue;
         }
         if r.take("frame") {
@@ -1194,6 +1201,7 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>),
             import_spans,
             name,
             metadata,
+            center_of_mass,
             color_points,
             bindings,
             frames,
@@ -1202,12 +1210,16 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>),
         r,
     ))
 }
-/// Diagnostic only: validate declarations and binding defaults through the
-/// first sketch keyword or tube opening. No geometry or frame resolution is attempted.
-pub fn check_preamble(source: &str) -> Result<(), String> {
+pub(crate) struct Preamble {
+    pub bindings: Vec<Binding>,
+    pub center_of_mass: Option<Box<[Expr; 3]>>,
+}
+pub(crate) fn preamble_declarations(source: &str) -> Result<Preamble, String> {
     let (head, _) = header(source, false)?;
-    crate::eval::check_bindings(&head.bindings)?;
-    Ok(())
+    Ok(Preamble {
+        bindings: head.bindings,
+        center_of_mass: head.center_of_mass,
+    })
 }
 pub fn parse(source: &str) -> Result<Part, String> {
     let (
@@ -1217,6 +1229,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
             import_spans,
             name,
             mut metadata,
+            mut center_of_mass,
             mut color_points,
             bindings,
             mut frames,
@@ -1262,7 +1275,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
                 }
                 r.expect(")")?;
                 history.push(Statement::Tool(id, file, params));
-            } else if r.metadata(&mut metadata, &mut color_points)? {
+            } else if r.metadata(&mut metadata, &mut color_points, &mut center_of_mass)? {
                 break 'stmt;
             } else if r.take("check") {
                 r.expect("size")?;
@@ -2388,6 +2401,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
         import_spans,
         name,
         metadata,
+        center_of_mass,
         frames,
         frame_spans,
         color_points,
@@ -2662,9 +2676,6 @@ pub(crate) fn declarations_of(source: &str) -> Result<Declarations, String> {
     }
     Ok((h.imports, bindings))
 }
-
-#[path = "assembly.rs"]
-pub(crate) mod assembly;
 
 #[cfg(test)]
 mod tests {
