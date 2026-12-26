@@ -54,7 +54,7 @@ pub(crate) fn resolve_sibling_file(
     root: &Path,
     file: &str,
     allow_txt_fallback: bool,
-    max_bytes: u64,
+    max_bytes: Option<u64>,
     invalid_msg: &str,
 ) -> Result<(std::path::PathBuf, bool)> {
     let mut path = root.join(file);
@@ -63,7 +63,12 @@ pub(crate) fn resolve_sibling_file(
         path = root.join(format!("{file}.txt"));
     }
     let path = path.canonicalize()?;
-    if path.parent() != Some(root) || !path.is_file() || path.metadata()?.len() > max_bytes {
+    if path.parent() != Some(root) || !path.is_file() {
+        return Err(Error::io(invalid_msg));
+    }
+    if let Some(limit) = max_bytes
+        && path.metadata()?.len() > limit
+    {
         return Err(Error::io(invalid_msg));
     }
     Ok((path, used_txt))
@@ -74,7 +79,7 @@ pub(super) fn sibling(root: &Path, file: &str) -> Result<std::path::PathBuf> {
         return Err(Error::io(format!("expected sibling .part file: {file}")));
     }
     let invalid = format!("invalid dependency {file}");
-    resolve_sibling_file(root, file, true, 1_048_576, &invalid)
+    resolve_sibling_file(root, file, true, Some(1_048_576), &invalid)
         .map(|(path, _)| path)
         .map_err(|e| {
             if e.message() == invalid {
@@ -178,7 +183,7 @@ pub(super) fn stl(root: &Path, file: &str) -> Result<Vec<[[f64; 3]; 3]>> {
         return Err(Error::io("expected sibling STL file"));
     }
     let (path, encoded) =
-        resolve_sibling_file(root, file, true, 16_777_216, "invalid mesh dependency")?;
+        resolve_sibling_file(root, file, true, Some(16_777_216), "invalid mesh dependency")?;
     let mut data = fs::read(path)?;
     if encoded {
         data.retain(|b| !b.is_ascii_whitespace());
@@ -217,6 +222,6 @@ pub(super) fn step_file(root: &Path, file: &str) -> Result<std::sync::Arc<[u8]>>
     if !validate_sibling_name(file, &[".step", ".stp"]) {
         return Err(Error::io("expected sibling STEP file"));
     }
-    let (path, _) = resolve_sibling_file(root, file, false, 16_777_216, "invalid STEP dependency")?;
+    let (path, _) = resolve_sibling_file(root, file, false, None, "invalid STEP dependency")?;
     Ok(fs::read(path)?.into())
 }

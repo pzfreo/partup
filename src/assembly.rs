@@ -731,7 +731,7 @@ impl Loader<'_> {
             return Err(Error::io("expected sibling component").with_byte(u.span));
         }
         let (path, _) =
-            resolve_sibling_file(self.root, &u.file, true, 1_048_576, "invalid component")
+            resolve_sibling_file(self.root, &u.file, true, Some(1_048_576), "invalid component")
                 .map_err(|e| e.with_file(&u.file))?;
         if !self.stack.insert(path.clone()) {
             return Err(Error::model("cyclic component").with_file(&u.file));
