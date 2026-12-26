@@ -6,12 +6,18 @@ pub fn diagnostic(file: &Path, code: &str, message: impl ToString) -> Failure {
         json!({"file":file.to_string_lossy(),"code":code,"message":message.to_string(),"line":null,"column":null}),
     ]
 }
+fn is_sibling_file(name: &str) -> bool {
+    (name.ends_with(".part")
+        || name.ends_with(".part.txt")
+        || name.ends_with(".asm")
+        || name.ends_with(".asm.txt"))
+        && Path::new(name).components().count() == 1
+}
 fn located(file: &Path, source: &str, code: &str, error: &str) -> Value {
     let mut path = file.to_owned();
     let mut rest = error;
     while let Some((name, next)) = rest.split_once(": ")
-        && name.ends_with(".part")
-        && Path::new(name).components().count() == 1
+        && is_sibling_file(name)
     {
         path.set_file_name(name);
         rest = next;

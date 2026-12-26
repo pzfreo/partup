@@ -96,7 +96,7 @@ impl Loader<'_> {
             .compiled(&part, overrides)
             .map(crate::Compiled::into_model);
         self.stack.remove(&path);
-        result.map_err(|e| format!("{file}: {e}"))
+        result.map_err(|e| format!("{file}: {}", resolve_byte_to_line_col(&text, e)))
     }
 
     fn imports(
@@ -129,8 +129,8 @@ impl Loader<'_> {
             let (children, items) =
                 crate::parser::declarations_of(&text).map_err(|e| format!("{file}: {e}"))?;
             let inherited = self.imports(&children, &items, &args)?;
-            let (values, _, _) =
-                bindings(&items, &args, inherited).map_err(|e| format!("{file}: {e}"))?;
+            let (values, _, _) = bindings(&items, &args, inherited)
+                .map_err(|e| format!("{file}: {}", resolve_byte_to_line_col(&text, e)))?;
             env.arguments.insert(id.clone(), args);
             for (name, value) in values.values {
                 if !name.contains('.')

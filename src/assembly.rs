@@ -94,6 +94,7 @@ struct Use {
     copies: usize,
     params: Overrides,
     mirror: Option<Plane>,
+    span: usize,
 }
 struct Joint {
     motor: Option<String>,
@@ -104,10 +105,11 @@ struct Joint {
     same: bool,
     angle: f64,
     travel: f64,
+    span: usize,
 }
 enum Check {
-    NoCollisions,
-    Clearance(String, String, f64),
+    NoCollisions(usize),
+    Clearance(String, String, f64, usize),
 }
 
 fn verify_pose(checks: &[Check], placed: &BTreeMap<String, Brep>) -> Result<()> {
@@ -122,7 +124,7 @@ fn verify_pose(checks: &[Check], placed: &BTreeMap<String, Brep>) -> Result<()> 
     };
     for check in checks {
         match check {
-            Check::NoCollisions => {
+            Check::NoCollisions(span) => {
                 let boxes: Vec<_> = placed
                     .iter()
                     .map(|(id, b)| (id, measure::bbox(b)))
@@ -139,25 +141,36 @@ fn verify_pose(checks: &[Check], placed: &BTreeMap<String, Brep>) -> Result<()> 
                         {
                             continue;
                         }
-                        if matches!(meeting(a, b)?, Meeting::Shared(_)) {
-                            return Err(format!(
-                                "no_collisions failed: {a} and {b} share material"
+                        if matches!(
+                            meeting(a, b).map_err(|e| crate::eval::prefix_byte(e, Some(*span)))?,
+                            Meeting::Shared(_)
+                        ) {
+                            return Err(crate::eval::prefix_byte(
+                                format!("no_collisions failed: {a} and {b} share material"),
+                                Some(*span),
                             ));
                         }
                     }
                 }
             }
-            Check::Clearance(a, b, min) => {
-                let gap = match meeting(a, b)? {
-                    Meeting::Shared(_) => {
-                        return Err(format!("clearance failed: {a} and {b} share material"));
-                    }
-                    Meeting::Touching => 0.,
-                    Meeting::Apart(d) => d,
-                };
+            Check::Clearance(a, b, min, span) => {
+                let gap =
+                    match meeting(a, b).map_err(|e| crate::eval::prefix_byte(e, Some(*span)))? {
+                        Meeting::Shared(_) => {
+                            return Err(crate::eval::prefix_byte(
+                                format!("clearance failed: {a} and {b} share material"),
+                                Some(*span),
+                            ));
+                        }
+                        Meeting::Touching => 0.,
+                        Meeting::Apart(d) => d,
+                    };
                 if gap < *min {
-                    return Err(format!(
-                        "clearance failed: {a} and {b} have {gap} mm, need at least {min} mm"
+                    return Err(crate::eval::prefix_byte(
+                        format!(
+                            "clearance failed: {a} and {b} have {gap} mm, need at least {min} mm"
+                        ),
+                        Some(*span),
                     ));
                 }
             }
@@ -168,6 +181,7 @@ fn verify_pose(checks: &[Check], placed: &BTreeMap<String, Brep>) -> Result<()> 
 
 struct Plan {
     relationships: Relationships,
+    relationship_spans: BTreeMap<String, usize>,
     checks: Vec<Check>,
     version: crate::LanguageVersion,
     parameters: Vec<Parameter>,
@@ -346,6 +360,7 @@ impl Reader<'_> {
             same,
             angle,
             travel,
+            span: 0,
         })
     }
 }
@@ -373,8 +388,11 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
     let mut env = Env::default();
     let mut parameters = vec![];
     let mut relationships = Relationships::new();
+    let mut relationship_spans = BTreeMap::new();
     let mut names = BTreeSet::from(["world".to_owned()]);
     while !r.take("}") {
+        r.skip();
+        let stmt_start = r.byte_offset();
         let kind = r.ident()?;
         if kind == "check" {
             let operation = r.ident()?;
@@ -389,7 +407,7 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
                         }
                     }
                     r.expect(")")?;
-                    Check::NoCollisions
+                    Check::NoCollisions(stmt_start)
                 }
                 "clearance" => {
                     let a = r.endpoint()?;
@@ -403,7 +421,7 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
                             "clearance requires distinct components and a nonnegative length",
                         ));
                     }
-                    Check::Clearance(a, b, min)
+                    Check::Clearance(a, b, min, stmt_start)
                 }
                 _ => return Err(r.error("unknown assembly check")),
             });
@@ -411,7 +429,9 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
         }
         let id = if matches!(kind, "param" | "let") {
             let b = super::binding(&mut r, doc.version, kind == "param")?;
-            if let Some(p) = crate::eval::assembly_binding(&mut env, &b, overrides)? {
+            if let Some(p) = crate::eval::assembly_binding(&mut env, &b, overrides)
+                .map_err(|e| crate::eval::prefix_byte(e, Some(stmt_start)))?
+            {
                 parameters.push(p)
             }
             b.name
@@ -419,7 +439,8 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
             let f = r.frame()?;
             frames.insert(
                 f.name.clone(),
-                crate::eval::assembly_frame(&f.definition, &env)?,
+                crate::eval::assembly_frame(&f.definition, &env)
+                    .map_err(|e| crate::eval::prefix_byte(e, Some(stmt_start)))?,
             );
             f.name
         } else {
@@ -458,6 +479,7 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
                     };
                     r.expect(")")?;
                     relationships.insert(id.clone(), relation);
+                    relationship_spans.insert(id.clone(), stmt_start);
                 }
                 "use" => {
                     let nested = r.take("assembly");
@@ -502,15 +524,19 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
                         copies: copies.unwrap_or(1),
                         params,
                         mirror,
+                        span: stmt_start,
                     });
                 }
                 "joint" => {
-                    let joint = r.joint(&id, &env, &mut positions, &mut linear, &mut ranges)?;
+                    let mut joint = r.joint(&id, &env, &mut positions, &mut linear, &mut ranges)?;
+                    joint.span = stmt_start;
                     if let Some(drive) = &joint.motor {
-                        let (child, _) = joint
-                            .child
-                            .split_once('.')
-                            .ok_or("expected component.frame")?;
+                        let (child, _) = joint.child.split_once('.').ok_or_else(|| {
+                            crate::eval::prefix_byte(
+                                "expected component.frame".into(),
+                                Some(stmt_start),
+                            )
+                        })?;
                         relationships.insert(
                             id.clone(),
                             Relationship::Motor {
@@ -518,6 +544,7 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
                                 driven: child.into(),
                             },
                         );
+                        relationship_spans.insert(id.clone(), stmt_start);
                     }
                     joints.push(joint)
                 }
@@ -565,6 +592,7 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
     }
     Ok(Plan {
         relationships,
+        relationship_spans,
         checks,
         version: doc.version,
         parameters,
@@ -670,10 +698,12 @@ impl Loader<'_> {
         }
         let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
         let mut result = if u.nested {
-            self.solve(parse(&text, &u.params)?)?
+            self.solve(parse(&text, &u.params)?)
+                .map_err(|e| crate::eval::resolve_byte_to_line_col(&text, e))?
         } else {
             let part = crate::parse(&text)?;
-            let compiled = compile_component(&part, &u.params, &path)?;
+            let compiled = compile_component(&part, &u.params, &path)
+                .map_err(|e| crate::eval::resolve_byte_to_line_col(&text, e))?;
             if !compiled.model().pmi.is_empty() {
                 return Err("cannot flatten component PMI".into());
             }
@@ -732,9 +762,15 @@ impl Loader<'_> {
         let mut solid = Brep::new();
         let mut joints = BTreeMap::new();
         for j in plan.joints {
-            let (id, _) = j.child.split_once('.').ok_or("expected child.frame")?;
+            let j_span = j.span;
+            let (id, _) = j.child.split_once('.').ok_or_else(|| {
+                crate::eval::prefix_byte("expected child.frame".into(), Some(j_span))
+            })?;
             if joints.insert(id.to_string(), j).is_some() {
-                return Err("multiple joints drive a component".into());
+                return Err(crate::eval::prefix_byte(
+                    "multiple joints drive a component".into(),
+                    Some(j_span),
+                ));
             }
         }
         let mut pending = vec![];
@@ -749,7 +785,10 @@ impl Loader<'_> {
                     item.id = format!("{}[{i}]", u.id);
                     item.copies = 1;
                     if !joints.contains_key(&item.id) {
-                        return Err("missing indexed joint".into());
+                        return Err(crate::eval::prefix_byte(
+                            "missing indexed joint".into(),
+                            Some(u.span),
+                        ));
                     }
                     pending.push(item);
                 }
@@ -767,7 +806,15 @@ impl Loader<'_> {
                     Some(j) => frames.contains_key(&j.parent) || sets.contains_key(&j.parent),
                     None => !grounded && !joints.values().any(|j| !j.parent.contains('.')),
                 })
-                .ok_or("unresolved frame, disconnected component or cyclic joint")?;
+                .ok_or_else(|| {
+                    let span = pending
+                        .first()
+                        .and_then(|u| joints.get(&u.id).map(|j| j.span).or(Some(u.span)));
+                    crate::eval::prefix_byte(
+                        "unresolved frame, disconnected component or cyclic joint".into(),
+                        span,
+                    )
+                })?;
             let u = pending.remove(i);
             let mut instance = self.load(&u).map_err(|e| format!("{}: {e}", u.file))?;
             uses_facets |= instance.uses_facets;
@@ -776,15 +823,21 @@ impl Loader<'_> {
                 let source = instance
                     .frames
                     .get(key)
-                    .ok_or_else(|| format!("unknown frame {}", j.child))?
+                    .ok_or_else(|| {
+                        crate::eval::prefix_byte(format!("unknown frame {}", j.child), Some(j.span))
+                    })?
                     .clone();
                 if let Some(targets) = sets.get(&j.parent) {
                     if targets.len() != u.copies {
-                        return Err("wrong number of copies for joint".into());
+                        return Err(crate::eval::prefix_byte(
+                            "wrong number of copies for joint".into(),
+                            Some(j.span),
+                        ));
                     }
                     for (i, target) in targets.iter().enumerate() {
                         let mut copy = instance.clone();
-                        copy.place(&source, target, &j)?;
+                        copy.place(&source, target, &j)
+                            .map_err(|e| crate::eval::prefix_byte(e, Some(j.span)))?;
                         for (key, f) in copy.frames {
                             frames.insert(format!("{}[{i}].{key}", u.id), f);
                         }
@@ -802,11 +855,19 @@ impl Loader<'_> {
                     continue;
                 }
                 if u.copies != 1 {
-                    return Err("copies require a frame set".into());
+                    return Err(crate::eval::prefix_byte(
+                        "copies require a frame set".into(),
+                        Some(u.span),
+                    ));
                 }
-                instance.place(&source, &frames[&j.parent], &j)?;
+                instance
+                    .place(&source, &frames[&j.parent], &j)
+                    .map_err(|e| crate::eval::prefix_byte(e, Some(j.span)))?;
             } else if u.copies != 1 {
-                return Err("copies require a parent joint".into());
+                return Err(crate::eval::prefix_byte(
+                    "copies require a parent joint".into(),
+                    Some(u.span),
+                ));
             }
             grounded = true;
             for (k, f) in instance.frames {
@@ -822,14 +883,21 @@ impl Loader<'_> {
                 placed.insert(u.id, instance.solid);
             }
         }
-        if !joints.is_empty() {
-            return Err("unknown joint component".into());
+        if let Some((_, j)) = joints.into_iter().next() {
+            return Err(crate::eval::prefix_byte(
+                "unknown joint component".into(),
+                Some(j.span),
+            ));
         }
         for (name, rel) in plan.relationships {
+            let rel_span = plan.relationship_spans.get(&name).copied();
             match &rel {
                 Relationship::Motor { drive, driven } => {
                     if !components.contains(drive) || !components.contains(driven) {
-                        return Err(format!("motor {name} requires two placed components"));
+                        return Err(crate::eval::prefix_byte(
+                            format!("motor {name} requires two placed components"),
+                            rel_span,
+                        ));
                     }
                 }
                 Relationship::Threaded {
@@ -841,20 +909,27 @@ impl Loader<'_> {
                         if !components.contains(id)
                             && !components.iter().any(|k| k.starts_with(&group))
                         {
-                            return Err(format!("unknown fit component {id}"));
+                            return Err(crate::eval::prefix_byte(
+                                format!("unknown fit component {id}"),
+                                rel_span,
+                            ));
                         }
                         Ok(id.split('[').next().unwrap().to_owned())
                     };
                     if root(fastener)? == root(recipient)? {
-                        return Err(format!("fit {name} requires distinct components"));
+                        return Err(crate::eval::prefix_byte(
+                            format!("fit {name} requires distinct components"),
+                            rel_span,
+                        ));
                     }
                 }
                 Relationship::PinSlot {
                     slot,
                     pin,
                     same_way,
-                } => pin_slot::verify(&frames, &placed, slot, pin, *same_way)
-                    .map_err(|e| format!("pin_slot {name}: {e}"))?,
+                } => pin_slot::verify(&frames, &placed, slot, pin, *same_way).map_err(|e| {
+                    crate::eval::prefix_byte(format!("pin_slot {name}: {e}"), rel_span)
+                })?,
             }
             relationships.insert(name, rel);
         }

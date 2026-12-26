@@ -587,3 +587,99 @@ part "Asym" {
         b"\x89PNG\r\n\x1a\n"
     );
 }
+
+#[test]
+fn e_model_diagnostics_include_line_and_column() {
+    let d = Dir::new("model_spans");
+
+    // 1. Failing selector: .floor on a through cut (evaluation error on line 6, col 3).
+    d.write(
+        "floor_on_through.part",
+        "partdown 2\npart \"FloorErr\" {\n  sketch s0 on xy { r = rect(20, 20) }\n  stock = extrude(s0, 10)\n  sketch s1 on stock.top { c = circle(d: 6) }\n  bore = cut(s1)\n  sketch s2 on bore.floor { p = circle(d: 2) }\n  boss = extrude(s2, 2)\n}\n",
+    );
+    let r = d.run(&["check", "floor_on_through.part"], 1);
+    assert_eq!(r["errors"][0]["code"], "E_MODEL");
+    assert_eq!(r["errors"][0]["line"], 7);
+    assert_eq!(r["errors"][0]["column"], 3);
+
+    // Also verify human stderr emits file:line:col: message.
+    let human = Command::new(env!("CARGO_BIN_EXE_partup"))
+        .current_dir(d.0.path())
+        .args(["check", "floor_on_through.part"])
+        .output()
+        .unwrap();
+    assert_eq!(human.status.code(), Some(1));
+    let stderr = String::from_utf8(human.stderr).unwrap();
+    assert!(
+        stderr.contains("floor_on_through.part:7:3:"),
+        "expected file:line:col in stderr, got: {stderr}"
+    );
+
+    // 2. Kernel error: no matching edges on a finish (line 5, col 3).
+    d.write(
+        "no_edges.part",
+        "partdown 2\npart \"NoEdges\" {\n  sketch s0 on xy { r = rect(20, 20) }\n  stock = extrude(s0, 10)\n  r1 = fillet(edges(near: [100, 100, 100]), 1)\n}\n",
+    );
+    let r = d.run(&["check", "no_edges.part"], 1);
+    assert_eq!(r["errors"][0]["code"], "E_MODEL");
+    assert_eq!(r["errors"][0]["line"], 5);
+    assert_eq!(r["errors"][0]["column"], 3);
+    assert!(
+        r["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no edge")
+    );
+
+    // 2b. Kernel error: face-pair finish with no matching edges (line 5, col 3).
+    d.write(
+        "no_matching_edges.part",
+        "partdown 2\npart \"NoMatching\" {\n  sketch s0 on xy { r = rect(20, 20) }\n  stock = extrude(s0, 10)\n  r1 = fillet(edges(stock.top, stock.bottom), 1)\n}\n",
+    );
+    let r = d.run(&["check", "no_matching_edges.part"], 1);
+    assert_eq!(r["errors"][0]["code"], "E_MODEL");
+    assert_eq!(r["errors"][0]["line"], 5);
+    assert_eq!(r["errors"][0]["column"], 3);
+    assert!(
+        r["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no matching edges")
+    );
+
+    // 3. Kernel boolean failure: cut removes all material (line 6, col 3).
+    d.write(
+        "empty_cut.part",
+        "partdown 2\npart \"EmptyCut\" {\n  sketch s0 on xy { r = rect(10, 10) }\n  stock = extrude(s0, 5)\n  sketch s1 on stock.top { r = rect(20, 20) }\n  gone = cut(s1)\n}\n",
+    );
+    let r = d.run(&["check", "empty_cut.part"], 1);
+    assert_eq!(r["errors"][0]["code"], "E_MODEL");
+    assert_eq!(r["errors"][0]["line"], 6);
+    assert_eq!(r["errors"][0]["column"], 3);
+
+    // 4. Imported sibling attribution preserves sibling filename and sibling line/column.
+    d.write(
+        "bad_tool.part",
+        "partdown 2\npart \"BadTool\" {\n  sketch s0 on xy { r = rect(10, 10) }\n  stock = extrude(s0, 5)\n  r1 = fillet(edges(near: [99, 99, 99]), 1)\n}\n",
+    );
+    d.write(
+        "parent.part",
+        "partdown 2\npart \"Parent\" {\n  use tool = part(\"bad_tool.part\")\n  sketch s0 on xy { r = rect(20, 20) }\n  body = extrude(s0, 10)\n  c = cut(import: tool)\n}\n",
+    );
+    let r = d.run(&["check", "parent.part"], 1);
+    assert_eq!(r["errors"][0]["code"], "E_MODEL");
+    assert_eq!(r["errors"][0]["file"], "bad_tool.part");
+    assert_eq!(r["errors"][0]["line"], 5);
+    assert_eq!(r["errors"][0]["column"], 3);
+
+    // 5. Assembly failure carries line and column of failing statement (line 5, col 3).
+    d.write("link.part", include_str!("../examples/link.part"));
+    d.write(
+        "bad.asm",
+        "partdown 2\nassembly \"Bad\" {\n  use a = part(\"link.part\")\n  use b = part(\"link.part\")\n  joint j = fixed(a.tip, b.missing_frame)\n}\n",
+    );
+    let r = d.run(&["check", "bad.asm"], 1);
+    assert_eq!(r["errors"][0]["code"], "E_MODEL");
+    assert_eq!(r["errors"][0]["line"], 5);
+    assert_eq!(r["errors"][0]["column"], 3);
+}

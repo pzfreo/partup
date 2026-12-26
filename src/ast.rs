@@ -23,6 +23,16 @@ pub struct Part {
     pub frames: Vec<FrameDecl>,
     pub bindings: Vec<Binding>,
     pub history: Vec<Statement>,
+    /// Zero-based UTF-8 byte offset of each entry in `history`.
+    pub history_spans: Vec<usize>,
+    /// Zero-based UTF-8 byte offset of each entry in `frames`.
+    pub frame_spans: Vec<usize>,
+    /// Zero-based UTF-8 byte offset of each entry in `requirements`.
+    pub requirement_spans: Vec<usize>,
+    /// Zero-based UTF-8 byte offset of each entry in `imports`.
+    pub import_spans: Vec<usize>,
+    /// Zero-based UTF-8 byte offset of `hole`, if present.
+    pub hole_span: Option<usize>,
     pub hole: Option<Hole>,
     pub requirements: Vec<Requirement>,
     pub size_limits: Vec<(usize, Expr)>,

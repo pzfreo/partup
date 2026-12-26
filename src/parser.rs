@@ -59,6 +59,10 @@ impl<'a> Reader<'a> {
         }
     }
 
+    fn byte_offset(&self) -> usize {
+        self.source.len() - self.rest.len()
+    }
+
     fn face_group(&mut self, id: &str) -> Result<crate::ir::FaceGroup, String> {
         let mut id = id.to_owned();
         let mut group = vec![];
@@ -1018,11 +1022,13 @@ fn ident_char(c: char) -> bool {
 struct Header {
     version: LanguageVersion,
     imports: Vec<Import>,
+    import_spans: Vec<usize>,
     name: String,
     metadata: Metadata,
     color_points: std::collections::BTreeMap<(usize, usize), [Expr; 3]>,
     bindings: Vec<Binding>,
     frames: Vec<FrameDecl>,
+    frame_spans: Vec<usize>,
 }
 fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> Result<Binding, String> {
     let id = r.ident()?.to_owned();
@@ -1087,15 +1093,20 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>),
     r.expect("{")?;
     let mut bindings = vec![];
     let mut imports = vec![];
+    let mut import_spans = vec![];
     let mut metadata = Metadata::default();
     let mut color_points = Default::default();
     let mut frames = vec![];
+    let mut frame_spans = vec![];
     loop {
+        r.skip();
+        let stmt_start = r.byte_offset();
         if r.metadata(&mut metadata, &mut color_points)? {
             continue;
         }
         if r.take("frame") {
             frames.push(r.frame()?);
+            frame_spans.push(stmt_start);
             continue;
         }
         if r.take("use") {
@@ -1120,6 +1131,7 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>),
                 arguments,
                 preceding: bindings.len(),
             });
+            import_spans.push(stmt_start);
             continue;
         }
         let param = r.take("param");
@@ -1145,11 +1157,13 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>),
         Header {
             version,
             imports,
+            import_spans,
             name,
             metadata,
             color_points,
             bindings,
             frames,
+            frame_spans,
         },
         r,
     ))
@@ -1166,17 +1180,22 @@ pub fn parse(source: &str) -> Result<Part, String> {
         Header {
             version,
             imports,
+            import_spans,
             name,
             mut metadata,
             mut color_points,
             bindings,
             mut frames,
+            mut frame_spans,
         },
         mut r,
     ) = header(source, false)?;
     let mut history = vec![];
+    let mut history_spans = vec![];
     let mut hole: Option<Hole> = None;
+    let mut hole_span: Option<usize> = None;
     let mut requirements = vec![];
+    let mut requirement_spans = vec![];
     let mut size_limits = vec![];
     const HISTORY_LIMIT: usize = 1024;
     loop {
@@ -1186,434 +1205,1009 @@ pub fn parse(source: &str) -> Result<Part, String> {
                 history.len()
             )));
         }
+        r.skip();
+        let stmt_start = r.byte_offset();
         if r.take("}") {
             break;
         }
-        if r.take("frame") {
-            frames.push(r.frame()?);
-        } else if r.take("use") {
-            let id = r.ident()?.to_string();
-            r.expect("=")?;
-            r.expect("part")?;
-            r.expect("(")?;
-            let file = r.string()?;
-            let mut params = vec![];
-            while r.take(",") {
-                let k = r.ident()?.to_string();
-                r.expect(":")?;
-                params.push((k, r.expr()?));
-            }
-            r.expect(")")?;
-            history.push(Statement::Tool(id, file, params));
-        } else if r.metadata(&mut metadata, &mut color_points)? {
-            continue;
-        } else if r.take("check") {
-            r.expect("size")?;
-            r.expect(".")?;
-            let axis = match r.ident()? {
-                "x" => 0,
-                "y" => 1,
-                "z" => 2,
-                _ => return Err(r.error("expected size axis")),
-            };
-            r.expect("<=")?;
-            size_limits.push((axis, r.expr()?));
-        } else if r.take("datum") {
-            requirements.push(r.requirement(true)?);
-        } else if r.take("tolerance") {
-            requirements.push(r.requirement(false)?);
-        } else if !requirements.is_empty() {
-            return Err(r.error("features must precede PMI"));
-        } else if let Some(pending) = hole.take() {
-            // Only a terminal single hole needs the dedicated PMI representation.
-            // Emit an earlier one in order, then revisit the unconsumed statement.
-            history.push(Statement::Drill {
-                witness: None,
-                station: None,
-                name: pending.name,
-                support: pending.support,
-                at: Box::new(Transform::Repeat(vec![Box::new(pending.at)])),
-                diameter: pending.diameter,
-                depth: None,
-                sink: None,
-                bore: None,
-            });
-        } else if r.take("param") {
-            history.push(Statement::Parameter(Box::new(binding(
-                &mut r, version, true,
-            )?)));
-        } else if r.take("let") {
-            let id = r.ident()?.to_owned();
-            r.expect("=")?;
-            let value = r.binding_value(&id)?;
-            history.push(Statement::Let(id, value));
-        } else if r.take("sketch") {
-            let s = sketch(&mut r)?;
-            if let Support::Frame(key) = &s.support
-                && !frames.iter().any(|f| f.name == *key)
-            {
-                return Err(r.error("unknown sketch frame"));
-            }
-            for (name, shape) in &s.profiles {
-                if let Profile::Text { value, font, .. } = shape {
-                    metadata
-                        .lettering
-                        .insert(format!("{}.{name}", s.name), (font.clone(), value.clone()));
-                }
-            }
-            history.push(Statement::Sketch(s));
-        } else {
-            let name = r.ident()?.to_owned();
-            r.expect("=")?;
-            let op = r.ident()?;
-            r.expect("(")?;
-            match op {
-                "rib" => {
-                    use crate::ir::Plane;
-                    r.expect("[")?;
-                    let a = r.coord()?;
-                    r.expect(",")?;
-                    let b = r.coord()?;
-                    r.expect("]")?;
-                    r.arg("on")?;
-                    let plane = match r.ident()? {
-                        "xy" => Plane::Xy,
-                        "xz" => Plane::Xz,
-                        "yz" => Plane::Yz,
-                        _ => return Err(r.error("expected rib plane")),
-                    };
-                    let offset = if r.take("(") {
-                        let n = r.expr()?;
-                        r.expect(")")?;
-                        Some(n)
-                    } else {
-                        None
-                    };
-                    r.arg("thickness")?;
-                    let thickness = r.expr()?;
-                    r.expect(")")?;
-                    history.push(Statement::Rib {
-                        name,
-                        ends: [a, b],
-                        plane,
-                        offset,
-                        thickness,
-                    });
-                }
-                "draft" if version == LanguageVersion::V3 => {
-                    let mut caps = vec![];
-                    loop {
-                        let face = r.face_ref()?;
-                        if !matches!(face.role.as_str(), "start" | "end") {
-                            return Err(r.error("draft expects a named start or end cap"));
-                        }
-                        caps.push(face);
-                        if !r.take("+") {
-                            break;
-                        }
-                    }
-                    for token in [",", "angle", ":"] {
-                        r.expect(token)?;
-                    }
-                    let angle = r.expr()?;
-                    for token in [",", "from", ":", "xy", "("] {
-                        r.expect(token)?;
-                    }
-                    let neutral = r.expr()?;
-                    r.expect(")")?;
-                    r.expect(")")?;
-                    history.push(Statement::DraftCaps(name, caps, Box::new([angle, neutral])));
-                }
-                "skin" => {
-                    r.skip();
-                    let grid = if version == LanguageVersion::V3 && r.rest.starts_with('[') {
-                        // Share the named-grid limits and coordinate evaluation.
-                        // A colon cannot occur in a user identifier.
-                        let key = format!("skin:{name}");
-                        let value = r.binding_value(&key)?;
-                        if !matches!(value.kind, ExprKind::Grid(_)) {
-                            return Err(r.error("expected a rectangular skin grid"));
-                        }
-                        history.push(Statement::Let(key.clone(), value));
-                        key
-                    } else {
-                        r.ident()?.to_owned()
-                    };
-                    r.expect(",")?;
-                    r.expect("thick")?;
+        'stmt: {
+            if r.take("frame") {
+                frames.push(r.frame()?);
+                frame_spans.push(stmt_start);
+            } else if r.take("use") {
+                let id = r.ident()?.to_string();
+                r.expect("=")?;
+                r.expect("part")?;
+                r.expect("(")?;
+                let file = r.string()?;
+                let mut params = vec![];
+                while r.take(",") {
+                    let k = r.ident()?.to_string();
                     r.expect(":")?;
-                    let thickness = r.expr()?;
-                    r.expect(")")?;
-                    history.push(Statement::Skin(name, grid, thickness));
+                    params.push((k, r.expr()?));
                 }
-                "sculpt" => {
-                    r.expect("[")?;
-                    let mark = (r.rest, r.nodes);
-                    if let Ok(placed) = r.placed_sculpt(&name) {
-                        history.push(Statement::Sculpt(name, Box::new(placed)));
-                    } else {
-                        (r.rest, r.nodes) = mark;
-                        let seed = if r.take("slab") {
-                            r.expect("(")?;
-                            let slab = r.slab(&name, false)?;
+                r.expect(")")?;
+                history.push(Statement::Tool(id, file, params));
+            } else if r.metadata(&mut metadata, &mut color_points)? {
+                break 'stmt;
+            } else if r.take("check") {
+                r.expect("size")?;
+                r.expect(".")?;
+                let axis = match r.ident()? {
+                    "x" => 0,
+                    "y" => 1,
+                    "z" => 2,
+                    _ => return Err(r.error("expected size axis")),
+                };
+                r.expect("<=")?;
+                size_limits.push((axis, r.expr()?));
+            } else if r.take("datum") {
+                requirements.push(r.requirement(true)?);
+                requirement_spans.push(stmt_start);
+            } else if r.take("tolerance") {
+                requirements.push(r.requirement(false)?);
+                requirement_spans.push(stmt_start);
+            } else if !requirements.is_empty() {
+                return Err(r.error("features must precede PMI"));
+            } else if let Some(pending) = hole.take() {
+                // Only a terminal single hole needs the dedicated PMI representation.
+                // Emit an earlier one in order, then revisit the unconsumed statement.
+                let pending_span = hole_span.take().unwrap_or(stmt_start);
+                history.push(Statement::Drill {
+                    witness: None,
+                    station: None,
+                    name: pending.name,
+                    support: pending.support,
+                    at: Box::new(Transform::Repeat(vec![Box::new(pending.at)])),
+                    diameter: pending.diameter,
+                    depth: None,
+                    sink: None,
+                    bore: None,
+                });
+                history_spans.push(pending_span);
+                break 'stmt;
+            } else if r.take("param") {
+                history.push(Statement::Parameter(Box::new(binding(
+                    &mut r, version, true,
+                )?)));
+            } else if r.take("let") {
+                let id = r.ident()?.to_owned();
+                r.expect("=")?;
+                let value = r.binding_value(&id)?;
+                history.push(Statement::Let(id, value));
+            } else if r.take("sketch") {
+                let s = sketch(&mut r)?;
+                if let Support::Frame(key) = &s.support
+                    && !frames.iter().any(|f| f.name == *key)
+                {
+                    return Err(r.error("unknown sketch frame"));
+                }
+                for (name, shape) in &s.profiles {
+                    if let Profile::Text { value, font, .. } = shape {
+                        metadata
+                            .lettering
+                            .insert(format!("{}.{name}", s.name), (font.clone(), value.clone()));
+                    }
+                }
+                history.push(Statement::Sketch(s));
+            } else {
+                let name = r.ident()?.to_owned();
+                r.expect("=")?;
+                let op = r.ident()?;
+                r.expect("(")?;
+                match op {
+                    "rib" => {
+                        use crate::ir::Plane;
+                        r.expect("[")?;
+                        let a = r.coord()?;
+                        r.expect(",")?;
+                        let b = r.coord()?;
+                        r.expect("]")?;
+                        r.arg("on")?;
+                        let plane = match r.ident()? {
+                            "xy" => Plane::Xy,
+                            "xz" => Plane::Xz,
+                            "yz" => Plane::Yz,
+                            _ => return Err(r.error("expected rib plane")),
+                        };
+                        let offset = if r.take("(") {
+                            let n = r.expr()?;
                             r.expect(")")?;
-                            r.expect(",")?;
-                            Some(Box::new(slab))
+                            Some(n)
                         } else {
                             None
                         };
-                        let brushes = r.sculpt_list(0)?;
-                        for k in [",", "blend", ":"] {
-                            r.expect(k)?;
-                        }
-                        let blend = r.expr()?;
-                        for k in [",", "detail", ":"] {
-                            r.expect(k)?;
-                        }
-                        let detail = r.expr()?;
+                        r.arg("thickness")?;
+                        let thickness = r.expr()?;
                         r.expect(")")?;
-                        history.push(Statement::Limbs(
+                        history.push(Statement::Rib {
                             name,
-                            brushes,
-                            Box::new([blend, detail]),
-                            seed,
-                        ));
+                            ends: [a, b],
+                            plane,
+                            offset,
+                            thickness,
+                        });
                     }
-                }
-                "import" => {
-                    let source = r.part_ref()?;
-                    let statement = match source {
-                        PartRef::File(path)
-                            if path.ends_with(".step") || path.ends_with(".stp") =>
-                        {
-                            let origin = if r.take(",") {
-                                r.expect("origin")?;
-                                r.expect(":")?;
-                                Some(if r.take("place") {
-                                    r.expect("(")?;
-                                    r.expect("origin")?;
-                                    let place = r.explicit_place()?;
-                                    r.expect(")")?;
-                                    StepOrigin::Frame(Box::new(place))
-                                } else {
-                                    StepOrigin::Point(r.triple()?)
-                                })
+                    "draft" if version == LanguageVersion::V3 => {
+                        let mut caps = vec![];
+                        loop {
+                            let face = r.face_ref()?;
+                            if !matches!(face.role.as_str(), "start" | "end") {
+                                return Err(r.error("draft expects a named start or end cap"));
+                            }
+                            caps.push(face);
+                            if !r.take("+") {
+                                break;
+                            }
+                        }
+                        for token in [",", "angle", ":"] {
+                            r.expect(token)?;
+                        }
+                        let angle = r.expr()?;
+                        for token in [",", "from", ":", "xy", "("] {
+                            r.expect(token)?;
+                        }
+                        let neutral = r.expr()?;
+                        r.expect(")")?;
+                        r.expect(")")?;
+                        history.push(Statement::DraftCaps(name, caps, Box::new([angle, neutral])));
+                    }
+                    "skin" => {
+                        r.skip();
+                        let grid = if version == LanguageVersion::V3 && r.rest.starts_with('[') {
+                            // Share the named-grid limits and coordinate evaluation.
+                            // A colon cannot occur in a user identifier.
+                            let key = format!("skin:{name}");
+                            let value = r.binding_value(&key)?;
+                            if !matches!(value.kind, ExprKind::Grid(_)) {
+                                return Err(r.error("expected a rectangular skin grid"));
+                            }
+                            history.push(Statement::Let(key.clone(), value));
+                            key
+                        } else {
+                            r.ident()?.to_owned()
+                        };
+                        r.expect(",")?;
+                        r.expect("thick")?;
+                        r.expect(":")?;
+                        let thickness = r.expr()?;
+                        r.expect(")")?;
+                        history.push(Statement::Skin(name, grid, thickness));
+                    }
+                    "sculpt" => {
+                        r.expect("[")?;
+                        let mark = (r.rest, r.nodes);
+                        if let Ok(placed) = r.placed_sculpt(&name) {
+                            history.push(Statement::Sculpt(name, Box::new(placed)));
+                        } else {
+                            (r.rest, r.nodes) = mark;
+                            let seed = if r.take("slab") {
+                                r.expect("(")?;
+                                let slab = r.slab(&name, false)?;
+                                r.expect(")")?;
+                                r.expect(",")?;
+                                Some(Box::new(slab))
                             } else {
                                 None
                             };
-                            Statement::StepStock(name, path, origin)
+                            let brushes = r.sculpt_list(0)?;
+                            for k in [",", "blend", ":"] {
+                                r.expect(k)?;
+                            }
+                            let blend = r.expr()?;
+                            for k in [",", "detail", ":"] {
+                                r.expect(k)?;
+                            }
+                            let detail = r.expr()?;
+                            r.expect(")")?;
+                            history.push(Statement::Limbs(
+                                name,
+                                brushes,
+                                Box::new([blend, detail]),
+                                seed,
+                            ));
                         }
-                        PartRef::File(path) if path.ends_with(".stl") => {
-                            Statement::Mesh(name, path)
-                        }
-                        source => Statement::Import(name, source),
-                    };
-                    r.expect(")")?;
-                    history.push(statement);
-                }
-                "split" | "cut"
-                    if op == "split" || {
-                        let rest = r.rest;
-                        let yes = (r.take("below") || r.take("above")) && r.take(":");
-                        r.rest = rest;
-                        yes
-                    } =>
-                {
-                    let how = r.ident()?;
-                    r.expect(":")?;
-                    let plane = match r.ident()? {
-                        "xy" => crate::ir::Plane::Xy,
-                        "yz" => crate::ir::Plane::Yz,
-                        "xz" => crate::ir::Plane::Xz,
-                        _ => return Err(r.error("expected principal plane")),
-                    };
-                    let offset = if r.take("(") {
-                        let e = r.expr()?;
-                        r.expect(")")?;
-                        Some(e)
-                    } else {
-                        None
-                    };
-                    let half = if op == "split" {
-                        if how != "by" {
-                            return Err(r.error("expected by"));
-                        }
-                        r.expect(",")?;
-                        r.expect("half")?;
-                        r.expect(":")?;
-                        r.expr()?
-                    } else {
-                        Expr {
-                            span: r.offset()..r.offset(),
-                            kind: ExprKind::Number(if how == "below" { 1. } else { 0. }),
-                        }
-                    };
-                    r.expect(")")?;
-                    history.push(Statement::Split(name, plane, offset, half));
-                }
-                "cut"
-                    if {
-                        let before = r.rest;
-                        let yes = r.take("surface") && r.take(":");
-                        if !yes {
-                            r.rest = before;
-                        }
-                        yes
-                    } =>
-                {
-                    let grid = r.ident()?.to_owned();
-                    for k in [",", "toward", ":"] {
-                        r.expect(k)?;
                     }
-                    let direction = r.triple()?;
-                    r.expect(")")?;
-                    history.push(Statement::SurfaceCut(name, grid, direction));
-                }
-                "cut" if r.take("sew") => {
-                    r.expect(":")?;
-                    r.expect("[")?;
-                    let mut strips = vec![];
-                    loop {
+                    "import" => {
+                        let source = r.part_ref()?;
+                        let statement = match source {
+                            PartRef::File(path)
+                                if path.ends_with(".step") || path.ends_with(".stp") =>
+                            {
+                                let origin = if r.take(",") {
+                                    r.expect("origin")?;
+                                    r.expect(":")?;
+                                    Some(if r.take("place") {
+                                        r.expect("(")?;
+                                        r.expect("origin")?;
+                                        let place = r.explicit_place()?;
+                                        r.expect(")")?;
+                                        StepOrigin::Frame(Box::new(place))
+                                    } else {
+                                        StepOrigin::Point(r.triple()?)
+                                    })
+                                } else {
+                                    None
+                                };
+                                Statement::StepStock(name, path, origin)
+                            }
+                            PartRef::File(path) if path.ends_with(".stl") => {
+                                Statement::Mesh(name, path)
+                            }
+                            source => Statement::Import(name, source),
+                        };
+                        r.expect(")")?;
+                        history.push(statement);
+                    }
+                    "split" | "cut"
+                        if op == "split" || {
+                            let rest = r.rest;
+                            let yes = (r.take("below") || r.take("above")) && r.take(":");
+                            r.rest = rest;
+                            yes
+                        } =>
+                    {
+                        let how = r.ident()?;
+                        r.expect(":")?;
+                        let plane = match r.ident()? {
+                            "xy" => crate::ir::Plane::Xy,
+                            "yz" => crate::ir::Plane::Yz,
+                            "xz" => crate::ir::Plane::Xz,
+                            _ => return Err(r.error("expected principal plane")),
+                        };
+                        let offset = if r.take("(") {
+                            let e = r.expr()?;
+                            r.expect(")")?;
+                            Some(e)
+                        } else {
+                            None
+                        };
+                        let half = if op == "split" {
+                            if how != "by" {
+                                return Err(r.error("expected by"));
+                            }
+                            r.expect(",")?;
+                            r.expect("half")?;
+                            r.expect(":")?;
+                            r.expr()?
+                        } else {
+                            Expr {
+                                span: r.offset()..r.offset(),
+                                kind: ExprKind::Number(if how == "below" { 1. } else { 0. }),
+                            }
+                        };
+                        r.expect(")")?;
+                        history.push(Statement::Split(name, plane, offset, half));
+                    }
+                    "cut"
+                        if {
+                            let before = r.rest;
+                            let yes = r.take("surface") && r.take(":");
+                            if !yes {
+                                r.rest = before;
+                            }
+                            yes
+                        } =>
+                    {
+                        let grid = r.ident()?.to_owned();
+                        for k in [",", "toward", ":"] {
+                            r.expect(k)?;
+                        }
+                        let direction = r.triple()?;
+                        r.expect(")")?;
+                        history.push(Statement::SurfaceCut(name, grid, direction));
+                    }
+                    "cut" if r.take("sew") => {
+                        r.expect(":")?;
                         r.expect("[")?;
-                        let a = r.expr()?;
-                        r.expect(",")?;
-                        let b = r.expr()?;
+                        let mut strips = vec![];
+                        loop {
+                            r.expect("[")?;
+                            let a = r.expr()?;
+                            r.expect(",")?;
+                            let b = r.expr()?;
+                            r.expect("]")?;
+                            strips.push([a, b]);
+                            if !r.take(",") {
+                                break;
+                            }
+                        }
                         r.expect("]")?;
-                        strips.push([a, b]);
-                        if !r.take(",") {
-                            break;
-                        }
-                    }
-                    r.expect("]")?;
-                    r.expect(")")?;
-                    history.push(Statement::Sew(name, strips));
-                }
-                "cut" if r.take("import") => {
-                    r.expect(":")?;
-                    let source = r.part_ref()?;
-                    let pose = if r.take(",") {
-                        for token in ["origin", ":", "place", "(", "origin"] {
-                            r.expect(token)?
-                        }
-                        let pose = r.explicit_place()?;
                         r.expect(")")?;
-                        Some(pose)
-                    } else {
-                        None
-                    };
-                    r.expect(")")?;
-                    history.push(Statement::CutTool(name, source, pose));
-                }
-                "loft" | "cut"
-                    if op == "loft" || {
-                        let rest = r.rest;
-                        let ok = r.take("loft") && r.take(":");
-                        r.rest = rest;
-                        ok
-                    } =>
-                {
-                    if op == "cut" {
-                        r.expect("loft")?;
+                        history.push(Statement::Sew(name, strips));
+                    }
+                    "cut" if r.take("import") => {
                         r.expect(":")?;
-                    }
-                    r.expect("[")?;
-                    let mut sections = vec![];
-                    loop {
-                        sections.push(r.ident()?.to_owned());
-                        if !r.take(",") {
-                            break;
-                        }
-                    }
-                    r.expect("]")?;
-                    r.expect(")")?;
-                    history.push(Statement::Loft {
-                        name,
-                        sections,
-                        cut: op == "cut",
-                    });
-                }
-                "offset" => {
-                    let feature = r.ident()?.to_owned();
-                    for t in [".", "side", "("] {
-                        r.expect(t)?;
-                    }
-                    let profile = r.ident()?.to_owned();
-                    r.expect(".")?;
-                    let polygon = match r.ident()? {
-                        "edge" => true,
-                        "seg" => false,
-                        _ => return Err(r.error("expected polygon edge or path segment")),
-                    };
-                    r.expect("[")?;
-                    let index = r.number()?;
-                    if index.fract() != 0. || index > usize::MAX as f64 {
-                        return Err(r.error("expected segment index"));
-                    }
-                    r.expect("]")?;
-                    r.expect(")")?;
-                    let near = if r.take(".") {
-                        r.expect("near")?;
-                        r.expect("(")?;
-                        let p = r.triple()?;
+                        let source = r.part_ref()?;
+                        let pose = if r.take(",") {
+                            for token in ["origin", ":", "place", "(", "origin"] {
+                                r.expect(token)?
+                            }
+                            let pose = r.explicit_place()?;
+                            r.expect(")")?;
+                            Some(pose)
+                        } else {
+                            None
+                        };
                         r.expect(")")?;
-                        Some(p)
-                    } else {
-                        None
-                    };
-                    for t in [",", "by", ":"] {
-                        r.expect(t)?;
+                        history.push(Statement::CutTool(name, source, pose));
                     }
-                    let by = r.expr()?;
-                    for t in [",", "within", ":"] {
-                        r.expect(t)?;
-                    }
-                    let within = r.ident()?.to_owned();
-                    let down = if r.take(",") {
-                        r.expect("down")?;
-                        r.expect(":")?;
-                        match r.ident()? {
-                            "true" => true,
-                            "false" => false,
-                            _ => return Err(r.error("expected boolean")),
+                    "loft" | "cut"
+                        if op == "loft" || {
+                            let rest = r.rest;
+                            let ok = r.take("loft") && r.take(":");
+                            r.rest = rest;
+                            ok
+                        } =>
+                    {
+                        if op == "cut" {
+                            r.expect("loft")?;
+                            r.expect(":")?;
                         }
-                    } else {
-                        false
-                    };
-                    r.expect(")")?;
-                    history.push(Statement::FaceOffset {
-                        name,
-                        feature,
-                        profile,
-                        polygon,
-                        index: index as usize,
-                        near,
-                        by,
-                        within,
-                        down,
-                    });
-                }
-                "shell" => {
-                    if version == LanguageVersion::V3 && r.take("wall") {
+                        r.expect("[")?;
+                        let mut sections = vec![];
+                        loop {
+                            sections.push(r.ident()?.to_owned());
+                            if !r.take(",") {
+                                break;
+                            }
+                        }
+                        r.expect("]")?;
+                        r.expect(")")?;
+                        history.push(Statement::Loft {
+                            name,
+                            sections,
+                            cut: op == "cut",
+                        });
+                    }
+                    "offset" => {
+                        let feature = r.ident()?.to_owned();
+                        for t in [".", "side", "("] {
+                            r.expect(t)?;
+                        }
+                        let profile = r.ident()?.to_owned();
+                        r.expect(".")?;
+                        let polygon = match r.ident()? {
+                            "edge" => true,
+                            "seg" => false,
+                            _ => return Err(r.error("expected polygon edge or path segment")),
+                        };
+                        r.expect("[")?;
+                        let index = r.number()?;
+                        if index.fract() != 0. || index > usize::MAX as f64 {
+                            return Err(r.error("expected segment index"));
+                        }
+                        r.expect("]")?;
+                        r.expect(")")?;
+                        let near = if r.take(".") {
+                            r.expect("near")?;
+                            r.expect("(")?;
+                            let p = r.triple()?;
+                            r.expect(")")?;
+                            Some(p)
+                        } else {
+                            None
+                        };
+                        for t in [",", "by", ":"] {
+                            r.expect(t)?;
+                        }
+                        let by = r.expr()?;
+                        for t in [",", "within", ":"] {
+                            r.expect(t)?;
+                        }
+                        let within = r.ident()?.to_owned();
+                        let down = if r.take(",") {
+                            r.expect("down")?;
+                            r.expect(":")?;
+                            match r.ident()? {
+                                "true" => true,
+                                "false" => false,
+                                _ => return Err(r.error("expected boolean")),
+                            }
+                        } else {
+                            false
+                        };
+                        r.expect(")")?;
+                        history.push(Statement::FaceOffset {
+                            name,
+                            feature,
+                            profile,
+                            polygon,
+                            index: index as usize,
+                            near,
+                            by,
+                            within,
+                            down,
+                        });
+                    }
+                    "shell" => {
+                        if version == LanguageVersion::V3 && r.take("wall") {
+                            r.expect(":")?;
+                            let wall = r.expr()?;
+                            r.expect(")")?;
+                            history.push(Statement::Shell {
+                                name,
+                                open: Vec::new(),
+                                except: Vec::new(),
+                                wall,
+                            });
+                            break 'stmt;
+                        }
+                        r.expect("open")?;
                         r.expect(":")?;
+                        let mut open = vec![];
+                        loop {
+                            if open.len() >= 64 {
+                                return Err(r.error("shell opening limit"));
+                            }
+                            let face = r.face_ref()?;
+                            let near = if face.role == "near" {
+                                r.expect("(")?;
+                                let point = r.triple()?;
+                                r.expect(")")?;
+                                Some(point)
+                            } else {
+                                None
+                            };
+                            open.push((face, near));
+                            if !r.take("+") {
+                                break;
+                            }
+                        }
+                        for t in [",", "wall", ":"] {
+                            r.expect(t)?;
+                        }
                         let wall = r.expr()?;
+                        let mut except = vec![];
+                        if r.take(",") {
+                            for t in ["except", ":", "["] {
+                                r.expect(t)?;
+                            }
+                            loop {
+                                if except.len() >= 64 {
+                                    return Err(r.error("shell exception limit"));
+                                }
+                                r.expect("[")?;
+                                let face = r.face_ref()?;
+                                r.expect(",")?;
+                                except.push((face, r.expr()?));
+                                r.expect("]")?;
+                                if !r.take(",") {
+                                    break;
+                                }
+                            }
+                            r.expect("]")?;
+                        }
                         r.expect(")")?;
                         history.push(Statement::Shell {
                             name,
-                            open: Vec::new(),
-                            except: Vec::new(),
+                            open,
                             wall,
+                            except,
                         });
-                        continue;
                     }
-                    r.expect("open")?;
-                    r.expect(":")?;
-                    let mut open = vec![];
-                    loop {
-                        if open.len() >= 64 {
-                            return Err(r.error("shell opening limit"));
+                    "spin" | "repeat" | "mirror" => {
+                        let mut inputs = vec![];
+                        loop {
+                            inputs.push(r.ident()?.to_owned());
+                            if !r.take("+") {
+                                break;
+                            }
                         }
-                        let face = r.face_ref()?;
-                        let near = if face.role == "near" {
+                        if op != "mirror" {
+                            r.expect(",")?;
+                            if op == "repeat" && r.take("at") {
+                                r.expect(":")?;
+                                r.expect("[")?;
+                                let mut offsets = vec![];
+                                loop {
+                                    if offsets.len() >= 256 {
+                                        return Err(r.error("solid pattern limit"));
+                                    }
+                                    offsets.push(*r.triple()?);
+                                    if !r.take(",") {
+                                        break;
+                                    }
+                                }
+                                r.expect("]")?;
+                                r.expect(")")?;
+                                history.push(Statement::Copies {
+                                    name,
+                                    inputs,
+                                    offsets,
+                                });
+                                break 'stmt;
+                            }
+                            r.expect("count")?;
+                            r.expect(":")?;
+                            let count = r.expr()?;
+                            if op == "repeat" {
+                                for t in [",", "by", ":"] {
+                                    r.expect(t)?;
+                                }
+                                let by = r.triple()?;
+                                history.push(Statement::Repeat {
+                                    name,
+                                    inputs,
+                                    count,
+                                    by,
+                                });
+                            } else {
+                                let (mut axis, mut step) = (None, None);
+                                while r.take(",") {
+                                    let key = r.ident()?;
+                                    r.expect(":")?;
+                                    match key {
+                                        "step" if step.is_none() => step = Some(r.expr()?),
+                                        "about" if axis.is_none() => {
+                                            axis = Some(match r.ident()? {
+                                                "x" => 0,
+                                                "y" => 1,
+                                                "z" => 2,
+                                                _ => return Err(r.error("expected principal axis")),
+                                            })
+                                        }
+                                        _ => return Err(r.error("invalid spin option")),
+                                    }
+                                }
+                                history.push(Statement::Spin {
+                                    name,
+                                    inputs,
+                                    count,
+                                    axis: axis.ok_or("missing spin axis")?,
+                                    step,
+                                });
+                            }
+                            r.expect(")")?;
+                        } else {
+                            for t in [",", "across", ":"] {
+                                r.expect(t)?;
+                            }
+                            use crate::ir::Plane;
+                            let plane = match r.ident()? {
+                                "xy" => Plane::Xy,
+                                "xz" => Plane::Xz,
+                                "yz" => Plane::Yz,
+                                _ => return Err(r.error("expected coordinate plane")),
+                            };
+                            r.expect(")")?;
+                            history.push(Statement::Mirror {
+                                name,
+                                inputs,
+                                plane,
+                            });
+                        }
+                    }
+                    "sweep"
+                        if {
+                            let rest = r.rest;
+                            let helix = r.ident().is_ok()
+                                && r.take(",")
+                                && r.take("along")
+                                && r.take(":")
+                                && r.take("helix");
+                            r.rest = rest;
+                            helix
+                        } =>
+                    {
+                        history.push(Statement::Sweep(Box::new(sweep(&mut r, name, op)?)))
+                    }
+                    "sweep" | "tube" | "cut"
+                        if op != "cut" || {
+                            let rest = r.rest;
+                            let yes = r.take("along") && r.take(":");
+                            r.rest = rest;
+                            yes
+                        } =>
+                    {
+                        let sketch = if op == "sweep" {
+                            let id = r.ident()?.to_owned();
+                            r.expect(",")?;
+                            Some(id)
+                        } else {
+                            None
+                        };
+                        let positional =
+                            version == LanguageVersion::V3 && op == "tube" && r.take("spline");
+                        if !positional {
+                            r.expect("along")?;
+                            r.expect(":")?;
+                        }
+                        let coil = if !positional && sketch.is_none() && r.take("helix") {
+                            for t in ["(", "d", ":"] {
+                                r.expect(t)?;
+                            }
+                            let diameter = r.expr()?;
+                            for t in [",", "pitch", ":"] {
+                                r.expect(t)?;
+                            }
+                            let pitch = r.expr()?;
+                            for t in [",", "turns", ":"] {
+                                r.expect(t)?;
+                            }
+                            let turns = r.expr()?;
+                            let axis = if r.take(",") {
+                                for t in ["about", ":", "place", "(", "origin"] {
+                                    r.expect(t)?;
+                                }
+                                let p = r.explicit_place()?;
+                                r.expect(")")?;
+                                Some(p)
+                            } else {
+                                None
+                            };
+                            r.expect(")")?;
+                            Some(Box::new(Coil {
+                                diameter,
+                                pitch,
+                                turns,
+                                axis,
+                            }))
+                        } else {
+                            None
+                        };
+                        let spline =
+                            positional || (sketch.is_none() && coil.is_none() && r.take("spline"));
+                        let mut points = vec![];
+                        if coil.is_none() {
+                            if spline {
+                                r.expect("(")?;
+                            }
+                            r.expect("[")?;
+                            loop {
+                                points.push(*r.triple()?);
+                                if points.len() > 256 {
+                                    return Err(r.error("tube path limit"));
+                                }
+                                if !r.take(",") {
+                                    break;
+                                }
+                            }
+                            r.expect("]")?;
+                            if spline {
+                                r.expect(")")?;
+                            }
+                        }
+                        let diameter = if sketch.is_none() {
+                            for t in [",", "d", ":"] {
+                                r.expect(t)?;
+                            }
+                            Some(r.expr()?)
+                        } else {
+                            None
+                        };
+                        let (mut bend, mut wall) = (None, None);
+                        while r.take(",") {
+                            let field = match r.ident()? {
+                                "bend" if bend.is_none() => &mut bend,
+                                "wall" if sketch.is_none() && wall.is_none() => &mut wall,
+                                _ => return Err(r.error("invalid tube option")),
+                            };
+                            r.expect(":")?;
+                            *field = Some(r.expr()?);
+                        }
+                        r.expect(")")?;
+                        if let Some(sketch) = sketch {
+                            history.push(Statement::PathSweep {
+                                name,
+                                sketch,
+                                points,
+                                bend,
+                            });
+                        } else {
+                            history.push(Statement::Tube {
+                                coil,
+                                spline,
+                                wall,
+                                name,
+                                points,
+                                diameter: diameter.unwrap(),
+                                bend,
+                                cut: op == "cut",
+                            });
+                        }
+                    }
+                    #[cfg(not(feature = "experimental"))]
+                    "readStep" | "precisionSweep" | "directEdit" => {
+                        return Err(r.error(crate::EXPERIMENTAL_DISABLED));
+                    }
+                    #[cfg(feature = "experimental")]
+                    "readStep" => {
+                        let path = r.string()?;
+                        let sew = if r.take(",") {
+                            r.expect("sew")?;
+                            r.expect(":")?;
+                            Some(r.literal()?)
+                        } else {
+                            None
+                        };
+                        r.expect(")")?;
+                        history.push(Statement::StepFile(name, path, sew));
+                    }
+                    #[cfg(feature = "experimental")]
+                    "precisionSweep" => {
+                        history.push(Statement::Precision(name, Box::new(r.precision()?)));
+                    }
+                    #[cfg(feature = "experimental")]
+                    "directEdit" => {
+                        let action = r.ident()?.to_owned();
+                        for token in [",", "at", ":", "["] {
+                            r.expect(token)?;
+                        }
+                        let mut points = Vec::new();
+                        if !r.take("]") {
+                            loop {
+                                if points.len() >= 256 {
+                                    return Err(r.error("direct edit point limit"));
+                                }
+                                points.push(*r.triple()?);
+                                if r.take("]") {
+                                    break;
+                                }
+                                r.expect(",")?;
+                            }
+                        }
+                        for token in [",", "values", ":", "["] {
+                            r.expect(token)?;
+                        }
+                        let mut values = Vec::new();
+                        if !r.take("]") {
+                            loop {
+                                if values.len() >= 256 {
+                                    return Err(r.error("direct edit parameter limit"));
+                                }
+                                values.push(r.expr()?);
+                                if r.take("]") {
+                                    break;
+                                }
+                                r.expect(",")?;
+                            }
+                        }
+                        r.expect(")")?;
+                        history.push(Statement::DirectEdit {
+                            name,
+                            action,
+                            points,
+                            values,
+                        });
+                    }
+                    "fillet" | "chamfer" => {
+                        r.expect("edges")?;
+                        r.expect("(")?;
+                        let feature = r.ident()?.to_owned();
+                        if feature == "at" && r.take(":") {
+                            r.require_experimental()?;
+                            #[cfg(feature = "experimental")]
+                            {
+                                r.expect("[")?;
+                                let mut points = vec![];
+                                loop {
+                                    points.push(*r.triple()?);
+                                    if points.len() > 256 {
+                                        return Err(r.error("edge selector limit"));
+                                    }
+                                    if !r.take(",") {
+                                        break;
+                                    }
+                                }
+                                r.expect("]")?;
+                                r.expect(")")?;
+                                r.expect(",")?;
+                                let radius = r.expr()?;
+                                r.expect(")")?;
+                                history.push(Statement::PointFinish {
+                                    name,
+                                    points,
+                                    radius,
+                                    fillet: op == "fillet",
+                                });
+                                break 'stmt;
+                            }
+                        }
+                        // Cap pairs normally use the specialised equal-distance
+                        // construction. Keep the explicit face for a V3 pair.
+                        if version == LanguageVersion::V3 && op == "chamfer" {
+                            let mark = (r.rest, r.nodes);
+                            if let Ok(Some(set)) = r.edge_set(true, &feature)
+                                && r.take(")")
+                                && r.take(",")
+                                && let Ok(Expr {
+                                    kind: ExprKind::Pair(pair),
+                                    ..
+                                }) = r.expr()
+                                && r.take(",")
+                                && r.take("along")
+                            {
+                                let [radius, other] = *pair;
+                                r.expect(":")?;
+                                let owner = r.ident()?;
+                                let face = r.face_group(owner)?;
+                                r.expect(")")?;
+                                history.push(Statement::EdgeFinish {
+                                    along: Some(Box::new((other, face))),
+                                    stop_at_ends: false,
+                                    name,
+                                    edges: vec![set],
+                                    radius,
+                                    fillet: false,
+                                });
+                                break 'stmt;
+                            }
+                            (r.rest, r.nodes) = mark;
+                        }
+                        if let Some(first) = r.edge_set(false, &feature)? {
+                            let mut edges = vec![first];
+                            r.expect(")")?;
+                            while r.take("+") {
+                                if edges.len() >= 256 {
+                                    return Err(r.error("edge selector limit"));
+                                }
+                                r.expect("edges")?;
+                                r.expect("(")?;
+                                let key = r.ident()?;
+                                edges.push(r.edge_set(true, key)?.ok_or_else(|| {
+                                    r.error("unsupported combined edge selector")
+                                })?);
+                                r.expect(")")?;
+                            }
+                            r.expect(",")?;
+                            let radius = r.expr()?;
+                            let stop_at_ends = r.take(",");
+                            if stop_at_ends {
+                                r.expect("run_on")?;
+                                r.expect(":")?;
+                                r.expect("false")?;
+                            }
+                            r.expect(")")?;
+                            history.push(Statement::EdgeFinish {
+                                along: None,
+                                stop_at_ends,
+                                name,
+                                edges,
+                                radius,
+                                fillet: op == "fillet",
+                            });
+                            break 'stmt;
+                        }
+                        let mut caps = vec![];
+                        if r.take(".") {
+                            loop {
+                                caps.push(
+                                    match r.ident()? {
+                                        "start" | "bottom" | "front" => "start",
+                                        "end" | "top" => "end",
+                                        "floor" if caps.is_empty() => "floor",
+                                        _ => return Err(r.error("expected cap")),
+                                    }
+                                    .to_string(),
+                                );
+                                if !r.take("+") {
+                                    break;
+                                }
+                                r.expect(&feature)?;
+                                r.expect(".")?;
+                            }
+                            if caps.iter().any(|c| c == "floor") && caps != ["floor"] {
+                                return Err(r.error("floor requires walls"));
+                            }
+                            if caps != ["floor"] && r.take(")") {
+                                let mut ends = vec![(feature, caps)];
+                                while r.take("+") {
+                                    r.expect("edges")?;
+                                    r.expect("(")?;
+                                    let k = r.ident()?.to_string();
+                                    r.expect(".")?;
+                                    let c = r.ident()?;
+                                    let c = match c {
+                                        "top" => "end",
+                                        "bottom" => "start",
+                                        other => other,
+                                    };
+                                    if !matches!(c, "start" | "end") {
+                                        return Err(r.error("expected start or end"));
+                                    }
+                                    r.expect(")")?;
+                                    ends.push((k, vec![c.to_owned()]));
+                                }
+                                r.expect(",")?;
+                                let start = r.rest;
+                                let radius = r.expr()?;
+                                r.expect(")")?;
+                                let mut last = Some(radius);
+                                for (i, (feature, caps)) in ends.into_iter().rev().enumerate() {
+                                    let radius = if let Some(e) = last.take() {
+                                        e
+                                    } else {
+                                        let rest = r.rest;
+                                        r.rest = start;
+                                        let value = r.expr()?;
+                                        r.rest = rest;
+                                        value
+                                    };
+                                    history.push(Statement::Finish {
+                                        name: if i == 0 {
+                                            name.clone()
+                                        } else {
+                                            format!("{name}#{i}")
+                                        },
+                                        feature,
+                                        caps,
+                                        radius,
+                                        fillet: op == "fillet",
+                                    });
+                                }
+                                break 'stmt;
+                            }
+                            r.expect(",")?;
+                            let other = r.ident()?.to_owned();
+                            r.expect(".")?;
+                            if feature != other {
+                                if caps != ["start"] {
+                                    return Err(r.error("expected bottom cap"));
+                                }
+                                r.expect("walls")?;
+                                r.expect(")")?;
+                                r.expect(",")?;
+                                let radius = r.expr()?;
+                                r.expect(")")?;
+                                history.push(Statement::WallFinish(
+                                    name,
+                                    feature,
+                                    other,
+                                    radius,
+                                    op == "fillet",
+                                ));
+                                break 'stmt;
+                            }
+                            r.expect(if caps == ["floor"] { "walls" } else { "sides" })?;
+                        } else {
+                            r.expect(",")?;
+                            r.expect("circular")?;
+                        }
+                        r.expect(")")?;
+                        r.expect(",")?;
+                        let radius = r.expr()?;
+                        r.expect(")")?;
+                        history.push(Statement::Finish {
+                            name,
+                            feature,
+                            caps,
+                            radius,
+                            fillet: op == "fillet",
+                        });
+                    }
+                    "hole" => {
+                        let feature = r.ident()?.to_string();
+                        let station =
+                            if matches!(feature.as_str(), "xy" | "xz" | "yz") && r.take("(") {
+                                let w = r.expr()?;
+                                r.expect(")")?;
+                                Some(w)
+                            } else {
+                                None
+                            };
+                        let role = if station.is_none() && r.take(".") {
+                            let role = r.ident()?;
+                            if role == "side" && r.take("(") {
+                                r.expect("edge")?;
+                                r.expect("[")?;
+                                let n = r.number()?;
+                                if n.fract() != 0. || n > 1023. {
+                                    return Err(r.error("invalid side index"));
+                                }
+                                r.expect("]")?;
+                                r.expect(")")?;
+                                format!("side.edge.{n}")
+                            } else {
+                                role.to_string()
+                            }
+                        } else {
+                            String::new()
+                        };
+                        let witness = if matches!(role.as_str(), "top" | "bottom" | "start" | "end")
+                            && r.take(".")
+                        {
+                            r.expect("near")?;
                             r.expect("(")?;
                             let point = r.triple()?;
                             r.expect(")")?;
@@ -1621,696 +2215,138 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         } else {
                             None
                         };
-                        open.push((face, near));
-                        if !r.take("+") {
-                            break;
-                        }
-                    }
-                    for t in [",", "wall", ":"] {
-                        r.expect(t)?;
-                    }
-                    let wall = r.expr()?;
-                    let mut except = vec![];
-                    if r.take(",") {
-                        for t in ["except", ":", "["] {
+                        let support = FaceRef { feature, role };
+                        let before = r.rest;
+                        for t in [",", "at", ":"] {
                             r.expect(t)?;
                         }
-                        loop {
-                            if except.len() >= 64 {
-                                return Err(r.error("shell exception limit"));
-                            }
-                            r.expect("[")?;
-                            let face = r.face_ref()?;
-                            r.expect(",")?;
-                            except.push((face, r.expr()?));
-                            r.expect("]")?;
-                            if !r.take(",") {
-                                break;
-                            }
-                        }
-                        r.expect("]")?;
-                    }
-                    r.expect(")")?;
-                    history.push(Statement::Shell {
-                        name,
-                        open,
-                        wall,
-                        except,
-                    });
-                }
-                "spin" | "repeat" | "mirror" => {
-                    let mut inputs = vec![];
-                    loop {
-                        inputs.push(r.ident()?.to_owned());
-                        if !r.take("+") {
-                            break;
-                        }
-                    }
-                    if op != "mirror" {
-                        r.expect(",")?;
-                        if op == "repeat" && r.take("at") {
-                            r.expect(":")?;
-                            r.expect("[")?;
-                            let mut offsets = vec![];
-                            loop {
-                                if offsets.len() >= 256 {
-                                    return Err(r.error("solid pattern limit"));
-                                }
-                                offsets.push(*r.triple()?);
-                                if !r.take(",") {
-                                    break;
-                                }
-                            }
-                            r.expect("]")?;
-                            r.expect(")")?;
-                            history.push(Statement::Copies {
-                                name,
-                                inputs,
-                                offsets,
-                            });
-                            continue;
-                        }
-                        r.expect("count")?;
-                        r.expect(":")?;
-                        let count = r.expr()?;
-                        if op == "repeat" {
-                            for t in [",", "by", ":"] {
-                                r.expect(t)?;
-                            }
-                            let by = r.triple()?;
-                            history.push(Statement::Repeat {
-                                name,
-                                inputs,
-                                count,
-                                by,
-                            });
-                        } else {
-                            let (mut axis, mut step) = (None, None);
-                            while r.take(",") {
-                                let key = r.ident()?;
-                                r.expect(":")?;
-                                match key {
-                                    "step" if step.is_none() => step = Some(r.expr()?),
-                                    "about" if axis.is_none() => {
-                                        axis = Some(match r.ident()? {
-                                            "x" => 0,
-                                            "y" => 1,
-                                            "z" => 2,
-                                            _ => return Err(r.error("expected principal axis")),
-                                        })
-                                    }
-                                    _ => return Err(r.error("invalid spin option")),
-                                }
-                            }
-                            history.push(Statement::Spin {
-                                name,
-                                inputs,
-                                count,
-                                axis: axis.ok_or("missing spin axis")?,
-                                step,
-                            });
-                        }
-                        r.expect(")")?;
-                    } else {
-                        for t in [",", "across", ":"] {
-                            r.expect(t)?;
-                        }
-                        use crate::ir::Plane;
-                        let plane = match r.ident()? {
-                            "xy" => Plane::Xy,
-                            "xz" => Plane::Xz,
-                            "yz" => Plane::Yz,
-                            _ => return Err(r.error("expected coordinate plane")),
+                        let start = r.rest;
+                        let mut simple = r.take("[") && !r.take("[") && {
+                            let mark = r.rest;
+                            let is_formula = r.ident().is_ok_and(|id| r.formulas.contains_key(id))
+                                && r.take("(");
+                            r.rest = mark;
+                            !is_formula
                         };
-                        r.expect(")")?;
-                        history.push(Statement::Mirror {
-                            name,
-                            inputs,
-                            plane,
-                        });
-                    }
-                }
-                "sweep"
-                    if {
-                        let rest = r.rest;
-                        let helix = r.ident().is_ok()
-                            && r.take(",")
-                            && r.take("along")
-                            && r.take(":")
-                            && r.take("helix");
-                        r.rest = rest;
-                        helix
-                    } =>
-                {
-                    history.push(Statement::Sweep(Box::new(sweep(&mut r, name, op)?)))
-                }
-                "sweep" | "tube" | "cut"
-                    if op != "cut" || {
-                        let rest = r.rest;
-                        let yes = r.take("along") && r.take(":");
-                        r.rest = rest;
-                        yes
-                    } =>
-                {
-                    let sketch = if op == "sweep" {
-                        let id = r.ident()?.to_owned();
-                        r.expect(",")?;
-                        Some(id)
-                    } else {
-                        None
-                    };
-                    let positional =
-                        version == LanguageVersion::V3 && op == "tube" && r.take("spline");
-                    if !positional {
-                        r.expect("along")?;
-                        r.expect(":")?;
-                    }
-                    let coil = if !positional && sketch.is_none() && r.take("helix") {
-                        for t in ["(", "d", ":"] {
-                            r.expect(t)?;
-                        }
-                        let diameter = r.expr()?;
-                        for t in [",", "pitch", ":"] {
-                            r.expect(t)?;
-                        }
-                        let pitch = r.expr()?;
-                        for t in [",", "turns", ":"] {
-                            r.expect(t)?;
-                        }
-                        let turns = r.expr()?;
-                        let axis = if r.take(",") {
-                            for t in ["about", ":", "place", "(", "origin"] {
-                                r.expect(t)?;
-                            }
-                            let p = r.explicit_place()?;
-                            r.expect(")")?;
-                            Some(p)
-                        } else {
-                            None
-                        };
-                        r.expect(")")?;
-                        Some(Box::new(Coil {
-                            diameter,
-                            pitch,
-                            turns,
-                            axis,
-                        }))
-                    } else {
-                        None
-                    };
-                    let spline =
-                        positional || (sketch.is_none() && coil.is_none() && r.take("spline"));
-                    let mut points = vec![];
-                    if coil.is_none() {
-                        if spline {
-                            r.expect("(")?;
-                        }
-                        r.expect("[")?;
-                        loop {
-                            points.push(*r.triple()?);
-                            if points.len() > 256 {
-                                return Err(r.error("tube path limit"));
-                            }
-                            if !r.take(",") {
-                                break;
-                            }
-                        }
-                        r.expect("]")?;
-                        if spline {
-                            r.expect(")")?;
-                        }
-                    }
-                    let diameter = if sketch.is_none() {
-                        for t in [",", "d", ":"] {
-                            r.expect(t)?;
-                        }
-                        Some(r.expr()?)
-                    } else {
-                        None
-                    };
-                    let (mut bend, mut wall) = (None, None);
-                    while r.take(",") {
-                        let field = match r.ident()? {
-                            "bend" if bend.is_none() => &mut bend,
-                            "wall" if sketch.is_none() && wall.is_none() => &mut wall,
-                            _ => return Err(r.error("invalid tube option")),
-                        };
-                        r.expect(":")?;
-                        *field = Some(r.expr()?);
-                    }
-                    r.expect(")")?;
-                    if let Some(sketch) = sketch {
-                        history.push(Statement::PathSweep {
-                            name,
-                            sketch,
-                            points,
-                            bend,
-                        });
-                    } else {
-                        history.push(Statement::Tube {
-                            coil,
-                            spline,
-                            wall,
-                            name,
-                            points,
-                            diameter: diameter.unwrap(),
-                            bend,
-                            cut: op == "cut",
-                        });
-                    }
-                }
-                #[cfg(not(feature = "experimental"))]
-                "readStep" | "precisionSweep" | "directEdit" => {
-                    return Err(r.error(crate::EXPERIMENTAL_DISABLED));
-                }
-                #[cfg(feature = "experimental")]
-                "readStep" => {
-                    let path = r.string()?;
-                    let sew = if r.take(",") {
-                        r.expect("sew")?;
-                        r.expect(":")?;
-                        Some(r.literal()?)
-                    } else {
-                        None
-                    };
-                    r.expect(")")?;
-                    history.push(Statement::StepFile(name, path, sew));
-                }
-                #[cfg(feature = "experimental")]
-                "precisionSweep" => {
-                    history.push(Statement::Precision(name, Box::new(r.precision()?)));
-                }
-                #[cfg(feature = "experimental")]
-                "directEdit" => {
-                    let action = r.ident()?.to_owned();
-                    for token in [",", "at", ":", "["] {
-                        r.expect(token)?;
-                    }
-                    let mut points = Vec::new();
-                    if !r.take("]") {
-                        loop {
-                            if points.len() >= 256 {
-                                return Err(r.error("direct edit point limit"));
-                            }
-                            points.push(*r.triple()?);
-                            if r.take("]") {
-                                break;
-                            }
-                            r.expect(",")?;
-                        }
-                    }
-                    for token in [",", "values", ":", "["] {
-                        r.expect(token)?;
-                    }
-                    let mut values = Vec::new();
-                    if !r.take("]") {
-                        loop {
-                            if values.len() >= 256 {
-                                return Err(r.error("direct edit parameter limit"));
-                            }
-                            values.push(r.expr()?);
-                            if r.take("]") {
-                                break;
-                            }
-                            r.expect(",")?;
-                        }
-                    }
-                    r.expect(")")?;
-                    history.push(Statement::DirectEdit {
-                        name,
-                        action,
-                        points,
-                        values,
-                    });
-                }
-                "fillet" | "chamfer" => {
-                    r.expect("edges")?;
-                    r.expect("(")?;
-                    let feature = r.ident()?.to_owned();
-                    if feature == "at" && r.take(":") {
-                        r.require_experimental()?;
-                        #[cfg(feature = "experimental")]
-                        {
-                            r.expect("[")?;
-                            let mut points = vec![];
-                            loop {
-                                points.push(*r.triple()?);
-                                if points.len() > 256 {
-                                    return Err(r.error("edge selector limit"));
-                                }
-                                if !r.take(",") {
-                                    break;
-                                }
-                            }
-                            r.expect("]")?;
-                            r.expect(")")?;
-                            r.expect(",")?;
-                            let radius = r.expr()?;
-                            r.expect(")")?;
-                            history.push(Statement::PointFinish {
-                                name,
-                                points,
-                                radius,
-                                fillet: op == "fillet",
-                            });
-                            continue;
-                        }
-                    }
-                    // Cap pairs normally use the specialised equal-distance
-                    // construction. Keep the explicit face for a V3 pair.
-                    if version == LanguageVersion::V3 && op == "chamfer" {
-                        let mark = (r.rest, r.nodes);
-                        if let Ok(Some(set)) = r.edge_set(true, &feature)
-                            && r.take(")")
-                            && r.take(",")
-                            && let Ok(Expr {
-                                kind: ExprKind::Pair(pair),
-                                ..
-                            }) = r.expr()
-                            && r.take(",")
-                            && r.take("along")
-                        {
-                            let [radius, other] = *pair;
-                            r.expect(":")?;
-                            let owner = r.ident()?;
-                            let face = r.face_group(owner)?;
-                            r.expect(")")?;
-                            history.push(Statement::EdgeFinish {
-                                along: Some(Box::new((other, face))),
-                                stop_at_ends: false,
-                                name,
-                                edges: vec![set],
-                                radius,
-                                fillet: false,
-                            });
-                            continue;
-                        }
-                        (r.rest, r.nodes) = mark;
-                    }
-                    if let Some(first) = r.edge_set(false, &feature)? {
-                        let mut edges = vec![first];
-                        r.expect(")")?;
-                        while r.take("+") {
-                            if edges.len() >= 256 {
-                                return Err(r.error("edge selector limit"));
-                            }
-                            r.expect("edges")?;
-                            r.expect("(")?;
-                            let key = r.ident()?;
-                            edges
-                                .push(r.edge_set(true, key)?.ok_or_else(|| {
-                                    r.error("unsupported combined edge selector")
-                                })?);
-                            r.expect(")")?;
-                        }
-                        r.expect(",")?;
-                        let radius = r.expr()?;
-                        let stop_at_ends = r.take(",");
-                        if stop_at_ends {
-                            r.expect("run_on")?;
-                            r.expect(":")?;
-                            r.expect("false")?;
-                        }
-                        r.expect(")")?;
-                        history.push(Statement::EdgeFinish {
-                            along: None,
-                            stop_at_ends,
-                            name,
-                            edges,
-                            radius,
-                            fillet: op == "fillet",
-                        });
-                        continue;
-                    }
-                    let mut caps = vec![];
-                    if r.take(".") {
-                        loop {
-                            caps.push(
-                                match r.ident()? {
-                                    "start" | "bottom" | "front" => "start",
-                                    "end" | "top" => "end",
-                                    "floor" if caps.is_empty() => "floor",
-                                    _ => return Err(r.error("expected cap")),
-                                }
-                                .to_string(),
-                            );
-                            if !r.take("+") {
-                                break;
-                            }
-                            r.expect(&feature)?;
-                            r.expect(".")?;
-                        }
-                        if caps.iter().any(|c| c == "floor") && caps != ["floor"] {
-                            return Err(r.error("floor requires walls"));
-                        }
-                        if caps != ["floor"] && r.take(")") {
-                            let mut ends = vec![(feature, caps)];
-                            while r.take("+") {
-                                r.expect("edges")?;
-                                r.expect("(")?;
-                                let k = r.ident()?.to_string();
-                                r.expect(".")?;
-                                let c = r.ident()?;
-                                let c = match c {
-                                    "top" => "end",
-                                    "bottom" => "start",
-                                    other => other,
-                                };
-                                if !matches!(c, "start" | "end") {
-                                    return Err(r.error("expected start or end"));
-                                }
-                                r.expect(")")?;
-                                ends.push((k, vec![c.to_owned()]));
-                            }
-                            r.expect(",")?;
-                            let start = r.rest;
-                            let radius = r.expr()?;
-                            r.expect(")")?;
-                            let mut last = Some(radius);
-                            for (i, (feature, caps)) in ends.into_iter().rev().enumerate() {
-                                let radius = if let Some(e) = last.take() {
-                                    e
-                                } else {
-                                    let rest = r.rest;
-                                    r.rest = start;
-                                    let value = r.expr()?;
-                                    r.rest = rest;
-                                    value
-                                };
-                                history.push(Statement::Finish {
-                                    name: if i == 0 {
-                                        name.clone()
-                                    } else {
-                                        format!("{name}#{i}")
-                                    },
-                                    feature,
-                                    caps,
-                                    radius,
-                                    fillet: op == "fillet",
-                                });
-                            }
-                            continue;
-                        }
-                        r.expect(",")?;
-                        let other = r.ident()?.to_owned();
-                        r.expect(".")?;
-                        if feature != other {
-                            if caps != ["start"] {
-                                return Err(r.error("expected bottom cap"));
-                            }
-                            r.expect("walls")?;
-                            r.expect(")")?;
-                            r.expect(",")?;
-                            let radius = r.expr()?;
-                            r.expect(")")?;
-                            history.push(Statement::WallFinish(
-                                name,
-                                feature,
-                                other,
-                                radius,
-                                op == "fillet",
-                            ));
-                            continue;
-                        }
-                        r.expect(if caps == ["floor"] { "walls" } else { "sides" })?;
-                    } else {
-                        r.expect(",")?;
-                        r.expect("circular")?;
-                    }
-                    r.expect(")")?;
-                    r.expect(",")?;
-                    let radius = r.expr()?;
-                    r.expect(")")?;
-                    history.push(Statement::Finish {
-                        name,
-                        feature,
-                        caps,
-                        radius,
-                        fillet: op == "fillet",
-                    });
-                }
-                "hole" => {
-                    let feature = r.ident()?.to_string();
-                    let station = if matches!(feature.as_str(), "xy" | "xz" | "yz") && r.take("(") {
-                        let w = r.expr()?;
-                        r.expect(")")?;
-                        Some(w)
-                    } else {
-                        None
-                    };
-                    let role = if station.is_none() && r.take(".") {
-                        let role = r.ident()?;
-                        if role == "side" && r.take("(") {
-                            r.expect("edge")?;
-                            r.expect("[")?;
-                            let n = r.number()?;
-                            if n.fract() != 0. || n > 1023. {
-                                return Err(r.error("invalid side index"));
-                            }
-                            r.expect("]")?;
-                            r.expect(")")?;
-                            format!("side.edge.{n}")
-                        } else {
-                            role.to_string()
-                        }
-                    } else {
-                        String::new()
-                    };
-                    let witness = if matches!(role.as_str(), "top" | "bottom" | "start" | "end")
-                        && r.take(".")
-                    {
-                        r.expect("near")?;
-                        r.expect("(")?;
-                        let point = r.triple()?;
-                        r.expect(")")?;
-                        Some(point)
-                    } else {
-                        None
-                    };
-                    let support = FaceRef { feature, role };
-                    let before = r.rest;
-                    for t in [",", "at", ":"] {
-                        r.expect(t)?;
-                    }
-                    let start = r.rest;
-                    let mut simple = r.take("[") && !r.take("[") && {
-                        let mark = r.rest;
-                        let is_formula =
-                            r.ident().is_ok_and(|id| r.formulas.contains_key(id)) && r.take("(");
-                        r.rest = mark;
-                        !is_formula
-                    };
-                    let mut at = if simple {
-                        r.rest = start;
-                        if let Ok(c) = r.coord() {
-                            Transform::Repeat(vec![c])
-                        } else {
-                            simple = false;
+                        let mut at = if simple {
                             r.rest = start;
-                            Transform::World(vec![*r.triple()?])
-                        }
-                    } else {
-                        r.rest = before;
-                        r.pattern()?
-                    };
-                    r.expect(",")?;
-                    let diameter = if r.take("thread") {
-                        r.expect(":")?;
-                        let start = r.offset();
-                        let designation = r.string()?.to_string();
-                        // Only these two pilot diameters have direct evidence.
-                        let pilot = match designation.as_str() {
-                            "M4" => 3.3,
-                            "M5" => 4.2,
-                            _ => {
-                                return Err(
-                                    r.error("unknown thread pilot diameter (supported M4 and M5)")
-                                );
+                            if let Ok(c) = r.coord() {
+                                Transform::Repeat(vec![c])
+                            } else {
+                                simple = false;
+                                r.rest = start;
+                                Transform::World(vec![*r.triple()?])
                             }
+                        } else {
+                            r.rest = before;
+                            r.pattern()?
                         };
-                        metadata.threads.insert(name.clone(), designation);
-                        Expr {
-                            span: start..r.offset(),
-                            kind: ExprKind::Quantity(pilot, Unit::Mm),
+                        r.expect(",")?;
+                        let diameter = if r.take("thread") {
+                            r.expect(":")?;
+                            let start = r.offset();
+                            let designation = r.string()?.to_string();
+                            // Only these two pilot diameters have direct evidence.
+                            let pilot = match designation.as_str() {
+                                "M4" => 3.3,
+                                "M5" => 4.2,
+                                _ => {
+                                    return Err(r.error(
+                                        "unknown thread pilot diameter (supported M4 and M5)",
+                                    ));
+                                }
+                            };
+                            metadata.threads.insert(name.clone(), designation);
+                            Expr {
+                                span: start..r.offset(),
+                                kind: ExprKind::Quantity(pilot, Unit::Mm),
+                            }
+                        } else {
+                            r.expect("d")?;
+                            r.expect(":")?;
+                            r.expr()?
+                        };
+                        let (mut depth, mut sink) = (None, None);
+                        let (mut cb, mut cb_depth) = (None, None);
+                        while r.take(",") {
+                            let key = r.ident()?;
+                            r.expect(":")?;
+                            match key {
+                                "depth" if depth.is_none() => depth = Some(r.expr()?),
+                                "countersink_d" if sink.is_none() => sink = Some(r.expr()?),
+                                "counterbore_d" if cb.is_none() => cb = Some(r.expr()?),
+                                "counterbore_depth" if cb_depth.is_none() => {
+                                    cb_depth = Some(r.expr()?)
+                                }
+                                _ => return Err(r.error("invalid hole option")),
+                            }
                         }
-                    } else {
-                        r.expect("d")?;
-                        r.expect(":")?;
-                        r.expr()?
-                    };
-                    let (mut depth, mut sink) = (None, None);
-                    let (mut cb, mut cb_depth) = (None, None);
-                    while r.take(",") {
-                        let key = r.ident()?;
-                        r.expect(":")?;
-                        match key {
-                            "depth" if depth.is_none() => depth = Some(r.expr()?),
-                            "countersink_d" if sink.is_none() => sink = Some(r.expr()?),
-                            "counterbore_d" if cb.is_none() => cb = Some(r.expr()?),
-                            "counterbore_depth" if cb_depth.is_none() => cb_depth = Some(r.expr()?),
-                            _ => return Err(r.error("invalid hole option")),
+                        r.expect(")")?;
+                        let bore = match (cb, cb_depth) {
+                            (None, None) => None,
+                            (Some(d), Some(h)) if sink.is_none() => Some(Box::new([d, h])),
+                            _ => return Err(r.error("expected counterbore diameter and depth")),
+                        };
+                        if simple
+                            && witness.is_none()
+                            && bore.is_none()
+                            && depth.is_none()
+                            && sink.is_none()
+                            && support.role == "top"
+                        {
+                            let Transform::Repeat(coords) = &mut at else {
+                                unreachable!()
+                            };
+                            hole = Some(Hole {
+                                name,
+                                support,
+                                at: *coords.remove(0),
+                                diameter,
+                            });
+                            hole_span = Some(stmt_start);
+                        } else {
+                            history.push(Statement::Drill {
+                                witness,
+                                station,
+                                name,
+                                support,
+                                at: Box::new(at),
+                                diameter,
+                                depth,
+                                sink,
+                                bore,
+                            });
                         }
                     }
-                    r.expect(")")?;
-                    let bore = match (cb, cb_depth) {
-                        (None, None) => None,
-                        (Some(d), Some(h)) if sink.is_none() => Some(Box::new([d, h])),
-                        _ => return Err(r.error("expected counterbore diameter and depth")),
-                    };
-                    if simple
-                        && witness.is_none()
-                        && bore.is_none()
-                        && depth.is_none()
-                        && sink.is_none()
-                        && support.role == "top"
-                    {
-                        let Transform::Repeat(coords) = &mut at else {
-                            unreachable!()
+                    "extrude" | "revolve" | "cut" => {
+                        history.push(Statement::Sweep(Box::new(sweep(&mut r, name, op)?)))
+                    }
+                    "union" | "difference" | "intersection" => {
+                        let left = r.ident()?.into();
+                        r.expect(",")?;
+                        let right = r.ident()?.into();
+                        r.expect(")")?;
+                        let op = match op {
+                            "union" => Boolean::Add,
+                            "difference" => Boolean::Cut,
+                            _ => Boolean::Intersect,
                         };
-                        hole = Some(Hole {
+                        history.push(Statement::Boolean {
                             name,
-                            support,
-                            at: *coords.remove(0),
-                            diameter,
-                        });
-                    } else {
-                        history.push(Statement::Drill {
-                            witness,
-                            station,
-                            name,
-                            support,
-                            at: Box::new(at),
-                            diameter,
-                            depth,
-                            sink,
-                            bore,
+                            op,
+                            left,
+                            right,
                         });
                     }
+                    _ => return Err(r.error(&format!("unsupported solid operation {op}"))),
                 }
-                "extrude" | "revolve" | "cut" => {
-                    history.push(Statement::Sweep(Box::new(sweep(&mut r, name, op)?)))
-                }
-                "union" | "difference" | "intersection" => {
-                    let left = r.ident()?.into();
-                    r.expect(",")?;
-                    let right = r.ident()?.into();
-                    r.expect(")")?;
-                    let op = match op {
-                        "union" => Boolean::Add,
-                        "difference" => Boolean::Cut,
-                        _ => Boolean::Intersect,
-                    };
-                    history.push(Statement::Boolean {
-                        name,
-                        op,
-                        left,
-                        right,
-                    });
-                }
-                _ => return Err(r.error(&format!("unsupported solid operation {op}"))),
             }
         }
+        while history_spans.len() < history.len() {
+            history_spans.push(stmt_start);
+        }
     }
+    debug_assert_eq!(history.len(), history_spans.len());
     r.skip();
     if !r.rest.is_empty() {
         return Err(r.error("unexpected trailing input"));
@@ -2318,14 +2354,19 @@ pub fn parse(source: &str) -> Result<Part, String> {
     Ok(Part {
         version,
         imports,
+        import_spans,
         name,
         metadata,
         frames,
+        frame_spans,
         color_points,
         bindings,
         history,
+        history_spans,
         hole,
+        hole_span,
         requirements,
+        requirement_spans,
         size_limits,
     })
 }

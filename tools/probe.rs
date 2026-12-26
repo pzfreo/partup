@@ -50,10 +50,11 @@ fn main() {
     let compiled = match compile_at(&ast, &Default::default(), &path) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("{e}");
+            let msg = strip_location_prefix(&e);
+            eprintln!("{msg}");
             println!(
                 "{}",
-                if e.starts_with("kernel:") {
+                if msg.starts_with("kernel:") {
                     "kernel"
                 } else {
                     "parsed"
@@ -96,4 +97,22 @@ fn main() {
         }
     }
     println!();
+}
+
+fn strip_location_prefix(err: &str) -> &str {
+    if let Some((prefix, rest)) = err.split_once(": ") {
+        if prefix
+            .strip_prefix("byte ")
+            .is_some_and(|n| n.parse::<usize>().is_ok())
+        {
+            return rest;
+        }
+        if let Some((l, c)) = prefix.split_once(':')
+            && l.parse::<usize>().is_ok()
+            && c.parse::<usize>().is_ok()
+        {
+            return rest;
+        }
+    }
+    err
 }
