@@ -442,3 +442,620 @@ fn v2_step_attachment_and_inverse_are_rigid() {
         assert!(measure::mass_properties(&returned).centre.dist(center) < LINEAR);
     }
 }
+
+#[test]
+fn render_views_and_clips_cli() {
+    let d = Dir::new("render_views");
+    d.write(
+        "asym.part",
+        r#"partdown 2
+part "Asym" {
+  sketch s0 on xy { r = rect(20, 12) }
+  base = extrude(s0, 6)
+  sketch s1 on base.top { b = circle(d: 5, center: [6, 3]) }
+  boss = extrude(s1, 6)
+}"#,
+    );
+    let iso = d.run(&["render", "asym.part", "-o", "iso.png"], 0);
+    assert_eq!(iso["ok"], true);
+    assert_eq!(iso["view"], "iso");
+    assert!(iso.get("clips").is_none());
+
+    let front = d.run(
+        &["render", "asym.part", "--view", "front", "-o", "front.png"],
+        0,
+    );
+    assert_eq!(front["view"], "front");
+
+    let bottom = d.run(
+        &[
+            "render",
+            "asym.part",
+            "--view",
+            "bottom",
+            "-o",
+            "bottom.png",
+        ],
+        0,
+    );
+    assert_eq!(bottom["view"], "bottom");
+
+    let sheet = d.run(
+        &["render", "asym.part", "--view", "sheet", "-o", "sheet.png"],
+        0,
+    );
+    assert_eq!(sheet["view"], "sheet");
+
+    let clipped = d.run(
+        &[
+            "render",
+            "asym.part",
+            "--clip",
+            "x=0",
+            "--clip",
+            "y=0",
+            "-o",
+            "cut.png",
+        ],
+        0,
+    );
+    assert_eq!(clipped["ok"], true);
+    assert_eq!(clipped["clips"], serde_json::json!(["x", "y"]));
+
+    let iso_bytes = fs::read(d.0.join("iso.png")).unwrap();
+    let front_bytes = fs::read(d.0.join("front.png")).unwrap();
+    let bottom_bytes = fs::read(d.0.join("bottom.png")).unwrap();
+    let sheet_bytes = fs::read(d.0.join("sheet.png")).unwrap();
+    let cut_bytes = fs::read(d.0.join("cut.png")).unwrap();
+    for b in [
+        &iso_bytes,
+        &front_bytes,
+        &bottom_bytes,
+        &sheet_bytes,
+        &cut_bytes,
+    ] {
+        assert_eq!(&b[..8], b"\x89PNG\r\n\x1a\n");
+    }
+    assert_ne!(iso_bytes, front_bytes);
+    assert_ne!(iso_bytes, bottom_bytes);
+    assert_ne!(iso_bytes, sheet_bytes);
+    assert_ne!(iso_bytes, cut_bytes);
+
+    // Duplicate clips are deduplicated in JSON and rendering.
+    let dup_clip = d.run(
+        &[
+            "render",
+            "asym.part",
+            "--clip",
+            "x=0",
+            "--clip",
+            "+x=0",
+            "-o",
+            "dup.png",
+        ],
+        0,
+    );
+    assert_eq!(dup_clip["clips"], serde_json::json!(["x"]));
+
+    // Invalid view, repeated view, malformed/missing clip, and wrong command report E_USAGE (exit 2).
+    let bad_view = d.run(&["render", "asym.part", "--view", "bogus"], 2);
+    assert_eq!(bad_view["errors"][0]["code"], "E_USAGE");
+    let repeated_view = d.run(
+        &["render", "asym.part", "--view", "iso", "--view", "top"],
+        2,
+    );
+    assert_eq!(repeated_view["errors"][0]["code"], "E_USAGE");
+    let missing_view = d.run(&["render", "asym.part", "--view"], 2);
+    assert_eq!(missing_view["errors"][0]["code"], "E_USAGE");
+    let bad_clip = d.run(&["render", "asym.part", "--clip", "w=1"], 2);
+    assert_eq!(bad_clip["errors"][0]["code"], "E_USAGE");
+    let missing_clip = d.run(&["render", "asym.part", "--clip"], 2);
+    assert_eq!(missing_clip["errors"][0]["code"], "E_USAGE");
+    let wrong_cmd_view = d.run(&["check", "asym.part", "--view", "top"], 2);
+    assert_eq!(wrong_cmd_view["errors"][0]["code"], "E_USAGE");
+    let wrong_cmd_clip = d.run(&["build", "asym.part", "--clip", "x=0"], 2);
+    assert_eq!(wrong_cmd_clip["errors"][0]["code"], "E_USAGE");
+
+    // Clipping away all geometry reports E_RENDER (exit 1).
+    let empty = d.run(
+        &["render", "asym.part", "--clip", "z=-50", "-o", "empty.png"],
+        1,
+    );
+    assert_eq!(empty["errors"][0]["code"], "E_RENDER");
+    assert!(!d.0.join("empty.png").exists());
+
+    // Assembly rendering also supports --view and --clip.
+    d.write("link.part", include_str!("../examples/link.part"));
+    d.write("pair.asm", include_str!("../examples/pair.asm"));
+    let asm_sheet = d.run(
+        &[
+            "render",
+            "pair.asm",
+            "--view",
+            "sheet",
+            "--clip",
+            "x=2",
+            "-o",
+            "pair_sheet.png",
+        ],
+        0,
+    );
+    assert_eq!(asm_sheet["ok"], true);
+    assert_eq!(asm_sheet["view"], "sheet");
+    assert_eq!(
+        &fs::read(d.0.join("pair_sheet.png")).unwrap()[..8],
+        b"\x89PNG\r\n\x1a\n"
+    );
+}
+
+#[test]
+fn e_model_diagnostics_include_line_and_column() {
+    let d = Dir::new("model_spans");
+
+    // 1. Failing selector: .floor on a through cut (evaluation error on line 6, col 3).
+    d.write(
+        "floor_on_through.part",
+        "partdown 2\npart \"FloorErr\" {\n  sketch s0 on xy { r = rect(20, 20) }\n  stock = extrude(s0, 10)\n  sketch s1 on stock.top { c = circle(d: 6) }\n  bore = cut(s1)\n  sketch s2 on bore.floor { p = circle(d: 2) }\n  boss = extrude(s2, 2)\n}\n",
+    );
+    let r = d.run(&["check", "floor_on_through.part"], 1);
+    assert_eq!(r["errors"][0]["code"], "E_MODEL");
+    assert_eq!(r["errors"][0]["line"], 7);
+    assert_eq!(r["errors"][0]["column"], 3);
+
+    // Also verify human stderr emits file:line:col: message.
+    let human = Command::new(env!("CARGO_BIN_EXE_partup"))
+        .current_dir(d.0.path())
+        .args(["check", "floor_on_through.part"])
+        .output()
+        .unwrap();
+    assert_eq!(human.status.code(), Some(1));
+    let stderr = String::from_utf8(human.stderr).unwrap();
+    assert!(
+        stderr.contains("floor_on_through.part:7:3:"),
+        "expected file:line:col in stderr, got: {stderr}"
+    );
+
+    // 2. Kernel error: no matching edges on a finish (line 5, col 3).
+    d.write(
+        "no_edges.part",
+        "partdown 2\npart \"NoEdges\" {\n  sketch s0 on xy { r = rect(20, 20) }\n  stock = extrude(s0, 10)\n  r1 = fillet(edges(near: [100, 100, 100]), 1)\n}\n",
+    );
+    let r = d.run(&["check", "no_edges.part"], 1);
+    assert_eq!(r["errors"][0]["code"], "E_MODEL");
+    assert_eq!(r["errors"][0]["line"], 5);
+    assert_eq!(r["errors"][0]["column"], 3);
+    assert!(
+        r["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no edge")
+    );
+
+    // 2b. Kernel error: face-pair finish with no matching edges (line 5, col 3).
+    d.write(
+        "no_matching_edges.part",
+        "partdown 2\npart \"NoMatching\" {\n  sketch s0 on xy { r = rect(20, 20) }\n  stock = extrude(s0, 10)\n  r1 = fillet(edges(stock.top, stock.bottom), 1)\n}\n",
+    );
+    let r = d.run(&["check", "no_matching_edges.part"], 1);
+    assert_eq!(r["errors"][0]["code"], "E_MODEL");
+    assert_eq!(r["errors"][0]["line"], 5);
+    assert_eq!(r["errors"][0]["column"], 3);
+    assert!(
+        r["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no matching edges")
+    );
+
+    // 3. Kernel boolean failure: cut removes all material (line 6, col 3).
+    d.write(
+        "empty_cut.part",
+        "partdown 2\npart \"EmptyCut\" {\n  sketch s0 on xy { r = rect(10, 10) }\n  stock = extrude(s0, 5)\n  sketch s1 on stock.top { r = rect(20, 20) }\n  gone = cut(s1)\n}\n",
+    );
+    let r = d.run(&["check", "empty_cut.part"], 1);
+    assert_eq!(r["errors"][0]["code"], "E_MODEL");
+    assert_eq!(r["errors"][0]["line"], 6);
+    assert_eq!(r["errors"][0]["column"], 3);
+
+    // 4. Imported sibling attribution preserves sibling filename and sibling line/column.
+    d.write(
+        "bad_tool.part",
+        "partdown 2\npart \"BadTool\" {\n  sketch s0 on xy { r = rect(10, 10) }\n  stock = extrude(s0, 5)\n  r1 = fillet(edges(near: [99, 99, 99]), 1)\n}\n",
+    );
+    d.write(
+        "parent.part",
+        "partdown 2\npart \"Parent\" {\n  use tool = part(\"bad_tool.part\")\n  sketch s0 on xy { r = rect(20, 20) }\n  body = extrude(s0, 10)\n  c = cut(import: tool)\n}\n",
+    );
+    let r = d.run(&["check", "parent.part"], 1);
+    assert_eq!(r["errors"][0]["code"], "E_MODEL");
+    assert_eq!(r["errors"][0]["file"], "bad_tool.part");
+    assert_eq!(r["errors"][0]["line"], 5);
+    assert_eq!(r["errors"][0]["column"], 3);
+
+    // 5. Assembly failure carries line and column of failing statement (line 5, col 3).
+    d.write("link.part", include_str!("../examples/link.part"));
+    d.write(
+        "bad.asm",
+        "partdown 2\nassembly \"Bad\" {\n  use a = part(\"link.part\")\n  use b = part(\"link.part\")\n  joint j = fixed(a.tip, b.missing_frame)\n}\n",
+    );
+    let r = d.run(&["check", "bad.asm"], 1);
+    assert_eq!(r["errors"][0]["code"], "E_MODEL");
+    assert_eq!(r["errors"][0]["line"], 5);
+    assert_eq!(r["errors"][0]["column"], 3);
+
+    // 6. Nested assembly parse/binding error resolves sibling line/column (no raw `byte N:`).
+    d.write(
+        "sub.asm",
+        "partdown 2\nassembly \"Sub\" {\n  use a = part(\"link.part\")\n  frame bad = place(origin: [0, 0, 0], z: [0, 0, 1], x: [0, 0, 1])\n}\n",
+    );
+    d.write(
+        "top.asm",
+        "partdown 2\nassembly \"Top\" {\n  use s = assembly(\"sub.asm\")\n}\n",
+    );
+    let r = d.run(&["check", "top.asm"], 1);
+    assert_eq!(r["errors"][0]["code"], "E_MODEL");
+    assert_eq!(r["errors"][0]["file"], "sub.asm");
+    assert_eq!(r["errors"][0]["line"], 4);
+    assert_eq!(r["errors"][0]["column"], 3);
+    assert!(
+        !r["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("byte ")
+    );
+
+    // 7. Header `use` import failure attaches line and column (line 3, col 3).
+    d.write(
+        "missing_use.part",
+        "partdown 2\npart \"MissingUse\" {\n  use ghost = part(\"does_not_exist.part\")\n  sketch s0 on xy { r = rect(10, 10) }\n  b = extrude(s0, 5)\n}\n",
+    );
+    let r = d.run(&["check", "missing_use.part"], 1);
+    assert_eq!(r["errors"][0]["code"], "E_MODEL");
+    assert_eq!(r["errors"][0]["line"], 3);
+    assert_eq!(r["errors"][0]["column"], 3);
+}
+
+#[test]
+fn info_bbox_bounds_and_slices() {
+    let d = Dir::new("info_slices");
+
+    // 1. Stepped cylinder shifted to [3, -4]:
+    //    lower d=20, z in [0, 6] => area = 100*pi; upper d=10, z in [6, 12] => area = 25*pi.
+    d.write(
+        "stepped.part",
+        r#"partdown 2
+part "Stepped" {
+  sketch s0 on xy { c = circle(d: 20, center: [3, -4]) }
+  lower = extrude(s0, 6)
+  sketch s1 on lower.top { c = circle(d: 10, center: [3, -4]) }
+  upper = extrude(s1, 6)
+}"#,
+    );
+    let base_info = d.run(&["info", "stepped.part"], 0);
+    assert!(base_info.get("slices").is_none());
+    assert!(base_info.get("slice_axis").is_none());
+    for (k, expected) in [-7., -14., 0.].into_iter().enumerate() {
+        assert!((base_info["bbox_min_mm"][k].as_f64().unwrap() - expected).abs() < 1e-6);
+    }
+    for (k, expected) in [13., 6., 12.].into_iter().enumerate() {
+        assert!((base_info["bbox_max_mm"][k].as_f64().unwrap() - expected).abs() < 1e-6);
+    }
+
+    let sliced = d.run(&["info", "stepped.part", "--slices", "z:6"], 0);
+    assert_eq!(sliced["slice_axis"], "z");
+    let slices = sliced["slices"].as_array().unwrap();
+    assert_eq!(slices.len(), 6);
+    for s in slices {
+        let z = s["station_mm"].as_f64().unwrap();
+        let area = s["area_mm2"].as_f64().unwrap();
+        let ext_x = s["extents_mm"][0].as_f64().unwrap();
+        let ext_y = s["extents_mm"][1].as_f64().unwrap();
+        if z < 6. {
+            assert!(
+                (area - 100. * std::f64::consts::PI).abs() < 2.0,
+                "z={z}, area={area}"
+            );
+            assert!((ext_x - 20.).abs() < 0.1 && (ext_y - 20.).abs() < 0.1);
+        } else {
+            assert!(
+                (area - 25. * std::f64::consts::PI).abs() < 1.0,
+                "z={z}, area={area}"
+            );
+            assert!((ext_x - 10.).abs() < 0.1 && (ext_y - 10.).abs() < 0.1);
+        }
+    }
+
+    // 2. Hollow box 20x12x10 with 8x6 through pocket => exact 192 mm² at every Z station.
+    d.write(
+        "hollow.part",
+        r#"partdown 2
+part "Hollow" {
+  sketch s0 on xy { outer = rect(20, 12) }
+  block = extrude(s0, 10)
+  sketch s1 on block.top { inner = rect(8, 6) }
+  pocket = cut(s1)
+}"#,
+    );
+    let hollow = d.run(&["info", "hollow.part", "--slices", "z"], 0);
+    assert_eq!(hollow["slice_axis"], "z");
+    let slices = hollow["slices"].as_array().unwrap();
+    assert_eq!(slices.len(), partup::DEFAULT_SLICE_COUNT);
+    for (k, expected) in [-10., -6., 0.].into_iter().enumerate() {
+        assert!((hollow["bbox_min_mm"][k].as_f64().unwrap() - expected).abs() < 1e-6);
+    }
+    for (k, expected) in [10., 6., 10.].into_iter().enumerate() {
+        assert!((hollow["bbox_max_mm"][k].as_f64().unwrap() - expected).abs() < 1e-6);
+    }
+    for s in slices {
+        let area = s["area_mm2"].as_f64().unwrap();
+        assert!((area - 192.).abs() < 1e-5, "expected 192, got {area}");
+        assert!((s["extents_mm"][0].as_f64().unwrap() - 20.).abs() < 1e-5);
+        assert!((s["extents_mm"][1].as_f64().unwrap() - 12.).abs() < 1e-5);
+    }
+
+    // 3. Human output shows Bounds and Cross-sections table.
+    let human = Command::new(env!("CARGO_BIN_EXE_partup"))
+        .current_dir(d.0.path())
+        .args(["info", "hollow.part", "--slices", "z:3"])
+        .output()
+        .unwrap();
+    assert!(human.status.success());
+    let stdout = String::from_utf8(human.stdout).unwrap();
+    assert!(stdout.contains("Bounds"));
+    assert!(stdout.contains("Cross-sections along z"));
+
+    // 4. Invalid --slices specs exit with code 2.
+    for bad in ["w", "z:0", "z:999", "z:abc"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_partup"))
+            .current_dir(d.0.path())
+            .args(["info", "hollow.part", "--slices", bad])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{bad}");
+    }
+
+    // 5. Assembly info supports bbox bounds and --slices.
+    d.write("link.part", include_str!("../examples/link.part"));
+    d.write("pair.asm", include_str!("../examples/pair.asm"));
+    let asm_info = d.run(&["info", "pair.asm", "--slices", "z:3"], 0);
+    assert_eq!(asm_info["slice_axis"], "z");
+    assert_eq!(asm_info["slices"].as_array().unwrap().len(), 3);
+    assert!(asm_info["bbox_min_mm"].is_array());
+    assert!(asm_info["bbox_max_mm"].is_array());
+}
+
+#[test]
+fn direct_step_inspect_diff_and_single_pass_build_render() {
+    let d = Dir::new("agent_steer");
+    d.write(
+        "base.part",
+        r#"partdown 2
+part "Base" {
+  sketch s0 on xy { r = rect(30, 20) }
+  base = extrude(s0, 10)
+  sketch s1 on base.top { b = circle(d: 8, center: [8, 0]) }
+  boss = extrude(s1, 6)
+  bore = hole(base.top, at: [-8, 0], d: 6, countersink_d: 10)
+  r1 = fillet(edges(boss.top), 1)
+}"#,
+    );
+    d.write(
+        "edited.part",
+        r#"partdown 2
+part "Edited" {
+  sketch s0 on xy { r = rect(30, 20) }
+  base = extrude(s0, 10)
+  sketch s1 on base.top { b = circle(d: 8, center: [8, 0]) }
+  boss = extrude(s1, 6)
+  bore = hole(base.top, at: [-8, 0], d: 6, countersink_d: 10)
+  extra = hole(base.top, at: [0, 5], d: 4)
+  r1 = fillet(edges(boss.top), 1)
+}"#,
+    );
+
+    // 1. Single-pass build --render writes both STEP and PNG, and includes full geometry fields.
+    let built = d.run(
+        &[
+            "build",
+            "base.part",
+            "-o",
+            "base.step",
+            "--render",
+            "base_sheet.png",
+            "--view",
+            "sheet",
+            "--clip",
+            "z=8",
+        ],
+        0,
+    );
+    assert_eq!(built["ok"], true);
+    assert_eq!(built["output"], "base.step");
+    assert_eq!(built["render_output"], "base_sheet.png");
+    assert_eq!(built["view"], "sheet");
+    assert_eq!(built["clips"], serde_json::json!(["z=8"]));
+    assert!(built["bbox_min_mm"].is_array());
+    assert!(built["bbox_max_mm"].is_array());
+    assert!(built["centroid_mm"].is_array());
+    assert!(built["faces"].as_u64().unwrap() >= 10);
+    assert!(d.0.join("base.step").is_file());
+    assert_eq!(
+        &fs::read(d.0.join("base_sheet.png")).unwrap()[..8],
+        b"\x89PNG\r\n\x1a\n"
+    );
+
+    // check --json also includes bbox_min_mm, bbox_max_mm, centroid_mm, and faces.
+    let checked = d.run(&["check", "base.part"], 0);
+    assert_eq!(checked["bbox_min_mm"], built["bbox_min_mm"]);
+    assert_eq!(checked["bbox_max_mm"], built["bbox_max_mm"]);
+    assert_eq!(checked["faces"], built["faces"]);
+
+    // --view / --clip on build without --render, and aliased STEP/PNG output paths are E_USAGE (exit 2).
+    let bad_build = d.run(&["build", "base.part", "--view", "top"], 2);
+    assert_eq!(bad_build["errors"][0]["code"], "E_USAGE");
+    let same_path = d.run(
+        &[
+            "build",
+            "base.part",
+            "-o",
+            "same.step",
+            "--render",
+            "./same.step",
+            "--force",
+        ],
+        2,
+    );
+    assert_eq!(same_path["errors"][0]["code"], "E_USAGE");
+
+    // Existing PNG without --force reports E_EXISTS and writes no STEP file.
+    let existing_png = d.run(
+        &[
+            "build",
+            "base.part",
+            "-o",
+            "should_not_exist.step",
+            "--render",
+            "base_sheet.png",
+        ],
+        1,
+    );
+    assert_eq!(existing_png["errors"][0]["code"], "E_EXISTS");
+    assert!(!d.0.join("should_not_exist.step").exists());
+
+    // Render failure during build --render reports E_RENDER and writes no STEP file.
+    let render_fail = d.run(
+        &[
+            "build",
+            "base.part",
+            "-o",
+            "no_partial.step",
+            "--render",
+            "no_partial.png",
+            "--clip",
+            "z=-999",
+        ],
+        1,
+    );
+    assert_eq!(render_fail["errors"][0]["code"], "E_RENDER");
+    assert!(!d.0.join("no_partial.step").exists());
+    assert!(!d.0.join("no_partial.png").exists());
+
+    // Corrupt STEP file fails cleanly on inspect/diff, and --set on two STEP files is E_USAGE.
+    d.write("corrupt.step", "not a step file");
+    assert_eq!(
+        d.run(&["inspect", "corrupt.step"], 1)["errors"][0]["code"],
+        "E_MODEL"
+    );
+    assert_eq!(
+        d.run(&["diff", "base.step", "base.step", "--set", "x=1"], 2)["errors"][0]["code"],
+        "E_USAGE"
+    );
+    assert_eq!(
+        d.run(
+            &["inspect", "base.step", "--near", "0,0,0", "--radius", "-1"],
+            2
+        )["errors"][0]["code"],
+        "E_USAGE"
+    );
+
+    // 2. Direct .step input works for info (including --slices), render, inspect, and diff.
+    let step_info = d.run(&["info", "base.step", "--slices", "z:4"], 0);
+    assert!(step_info["partdown_version"].is_null());
+    assert_eq!(step_info["slices"].as_array().unwrap().len(), 4);
+    assert!((step_info["bbox_max_mm"][2].as_f64().unwrap() - 16.0).abs() < 1e-5);
+
+    let step_render = d.run(
+        &[
+            "render",
+            "base.step",
+            "--view",
+            "bottom",
+            "--clip",
+            "z=8",
+            "-o",
+            "step_bottom.png",
+        ],
+        0,
+    );
+    assert_eq!(step_render["ok"], true);
+    assert_eq!(step_render["view"], "bottom");
+    assert_eq!(
+        &fs::read(d.0.join("step_bottom.png")).unwrap()[..8],
+        b"\x89PNG\r\n\x1a\n"
+    );
+
+    // Direct .step is rejected on check/build, and --set is rejected on .step.
+    let bad_step_check = d.run(&["check", "base.step"], 1);
+    assert_eq!(bad_step_check["errors"][0]["code"], "E_INPUT");
+    let bad_step_set = d.run(&["inspect", "base.step", "--set", "x=1"], 2);
+    assert_eq!(bad_step_set["errors"][0]["code"], "E_USAGE");
+
+    // 3. partup inspect on .step and .part with type filters and --near/--radius.
+    let inspected = d.run(&["inspect", "base.step"], 0);
+    assert_eq!(inspected["ok"], true);
+    assert!(inspected["planes"].as_array().unwrap().len() >= 6);
+    assert!(inspected["cylinders"].as_array().unwrap().len() >= 2);
+    assert!(!inspected["cones"].as_array().unwrap().is_empty());
+    assert!(!inspected["tori"].as_array().unwrap().is_empty());
+
+    let near_boss = d.run(
+        &[
+            "inspect",
+            "base.step",
+            "--cylinders",
+            "--near",
+            "8,0,13",
+            "--radius",
+            "5",
+        ],
+        0,
+    );
+    assert!(near_boss.get("planes").is_none());
+    let near_cyls = near_boss["cylinders"].as_array().unwrap();
+    assert!(
+        near_cyls.iter().any(
+            |c| (c["radius_mm"].as_f64().unwrap() - 4.0).abs() < 1e-4 && c["sense"] == "convex"
+        )
+    );
+    assert!(
+        !near_cyls
+            .iter()
+            .any(|c| (c["radius_mm"].as_f64().unwrap() - 3.0).abs() < 1e-4)
+    );
+
+    // --near without --radius (and vice versa) is E_USAGE.
+    assert_eq!(
+        d.run(&["inspect", "base.step", "--near", "0,0,0"], 2)["errors"][0]["code"],
+        "E_USAGE"
+    );
+    assert_eq!(
+        d.run(&["inspect", "base.step", "--radius", "5"], 2)["errors"][0]["code"],
+        "E_USAGE"
+    );
+
+    // 4. partup diff detects unchanged STEP vs STEP (and part vs part), and reports exact changes on edited.part.
+    d.run(&["build", "base.part", "-o", "base_copy.step"], 0);
+    let same_step = d.run(&["diff", "base.step", "base_copy.step"], 0);
+    assert_eq!(same_step["ok"], true);
+    assert_eq!(same_step["unchanged"], true);
+    assert!(same_step["changed_region_bbox_mm"].is_null());
+    assert!(same_step["added_surfaces"].as_array().unwrap().is_empty());
+    assert!(same_step["removed_surfaces"].as_array().unwrap().is_empty());
+
+    let same_part = d.run(&["diff", "base.part", "base.part"], 0);
+    assert_eq!(same_part["unchanged"], true);
+
+    let diffed = d.run(&["diff", "base.step", "edited.part"], 0);
+    assert_eq!(diffed["ok"], true);
+    assert_eq!(diffed["unchanged"], false);
+    let expected_dv = -std::f64::consts::PI * 4.0 * 10.0;
+    assert!((diffed["delta_volume_mm3"].as_f64().unwrap() - expected_dv).abs() < 1e-3);
+    assert!(diffed["changed_region_bbox_mm"].is_array());
+    assert!(
+        diffed["added_surfaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["kind"] == "cylinder" && s["sense"] == "concave")
+    );
+}

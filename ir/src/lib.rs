@@ -547,6 +547,8 @@ impl Plane {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Measurements {
     pub dimensions: [f64; 3],
+    pub bbox_min: [f64; 3],
+    pub bbox_max: [f64; 3],
     pub centroid: [f64; 3],
     pub volume: f64,
     pub diameters: Vec<f64>,
@@ -665,6 +667,10 @@ impl Model {
             }
             diameters.push(h.diameter);
         }
+        let p0 = self.plane.world(lo, self.base);
+        let p1 = self.plane.world(hi, self.base + self.height);
+        let bbox_min = std::array::from_fn(|k| p0[k].min(p1[k]));
+        let bbox_max = std::array::from_fn(|k| p0[k].max(p1[k]));
         Measurements {
             volume: area * self.height,
             centroid: self
@@ -674,6 +680,8 @@ impl Model {
                 .plane
                 .world([hi[0] - lo[0], hi[1] - lo[1]], self.height)
                 .map(f64::abs),
+            bbox_min,
+            bbox_max,
             diameters,
             solids,
         }
@@ -763,6 +771,8 @@ mod tests {
         let expected_area = 60. - PI;
         assert!((m.volume - expected_area * 4.).abs() < 1e-10);
         assert_eq!(m.dimensions, [10., 6., 4.]);
+        assert_eq!(m.bbox_min, [-5., -3., 1.]);
+        assert_eq!(m.bbox_max, [5., 3., 5.]);
         assert!((m.centroid[0] - (-2. * PI / expected_area)).abs() < 1e-10);
         assert!((m.centroid[2] - 3.).abs() < 1e-10);
         assert_eq!(m.diameters, vec![2.]);
@@ -811,5 +821,7 @@ mod tests {
         assert!((rm.volume - 30. * PI).abs() < 1e-10);
         assert_eq!(rm.diameters, vec![2.]);
         assert_eq!(rm.dimensions, [8., 2., 8.]);
+        assert_eq!(rm.bbox_min, [-4., -2., -4.]);
+        assert_eq!(rm.bbox_max, [4., 0., 4.]);
     }
 }

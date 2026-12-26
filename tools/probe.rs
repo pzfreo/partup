@@ -50,10 +50,11 @@ fn main() {
     let compiled = match compile_at(&ast, &Default::default(), &path) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("{e}");
+            let msg = strip_location_prefix(&e);
+            eprintln!("{msg}");
             println!(
                 "{}",
-                if e.starts_with("kernel:") {
+                if msg.starts_with("kernel:") {
                     "kernel"
                 } else {
                     "parsed"
@@ -96,4 +97,36 @@ fn main() {
         }
     }
     println!();
+}
+
+fn strip_location_prefix(mut err: &str) -> &str {
+    loop {
+        let Some((prefix, rest)) = err.split_once(": ") else {
+            return err;
+        };
+        if (prefix.ends_with(".part")
+            || prefix.ends_with(".part.txt")
+            || prefix.ends_with(".asm")
+            || prefix.ends_with(".asm.txt"))
+            && std::path::Path::new(prefix).components().count() == 1
+        {
+            err = rest;
+            continue;
+        }
+        if prefix
+            .strip_prefix("byte ")
+            .is_some_and(|n| n.parse::<usize>().is_ok())
+        {
+            err = rest;
+            continue;
+        }
+        if let Some((l, c)) = prefix.split_once(':')
+            && l.parse::<usize>().is_ok()
+            && c.parse::<usize>().is_ok()
+        {
+            err = rest;
+            continue;
+        }
+        return err;
+    }
 }

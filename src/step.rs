@@ -1204,16 +1204,30 @@ fn offset_prism(body: &Brep, mask: &SweepFeature, down: bool, extra: f64) -> Res
     sweep(&tool, None, None)
 }
 
+#[derive(Debug)]
+pub(crate) struct BuildError {
+    pub(crate) op_index: Option<usize>,
+    pub(crate) message: String,
+}
+
 pub(crate) fn build(m: &Model) -> Result6<Brep> {
+    build_located(m).map_err(|e| e.message.into())
+}
+
+pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
+    let first_err = |e: Box<dyn std::error::Error>| BuildError {
+        op_index: None,
+        message: e.to_string(),
+    };
     if matches!(m.motion, Motion::Limbs(..))
         || (matches!(m.motion, Motion::Mesh(_)) && sweep(&m.first, None, None).is_err())
     {
-        return sculpt::sample(m);
+        return sculpt::sample(m).map_err(first_err);
     }
     if matches!(m.motion, Motion::Sculpt { .. }) {
-        return sculpt::build(m);
+        return sculpt::build(m).map_err(first_err);
     }
-    let mut solid = sweep(&m.first, m.hole.as_ref(), None)?;
+    let mut solid = sweep(&m.first, m.hole.as_ref(), None).map_err(first_err)?;
     // Only retain operands explicitly referenced by subsequent solid expressions.
     let needed: BTreeSet<_> = m
         .following
@@ -1248,7 +1262,8 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
             }
             _ => false,
         };
-        solid = match op {
+        solid = (|| -> Result6<Brep> {
+            let next = match op {
             Operation::DraftCaps {
                 name,
                 caps,
@@ -1720,11 +1735,11 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                     && m.first.feature == *feature
                     && matches!(m.first.motion, Motion::Loft { .. })
                 {
-                    solid = loft_shell(&solid, &m.first, cap, *wall, name)?;
+                    let shelled = loft_shell(&solid, &m.first, cap, *wall, name)?;
                     if needed.contains(name) {
-                        named.insert(name, solid.clone());
+                        named.insert(name, shelled.clone());
                     }
-                    continue;
+                    return Ok(shelled);
                 }
                 let mut faces = vec![];
                 for cap in caps.iter().chain(except.iter().map(|x| &x.0)) {
@@ -2009,7 +2024,13 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 }
                 result
             }
-        }
+        };
+            Ok(next)
+        })()
+        .map_err(|e| BuildError {
+            op_index: Some(op_index),
+            message: e.to_string(),
+        })?;
     }
     Ok(solid)
 }
@@ -2359,14 +2380,14 @@ fn topology(b: &Brep, m: &Model) -> Topology {
     }
     t
 }
-pub(crate) fn inspect(m: &mut Model, cache: SupportCache) -> Result<Brep, String> {
+pub(crate) fn inspect(m: &mut Model, cache: SupportCache) -> Result<Brep, BuildError> {
     let (b, topo) = match cache.cached {
         Some((len, solid, cached_topo)) if len == m.following.len() && m.hole.is_none() => {
             let topo = cached_topo.unwrap_or_else(|| topology(&solid, m));
             (solid, topo)
         }
         _ => {
-            let b = build(m).map_err(|e| format!("kernel: {e}"))?;
+            let b = build_located(m)?;
             let topo = topology(&b, m);
             (b, topo)
         }
@@ -2388,6 +2409,8 @@ pub(crate) fn inspect(m: &mut Model, cache: SupportCache) -> Result<Brep, String
         let mass = measure::mass_properties(&b);
         m.evaluated = Some(Measurements {
             dimensions: array(bb.max - bb.min),
+            bbox_min: array(bb.min),
+            bbox_max: array(bb.max),
             centroid: array(mass.centre),
             volume: mass.volume,
             solids: b.solid_ids().count(),

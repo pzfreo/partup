@@ -6,12 +6,18 @@ pub fn diagnostic(file: &Path, code: &str, message: impl ToString) -> Failure {
         json!({"file":file.to_string_lossy(),"code":code,"message":message.to_string(),"line":null,"column":null}),
     ]
 }
+fn is_sibling_file(name: &str) -> bool {
+    (name.ends_with(".part")
+        || name.ends_with(".part.txt")
+        || name.ends_with(".asm")
+        || name.ends_with(".asm.txt"))
+        && Path::new(name).components().count() == 1
+}
 fn located(file: &Path, source: &str, code: &str, error: &str) -> Value {
     let mut path = file.to_owned();
     let mut rest = error;
     while let Some((name, next)) = rest.split_once(": ")
-        && name.ends_with(".part")
-        && Path::new(name).components().count() == 1
+        && is_sibling_file(name)
     {
         path.set_file_name(name);
         rest = next;
@@ -86,6 +92,14 @@ pub fn syntax(file: &Path, source: &str, error: String, recover: bool) -> Failur
 }
 
 pub(super) fn check_names(part: &partup::ast::Part, o: &crate::Options) -> Result<(), Failure> {
+    check_names_for(part, &o.input, &o.overrides)
+}
+
+pub(super) fn check_names_for(
+    part: &partup::ast::Part,
+    input: &Path,
+    overrides: &std::collections::BTreeMap<String, f64>,
+) -> Result<(), Failure> {
     use partup::ast::{BindingKind, Statement};
     let names = part
         .bindings
@@ -97,12 +111,11 @@ pub(super) fn check_names(part: &partup::ast::Part, o: &crate::Options) -> Resul
         .filter(|b| matches!(b.kind, BindingKind::Parameter { .. }))
         .map(|b| &b.name)
         .collect::<std::collections::BTreeSet<_>>();
-    let errors: Failure = o
-        .overrides
+    let errors: Failure = overrides
         .keys()
         .filter(|name| !names.contains(name))
         .take(16)
-        .flat_map(|name| diagnostic(&o.input, "E_MODEL", format!("unknown parameter {name}")))
+        .flat_map(|name| diagnostic(input, "E_MODEL", format!("unknown parameter {name}")))
         .collect();
     if errors.is_empty() {
         Ok(())

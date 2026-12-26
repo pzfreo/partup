@@ -60,13 +60,17 @@ impl<'a> Pending<'a> {
         }
         Err(diagnostic(path, "E_OUTPUT", "cannot stage output"))
     }
-    pub fn publish(mut self, data: &[u8]) -> Result<(), Failure> {
+    pub fn stage(&mut self, data: &[u8]) -> Result<(), Failure> {
         let err = |e| diagnostic(self.path, "E_OUTPUT", e);
         let mut file = self.file.take().unwrap();
         file.write_all(data)
             .and_then(|_| file.sync_all())
             .map_err(err)?;
         drop(file);
+        Ok(())
+    }
+    pub fn commit(mut self) -> Result<(), Failure> {
+        let err = |e| diagnostic(self.path, "E_OUTPUT", e);
         if self.force {
             fs::rename(&self.temp, self.path).map_err(err)?;
             self.temp.clear();
@@ -74,6 +78,10 @@ impl<'a> Pending<'a> {
             fs::hard_link(&self.temp, self.path).map_err(err)?;
         }
         Ok(())
+    }
+    pub fn publish(mut self, data: &[u8]) -> Result<(), Failure> {
+        self.stage(data)?;
+        self.commit()
     }
 }
 impl Drop for Pending<'_> {

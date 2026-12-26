@@ -4,6 +4,10 @@
 
 Patch release from main through dae9654. See CHANGELOG.md for supported geometry, API changes and limitations. The 0.3.0 milestone remains separate.
 
+## Agent CLI and diagnostics
+
+`partup render` adds multi-view camera presets (`--view iso|iso-back|iso-bottom|front|back|right|left|top|bottom|sheet`), repeatable half-space section clips (`--clip [+-]x|y|z[=<mm>]`), and coarse/per-face preview tessellation fallback with warnings. `partup info` adds `bbox_min_mm` and `bbox_max_mm` plus optional `--slices AXIS[:COUNT]`. `partup inspect` summarizes analytic B-rep surfaces (`--planes`, `--cylinders`, `--cones`, `--tori`, `--near X,Y,Z --radius R`) and `partup diff` compares two solids. `info`, `inspect`, `render`, and `diff` accept `.step`/`.stp` files directly; `build` supports single-pass `--render PATH` and emits bounding box, centroid, and face counts in `--json`. `E_MODEL` diagnostics now propagate source statement/feature spans (`line`/`column`) across parts, sibling imports, and assemblies. See `tests/agent_cli.rs` and `src/inspect.rs`.
+
 ## Evidence review (2026-12-26)
 
 Recorded the reported point-grid sewing syntax from #115 in the language audit. No geometry was inferred. During issue triage after 96a943e, restricted material appeared in #114. Work on that topic stopped. Assign it to a fresh isolated contributor with independently sourced evidence and no inherited issue text. No changes in this batch derive from that exposure.

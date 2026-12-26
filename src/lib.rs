@@ -58,6 +58,10 @@ impl Compiled {
         (self.model, self.solid)
     }
 
+    pub(crate) fn solid(&self) -> &springrep::topo::Brep {
+        &self.solid
+    }
+
     /// Export STEP (or AP242 when semantic PMI is present) from the cached B-rep.
     pub fn export_step(&self) -> Result<String, Box<dyn std::error::Error>> {
         step::export_step_from(&self.model, &self.solid)
@@ -80,6 +84,35 @@ impl Compiled {
     pub fn render_png(&self) -> Result<Vec<u8>, String> {
         render::render(&self.solid)
     }
+
+    /// Render a deterministic orthographic PNG preview with view/clip options from the cached B-rep.
+    pub fn render_png_with(&self, options: &RenderOptions) -> Result<Vec<u8>, String> {
+        render::render_with(&self.solid, options)
+    }
+
+    /// Render a deterministic orthographic PNG preview with view/clip options, returning fallback warnings.
+    pub fn render_png_report(&self, options: &RenderOptions) -> Result<RenderOutput, String> {
+        render::render_report(&self.solid, options)
+    }
+
+    /// Compute cross-section areas and 2D extents along a principal axis from the cached B-rep.
+    pub fn slice_profile(&self, axis: ClipAxis, count: usize) -> Result<Vec<CrossSection>, String> {
+        render::slice_profile(&self.solid, axis, count)
+    }
+
+    /// Compute cross-section areas along a principal axis, returning any fallback warnings.
+    pub fn slice_profile_report(
+        &self,
+        axis: ClipAxis,
+        count: usize,
+    ) -> Result<(Vec<CrossSection>, Vec<String>), String> {
+        render::slice_profile_report(&self.solid, axis, count)
+    }
+
+    /// Inspect analytic surfaces (planes, cylinders, cones, tori) of the cached B-rep.
+    pub fn inspect(&self, options: &InspectOptions) -> InspectReport {
+        inspect::inspect_brep(&self.solid, options)
+    }
 }
 
 pub fn parse_blank(source: &str) -> Result<Blank, String> {
@@ -101,5 +134,13 @@ pub fn parse_blank(source: &str) -> Result<Blank, String> {
 pub use parser::assembly::{
     Assembly, Relationship, compile_assembly, compile_assembly_with, is_assembly,
 };
+mod inspect;
+pub use inspect::{
+    ConeInfo, CylinderInfo, DiffReport, InspectOptions, InspectReport, LoadedStep, PlaneGroup,
+    SolidRef, SurfaceChange, SurfaceCounts, TorusInfo, diff_solids, load_step,
+};
 mod render;
-pub use render::render_png;
+pub use render::{
+    ClipAxis, ClipPlane, CrossSection, DEFAULT_SLICE_COUNT, RenderOptions, RenderOutput,
+    RenderView, parse_slice_spec, render_png, render_png_with,
+};
