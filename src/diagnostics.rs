@@ -149,14 +149,21 @@ mod tests {
         assert_eq!(d["column"], 10);
         assert_eq!(d["message"], "invalid");
 
-        // Sibling prefix updates reported file path.
+        // Sibling prefix updates reported file path across all supported source extensions.
         let root = Path::new("dir").join("root.part");
-        let expected_child = Path::new("dir").join("child.part");
-        let d = located(&root, src, "E_MODEL", "child.part: 4:2: missing binding");
-        assert_eq!(d["file"], expected_child.to_string_lossy().as_ref());
-        assert_eq!(d["line"], 4);
-        assert_eq!(d["column"], 2);
-        assert_eq!(d["message"], "missing binding");
+        for sibling in ["child.part", "child.part.txt", "sub.asm", "sub.asm.txt"] {
+            let expected_child = Path::new("dir").join(sibling);
+            let d = located(
+                &root,
+                src,
+                "E_MODEL",
+                &format!("{sibling}: 4:2: missing binding"),
+            );
+            assert_eq!(d["file"], expected_child.to_string_lossy().as_ref());
+            assert_eq!(d["line"], 4);
+            assert_eq!(d["column"], 2);
+            assert_eq!(d["message"], "missing binding");
+        }
     }
 
     #[test]

@@ -15,6 +15,16 @@ pub struct Pending<'a> {
 }
 impl<'a> Pending<'a> {
     pub fn new(path: &'a Path, input: &Path, force: bool) -> Result<Self, Failure> {
+        if [".part", ".asm", ".part.txt", ".asm.txt"]
+            .iter()
+            .any(|ext| path.to_string_lossy().to_ascii_lowercase().ends_with(ext))
+        {
+            return Err(diagnostic(
+                path,
+                "E_OUTPUT",
+                "refusing to replace input, source or non-regular file",
+            ));
+        }
         match path.symlink_metadata() {
             Ok(m) => {
                 if !force {
@@ -25,10 +35,10 @@ impl<'a> Pending<'a> {
                     ));
                 }
                 if !m.is_file()
-                    || path.canonicalize().ok() == input.canonicalize().ok()
-                    || [".part", ".asm", ".part.txt", ".asm.txt"]
-                        .iter()
-                        .any(|ext| path.to_string_lossy().to_ascii_lowercase().ends_with(ext))
+                    || matches!(
+                        (path.canonicalize(), input.canonicalize()),
+                        (Ok(a), Ok(b)) if a == b
+                    )
                 {
                     return Err(diagnostic(
                         path,
@@ -75,7 +85,17 @@ impl<'a> Pending<'a> {
             fs::rename(&self.temp, self.path).map_err(err)?;
             self.temp.clear();
         } else {
-            fs::hard_link(&self.temp, self.path).map_err(err)?;
+            fs::hard_link(&self.temp, self.path).map_err(|e| {
+                if e.kind() == ErrorKind::AlreadyExists {
+                    diagnostic(
+                        self.path,
+                        "E_EXISTS",
+                        "file already exists (use --force to replace)",
+                    )
+                } else {
+                    err(e)
+                }
+            })?;
         }
         Ok(())
     }
@@ -160,5 +180,36 @@ mod tests {
         // Refuses to overwrite source input even with --force.
         let err = Pending::new(&input, &input, true).err().unwrap();
         assert_eq!(err[0]["code"], "E_OUTPUT");
+
+        // Refuses source file extensions even when the target does not exist yet.
+        for name in [
+            "new.part",
+            "new.asm",
+            "new.part.txt",
+            "new.asm.txt",
+            "NEW.PART",
+        ] {
+            let err = Pending::new(&dir.0.join(name), &input, false)
+                .err()
+                .unwrap();
+            assert_eq!(err[0]["code"], "E_OUTPUT", "{name}");
+        }
+
+        // Non-existent input path must not match a regular target via None == None.
+        let missing_input = dir.0.join("missing.part");
+        Pending::new(&output, &missing_input, true)
+            .unwrap()
+            .publish(b"v3")
+            .unwrap();
+        assert_eq!(fs::read(&output).unwrap(), b"v3");
+
+        // Race where target is created after Pending::new maps to E_EXISTS.
+        let raced = dir.0.join("raced.step");
+        let mut pending = Pending::new(&raced, &input, false).unwrap();
+        pending.stage(b"ours").unwrap();
+        fs::write(&raced, b"other").unwrap();
+        let err = pending.commit().unwrap_err();
+        assert_eq!(err[0]["code"], "E_EXISTS");
+        assert_eq!(fs::read(&raced).unwrap(), b"other");
     }
 }

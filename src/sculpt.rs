@@ -686,6 +686,31 @@ pub(super) fn sample(m: &Model) -> Result6<Brep> {
     grid.resolve_saddles();
     surface(grid.lo, grid.size, grid.h, grid.v, true)
 }
+// Watertight 2D point-in-triangle test via symbolic perturbation p -> p + (ε, ε²).
+// Canonicalizing each edge by endpoint order guarantees exact anti-symmetry across
+// shared edges even with floating-point rounding.
+fn edge_positive_ccw(p: [f64; 2], u: [f64; 2], v: [f64; 2]) -> bool {
+    let (a, b, flipped) = match u[0].total_cmp(&v[0]).then_with(|| u[1].total_cmp(&v[1])) {
+        std::cmp::Ordering::Less => (u, v, false),
+        std::cmp::Ordering::Greater => (v, u, true),
+        std::cmp::Ordering::Equal => return false,
+    };
+    let e = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+    let pos = if e != 0. {
+        e > 0.
+    } else if a[1] != b[1] {
+        a[1] > b[1]
+    } else {
+        b[0] > a[0]
+    };
+    pos ^ flipped
+}
+
+fn contains_xz(p: [f64; 2], a: [f64; 2], b: [f64; 2], c: [f64; 2], det: f64) -> bool {
+    let (v0, v1, v2) = if det > 0. { (a, b, c) } else { (a, c, b) };
+    edge_positive_ccw(p, v0, v1) && edge_positive_ccw(p, v1, v2) && edge_positive_ccw(p, v2, v0)
+}
+
 // Scan Y crossings of the projected triangles using nonzero winding.
 fn raster(facets: &[[P; 3]]) -> Result6<Grid> {
     let mut lo = [f64::INFINITY; 3];
@@ -707,17 +732,22 @@ fn raster(facets: &[[P; 3]]) -> Result6<Grid> {
     let mut rays = vec![vec![]; nx * nz];
     for &[a, b, c] in facets {
         let det = (b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2]);
-        if det.abs() < 1e-14 {
+        if !det.is_finite() || det.abs() < 1e-14 {
             continue;
         }
+        let pa = [a[0], a[2]];
+        let pb = [b[0], b[2]];
+        let pc = [c[0], c[2]];
         let range = |i: usize| g.range(i, a[i].min(b[i]).min(c[i]), a[i].max(b[i]).max(c[i]));
         for z in range(2) {
+            let pz = g.lo[2] + z as f64 * h;
             for x in range(0) {
-                let dx = g.lo[0] + x as f64 * h - a[0];
-                let dz = g.lo[2] + z as f64 * h - a[2];
-                let t = (dx * (c[2] - a[2]) - dz * (c[0] - a[0])) / det;
-                let u = (dz * (b[0] - a[0]) - dx * (b[2] - a[2])) / det;
-                if t >= 0. && u >= 0. && t + u <= 1. {
+                let px = g.lo[0] + x as f64 * h;
+                if contains_xz([px, pz], pa, pb, pc, det) {
+                    let dx = px - a[0];
+                    let dz = pz - a[2];
+                    let t = (dx * (c[2] - a[2]) - dz * (c[0] - a[0])) / det;
+                    let u = (dz * (b[0] - a[0]) - dx * (b[2] - a[2])) / det;
                     rays[x + nx * z].push((
                         a[1] + t * (b[1] - a[1]) + u * (c[1] - a[1]),
                         det.signum() as i32,
@@ -792,5 +822,73 @@ impl Grid {
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn box_facets(lo: P, hi: P) -> Vec<[P; 3]> {
+        let [x0, y0, z0] = lo;
+        let [x1, y1, z1] = hi;
+        // Outward-oriented closed axis-aligned box (12 triangles).
+        vec![
+            // -Y face (y = y0, outward normal -Y)
+            [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1]],
+            [[x0, y0, z0], [x1, y0, z1], [x0, y0, z1]],
+            // +Y face (y = y1, outward normal +Y), split along the opposite diagonal
+            // (x0, z1)-(x1, z0) so rays on x == z hit the -Y diagonal edge while crossing
+            // the interior of one +Y triangle.
+            [[x0, y1, z0], [x0, y1, z1], [x1, y1, z0]],
+            [[x1, y1, z0], [x0, y1, z1], [x1, y1, z1]],
+            // -X face
+            [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1]],
+            [[x0, y0, z0], [x0, y1, z1], [x0, y1, z0]],
+            // +X face
+            [[x1, y0, z0], [x1, y1, z1], [x1, y0, z1]],
+            [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1]],
+            // -Z face
+            [[x0, y0, z0], [x0, y1, z0], [x1, y1, z0]],
+            [[x0, y0, z0], [x1, y1, z0], [x1, y0, z0]],
+            // +Z face
+            [[x0, y0, z1], [x1, y1, z1], [x0, y1, z1]],
+            [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1]],
+        ]
+    }
+
+    #[test]
+    fn contains_xz_is_watertight_on_shared_edges_and_vertices() {
+        // Two CCW triangles covering [0, 10] x [0, 10] split along diagonal (0,0)-(10,10).
+        let t1 = ([0., 0.], [10., 0.], [10., 10.]);
+        let t2 = ([0., 0.], [10., 10.], [0., 10.]);
+        let det1 =
+            (t1.1[0] - t1.0[0]) * (t1.2[1] - t1.0[1]) - (t1.2[0] - t1.0[0]) * (t1.1[1] - t1.0[1]);
+        let det2 =
+            (t2.1[0] - t2.0[0]) * (t2.2[1] - t2.0[1]) - (t2.2[0] - t2.0[0]) * (t2.1[1] - t2.0[1]);
+        // Every interior point on the shared diagonal belongs to exactly one triangle.
+        for k in 1..10 {
+            let p = [k as f64, k as f64];
+            let hits = usize::from(contains_xz(p, t1.0, t1.1, t1.2, det1))
+                + usize::from(contains_xz(p, t2.0, t2.1, t2.2, det2));
+            assert_eq!(hits, 1, "shared diagonal point {p:?} hit {hits} triangles");
+        }
+        // Origin vertex (0,0) belongs to exactly one triangle (perturbed into (+eps, +eps^2) -> t1).
+        let origin_hits = usize::from(contains_xz([0., 0.], t1.0, t1.1, t1.2, det1))
+            + usize::from(contains_xz([0., 0.], t2.0, t2.1, t2.2, det2));
+        assert_eq!(origin_hits, 1);
+    }
+
+    #[test]
+    fn raster_handles_rays_landing_on_shared_edges_and_vertices() {
+        // Cube [0, 10]^3 has top and bottom faces meeting along diagonal x == z.
+        // Because lo[0] == lo[2] and h is identical on X and Z, every diagonal grid
+        // sample (x == z) lands directly on the shared diagonal edge and vertices.
+        let facets = box_facets([0., 0., 0.], [10., 10., 10.]);
+        let grid = raster(&facets).expect("watertight cube must rasterize cleanly");
+        let [nx, ny, nz] = grid.size;
+        let center = grid.v[(nx / 2) + nx * ((ny / 2) + ny * (nz / 2))];
+        assert!(center < 0., "center sample should be inside: {center}");
+        assert!(grid.v[0] > 0., "corner sample should be outside");
     }
 }

@@ -14,7 +14,7 @@ pub(super) fn sector(m: &Model, stock: &Brep, tool: &Brep, cut: &SweepFeature) -
         return None;
     };
     if cut.op != Boolean::Cut
-        || radians.abs() != TAU
+        || (radians.abs() - TAU).abs() > springrep::tol::ANGULAR
         || m.hole.is_some()
         || stock.face_ids().count() != 1
         || tool.solid_ids().count() != 1
@@ -30,7 +30,7 @@ pub(super) fn sector(m: &Model, stock: &Brep, tool: &Brep, cut: &SweepFeature) -
     let Surface::Torus(t) = &stock.face(stock.face_ids().next()?).surface else {
         return None;
     };
-    if t.major != t.minor {
+    if (t.major - t.minor).abs() > springrep::tol::LINEAR {
         return None;
     }
     let normal = vector(
@@ -59,22 +59,25 @@ pub(super) fn sector(m: &Model, stock: &Brep, tool: &Brep, cut: &SweepFeature) -
         // Every face must support the whole cutter. Reject non-convex tools.
         if tool
             .vertex_ids()
-            .any(|v| (tool.vertex(v).point - plane.frame.origin).dot(n) > 0.)
+            .any(|v| (tool.vertex(v).point - plane.frame.origin).dot(n) > springrep::tol::LINEAR)
         {
             return None;
         }
         let d = (t.frame.origin - plane.frame.origin).dot(n);
-        if d == 0. && n.cross(normal).norm() == 0. {
+        if d.abs() <= springrep::tol::LINEAR && n.cross(normal).norm() <= springrep::tol::ANGULAR {
             if split.is_some() {
                 return None;
             }
             split = Some((n, f.names.clone()));
-        } else if d == 0. && n.dot(normal) == 0. && n.dot(t.frame.z) == 0. {
+        } else if d.abs() <= springrep::tol::LINEAR
+            && n.dot(normal).abs() <= springrep::tol::ANGULAR
+            && n.dot(t.frame.z).abs() <= springrep::tol::ANGULAR
+        {
             if cross.is_some() {
                 return None;
             }
             cross = Some((n, f.names.clone()));
-        } else if d + t.major * n.cross(t.frame.z).norm() + t.minor > 0. {
+        } else if d + t.major * n.cross(t.frame.z).norm() + t.minor > springrep::tol::LINEAR {
             return None;
         }
     }

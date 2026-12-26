@@ -94,5 +94,27 @@ class DownloadTests(unittest.TestCase):
             self.assertEqual(request.call_count, 3)
 
 
+class ProbeAndStepPathTests(unittest.TestCase):
+    def test_step_path_avoids_suffix_collisions(self):
+        root = Path("/tmp/designs")
+        paths = [
+            compatibility.step_path_for(root / name)
+            for name in ("foo.part", "foo.part.txt", "foo.asm", "foo.asm.txt")
+        ]
+        self.assertEqual(len(set(paths)), len(paths))
+        self.assertTrue(all(p.name.endswith(".step") for p in paths))
+
+    @patch("compatibility.subprocess.run")
+    def test_probe_handles_empty_stderr(self, run):
+        for stdout, expected_stage, prefix in (
+            ("kernel\n", "parsed", "kernel:"),
+            ("parsed\n", "parsed", "stage parsed"),
+        ):
+            run.return_value = type("Completed", (), {"stdout": stdout, "stderr": "", "returncode": 0})()
+            stage, reason = compatibility.probe(Path("a.part"), Path("a.part.step"))
+            self.assertEqual(stage, expected_stage)
+            self.assertTrue(reason.startswith(prefix), reason)
+
+
 if __name__ == "__main__":
     unittest.main()

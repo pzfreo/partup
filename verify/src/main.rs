@@ -118,10 +118,13 @@ fn main() {
         let detail = if mode == "brep" {
             let faces = args.next().unwrap().parse().unwrap();
             let data: Vec<f64> = args.map(|s| s.parse().unwrap()).collect();
-            Detail::Boundary(
-                faces,
-                data.chunks(7).map(|c| c.try_into().unwrap()).collect(),
-            )
+            let (chunks, remainder) = data.as_chunks::<7>();
+            assert!(
+                remainder.is_empty(),
+                "expected 7 values per cylinder surface, got {} values",
+                data.len()
+            );
+            Detail::Boundary(faces, chunks.to_vec())
         } else {
             Detail::Through(
                 mode.parse().unwrap(),

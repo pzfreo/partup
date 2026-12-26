@@ -124,6 +124,9 @@ fn horn_meridian() {
             .replace("[4,", "[5,"),
         80. * PI * PI,
     );
+    // Tiny floating-point drift on the meridian plane is tolerated by horn::sector.
+    let drifted = body.replace("[0,-5]", "[0,-5 + 1e-9]");
+    verify(&drifted, v);
 }
 
 #[test]

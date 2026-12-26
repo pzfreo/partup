@@ -187,3 +187,39 @@ fn collision_checks_use_placed_copies() {
             .contains("links[0] and links[1]")
     );
 }
+
+#[test]
+fn closed_shell_cavity_and_follower_tolerance() {
+    // Closed shell succeeds when a valid cavity survives and fails when wall consumes it.
+    let closed = r#"partdown 3 part "Hollow" {
+        sketch s on xy { p = rect(10, 10) }
+        body = extrude(s, 10)
+        hollow = shell(wall: 1 mm)
+    }"#;
+    let m = model(closed).unwrap();
+    let brep = common::verify_step_volume(&m, 1000. - 512., 1e-6);
+    assert_eq!(brep.solid_ids().count(), 1);
+    let collapsed = model(&closed.replace("wall: 1 mm", "wall: 5 mm")).unwrap_err();
+    assert!(
+        collapsed.contains("surviving cavity"),
+        "unexpected error: {collapsed}"
+    );
+
+    // Follower joint accepts floating-point equivalent `at` within tolerance and rejects real mismatch.
+    let follower_ok = r#"partdown 2 assembly "Follower" {
+        use base = part("link.part")
+        use mid = part("link.part")
+        use tip = part("link.part")
+        joint a = revolute(world, base.pivot, at: 100 / 3)
+        joint b = revolute(base.tip, mid.pivot, follows: a, ratio: 0.3, at: 10)
+        joint c = prismatic(mid.tip, tip.pivot, same_way: true, follows: b, per_turn: 36, at: 0.1 + 0.2 + 0.7)
+    }"#;
+    assembly(follower_ok).unwrap();
+    let follower_bad = follower_ok.replace("at: 10", "at: 11");
+    assert!(
+        assembly(&follower_bad)
+            .err()
+            .unwrap()
+            .contains("inconsistent follower position")
+    );
+}
