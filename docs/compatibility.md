@@ -8,6 +8,10 @@ Source arguments keep their dimensions through sibling imports, imported tools a
 
 Rust callers can read `ast::Part::version` and `Assembly::version`. Code constructing a `Part` using a struct literal must now provide its language version.
 
+## Preview rendering performance
+
+Preview rendering uses conservative triangle row bounds and a bounded section index. These only skip candidates. Sample positions, depth tests, winding, clipping and tessellation settings remain unchanged.
+
 ## Partdown 2 subset
 
 Experimental rules for PartUp. No claim of complete Partdown compatibility.
