@@ -70,6 +70,9 @@ impl Assembly {
     pub fn render_png(&self) -> Result<Vec<u8>> {
         crate::render::render(&self.solid)
     }
+    pub fn render_png_with(&self, options: &crate::RenderOptions) -> Result<Vec<u8>> {
+        crate::render::render_with(&self.solid, options)
+    }
     pub fn export_step(&self) -> Result<String> {
         crate::step::check_bounds(&self.solid).map_err(|e| e.to_string())?;
         springrep::step::write_with(

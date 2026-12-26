@@ -1,52 +1,564 @@
-//! Deterministic, headless orthographic preview. All distances are in model units
-//! until the projection is fitted to the image.
+//! Deterministic, headless orthographic preview with multi-view presets and
+//! optional half-space section clipping. All distances are in model units until
+//! the projection is fitted to the image.
 use flate2::{Compression, write::ZlibEncoder};
 use springrep::{math::Vec3, mesh, topo::Brep};
 use std::io::Write;
+
 const SIZE: usize = 768;
-const N: usize = 2 * SIZE;
+const PANEL_SIZE: usize = SIZE / 2;
+const BG: [u8; 3] = [246, 248, 250];
+const OUTLINE: [u8; 3] = [26, 57, 82];
+const SURFACE_RGB: [f64; 3] = [91., 171., 217.];
+const CUT_RGB: [f64; 3] = [214., 128., 84.];
+const BACKFACE_RGB: [f64; 3] = [68., 118., 150.];
+const BORDER_RGB: [u8; 3] = [180, 190, 200];
+const LABEL_RGB: [u8; 3] = [44, 62, 80];
+
+/// Camera preset for deterministic orthographic previews.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum RenderView {
+    #[default]
+    Iso,
+    IsoBack,
+    IsoBottom,
+    Front,
+    Back,
+    Right,
+    Left,
+    Top,
+    Bottom,
+    Sheet,
+}
+
+impl RenderView {
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        match spec.trim() {
+            "iso" => Ok(Self::Iso),
+            "iso-back" => Ok(Self::IsoBack),
+            "iso-bottom" => Ok(Self::IsoBottom),
+            "front" => Ok(Self::Front),
+            "back" => Ok(Self::Back),
+            "right" => Ok(Self::Right),
+            "left" => Ok(Self::Left),
+            "top" => Ok(Self::Top),
+            "bottom" => Ok(Self::Bottom),
+            "sheet" => Ok(Self::Sheet),
+            _ => Err(format!(
+                "unknown view '{spec}' (expected iso, iso-back, iso-bottom, front, back, right, left, top, bottom, or sheet)"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Iso => "iso",
+            Self::IsoBack => "iso-back",
+            Self::IsoBottom => "iso-bottom",
+            Self::Front => "front",
+            Self::Back => "back",
+            Self::Right => "right",
+            Self::Left => "left",
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+            Self::Sheet => "sheet",
+        }
+    }
+
+    fn camera(self) -> (Vec3, Vec3) {
+        match self {
+            Self::Iso => (Vec3::new(4., -6., 4.), Vec3::new(6., 4., 0.)),
+            Self::IsoBack => (Vec3::new(-4., 6., 4.), Vec3::new(-6., -4., 0.)),
+            Self::IsoBottom => (Vec3::new(4., -6., -4.), Vec3::new(6., 4., 0.)),
+            Self::Front => (Vec3::new(0., -1., 0.), Vec3::new(1., 0., 0.)),
+            Self::Back => (Vec3::new(0., 1., 0.), Vec3::new(-1., 0., 0.)),
+            Self::Right => (Vec3::new(1., 0., 0.), Vec3::new(0., 1., 0.)),
+            Self::Left => (Vec3::new(-1., 0., 0.), Vec3::new(0., -1., 0.)),
+            Self::Top => (Vec3::new(0., 0., 1.), Vec3::new(1., 0., 0.)),
+            Self::Bottom => (Vec3::new(0., 0., -1.), Vec3::new(-1., 0., 0.)),
+            Self::Sheet => Self::Iso.camera(),
+        }
+    }
+}
+
+/// Principal world axis for section clipping and slicing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipAxis {
+    X,
+    Y,
+    Z,
+}
+
+impl ClipAxis {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::X => "x",
+            Self::Y => "y",
+            Self::Z => "z",
+        }
+    }
+
+    fn coord(self, p: Vec3) -> f64 {
+        match self {
+            Self::X => p.x,
+            Self::Y => p.y,
+            Self::Z => p.z,
+        }
+    }
+}
+
+/// Half-space section clipping plane along a world axis.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClipPlane {
+    /// Principal world axis.
+    pub axis: ClipAxis,
+    /// Plane coordinate in mm along `axis`.
+    pub offset: f64,
+    /// When `true` (default), keep `p[axis] <= offset` so the cut face faces `+axis`.
+    /// When `false`, keep `p[axis] >= offset` so the cut face faces `-axis`.
+    pub keep_negative: bool,
+}
+
+impl ClipPlane {
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        let s = spec.trim();
+        let (keep_negative, rest) = if let Some(r) = s.strip_prefix('-') {
+            (false, r)
+        } else if let Some(r) = s.strip_prefix('+') {
+            (true, r)
+        } else {
+            (true, s)
+        };
+        let (axis_str, offset) = match rest.split_once('=') {
+            Some((a, val)) => {
+                let n = val
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite())
+                    .ok_or_else(|| format!("invalid clip offset in '{spec}'"))?;
+                (a, if n == 0.0 { 0.0 } else { n })
+            }
+            None => (rest, 0.0),
+        };
+        let axis = match axis_str {
+            "x" => ClipAxis::X,
+            "y" => ClipAxis::Y,
+            "z" => ClipAxis::Z,
+            _ => {
+                return Err(format!(
+                    "invalid clip spec '{spec}' (expected [+-]x|y|z[=<mm>])"
+                ));
+            }
+        };
+        Ok(Self {
+            axis,
+            offset,
+            keep_negative,
+        })
+    }
+
+    pub fn to_spec(self) -> String {
+        let axis = self.axis.as_str();
+        let sign = if self.keep_negative { "" } else { "-" };
+        if self.offset == 0.0 {
+            format!("{sign}{axis}")
+        } else {
+            format!("{sign}{axis}={}", self.offset)
+        }
+    }
+
+    /// Outward normal pointing out of the kept half-space (from kept to discarded).
+    fn normal(self) -> Vec3 {
+        let s = if self.keep_negative { 1. } else { -1. };
+        match self.axis {
+            ClipAxis::X => Vec3::new(s, 0., 0.),
+            ClipAxis::Y => Vec3::new(0., s, 0.),
+            ClipAxis::Z => Vec3::new(0., 0., s),
+        }
+    }
+
+    /// Signed distance positive on the discarded side, `<= 0` on the kept side.
+    fn signed_distance(self, p: Vec3) -> f64 {
+        let coord = self.axis.coord(p);
+        if self.keep_negative {
+            coord - self.offset
+        } else {
+            self.offset - coord
+        }
+    }
+
+    /// Orthonormal 2D basis `(e1, e2)` on the plane such that `e1 × e2 = normal`.
+    fn plane_basis(self) -> (Vec3, Vec3) {
+        let n = self.normal();
+        let (e1, e2) = match self.axis {
+            ClipAxis::X => (Vec3::new(0., 1., 0.), Vec3::new(0., 0., 1.)),
+            ClipAxis::Y => (Vec3::new(0., 0., 1.), Vec3::new(1., 0., 0.)),
+            ClipAxis::Z => (Vec3::new(1., 0., 0.), Vec3::new(0., 1., 0.)),
+        };
+        if e1.cross(e2).dot(n) > 0. {
+            (e1, e2)
+        } else {
+            (e2, e1)
+        }
+    }
+}
+
+/// Options for deterministic orthographic previews.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct RenderOptions {
+    pub view: RenderView,
+    pub clips: Vec<ClipPlane>,
+}
 
 pub fn render_png(model: &crate::Model) -> Result<Vec<u8>, String> {
     render(&crate::step::build(model).map_err(|e| e.to_string())?)
 }
+
+pub fn render_png_with(model: &crate::Model, options: &RenderOptions) -> Result<Vec<u8>, String> {
+    render_with(
+        &crate::step::build(model).map_err(|e| e.to_string())?,
+        options,
+    )
+}
+
 pub(crate) fn render(body: &Brep) -> Result<Vec<u8>, String> {
+    render_with(body, &RenderOptions::default())
+}
+
+pub(crate) fn tessellate_body(body: &Brep) -> Result<(Vec<Vec3>, Vec<[u32; 3]>), String> {
     let span = springrep::measure::bbox(body).diagonal();
     let mesh = mesh::tessellate(body, &mesh::MeshOptions::new(span / 3000., 0.12))
         .map_err(|e| e.to_string())?;
-    rasterize(mesh.positions, mesh.triangles)
+    Ok((mesh.positions, mesh.triangles))
 }
-fn rasterize(vertices: Vec<Vec3>, triangles: Vec<[u32; 3]>) -> Result<Vec<u8>, String> {
-    let view = Vec3::new(4., -6., 4.);
-    let right = Vec3::new(6., 4., 0.);
+
+pub(crate) fn render_with(body: &Brep, options: &RenderOptions) -> Result<Vec<u8>, String> {
+    let (vertices, triangles) = tessellate_body(body)?;
+    render_mesh(&vertices, &triangles, options)
+}
+
+fn dedup_clips(clips: &[ClipPlane]) -> Result<Vec<ClipPlane>, String> {
+    let mut unique = Vec::with_capacity(clips.len());
+    for &c in clips {
+        if !c.offset.is_finite() {
+            return Err("invalid non-finite clip offset".into());
+        }
+        let norm = ClipPlane {
+            offset: if c.offset == 0.0 { 0.0 } else { c.offset },
+            ..c
+        };
+        if !unique.contains(&norm) {
+            unique.push(norm);
+        }
+    }
+    Ok(unique)
+}
+
+fn render_mesh(
+    vertices: &[Vec3],
+    triangles: &[[u32; 3]],
+    options: &RenderOptions,
+) -> Result<Vec<u8>, String> {
+    for &tri in triangles {
+        if tri.iter().any(|&i| i as usize >= vertices.len()) {
+            return Err("invalid mesh index".into());
+        }
+    }
+    let clips = dedup_clips(&options.clips)?;
+    let clipped_storage;
+    let (verts, tris, cut_caps): (&[Vec3], &[[u32; 3]], Vec<CutCap>) = if clips.is_empty() {
+        (vertices, triangles, Vec::new())
+    } else {
+        clipped_storage = clip_mesh(vertices, triangles, &clips);
+        (&clipped_storage.0, &clipped_storage.1, clipped_storage.2)
+    };
+    if tris.is_empty() {
+        return Err("no visible faces".into());
+    }
+    if options.view == RenderView::Sheet {
+        render_sheet(verts, tris, &cut_caps, &clips)
+    } else {
+        let pixels = rasterize_panel(verts, tris, &cut_caps, &clips, options.view, SIZE)?;
+        encode_rgb(SIZE, SIZE, &pixels).map_err(|e| e.to_string())
+    }
+}
+
+pub(crate) type Segment2 = ([f64; 2], [f64; 2]);
+
+struct CutCap {
+    plane: ClipPlane,
+    e1: Vec3,
+    e2: Vec3,
+    /// Oriented 2D boundary segments `(a, b)` in `(e1, e2)` coordinates from the
+    /// original closed mesh, CCW when viewed from `+plane.normal()`.
+    segments: Vec<Segment2>,
+    /// 2D bounding box `[min_u, min_v, max_u, max_v]` of `segments` for fast reject.
+    uv_bounds: [f64; 4],
+    /// 3D endpoints of `segments` from the original mesh used to bound screen scan.
+    points_3d: Vec<Vec3>,
+}
+
+/// Extract oriented 2D cross-section segments of a closed triangle mesh on the
+/// interior limit (`d -> 0-`) of `plane`, viewed from `+plane.normal()`.
+pub(crate) fn slice_plane_segments(
+    vertices: &[Vec3],
+    triangles: &[[u32; 3]],
+    plane: ClipPlane,
+) -> (Vec<Segment2>, Vec<Vec3>) {
+    let (e1, e2) = plane.plane_basis();
+    let project_2d = |p: Vec3| [p.dot(e1), p.dot(e2)];
+    let mut segments = Vec::new();
+    let mut points_3d = Vec::new();
+
+    for &[i0, i1, i2] in triangles {
+        let v = [
+            vertices[i0 as usize],
+            vertices[i1 as usize],
+            vertices[i2 as usize],
+        ];
+        let d = [
+            plane.signed_distance(v[0]),
+            plane.signed_distance(v[1]),
+            plane.signed_distance(v[2]),
+        ];
+        // Classify strictly on the kept side (`d < 0`) so boundary/step faces
+        // on the discarded side never produce phantom cut caps.
+        let inside = [d[0] < 0., d[1] < 0., d[2] < 0.];
+        let count = inside.iter().filter(|&&b| b).count();
+        if count == 0 || count == 3 {
+            continue;
+        }
+        let (a, b, c, da, db, dc, one_inside) = if count == 1 {
+            let k = inside.iter().position(|&b| b).unwrap();
+            (
+                v[k],
+                v[(k + 1) % 3],
+                v[(k + 2) % 3],
+                d[k],
+                d[(k + 1) % 3],
+                d[(k + 2) % 3],
+                true,
+            )
+        } else {
+            let k = inside.iter().position(|&b| !b).unwrap();
+            (
+                v[k],
+                v[(k + 1) % 3],
+                v[(k + 2) % 3],
+                d[k],
+                d[(k + 1) % 3],
+                d[(k + 2) % 3],
+                false,
+            )
+        };
+        let lerp = |p0: Vec3, p1: Vec3, d0: f64, d1: f64| {
+            let denom = d0 - d1;
+            let t = if denom.abs() > 0. {
+                (d0 / denom).clamp(0., 1.)
+            } else {
+                0.5
+            };
+            p0 + (p1 - p0) * t
+        };
+        // Entering edge (outside -> inside) to exiting edge (inside -> outside)
+        // yields a CCW loop when viewed from +plane.normal().
+        let (enter, exit) = if one_inside {
+            (lerp(c, a, dc, da), lerp(a, b, da, db))
+        } else {
+            (lerp(a, b, da, db), lerp(c, a, dc, da))
+        };
+        let p0 = project_2d(enter);
+        let p1 = project_2d(exit);
+        if (p1[0] - p0[0]).hypot(p1[1] - p0[1]) > 1e-12 {
+            segments.push((p0, p1));
+            points_3d.push(enter);
+            points_3d.push(exit);
+        }
+    }
+    (segments, points_3d)
+}
+
+fn clip_mesh(
+    vertices: &[Vec3],
+    triangles: &[[u32; 3]],
+    clips: &[ClipPlane],
+) -> (Vec<Vec3>, Vec<[u32; 3]>, Vec<CutCap>) {
+    // Collect cut-cap loops from the original closed mesh so each plane's
+    // cross-section consists of closed loops even when multiple planes intersect.
+    let mut caps = Vec::with_capacity(clips.len());
+    for &plane in clips {
+        let (e1, e2) = plane.plane_basis();
+        let (segments, points_3d) = slice_plane_segments(vertices, triangles, plane);
+        if !segments.is_empty() {
+            let mut uv_bounds = [
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ];
+            for &(a, b) in &segments {
+                uv_bounds[0] = uv_bounds[0].min(a[0]).min(b[0]);
+                uv_bounds[1] = uv_bounds[1].min(a[1]).min(b[1]);
+                uv_bounds[2] = uv_bounds[2].max(a[0]).max(b[0]);
+                uv_bounds[3] = uv_bounds[3].max(a[1]).max(b[1]);
+            }
+            caps.push(CutCap {
+                plane,
+                e1,
+                e2,
+                segments,
+                uv_bounds,
+                points_3d,
+            });
+        }
+    }
+
+    // Sequentially clip exterior triangles against every half-space.
+    let mut current: Vec<[Vec3; 3]> = triangles
+        .iter()
+        .map(|&[a, b, c]| {
+            [
+                vertices[a as usize],
+                vertices[b as usize],
+                vertices[c as usize],
+            ]
+        })
+        .collect();
+    let mut next = Vec::new();
+    for &plane in clips {
+        next.clear();
+        for tri in &current {
+            clip_triangle_against_plane(*tri, plane, &mut next);
+        }
+        std::mem::swap(&mut current, &mut next);
+    }
+
+    let mut out_verts = Vec::with_capacity(current.len() * 3);
+    let mut out_tris = Vec::with_capacity(current.len());
+    for [a, b, c] in current {
+        let base = out_verts.len() as u32;
+        out_verts.push(a);
+        out_verts.push(b);
+        out_verts.push(c);
+        out_tris.push([base, base + 1, base + 2]);
+    }
+    (out_verts, out_tris, caps)
+}
+
+fn clip_triangle_against_plane(tri: [Vec3; 3], plane: ClipPlane, out: &mut Vec<[Vec3; 3]>) {
+    let d = [
+        plane.signed_distance(tri[0]),
+        plane.signed_distance(tri[1]),
+        plane.signed_distance(tri[2]),
+    ];
+    // Coplanar triangles survive only when their outward normal agrees with
+    // the clip plane's outward normal (the solid lies on the kept side).
+    if d.iter().all(|&x| x.abs() <= 1e-12) {
+        let normal = (tri[1] - tri[0]).cross(tri[2] - tri[0]);
+        if normal.dot(plane.normal()) > 0. {
+            out.push(tri);
+        }
+        return;
+    }
+    let inside = [d[0] < 0., d[1] < 0., d[2] < 0.];
+    let count = inside.iter().filter(|&&b| b).count();
+    if count == 0 {
+        return;
+    }
+    if count == 3 {
+        out.push(tri);
+        return;
+    }
+    let lerp = |p0: Vec3, p1: Vec3, d0: f64, d1: f64| {
+        let denom = d0 - d1;
+        let t = if denom.abs() > 0. {
+            (d0 / denom).clamp(0., 1.)
+        } else {
+            0.5
+        };
+        p0 + (p1 - p0) * t
+    };
+    if count == 1 {
+        let k = inside.iter().position(|&b| b).unwrap();
+        let (a, b, c) = (tri[k], tri[(k + 1) % 3], tri[(k + 2) % 3]);
+        let (da, db, dc) = (d[k], d[(k + 1) % 3], d[(k + 2) % 3]);
+        let p_ab = lerp(a, b, da, db);
+        let p_ca = lerp(c, a, dc, da);
+        out.push([a, p_ab, p_ca]);
+    } else {
+        let k = inside.iter().position(|&b| !b).unwrap();
+        let (a, b, c) = (tri[k], tri[(k + 1) % 3], tri[(k + 2) % 3]);
+        let (da, db, dc) = (d[k], d[(k + 1) % 3], d[(k + 2) % 3]);
+        let p_ab = lerp(a, b, da, db);
+        let p_ca = lerp(c, a, dc, da);
+        out.push([b, c, p_ca]);
+        out.push([b, p_ca, p_ab]);
+    }
+}
+
+fn winding_nonzero(segments: &[Segment2], uv_bounds: [f64; 4], u: f64, v: f64) -> bool {
+    if u < uv_bounds[0] || u > uv_bounds[2] || v < uv_bounds[1] || v > uv_bounds[3] {
+        return false;
+    }
+    let mut winding = 0i32;
+    for &(a, b) in segments {
+        if a[1] <= v {
+            if b[1] > v && (b[0] - a[0]) * (v - a[1]) - (u - a[0]) * (b[1] - a[1]) > 0. {
+                winding += 1;
+            }
+        } else if b[1] <= v && (b[0] - a[0]) * (v - a[1]) - (u - a[0]) * (b[1] - a[1]) < 0. {
+            winding -= 1;
+        }
+    }
+    winding != 0
+}
+
+fn rasterize_panel(
+    vertices: &[Vec3],
+    triangles: &[[u32; 3]],
+    cut_caps: &[CutCap],
+    clips: &[ClipPlane],
+    preset: RenderView,
+    panel_size: usize,
+) -> Result<Vec<[u8; 3]>, String> {
+    let n = 2 * panel_size;
+    let (view, right) = preset.camera();
     let up = view.cross(right);
+    let right_norm = right.norm();
+    let up_norm = up.norm();
+    let view_norm = view.norm();
+
+    // Preserve exact division order so default `iso` stays byte-identical to render_png.
     let project = |p: Vec3| {
         Vec3::new(
-            p.dot(right) / right.norm(),
-            -p.dot(up) / up.norm(),
-            p.dot(view) / view.norm(),
+            p.dot(right) / right_norm,
+            -p.dot(up) / up_norm,
+            p.dot(view) / view_norm,
         )
     };
-    let mut points: Vec<_> = vertices.into_iter().map(project).collect();
+    let mut points: Vec<_> = vertices.iter().map(|&p| project(p)).collect();
     let bounds = |f: fn(&Vec3) -> f64| {
         let lo = points.iter().map(f).fold(f64::INFINITY, f64::min);
         let hi = points.iter().map(f).fold(f64::NEG_INFINITY, f64::max);
         ((lo + hi) * 0.5, hi - lo)
     };
-    let (x, w) = bounds(|p| p.x);
-    let (y, h) = bounds(|p| p.y);
-    let scale = N as f64 * 0.88 / w.max(h);
+    let (cx, w) = bounds(|p| p.x);
+    let (cy, h) = bounds(|p| p.y);
+    let scale = n as f64 * 0.88 / w.max(h);
     if !(scale.is_finite() && scale > 0.) {
         return Err("empty preview".into());
     }
+    let half = panel_size as f64;
     for p in &mut points {
-        *p = (*p - Vec3::new(x, y, 0.)) * scale + Vec3::new(SIZE as f64, SIZE as f64, 0.);
+        *p = (*p - Vec3::new(cx, cy, 0.)) * scale + Vec3::new(half, half, 0.);
     }
-    let mut depth = vec![f64::NEG_INFINITY; N * N];
-    let mut colors = vec![[246u8, 248, 250]; N * N];
-    for triangle in triangles {
-        if triangle.iter().any(|&i| i as usize >= points.len()) {
-            return Err("invalid mesh index".into());
-        }
+
+    let mut depth = vec![f64::NEG_INFINITY; n * n];
+    let mut colors = vec![BG; n * n];
+    let has_clips = !clips.is_empty();
+    let light = Vec3::new(-0.42, -0.72, 0.55);
+
+    for &triangle in triangles {
         let [a, b, c] = triangle.map(|i| points[i as usize]);
         let u = b - a;
         let v = c - a;
@@ -54,11 +566,16 @@ fn rasterize(vertices: Vec<Vec3>, triangles: Vec<[u32; 3]>) -> Result<Vec<u8>, S
         if normal.z.abs() < 1e-10 {
             continue;
         }
-        let n = normal * (normal.z.signum() / normal.norm());
-        let shade = 0.48 + 0.52 * n.dot(Vec3::new(-0.42, -0.72, 0.55)).max(0.);
-        let color = [91., 171., 217.].map(|t| (t * shade) as u8);
+        let n_screen = normal * (normal.z.signum() / normal.norm());
+        let shade = 0.48 + 0.52 * n_screen.dot(light).max(0.);
+        let base_rgb = if has_clips && normal.z > 0. {
+            BACKFACE_RGB
+        } else {
+            SURFACE_RGB
+        };
+        let color = base_rgb.map(|t| (t * shade) as u8);
         let range = |x: f64, y: f64, z: f64| {
-            x.min(y).min(z) as usize..(x.max(y).max(z).ceil() as usize).min(N)
+            x.min(y).min(z) as usize..(x.max(y).max(z).ceil() as usize).min(n)
         };
         for j in range(a.y, b.y, c.y) {
             for i in range(a.x, b.x, c.x) {
@@ -69,7 +586,7 @@ fn rasterize(vertices: Vec<Vec3>, triangles: Vec<[u32; 3]>) -> Result<Vec<u8>, S
                 if s.min(t) < -1e-10 || s + t > 1. + 1e-10 {
                     continue;
                 }
-                let k = j * N + i;
+                let k = j * n + i;
                 let z = a.z + s * u.z + t * v.z;
                 if z > depth[k] {
                     depth[k] = z;
@@ -78,33 +595,193 @@ fn rasterize(vertices: Vec<Vec3>, triangles: Vec<[u32; 3]>) -> Result<Vec<u8>, S
             }
         }
     }
+
+    // Rasterize solid section caps on clip planes facing the camera.
+    let r_hat = right * (1. / right_norm);
+    let u_hat = up * (1. / up_norm);
+    let v_hat = view * (1. / view_norm);
+    for cap in cut_caps {
+        let n_world = cap.plane.normal();
+        let n_dot_v = n_world.dot(v_hat);
+        if n_dot_v <= 1e-10 {
+            continue;
+        }
+        let n_dot_r = n_world.dot(r_hat);
+        let n_dot_u = n_world.dot(u_hat);
+        let d_plane = if cap.plane.keep_negative {
+            cap.plane.offset
+        } else {
+            -cap.plane.offset
+        };
+
+        let mut min_x = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for &p in &cap.points_3d {
+            let q = (project(p) - Vec3::new(cx, cy, 0.)) * scale + Vec3::new(half, half, 0.);
+            min_x = min_x.min(q.x);
+            max_x = max_x.max(q.x);
+            min_y = min_y.min(q.y);
+            max_y = max_y.max(q.y);
+        }
+        let x0 = (min_x.floor().max(0.) as usize).min(n);
+        let x1 = (max_x.ceil().max(0.) as usize).min(n);
+        let y0 = (min_y.floor().max(0.) as usize).min(n);
+        let y1 = (max_y.ceil().max(0.) as usize).min(n);
+        if x0 >= x1 || y0 >= y1 {
+            continue;
+        }
+
+        let n_screen = Vec3::new(n_dot_r, -n_dot_u, n_dot_v);
+        let shade = 0.48 + 0.52 * n_screen.dot(light).max(0.);
+        let cap_color = CUT_RGB.map(|t| (t * shade) as u8);
+
+        for j in y0..y1 {
+            let sy = (j as f64 + 0.5 - half) / scale + cy;
+            for i in x0..x1 {
+                let sx = (i as f64 + 0.5 - half) / scale + cx;
+                let sz = (d_plane - sx * n_dot_r + sy * n_dot_u) / n_dot_v;
+                let z_buf = sz * scale;
+                let k = j * n + i;
+                if z_buf <= depth[k] + 1e-6 {
+                    continue;
+                }
+                let p = r_hat * sx - u_hat * sy + v_hat * sz;
+                if clips
+                    .iter()
+                    .any(|&other| other != cap.plane && other.signed_distance(p) > 1e-9)
+                {
+                    continue;
+                }
+                if winding_nonzero(&cap.segments, cap.uv_bounds, p.dot(cap.e1), p.dot(cap.e2)) {
+                    depth[k] = z_buf;
+                    colors[k] = cap_color;
+                }
+            }
+        }
+    }
+
     if !depth.iter().any(|d| d.is_finite()) {
         return Err("no visible faces".into());
     }
-    let mut raw = Vec::with_capacity(SIZE * (3 * SIZE + 1));
-    for y in (0..N).step_by(2) {
-        raw.push(0);
-        for x in (0..N).step_by(2) {
-            let k = y * N + x;
+
+    let outline_gap = 6. * (panel_size as f64 / SIZE as f64);
+    let mut pixels = Vec::with_capacity(panel_size * panel_size);
+    for y in (0..n).step_by(2) {
+        for x in (0..n).step_by(2) {
+            let k = y * n + x;
             let mut rgb = [0u16; 3];
-            for i in [k, k + 1, k + N, k + N + 1] {
+            for i in [k, k + 1, k + n, k + n + 1] {
                 let outline = depth[i].is_finite()
-                    && i > N
-                    && i + N < N * N
-                    && [i - 1, i + 1, i - N, i + N]
+                    && i > n
+                    && i + n < n * n
+                    && [i - 1, i + 1, i - n, i + n]
                         .iter()
-                        .any(|&j| depth[i] - depth[j] > 6.);
-                let c = if outline { [26, 57, 82] } else { colors[i] };
-                for j in 0..3 {
-                    rgb[j] += u16::from(c[j]);
+                        .any(|&j| depth[i] - depth[j] > outline_gap);
+                let c = if outline { OUTLINE } else { colors[i] };
+                for ch in 0..3 {
+                    rgb[ch] += u16::from(c[ch]);
                 }
             }
-            raw.extend(rgb.map(|v| (v / 4) as u8));
+            pixels.push(rgb.map(|v| (v / 4) as u8));
         }
     }
-    encode(&raw).map_err(|e| e.to_string())
+    Ok(pixels)
 }
-fn encode(data: &[u8]) -> std::io::Result<Vec<u8>> {
+
+fn render_sheet(
+    vertices: &[Vec3],
+    triangles: &[[u32; 3]],
+    cut_caps: &[CutCap],
+    clips: &[ClipPlane],
+) -> Result<Vec<u8>, String> {
+    let panels = [
+        (RenderView::Iso, "ISO", 0, 0),
+        (RenderView::Front, "FRONT", PANEL_SIZE, 0),
+        (RenderView::Top, "TOP", 0, PANEL_SIZE),
+        (RenderView::Right, "RIGHT", PANEL_SIZE, PANEL_SIZE),
+    ];
+    let mut canvas = vec![BG; SIZE * SIZE];
+    for (view, label, ox, oy) in panels {
+        let panel = rasterize_panel(vertices, triangles, cut_caps, clips, view, PANEL_SIZE)?;
+        for y in 0..PANEL_SIZE {
+            let dst = (oy + y) * SIZE + ox;
+            let src = y * PANEL_SIZE;
+            canvas[dst..dst + PANEL_SIZE].copy_from_slice(&panel[src..src + PANEL_SIZE]);
+        }
+        draw_label(&mut canvas, SIZE, ox + 10, oy + 10, label);
+    }
+    // Crisp 1px crosshair separating the four panels.
+    for i in 0..SIZE {
+        canvas[PANEL_SIZE * SIZE + i] = BORDER_RGB;
+        canvas[i * SIZE + PANEL_SIZE] = BORDER_RGB;
+    }
+    encode_rgb(SIZE, SIZE, &canvas).map_err(|e| e.to_string())
+}
+
+fn glyph(ch: char) -> [u8; 7] {
+    match ch {
+        'F' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'G' => [
+            0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110,
+        ],
+        'H' => [
+            0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        'I' => [
+            0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        'N' => [
+            0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001,
+        ],
+        'O' => [
+            0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'P' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'R' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001,
+        ],
+        'S' => [
+            0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
+        'T' => [
+            0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        _ => [0; 7],
+    }
+}
+
+fn draw_label(canvas: &mut [[u8; 3]], width: usize, x0: usize, y0: usize, text: &str) {
+    for (idx, ch) in text.chars().enumerate() {
+        let bits = glyph(ch);
+        let gx = x0 + idx * 7;
+        for (row, &mask) in bits.iter().enumerate() {
+            for col in 0..5 {
+                if (mask & (1 << (4 - col))) != 0 {
+                    let px = gx + col;
+                    let py = y0 + row;
+                    if px < width && py < canvas.len() / width {
+                        canvas[py * width + px] = LABEL_RGB;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn encode_rgb(width: usize, height: usize, pixels: &[[u8; 3]]) -> std::io::Result<Vec<u8>> {
+    let mut raw = Vec::with_capacity(height * (3 * width + 1));
+    for row in pixels.chunks_exact(width) {
+        raw.push(0);
+        for &rgb in row {
+            raw.extend_from_slice(&rgb);
+        }
+    }
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
     let mut chunk = |kind: &[u8; 4], payload: &[u8]| {
         png.extend((payload.len() as u32).to_be_bytes());
@@ -113,11 +790,299 @@ fn encode(data: &[u8]) -> std::io::Result<Vec<u8>> {
         png.extend(payload);
         png.extend(crc32fast::hash(&png[start..]).to_be_bytes());
     };
-    let side = (SIZE as u32).to_be_bytes();
-    chunk(b"IHDR", &[&side[..], &side, &[8, 2, 0, 0, 0]].concat());
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend((width as u32).to_be_bytes());
+    ihdr.extend((height as u32).to_be_bytes());
+    ihdr.extend([8, 2, 0, 0, 0]);
+    chunk(b"IHDR", &ihdr);
     let mut z = ZlibEncoder::new(Vec::new(), Compression::fast());
-    z.write_all(data)?;
+    z.write_all(&raw)?;
     chunk(b"IDAT", &z.finish()?);
     chunk(b"IEND", &[]);
     Ok(png)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        BORDER_RGB, ClipAxis, ClipPlane, LABEL_RGB, PANEL_SIZE, RenderOptions, RenderView, SIZE,
+        render_png, render_png_with,
+    };
+    use crate::{evaluate, parse};
+    use std::{collections::BTreeMap, io::Read};
+
+    fn decode_rgb_png(png: &[u8]) -> (usize, usize, Vec<[u8; 3]>) {
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        let w = u32::from_be_bytes(png[16..20].try_into().unwrap()) as usize;
+        let h = u32::from_be_bytes(png[20..24].try_into().unwrap()) as usize;
+        assert_eq!(&png[37..41], b"IDAT");
+        let idat_len = u32::from_be_bytes(png[33..37].try_into().unwrap()) as usize;
+        let mut raw = Vec::new();
+        flate2::read::ZlibDecoder::new(&png[41..41 + idat_len])
+            .read_to_end(&mut raw)
+            .unwrap();
+        assert_eq!(raw.len(), h * (3 * w + 1));
+        let mut pixels = Vec::with_capacity(w * h);
+        for row in raw.chunks_exact(3 * w + 1) {
+            assert_eq!(row[0], 0);
+            for &rgb in row[1..].as_chunks::<3>().0 {
+                pixels.push(rgb);
+            }
+        }
+        (w, h, pixels)
+    }
+
+    fn count_warm_cut_pixels(pixels: &[[u8; 3]]) -> usize {
+        pixels
+            .iter()
+            .filter(|&&[r, _, b]| r > b.saturating_add(40))
+            .count()
+    }
+
+    #[test]
+    fn parse_views_and_clips() {
+        for name in [
+            "iso",
+            "iso-back",
+            "iso-bottom",
+            "front",
+            "back",
+            "right",
+            "left",
+            "top",
+            "bottom",
+            "sheet",
+        ] {
+            let v = RenderView::parse(name).unwrap();
+            assert_eq!(v.as_str(), name);
+            assert_eq!(RenderView::parse(&format!(" {name} ")).unwrap(), v);
+        }
+        assert!(RenderView::parse("persp").is_err());
+
+        let px = ClipPlane::parse("x").unwrap();
+        assert_eq!(
+            px,
+            ClipPlane {
+                axis: ClipAxis::X,
+                offset: 0.0,
+                keep_negative: true
+            }
+        );
+        assert_eq!(px.to_spec(), "x");
+        assert_eq!(ClipPlane::parse("+x=0").unwrap().to_spec(), "x");
+        assert_eq!(
+            ClipPlane::parse("x=-0.0").unwrap().offset.to_bits(),
+            0.0f64.to_bits()
+        );
+        assert_eq!(ClipPlane::parse("-x=0").unwrap().to_spec(), "-x");
+
+        let py = ClipPlane::parse("+y=12.5").unwrap();
+        assert_eq!(
+            py,
+            ClipPlane {
+                axis: ClipAxis::Y,
+                offset: 12.5,
+                keep_negative: true
+            }
+        );
+        assert_eq!(py.to_spec(), "y=12.5");
+
+        let nz = ClipPlane::parse("-z=-3").unwrap();
+        assert_eq!(
+            nz,
+            ClipPlane {
+                axis: ClipAxis::Z,
+                offset: -3.0,
+                keep_negative: false
+            }
+        );
+        assert_eq!(nz.to_spec(), "-z=-3");
+        for bad in ["", "w", "x=", "x=abc", "x=nan", "x=inf", "xy=1"] {
+            assert!(ClipPlane::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn all_presets_sheet_and_cut_caps() {
+        let src = r#"partdown 2
+part "Asymmetric" {
+  sketch s0 on xy { r = rect(20, 12) }
+  base = extrude(s0, 6)
+  sketch s1 on base.top { b = circle(d: 5, center: [6, 3]) }
+  boss = extrude(s1, 6)
+}"#;
+        let model = evaluate(&parse(src).unwrap(), &BTreeMap::new()).unwrap();
+        let default_png = render_png(&model).unwrap();
+        let iso_png = render_png_with(&model, &RenderOptions::default()).unwrap();
+        assert_eq!(default_png, iso_png);
+
+        // Render every view preset and check distinctness across orthogonal/iso views.
+        let mut rendered = Vec::new();
+        for preset in [
+            RenderView::Iso,
+            RenderView::IsoBack,
+            RenderView::IsoBottom,
+            RenderView::Front,
+            RenderView::Back,
+            RenderView::Right,
+            RenderView::Left,
+            RenderView::Top,
+            RenderView::Bottom,
+            RenderView::Sheet,
+        ] {
+            let png = render_png_with(
+                &model,
+                &RenderOptions {
+                    view: preset,
+                    clips: vec![],
+                },
+            )
+            .unwrap();
+            let (w, h, pixels) = decode_rgb_png(&png);
+            assert_eq!((w, h), (SIZE, SIZE));
+            assert_eq!(count_warm_cut_pixels(&pixels), 0, "{preset:?}");
+            rendered.push((preset, png, pixels));
+        }
+        for i in 0..rendered.len() {
+            for j in (i + 1)..rendered.len() {
+                assert_ne!(
+                    rendered[i].1, rendered[j].1,
+                    "{:?} == {:?}",
+                    rendered[i].0, rendered[j].0
+                );
+            }
+        }
+
+        // Sheet view has 1px crosshair border and panel labels in all 4 quadrants.
+        let sheet_pixels = &rendered.last().unwrap().2;
+        assert_eq!(sheet_pixels[PANEL_SIZE * SIZE + 5], BORDER_RGB);
+        assert_eq!(sheet_pixels[5 * SIZE + PANEL_SIZE], BORDER_RGB);
+        for (ox, oy) in [
+            (0, 0),
+            (PANEL_SIZE, 0),
+            (0, PANEL_SIZE),
+            (PANEL_SIZE, PANEL_SIZE),
+        ] {
+            let mut label_hits = 0;
+            for y in (oy + 10)..(oy + 17) {
+                for x in (ox + 10)..(ox + 50) {
+                    if sheet_pixels[y * SIZE + x] == LABEL_RGB {
+                        label_hits += 1;
+                    }
+                }
+            }
+            assert!(label_hits > 10, "missing label at ({ox}, {oy})");
+        }
+
+        // keep_negative == true cut cap (faces +X, visible in Iso and Right).
+        let pos_cut = render_png_with(
+            &model,
+            &RenderOptions {
+                view: RenderView::Iso,
+                clips: vec![ClipPlane::parse("x=0").unwrap()],
+            },
+        )
+        .unwrap();
+        let (_, _, pos_pixels) = decode_rgb_png(&pos_cut);
+        assert!(count_warm_cut_pixels(&pos_pixels) > 2000);
+
+        // keep_negative == false with non-zero offset (faces -X, visible in IsoBack and Left).
+        let neg_cut = render_png_with(
+            &model,
+            &RenderOptions {
+                view: RenderView::IsoBack,
+                clips: vec![ClipPlane::parse("-x=2").unwrap()],
+            },
+        )
+        .unwrap();
+        let (_, _, neg_pixels) = decode_rgb_png(&neg_cut);
+        assert!(count_warm_cut_pixels(&neg_pixels) > 2000);
+
+        // Two simultaneously visible intersecting caps (x=0 faces +X, -y=0 faces -Y; both face Iso).
+        let quarter_cut = render_png_with(
+            &model,
+            &RenderOptions {
+                view: RenderView::Iso,
+                clips: vec![
+                    ClipPlane::parse("x=0").unwrap(),
+                    ClipPlane::parse("-y=0").unwrap(),
+                ],
+            },
+        )
+        .unwrap();
+        let (_, _, quarter_pixels) = decode_rgb_png(&quarter_cut);
+        assert!(count_warm_cut_pixels(&quarter_pixels) > 2000);
+        assert_ne!(pos_cut, quarter_cut);
+    }
+
+    #[test]
+    fn boundary_and_step_plane_clips_avoid_phantom_sheets() {
+        // Stepped solid clipped at the step plane z=6 keeping z>=6 keeps only the 5 mm boss
+        // (its projected area in Top view is a small circle, not the full 20x12 base).
+        let stepped = evaluate(
+            &parse(
+                r#"partdown 2
+part "Stepped" {
+  sketch s0 on xy { r = rect(20, 12) }
+  base = extrude(s0, 6)
+  sketch s1 on base.top { b = circle(d: 5, center: [6, 3]) }
+  boss = extrude(s1, 6)
+}"#,
+            )
+            .unwrap(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let boss_only_bottom = render_png_with(
+            &stepped,
+            &RenderOptions {
+                view: RenderView::Bottom,
+                clips: vec![ClipPlane::parse("-z=6").unwrap()],
+            },
+        )
+        .unwrap();
+        let (_, _, boss_pixels) = decode_rgb_png(&boss_only_bottom);
+        let warm = count_warm_cut_pixels(&boss_pixels);
+        assert!(warm > 2000, "boss underside should show warm cut cap");
+        // In Bottom view looking at a circular boss fitted to the frame, the corners
+        // of the 768x768 image must be background (a 20x12 rectangle would cover far more width/aspect).
+        assert_eq!(boss_pixels[10 * SIZE + 10], super::BG);
+
+        // Clipping at the outer boundary leaving zero volume must error cleanly.
+        let box_part = evaluate(
+            &parse(
+                r#"partdown 2
+part "Box" {
+  sketch s on xy { r = rect(10, 10, center: [5, 5]) }
+  b = extrude(s, 10)
+}"#,
+            )
+            .unwrap(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert!(
+            render_png_with(
+                &box_part,
+                &RenderOptions {
+                    view: RenderView::Iso,
+                    clips: vec![ClipPlane::parse("x=0").unwrap()],
+                },
+            )
+            .is_err()
+        );
+        assert!(
+            render_png_with(
+                &box_part,
+                &RenderOptions {
+                    view: RenderView::Iso,
+                    clips: vec![
+                        ClipPlane::parse("x=5").unwrap(),
+                        ClipPlane::parse("-x=5").unwrap(),
+                    ],
+                },
+            )
+            .is_err()
+        );
+    }
 }

@@ -442,3 +442,148 @@ fn v2_step_attachment_and_inverse_are_rigid() {
         assert!(measure::mass_properties(&returned).centre.dist(center) < LINEAR);
     }
 }
+
+#[test]
+fn render_views_and_clips_cli() {
+    let d = Dir::new("render_views");
+    d.write(
+        "asym.part",
+        r#"partdown 2
+part "Asym" {
+  sketch s0 on xy { r = rect(20, 12) }
+  base = extrude(s0, 6)
+  sketch s1 on base.top { b = circle(d: 5, center: [6, 3]) }
+  boss = extrude(s1, 6)
+}"#,
+    );
+    let iso = d.run(&["render", "asym.part", "-o", "iso.png"], 0);
+    assert_eq!(iso["ok"], true);
+    assert_eq!(iso["view"], "iso");
+    assert!(iso.get("clips").is_none());
+
+    let front = d.run(
+        &["render", "asym.part", "--view", "front", "-o", "front.png"],
+        0,
+    );
+    assert_eq!(front["view"], "front");
+
+    let bottom = d.run(
+        &[
+            "render",
+            "asym.part",
+            "--view",
+            "bottom",
+            "-o",
+            "bottom.png",
+        ],
+        0,
+    );
+    assert_eq!(bottom["view"], "bottom");
+
+    let sheet = d.run(
+        &["render", "asym.part", "--view", "sheet", "-o", "sheet.png"],
+        0,
+    );
+    assert_eq!(sheet["view"], "sheet");
+
+    let clipped = d.run(
+        &[
+            "render",
+            "asym.part",
+            "--clip",
+            "x=0",
+            "--clip",
+            "y=0",
+            "-o",
+            "cut.png",
+        ],
+        0,
+    );
+    assert_eq!(clipped["ok"], true);
+    assert_eq!(clipped["clips"], serde_json::json!(["x", "y"]));
+
+    let iso_bytes = fs::read(d.0.join("iso.png")).unwrap();
+    let front_bytes = fs::read(d.0.join("front.png")).unwrap();
+    let bottom_bytes = fs::read(d.0.join("bottom.png")).unwrap();
+    let sheet_bytes = fs::read(d.0.join("sheet.png")).unwrap();
+    let cut_bytes = fs::read(d.0.join("cut.png")).unwrap();
+    for b in [
+        &iso_bytes,
+        &front_bytes,
+        &bottom_bytes,
+        &sheet_bytes,
+        &cut_bytes,
+    ] {
+        assert_eq!(&b[..8], b"\x89PNG\r\n\x1a\n");
+    }
+    assert_ne!(iso_bytes, front_bytes);
+    assert_ne!(iso_bytes, bottom_bytes);
+    assert_ne!(iso_bytes, sheet_bytes);
+    assert_ne!(iso_bytes, cut_bytes);
+
+    // Duplicate clips are deduplicated in JSON and rendering.
+    let dup_clip = d.run(
+        &[
+            "render",
+            "asym.part",
+            "--clip",
+            "x=0",
+            "--clip",
+            "+x=0",
+            "-o",
+            "dup.png",
+        ],
+        0,
+    );
+    assert_eq!(dup_clip["clips"], serde_json::json!(["x"]));
+
+    // Invalid view, repeated view, malformed/missing clip, and wrong command report E_USAGE (exit 2).
+    let bad_view = d.run(&["render", "asym.part", "--view", "bogus"], 2);
+    assert_eq!(bad_view["errors"][0]["code"], "E_USAGE");
+    let repeated_view = d.run(
+        &["render", "asym.part", "--view", "iso", "--view", "top"],
+        2,
+    );
+    assert_eq!(repeated_view["errors"][0]["code"], "E_USAGE");
+    let missing_view = d.run(&["render", "asym.part", "--view"], 2);
+    assert_eq!(missing_view["errors"][0]["code"], "E_USAGE");
+    let bad_clip = d.run(&["render", "asym.part", "--clip", "w=1"], 2);
+    assert_eq!(bad_clip["errors"][0]["code"], "E_USAGE");
+    let missing_clip = d.run(&["render", "asym.part", "--clip"], 2);
+    assert_eq!(missing_clip["errors"][0]["code"], "E_USAGE");
+    let wrong_cmd_view = d.run(&["check", "asym.part", "--view", "top"], 2);
+    assert_eq!(wrong_cmd_view["errors"][0]["code"], "E_USAGE");
+    let wrong_cmd_clip = d.run(&["build", "asym.part", "--clip", "x=0"], 2);
+    assert_eq!(wrong_cmd_clip["errors"][0]["code"], "E_USAGE");
+
+    // Clipping away all geometry reports E_RENDER (exit 1).
+    let empty = d.run(
+        &["render", "asym.part", "--clip", "z=-50", "-o", "empty.png"],
+        1,
+    );
+    assert_eq!(empty["errors"][0]["code"], "E_RENDER");
+    assert!(!d.0.join("empty.png").exists());
+
+    // Assembly rendering also supports --view and --clip.
+    d.write("link.part", include_str!("../examples/link.part"));
+    d.write("pair.asm", include_str!("../examples/pair.asm"));
+    let asm_sheet = d.run(
+        &[
+            "render",
+            "pair.asm",
+            "--view",
+            "sheet",
+            "--clip",
+            "x=2",
+            "-o",
+            "pair_sheet.png",
+        ],
+        0,
+    );
+    assert_eq!(asm_sheet["ok"], true);
+    assert_eq!(asm_sheet["view"], "sheet");
+    assert_eq!(
+        &fs::read(d.0.join("pair_sheet.png")).unwrap()[..8],
+        b"\x89PNG\r\n\x1a\n"
+    );
+}

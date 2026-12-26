@@ -80,6 +80,11 @@ impl Compiled {
     pub fn render_png(&self) -> Result<Vec<u8>, String> {
         render::render(&self.solid)
     }
+
+    /// Render a deterministic orthographic PNG preview with view/clip options from the cached B-rep.
+    pub fn render_png_with(&self, options: &RenderOptions) -> Result<Vec<u8>, String> {
+        render::render_with(&self.solid, options)
+    }
 }
 
 pub fn parse_blank(source: &str) -> Result<Blank, String> {
@@ -102,4 +107,4 @@ pub use parser::assembly::{
     Assembly, Relationship, compile_assembly, compile_assembly_with, is_assembly,
 };
 mod render;
-pub use render::render_png;
+pub use render::{ClipAxis, ClipPlane, RenderOptions, RenderView, render_png, render_png_with};

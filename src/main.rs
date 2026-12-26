@@ -39,7 +39,7 @@ fn help(cmd: &str) -> Result<(), String> {
             "Usage: partup check FILE [--json] [--set NAME=VALUE]...\n\nBuild the model in memory and print dimensions in mm. No file is written."
         ),
         "render" => println!(
-            "Usage: partup render FILE [-o OUTPUT.png] [--json] [--force] [--set NAME=VALUE]...\n\nWrite a 768 × 768 orthographic preview. Use --force to replace an existing output."
+            "Usage: partup render FILE [-o OUTPUT.png] [--view VIEW] [--clip SPEC]... [--json] [--force] [--set NAME=VALUE]...\n\nWrite a 768 × 768 orthographic preview. Use --force to replace an existing output.\n  --view VIEW          Camera preset: iso (default), iso-back, iso-bottom, front, back, right, left, top, bottom, sheet\n  --clip SPEC          Section half-space clip [+-]x|y|z[=<mm>] (repeatable; defaults to keeping <= offset)"
         ),
         "info" => println!(
             "Usage: partup info FILE [--set NAME=VALUE]... [--json]\n\nShow the resolved dimensions, volume, solid count, parameters and ranges.\n  --json    Emit machine-readable output."
@@ -70,6 +70,8 @@ struct Options {
     uuids: partup::UuidPolicy,
     json: bool,
     force: bool,
+    view: Option<partup::RenderView>,
+    clips: Vec<partup::ClipPlane>,
     input: PathBuf,
     output: Option<PathBuf>,
     overrides: BTreeMap<String, f64>,
@@ -126,6 +128,19 @@ fn options() -> Result<Option<Options>, String> {
                 };
             }
             "--force" if matches!(o.cmd.as_str(), "build" | "render") && !o.force => o.force = true,
+            "--view" if o.cmd == "render" && o.view.is_none() => {
+                let value = args.next().ok_or("expected view preset after --view")?;
+                let spec = value.to_str().ok_or("invalid view preset")?;
+                o.view = Some(partup::RenderView::parse(spec)?);
+            }
+            "--clip" if o.cmd == "render" => {
+                let value = args.next().ok_or("expected clip spec after --clip")?;
+                let spec = value.to_str().ok_or("invalid clip spec")?;
+                let clip = partup::ClipPlane::parse(spec)?;
+                if !o.clips.contains(&clip) {
+                    o.clips.push(clip);
+                }
+            }
             "--json" if o.cmd != "example" && !o.json => o.json = true,
             "-o" | "--output"
                 if matches!(o.cmd.as_str(), "build" | "render") && o.output.is_none() =>
@@ -265,7 +280,11 @@ fn run(o: &Options) -> Result<(), Failure> {
         }
         if let Some(out) = output {
             if o.cmd == "render" {
-                out.publish(&a.render_png().map_err(render)?)?
+                let ro = partup::RenderOptions {
+                    view: o.view.unwrap_or_default(),
+                    clips: o.clips.clone(),
+                };
+                out.publish(&a.render_png_with(&ro).map_err(render)?)?
             } else {
                 warn(
                     "exporting all solids in the declared pose without assembly hierarchy, joints or metadata",
@@ -299,7 +318,11 @@ fn run(o: &Options) -> Result<(), Failure> {
         }
         if let Some(out) = output {
             if o.cmd == "render" {
-                out.publish(&compiled.render_png().map_err(render)?)?
+                let ro = partup::RenderOptions {
+                    view: o.view.unwrap_or_default(),
+                    clips: o.clips.clone(),
+                };
+                out.publish(&compiled.render_png_with(&ro).map_err(render)?)?
             } else {
                 if model.metadata != Default::default()
                     || !model.frames.is_empty()
@@ -322,10 +345,18 @@ fn run(o: &Options) -> Result<(), Failure> {
         (model.name.clone(), g, part.version)
     };
     if o.json {
-        println!(
-            "{}",
-            json!({"ok":true,"command":o.cmd,"file":o.input.to_string_lossy(),"partdown_version":version as u8,"name":name,"dimensions_mm":g.dimensions,"volume_mm3":g.volume,"solids":g.solids,"output":o.output.as_ref().map(|p|p.to_string_lossy()),"warnings":warnings,"errors":[]})
-        );
+        let mut payload = json!({"ok":true,"command":o.cmd,"file":o.input.to_string_lossy(),"partdown_version":version as u8,"name":name,"dimensions_mm":g.dimensions,"volume_mm3":g.volume,"solids":g.solids,"output":o.output.as_ref().map(|p|p.to_string_lossy()),"warnings":warnings,"errors":[]});
+        if o.cmd == "render" {
+            let map = payload.as_object_mut().unwrap();
+            map.insert("view".into(), json!(o.view.unwrap_or_default().as_str()));
+            if !o.clips.is_empty() {
+                map.insert(
+                    "clips".into(),
+                    json!(o.clips.iter().map(|c| c.to_spec()).collect::<Vec<_>>()),
+                );
+            }
+        }
+        println!("{payload}");
     } else if let Some(path) = &o.output {
         println!("Wrote {}", path.display())
     } else {
