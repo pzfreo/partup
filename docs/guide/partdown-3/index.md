@@ -74,6 +74,21 @@ The [power key](https://github.com/HermiTech-L3C/RAVEN-AMPS/blob/55382f33c08f022
 
 [Independent PartUp tests](https://github.com/pzfreo/partup/blob/main/tests/evidence_controls.rs) check different dimensions, including the two offsets of a three-point arc and the overall extent of a round-ended slot.
 
+## Select the entry side of a hole
+
+Use `pad.top.near([x,y,z])` or `pad.bottom.near([x,y,z])` to select a named cap by a world point. Choose a point strictly inside the surviving face. Supply the drilling centres separately with `at`. All centres must lie on the same selected fragment.
+
+```text
+partdown 3
+part "Socket" {
+  sketch face on xy { outline=rect(26 mm,18 mm) }
+  pad=extrude(face,8 mm)
+  ports=hole(pad.bottom.near([0 mm,0 mm,0 mm]),at:[[-7 mm,3 mm],[4 mm,-5 mm]],d:2 mm,depth:3 mm)
+}
+```
+
+For this ascending XY extrusion, the bottom frame preserves X and reverses Y. The two holes enter at (−7, −3, 0) and (4, 5, 0) mm and end at Z = 3 mm. To drill from the top instead, replace the receiver with `pad.top.near([0 mm,0 mm,8 mm])`. With the same local pairs the entries become (−7, 3, 8) and (4, −5, 8) mm and the floors lie at Z = 5 mm. Both variants remove 6π mm³.
+
 ## Tubes in Partdown 3
 
 Use `tube(spline([[0,0,0],[1,0,5],[3,0,10],[6,0,15]]),d:2)` for a solid rod or add `wall:0.4` for a hollow tube. PartUp also accepts `along:spline(...)`. The listed positions are interpolation points. The outside radius is half the diameter and the inside radius is the outside radius minus the wall thickness.

@@ -793,6 +793,8 @@ In a sketch on the unmodified cap of the first linear extrusion, `mark = band & 
 
 For `hole(base.top.near([-8,0,5]), at:[[-6,3],[-6,-3]], d:2)` and directional faces such as `hole(boss.right.near([5,2,4]), at:[0,0], d:2)`, the 3D witness must be inside the named face on the solid immediately before drilling. The point selects a single surviving planar fragment (including split caps or walls) while `at:` remains the separate drilling coordinate in that face's plane. All drilling centres must project onto the interior of that same fragment. Edges, witnesses away from the surface, mismatched face roles, and patterns spanning fragments fail. The check applies to `top`, `bottom`, `start`, `end`, `right`, `left`, `front`, and `back`.
 
+For [Partdown 3 hole entry](guide/partdown-3/index.md#select-the-entry-side-of-a-hole) on an ascending XY extrusion, the bottom frame reverses the second local coordinate and the top frame preserves it.
+
 The [independent tests](https://github.com/pzfreo/partup/blob/main/tests/support_outline.rs) integrate a band across a triangle, repeat the integral with corner rounds and measure two cylindrical bores on a grooved deck after STEP transfer.
 
 ### Straight ribs

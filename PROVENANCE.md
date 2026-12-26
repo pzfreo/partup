@@ -13,6 +13,10 @@ Evidence for this milestone, linked by revision:
 
 These larger source files are outside the current subset. Only their structural observations inform this milestone. Future entries should identify the source revision, observed rule, local assumptions and independent test.
 
+## Point-qualified Partdown 3 drilling (#145)
+
+An original asymmetric pair of blind holes tests the named entry side independently of its world-space selection point. Subtract two cylinders from the block and use their first moments to distinguish local Y reversal from entry depth. The control uses only locally generated solids.
+
 ## Reusing preview meshes
 
 For #155, an original rectangular plate with a central hole tests changing the width after preparing a view. Compare the PNG and fallback warnings with fresh rendering from the same PartUp solid. A synthetic warning tests preservation across repeated reports.
