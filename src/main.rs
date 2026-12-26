@@ -15,7 +15,8 @@ Usage: partup <command> [options]
   check    Validate a design and show dimensions
   info     Inspect parameters, ranges, bounds and geometry
   inspect  Summarize analytic B-rep surfaces (.step, .part, .asm)
-  diff     Compare geometry and analytic surfaces of two files
+  survey   Survey recognized features, patterns and AP242 PMI (.step, .part, .asm)
+  diff     Compare geometry, ranked features and PMI of two files
   build    Write a STEP file (and optional PNG preview)
   render   Write a PNG preview (.part, .asm, .step)
 
@@ -57,8 +58,11 @@ fn help(cmd: &str) -> Result<(), String> {
         "inspect" => println!(
             "Usage: partup inspect FILE [--planes] [--cylinders] [--cones] [--tori] [--near X,Y,Z --radius R] [--set NAME=VALUE]... [--json]\n\nSummarize analytic B-rep surfaces (planes, cylinders, cones, tori) for a .step, .part, or .asm file.\n  --planes             Include grouped planar faces\n  --cylinders          Include cylindrical faces with axial span and convex/concave sense\n  --cones              Include conical faces\n  --tori               Include toroidal faces\n  --near X,Y,Z         Filter faces whose bounding box lies within --radius R of [X,Y,Z]\n  --radius R           Search radius in mm (requires --near)"
         ),
+        "survey" => println!(
+            "Usage: partup survey FILE [--part N] [--set NAME=VALUE]... [--json]\n\nRecognize holes, bosses, pockets, slots, fillets, chamfers, repeated patterns and AP242 semantic PMI in plain terms for a .step, .part, or .asm file.\n  --part N             Select 0-based part definition in a multi-part STEP file"
+        ),
         "diff" => println!(
-            "Usage: partup diff FILE_A FILE_B [--set NAME=VALUE]... [--json]\n\nCompare volume, bounding box, face/solid counts, and analytic surfaces between two .step, .part, or .asm files."
+            "Usage: partup diff FILE_A FILE_B [--set NAME=VALUE]... [--json]\n\nCompare volume, bounding box, analytic surfaces, ranked feature/spatial differences (largest first), and AP242 PMI between two .step, .part, or .asm files."
         ),
         "build" => println!(
             "Usage: partup build FILE [--json] [--force] [-o OUTPUT.step] [--render OUTPUT.png] [--view VIEW] [--clip SPEC]... [--set NAME=VALUE]... [--ap242] [--no-uuids | --uuid-namespace UUID]\n\n  -o, --output PATH      Write STEP to PATH (default: FILE with .step extension)\n  --render PATH          Also write a PNG preview from the same built B-rep\n  --view VIEW            Camera preset for --render\n  --clip SPEC            Section clip for --render (repeatable)\n  --ap242                Request AP242 even without manufacturing data\n  --no-uuids             Omit stable AP242 identifiers\n  --uuid-namespace UUID  Use this part namespace and select AP242\n\nUse --force to replace an existing output after success. Geometry defaults to AP214. PMI selects AP242.\nAssembly files produce a flat AP214 snapshot of the declared pose."
@@ -94,6 +98,7 @@ struct Options {
     inspect: partup::InspectOptions,
     near_point: Option<[f64; 3]>,
     near_radius: Option<f64>,
+    part_index: Option<usize>,
     input: PathBuf,
     input_b: Option<PathBuf>,
     output: Option<PathBuf>,
@@ -159,7 +164,7 @@ fn options() -> Result<Option<Options>, String> {
             }
             return Ok(None);
         }
-        "example" | "render" | "build" | "check" | "info" | "inspect" | "diff" => {}
+        "example" | "render" | "build" | "check" | "info" | "inspect" | "survey" | "diff" => {}
         _ => return Err(format!("unknown command '{cmd}'")),
     }
     let mut o = Options {
@@ -235,6 +240,14 @@ fn options() -> Result<Option<Options>, String> {
                     .ok_or_else(|| format!("expected nonnegative finite radius, got '{spec}'"))?;
                 o.near_radius = Some(r);
             }
+            "--part" if o.cmd == "survey" && o.part_index.is_none() => {
+                let value = args.next().ok_or("expected part index after --part")?;
+                let spec = value.to_str().ok_or("invalid --part index")?;
+                let idx = spec.trim().parse::<usize>().map_err(|_| {
+                    format!("expected non-negative integer after --part, got '{spec}'")
+                })?;
+                o.part_index = Some(idx);
+            }
             "--json" if o.cmd != "example" && !o.json => o.json = true,
             "-o" | "--output"
                 if matches!(o.cmd.as_str(), "build" | "render") && o.output.is_none() =>
@@ -293,7 +306,10 @@ fn options() -> Result<Option<Options>, String> {
         (None, Some(_)) => return Err("--radius requires --near X,Y,Z".into()),
         (None, None) => {}
     }
-    if matches!(o.cmd.as_str(), "info" | "render" | "inspect")
+    if o.cmd == "survey" && o.part_index.is_some() && !is_step_path(&o.input) {
+        return Err("--part requires a .step or .stp input".into());
+    }
+    if matches!(o.cmd.as_str(), "info" | "render" | "inspect" | "survey")
         && is_step_path(&o.input)
         && !o.overrides.is_empty()
     {
@@ -638,33 +654,46 @@ fn print_diff(
     file_a: &Path,
     file_b: &Path,
     diff: &partup::DiffReport,
+    #[cfg(feature = "survey")] ranked: Option<&partup::RankedDiffReport>,
     warnings: &[String],
     as_json: bool,
 ) {
+    #[cfg(feature = "survey")]
+    let unchanged = diff.unchanged
+        && !ranked.is_some_and(|r| r.verdict == "changed" || r.pmi_diff.has_pmi_changes);
+    #[cfg(not(feature = "survey"))]
+    let unchanged = diff.unchanged;
+
     if as_json {
-        println!(
-            "{}",
-            json!({
-                "ok": true,
-                "command": "diff",
-                "file_a": file_a.to_string_lossy(),
-                "file_b": file_b.to_string_lossy(),
-                "unchanged": diff.unchanged,
-                "delta_volume_mm3": diff.delta_volume_mm3,
-                "delta_bbox_min_mm": diff.delta_bbox_min_mm,
-                "delta_bbox_max_mm": diff.delta_bbox_max_mm,
-                "delta_faces": diff.delta_faces,
-                "delta_solids": diff.delta_solids,
-                "changed_region_bbox_mm": diff.changed_region_bbox_mm,
-                "added_surfaces": diff.added_surfaces.iter().map(surface_change_json).collect::<Vec<_>>(),
-                "removed_surfaces": diff.removed_surfaces.iter().map(surface_change_json).collect::<Vec<_>>(),
-                "warnings": warnings,
-                "errors": [],
-            })
-        );
+        #[cfg_attr(not(feature = "survey"), allow(unused_mut))]
+        let mut payload = json!({
+            "ok": true,
+            "command": "diff",
+            "file_a": file_a.to_string_lossy(),
+            "file_b": file_b.to_string_lossy(),
+            "unchanged": unchanged,
+            "delta_volume_mm3": diff.delta_volume_mm3,
+            "delta_bbox_min_mm": diff.delta_bbox_min_mm,
+            "delta_bbox_max_mm": diff.delta_bbox_max_mm,
+            "delta_faces": diff.delta_faces,
+            "delta_solids": diff.delta_solids,
+            "changed_region_bbox_mm": diff.changed_region_bbox_mm,
+            "added_surfaces": diff.added_surfaces.iter().map(surface_change_json).collect::<Vec<_>>(),
+            "removed_surfaces": diff.removed_surfaces.iter().map(surface_change_json).collect::<Vec<_>>(),
+            "warnings": warnings,
+            "errors": [],
+        });
+        #[cfg(feature = "survey")]
+        if let Some(r) = ranked {
+            payload
+                .as_object_mut()
+                .unwrap()
+                .insert("analysis".into(), cli_survey::ranked_diff_json(r));
+        }
+        println!("{payload}");
         return;
     }
-    if diff.unchanged {
+    if unchanged {
         println!("Unchanged ({} vs {})", file_a.display(), file_b.display());
         return;
     }
@@ -681,6 +710,10 @@ fn print_diff(
             "  Changed bbox  [{:.3}, {:.3}, {:.3}] .. [{:.3}, {:.3}, {:.3}] mm",
             lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]
         );
+    }
+    #[cfg(feature = "survey")]
+    if let Some(r) = ranked {
+        cli_survey::print_ranked_diff_human(r);
     }
     if !diff.removed_surfaces.is_empty() {
         println!("  Removed ({}):", diff.removed_surfaces.len());
@@ -734,6 +767,15 @@ impl LoadedInput {
             Self::Step(s) => s.inspect(options),
         }
     }
+
+    #[cfg(feature = "survey")]
+    fn step_bytes(&self) -> partup::Result<Vec<u8>> {
+        match self {
+            Self::Part(c) => Ok(c.export_step()?.into_bytes()),
+            Self::Assembly(a) => Ok(a.export_step()?.into_bytes()),
+            Self::Step(s) => Ok(s.raw_step().to_vec()),
+        }
+    }
 }
 
 fn load_any(
@@ -775,11 +817,46 @@ fn load_any(
     }
 }
 
+#[cfg(feature = "survey")]
+mod cli_survey;
 mod diagnostics;
 mod output;
 use diagnostics::{Failure, diagnostic};
 
 fn run(o: &Options) -> Result<(), Failure> {
+    if o.cmd == "survey" {
+        #[cfg(not(feature = "survey"))]
+        {
+            return Err(diagnostic(
+                &o.input,
+                "E_MODEL",
+                "survey requires PartUp built with the `survey` Cargo feature",
+            ));
+        }
+        #[cfg(feature = "survey")]
+        {
+            let mut warnings = Vec::new();
+            let report = if is_step_path(&o.input) {
+                let bytes = fs::read(&o.input).map_err(|e| diagnostic(&o.input, "E_INPUT", e))?;
+                let name = o
+                    .input
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("step");
+                partup::survey_step_bytes_part(&bytes, name, o.part_index)
+                    .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?
+            } else {
+                let loaded = load_any(&o.input, &o.overrides, &mut warnings, o.json)?;
+                let bytes = loaded
+                    .step_bytes()
+                    .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?;
+                partup::survey_step_bytes_part(&bytes, loaded.name(), o.part_index)
+                    .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?
+            };
+            cli_survey::print_survey(&o.input, &report, &warnings, o.json);
+            return Ok(());
+        }
+    }
     if o.cmd == "diff" {
         let mut warnings = Vec::new();
         let b_path = o.input_b.as_ref().unwrap();
@@ -787,7 +864,37 @@ fn run(o: &Options) -> Result<(), Failure> {
         let b = load_any(b_path, &o.overrides, &mut warnings, o.json)?;
         let diff = partup::diff_solids(a.as_solid_ref(), b.as_solid_ref())
             .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?;
-        print_diff(&o.input, b_path, &diff, &warnings, o.json);
+        #[cfg(feature = "survey")]
+        let ranked = match (a.step_bytes(), b.step_bytes()) {
+            (Ok(sa), Ok(sb)) => match partup::diff_step_bytes_ranked(&sa, &sb) {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    let msg = format!("ranked feature diff skipped: {e}");
+                    if !o.json {
+                        eprintln!("warning: {msg}");
+                    }
+                    warnings.push(msg);
+                    None
+                }
+            },
+            (Err(e), _) | (_, Err(e)) => {
+                let msg = format!("ranked feature diff skipped: {e}");
+                if !o.json {
+                    eprintln!("warning: {msg}");
+                }
+                warnings.push(msg);
+                None
+            }
+        };
+        print_diff(
+            &o.input,
+            b_path,
+            &diff,
+            #[cfg(feature = "survey")]
+            ranked.as_ref(),
+            &warnings,
+            o.json,
+        );
         return Ok(());
     }
     if o.cmd == "inspect" {
@@ -803,7 +910,7 @@ fn run(o: &Options) -> Result<(), Failure> {
             &o.input,
             "E_INPUT",
             format!(
-                "direct STEP input is supported for info, inspect, render, and diff (not {})",
+                "direct STEP input is supported for info, inspect, survey, render, and diff (not {})",
                 o.cmd
             ),
         ));
@@ -1125,7 +1232,7 @@ fn main() -> ExitCode {
             let cmd = env::args_os().nth(1).unwrap_or_default();
             if matches!(
                 cmd.to_str(),
-                Some("check" | "build" | "render" | "inspect" | "diff")
+                Some("check" | "build" | "render" | "inspect" | "survey" | "diff")
             ) && env::args_os()
                 .skip(2)
                 .take_while(|x| x != "--")

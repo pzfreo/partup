@@ -1,5 +1,11 @@
 # PartUp and partdown-conformance handover
 
+## Feature Survey, Ranked Diff, and `quiddity 0.7.4` (post-0.2.8)
+
+- Upgraded `haecceity` and `quiddity` to `=0.7.4` across `partup` (optional default feature `survey = ["dep:quiddity", "dep:haecceity"]`) and `verify/`.
+- Added `partup survey <FILE> [--part N] [--json]` (`src/survey.rs`, `src/survey/pmi.rs`) using `quiddity 0.7.4` (`recognition/7`) and `haecceity::pmi::read` to report holes, bosses, pockets, slots, fillets, chamfers, repeated patterns, face accounting, and attached AP242 semantic PMI in plain engineering terms.
+- Upgraded `partup diff <A> <B> [--json]` (`src/survey/diff.rs`) with `quiddity::correspondence::correspond`, bidirectional `FaceProbe`/`KdTree` surface deviation ranked largest-first, non-context face deltas, and semantic AP242 PMI diffing (`added`, `removed`, `changed`, `needs_review`), preserving backward compatibility for all existing `diff` JSON fields. See `tests/agent_cli.rs` and `src/survey.rs`.
+
 ## Reusing preview meshes
 
 PartUp #155 adds prepare_preview() to compiled parts, assemblies and loaded STEP solids. The caller owns the resulting immutable mesh. Existing single-view and check-only paths retain their lifetimes. See tests/preview.rs.

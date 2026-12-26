@@ -20,14 +20,21 @@ base64 = "0.22"
 uuid = { version = "1.30.0", default-features = false, features = ["v5"], optional = true }
 
 [features]
-default = ["ap242"]
+default = ["ap242", "survey"]
 experimental = []
 ap242 = ["dep:haecceity", "dep:uuid"]
+survey = ["dep:quiddity", "dep:haecceity"]
 
 [dependencies.haecceity]
-version = "=0.7.3"
+version = "=0.7.4"
 optional = true
 default-features = false
+
+[dependencies.quiddity]
+version = "=0.7.4"
+optional = true
+default-features = false
+features = ["json"]
 
 [[example]]
 name = "probe"

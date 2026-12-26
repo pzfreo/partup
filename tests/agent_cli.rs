@@ -1059,3 +1059,155 @@ part "Edited" {
             .any(|s| s["kind"] == "cylinder" && s["sense"] == "concave")
     );
 }
+
+#[cfg(feature = "survey")]
+#[test]
+fn survey_and_ranked_diff_cli() {
+    let d = Dir::new("survey_diff");
+    d.write(
+        "fixture.part",
+        r#"partdown 2
+part "SurveyFixture" {
+  sketch base on xy { r = rect(60, 40) }
+  plate = extrude(base, 10)
+  sketch boss_s on plate.top { c = circle(d: 14, center: [16, 0]) }
+  boss = extrude(boss_s, 8)
+  sketch pock_s on plate.top { p = rect(14, 10, center: [-16, 0]) }
+  pocket = cut(pock_s, depth: 4)
+  mounts = hole(plate.top, at: ring(center: [0, 0], d: 28, count: 4), d: 5)
+}"#,
+    );
+    d.run(&["build", "fixture.part", "-o", "fixture.step"], 0);
+
+    // 1. partup survey --json works directly on .step and on .part.
+    let s_step = d.run(&["survey", "fixture.step"], 0);
+    assert_eq!(s_step["ok"], true);
+    assert_eq!(s_step["command"], "survey");
+    assert_eq!(s_step["schema_version"], "quiddity-rust/recognition/7");
+    let feats = s_step["features"].as_array().unwrap();
+    assert!(feats.iter().filter(|f| f["category"] == "hole").count() >= 4);
+    assert!(feats.iter().any(|f| f["category"] == "boss"));
+    assert!(feats.iter().any(|f| f["category"] == "pocket"));
+    assert!(!s_step["repeated_features"].as_array().unwrap().is_empty());
+
+    let s_part = d.run(&["survey", "fixture.part"], 0);
+    assert_eq!(s_part["ok"], true);
+    assert_eq!(s_part["features"].as_array().unwrap().len(), feats.len());
+
+    // Human output prints plain-terms sections.
+    let human = Command::new(env!("CARGO_BIN_EXE_partup"))
+        .current_dir(d.0.path())
+        .args(["survey", "fixture.step"])
+        .output()
+        .unwrap();
+    assert!(human.status.success());
+    let stdout = String::from_utf8(human.stdout).unwrap();
+    assert!(stdout.contains("Holes"));
+    assert!(stdout.contains("Bosses"));
+    assert!(stdout.contains("Pockets"));
+    assert!(stdout.contains("Repeated features"));
+
+    // 2. Ranked diff lists larger geometric difference strictly ahead of smaller one.
+    d.write(
+        "ref_plate.part",
+        r#"partdown 2
+part "Plate" {
+  sketch s on xy { r = rect(60, 40) }
+  plate = extrude(s, 10)
+  big = hole(plate.top, at: [-15, 0], d: 8)
+  small = hole(plate.top, at: [15, 0], d: 4)
+}"#,
+    );
+    d.write(
+        "mod_plate.part",
+        r#"partdown 2
+part "Plate" {
+  sketch s on xy { r = rect(60, 40) }
+  plate = extrude(s, 10)
+  big = hole(plate.top, at: [-15, 0], d: 14)
+  small = hole(plate.top, at: [15, 0], d: 4.5)
+}"#,
+    );
+    d.run(&["build", "ref_plate.part", "-o", "ref_plate.step"], 0);
+    let ranked_diff = d.run(&["diff", "ref_plate.step", "mod_plate.part"], 0);
+    assert_eq!(ranked_diff["ok"], true);
+    assert_eq!(ranked_diff["unchanged"], false);
+    let analysis = &ranked_diff["analysis"];
+    assert_eq!(analysis["verdict"], "changed");
+    assert!(analysis["max_surface_deviation_mm"].as_f64().unwrap() > 2.5);
+    let diffs = analysis["differences"].as_array().unwrap();
+    assert!(
+        diffs.len() >= 2,
+        "expected at least 2 ranked diffs: {diffs:?}"
+    );
+    assert_eq!(diffs[0]["rank"], 1);
+    assert!(
+        diffs[0]["max_deviation_mm"].as_f64().unwrap()
+            > diffs[1]["max_deviation_mm"].as_f64().unwrap(),
+        "expected largest difference ranked first: {diffs:?}"
+    );
+    assert!(
+        diffs[0]["summary"].as_str().unwrap().contains("14"),
+        "expected larger Ø14 hole change first, got {}",
+        diffs[0]["summary"]
+    );
+
+    // 3. AP242 PMI survey and PMI-only diff detection (requires both survey and ap242).
+    #[cfg(feature = "ap242")]
+    {
+        d.write(
+            "pmi_a.part",
+            r#"partdown 2
+part "PmiPlate" {
+  sketch s on xy { r = rect(40, 30) }
+  plate = extrude(s, 10)
+  bore = hole(plate.top, at: [0, 0], d: 8)
+  datum A = face(plate.bottom)
+  tolerance bore_fit = size(bore.wall, fit: "H7")
+  tolerance bore_pos = position(bore.wall, within: 0.1, from: [A])
+}"#,
+        );
+        d.write(
+            "pmi_b.part",
+            r#"partdown 2
+part "PmiPlate" {
+  sketch s on xy { r = rect(40, 30) }
+  plate = extrude(s, 10)
+  bore = hole(plate.top, at: [0, 0], d: 8)
+  datum A = face(plate.bottom)
+  tolerance bore_fit = size(bore.wall, fit: "H7")
+  tolerance bore_pos = position(bore.wall, within: 0.2, from: [A])
+}"#,
+        );
+        d.run(&["build", "pmi_a.part", "-o", "pmi_a.step"], 0);
+        d.run(&["build", "pmi_b.part", "-o", "pmi_b.step"], 0);
+
+        let pmi_survey = d.run(&["survey", "pmi_a.step"], 0);
+        assert_eq!(pmi_survey["pmi"]["has_pmi"], true);
+        assert_eq!(pmi_survey["pmi"]["datums"][0]["label"], "A");
+
+        let pmi_diff = d.run(&["diff", "pmi_a.step", "pmi_b.step"], 0);
+        assert_eq!(pmi_diff["unchanged"], false);
+        assert_eq!(pmi_diff["analysis"]["pmi_diff"]["has_pmi_changes"], true);
+        assert!(
+            !pmi_diff["analysis"]["pmi_diff"]["changed"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    // 4. Out-of-range --part fails cleanly with E_MODEL; --part on .part and --set on STEP are E_USAGE.
+    assert_eq!(
+        d.run(&["survey", "fixture.step", "--part", "99"], 1)["errors"][0]["code"],
+        "E_MODEL"
+    );
+    assert_eq!(
+        d.run(&["survey", "fixture.part", "--part", "0"], 2)["errors"][0]["code"],
+        "E_USAGE"
+    );
+    assert_eq!(
+        d.run(&["survey", "fixture.step", "--set", "x=1"], 2)["errors"][0]["code"],
+        "E_USAGE"
+    );
+}

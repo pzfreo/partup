@@ -68,6 +68,7 @@ These commands require PartUp 0.2.5 or later. Check `partup build --help` for `-
 partup check jig.part --json
 partup info jig.part --slices z:11 --json
 partup inspect jig.step --planes --cylinders --near 0,0,3 --radius 15 --json
+partup survey jig.step --json
 partup diff before.step after.part --json
 partup build jig.part --json -o jig.step --render jig.png --view sheet
 partup render jig.step --view bottom --clip z=3 --json -o cut.png --force
@@ -77,7 +78,8 @@ Read one JSON object from stdout. On success, `ok` is true, `errors` is empty an
 
 - **`info`** accepts `.part`, `.asm`, or direct `.step`/`.stp` inputs. It adds `bbox_min_mm` and `bbox_max_mm` to the existing JSON schema and supports optional `--slices AXIS[:COUNT]` cross-section area profiles along `x`, `y`, or `z`.
 - **`inspect`** summarizes analytic B-rep surfaces (`--planes`, `--cylinders`, `--cones`, `--tori`) with trimmed bounds, axial spans, and `convex`/`concave` sense, plus optional spatial filtering (`--near X,Y,Z --radius R`), for `.step`, `.part`, and `.asm` files.
-- **`diff`** compares any two `.step`, `.part`, or `.asm` files and reports `unchanged`, volume/bbox/face/solid deltas, `changed_region_bbox_mm`, and added/removed analytic surfaces.
+- **`survey`** uses `quiddity` (`recognition/7`) and `haecceity` AP242 PMI to list holes, bosses, pockets, slots, fillets, chamfers, repeated patterns, face accounting, and attached datums/fits/tolerances/notes in plain terms for `.step`, `.part`, and `.asm` files (`--part N` selects a part definition in multi-part STEPs).
+- **`diff`** compares any two `.step`, `.part`, or `.asm` files and reports `unchanged`, volume/bbox/face/solid deltas, `changed_region_bbox_mm`, added/removed analytic surfaces, and (with the default `survey` feature) an `analysis` section with rigid-motion alignment, largest-first ranked feature/face/spatial differences (`max_surface_deviation_mm`), and semantic AP242 PMI diffs (`added`, `removed`, `changed`, `needs_review`).
 - **`render`** (and single-pass **`build --render PATH`**) supports camera presets (`--view iso|iso-back|iso-bottom|front|back|right|left|top|bottom|sheet`), repeatable half-space section clips (`--clip [+-]x|y|z[=<mm>]`), direct `.step` inputs, and automatic coarse/per-face tessellation fallback with warnings if a complex imported face fails fine triangulation.
 
 Build and render check the destination before compiling. They stage output in the destination directory. New files require hard-link support. With `--force`, a successful write replaces a regular file by rename. Source files and symbolic links are protected. Rendering uses a headless 768 × 768 orthographic camera and defaults to the input basename with a `.png` suffix.
