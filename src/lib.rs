@@ -18,17 +18,23 @@ mod audit;
 mod cache;
 mod error;
 mod eval;
+mod heal;
 mod parser;
 mod step;
 pub use assembly::{
-    Assembly, Relationship, compile_assembly, compile_assembly_report, compile_assembly_with,
+    Assembly, Relationship, compile_assembly, compile_assembly_report,
+    compile_assembly_report_with_options, compile_assembly_with, compile_assembly_with_options,
     is_assembly,
 };
 pub use audit::{AuditOptions, AuditReport, AuditSeverity, AuditWarning, WallMeasurement};
 pub use cache::{BuildStats, IncrementalCache};
 pub use error::{Error, ErrorKind, Location, Result};
 pub use eval::{
-    check_preamble, compile, compile_at, compile_at_report, compile_report, evaluate, evaluate_at,
+    CompileOptions, check_preamble, compile, compile_at, compile_at_report,
+    compile_at_report_with_options, compile_at_with_options, compile_report, evaluate, evaluate_at,
+};
+pub use heal::{
+    HealMetrics, HealOptions, HealReport, ImportDiagnostics, heal_step, verify_step_roundtrip,
 };
 pub use parser::{DocumentHeader, DocumentKind, LanguageVersion, document_header, parse};
 pub use step::{UuidPolicy, export_ap242, export_ap242_with_uuids, export_step};

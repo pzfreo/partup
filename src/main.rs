@@ -14,6 +14,7 @@ Usage: partup <command> [options]
   example  List bundled designs or print their source
   check    Validate a design, run declared checks, and show dimensions
   audit    Warn about thin walls, suspect fillets, slivers, and solid gaps (.part, .asm, .step)
+  heal     Opt-in geometric/topological STEP repair with before/after audit (.step)
   info     Inspect parameters, ranges, bounds and geometry
   inspect  Summarize analytic B-rep surfaces (.step, .part, .asm)
   survey   Survey recognized features, patterns and AP242 PMI (.step, .part, .asm)
@@ -52,6 +53,9 @@ fn help(cmd: &str) -> Result<(), String> {
         "audit" => println!(
             "Usage: partup audit FILE [--min-wall MM] [--min-fillet MM] [--max-solids N] [--strict] [--json] [--set NAME=VALUE]...\n\nAudit a .part, .asm, or .step solid for B-rep/mesh validity, thin walls, tiny/suspect fillets, sliver faces, and vanished finishes.\n  --min-wall MM        Warn when minimum wall thickness < MM (default 0.8; 0 disables)\n  --min-fillet MM      Warn when fillet/blend radius < MM (default 0.15; 0 disables)\n  --max-solids N       Warn when solid count exceeds N (default 1)\n  --strict             Exit non-zero if any audit warning or check failure is found"
         ),
+        "heal" => println!(
+            "Usage: partup heal INPUT.step -o OUTPUT.step [--force] [--json] [--tolerance MM] [--max-move MM] [--strict] [--max-import-bytes N]\n\nRun opt-in geometric/topological STEP repair passes, write a healed AP214 STEP file, and report before/after audit results.\n  -o, --output PATH      Destination path for the healed AP214 STEP file (required)\n  --force                Replace an existing regular output file after success\n  --tolerance MM         Initial sewing tolerance for open-shell fallback (default 0.001 mm)\n  --max-move MM          Maximum allowed geometric displacement in mm (default 0.5 mm)\n  --strict               Exit non-zero if post-export round-trip audit still finds fatal defects"
+        ),
         "render" => println!(
             "Usage: partup render FILE [-o OUTPUT.png] [--view VIEW] [--clip SPEC]... [--json] [--force] [--set NAME=VALUE]...\n\nWrite a 768 × 768 orthographic preview for a .part, .asm, or .step file. Use --force to replace an existing output.\n  --view VIEW          Camera preset: iso (default), iso-back, iso-bottom, front, back, right, left, top, bottom, sheet\n  --clip SPEC          Section half-space clip [+-]x|y|z[=<mm>] (repeatable; defaults to keeping <= offset)"
         ),
@@ -69,7 +73,7 @@ fn help(cmd: &str) -> Result<(), String> {
             "Usage: partup diff FILE_A FILE_B [--set NAME=VALUE]... [--json]\n\nCompare volume, bounding box, analytic surfaces, ranked feature/spatial differences (largest first), and AP242 PMI between two .step, .part, or .asm files."
         ),
         "build" => println!(
-            "Usage: partup build FILE [--json] [--force] [-o OUTPUT.step] [--render OUTPUT.png] [--view VIEW] [--clip SPEC]... [--set NAME=VALUE]... [--ap242] [--no-uuids | --uuid-namespace UUID]\n\n  -o, --output PATH      Write STEP to PATH (default: FILE with .step extension)\n  --render PATH          Also write a PNG preview from the same built B-rep\n  --view VIEW            Camera preset for --render\n  --clip SPEC            Section clip for --render (repeatable)\n  --ap242                Request AP242 even without manufacturing data\n  --no-uuids             Omit stable AP242 identifiers\n  --uuid-namespace UUID  Use this part namespace and select AP242\n\nUse --force to replace an existing output after success. Geometry defaults to AP214. PMI selects AP242.\nAssembly files produce a flat AP214 snapshot of the declared pose."
+            "Usage: partup build FILE [--json] [--force] [-o OUTPUT.step] [--verify] [--render OUTPUT.png] [--view VIEW] [--clip SPEC]... [--max-import-bytes N] [--set NAME=VALUE]... [--ap242] [--no-uuids | --uuid-namespace UUID]\n\n  -o, --output PATH      Write STEP to PATH (default: FILE with .step extension)\n  --verify               Round-trip readback and strict B-rep/mesh validity audit of the exported STEP\n  --render PATH          Also write a PNG preview from the same built B-rep\n  --view VIEW            Camera preset for --render\n  --clip SPEC            Section clip for --render (repeatable)\n  --ap242                Request AP242 even without manufacturing data\n  --no-uuids             Omit stable AP242 identifiers\n  --uuid-namespace UUID  Use this part namespace and select AP242\n\nUse --force to replace an existing output after success. Geometry defaults to AP214. PMI selects AP242.\nAssembly files produce a flat AP214 snapshot of the declared pose."
         ),
         "example" => {
             println!(
@@ -83,7 +87,7 @@ fn help(cmd: &str) -> Result<(), String> {
         println!("  --json                 Write one JSON result with warnings and located errors");
     }
     println!(
-        "  --set NAME=VALUE       Override a parameter. Repeat for multiple values.\n                         Lengths use mm and angles use degrees."
+        "  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (unlimited by default)\n  --set NAME=VALUE       Override a parameter. Repeat for multiple values.\n                         Lengths use mm and angles use degrees."
     );
     Ok(())
 }
@@ -105,6 +109,10 @@ struct Options {
     part_index: Option<usize>,
     audit: bool,
     strict: bool,
+    verify: bool,
+    heal_tolerance: Option<f64>,
+    heal_max_move: Option<f64>,
+    max_import_bytes: Option<u64>,
     min_wall: Option<f64>,
     min_fillet: Option<f64>,
     max_solids: Option<usize>,
@@ -173,8 +181,8 @@ fn options() -> Result<Option<Options>, String> {
             }
             return Ok(None);
         }
-        "example" | "render" | "build" | "check" | "audit" | "info" | "inspect" | "survey"
-        | "diff" => {}
+        "example" | "render" | "build" | "check" | "audit" | "heal" | "info" | "inspect"
+        | "survey" | "diff" => {}
         _ => return Err(format!("unknown command '{cmd}'")),
     }
     let mut o = Options {
@@ -209,7 +217,9 @@ fn options() -> Result<Option<Options>, String> {
                         .into(),
                 );
             }
-            "--force" if matches!(o.cmd.as_str(), "build" | "render") && !o.force => o.force = true,
+            "--force" if matches!(o.cmd.as_str(), "build" | "render" | "heal") && !o.force => {
+                o.force = true
+            }
             "--view" if matches!(o.cmd.as_str(), "render" | "build") && o.view.is_none() => {
                 let value = args.next().ok_or("expected view preset after --view")?;
                 let spec = value.to_str().ok_or("invalid view preset")?;
@@ -259,7 +269,55 @@ fn options() -> Result<Option<Options>, String> {
                 o.part_index = Some(idx);
             }
             "--audit" if o.cmd == "check" && !o.audit => o.audit = true,
-            "--strict" if o.cmd == "audit" && !o.strict => o.strict = true,
+            "--strict" if matches!(o.cmd.as_str(), "audit" | "heal") && !o.strict => {
+                o.strict = true
+            }
+            "--tolerance" if o.cmd == "heal" && o.heal_tolerance.is_none() => {
+                let value = args
+                    .next()
+                    .ok_or("expected positive length in mm after --tolerance")?;
+                let spec = value.to_str().ok_or("invalid --tolerance value")?;
+                let v = spec
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite() && *n > 0.0)
+                    .ok_or_else(|| {
+                        format!("expected positive finite length after --tolerance, got '{spec}'")
+                    })?;
+                o.heal_tolerance = Some(v);
+            }
+            "--max-move" if o.cmd == "heal" && o.heal_max_move.is_none() => {
+                let value = args
+                    .next()
+                    .ok_or("expected nonnegative length in mm after --max-move")?;
+                let spec = value.to_str().ok_or("invalid --max-move value")?;
+                let v = spec
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite() && *n >= 0.0)
+                    .ok_or_else(|| {
+                        format!("expected nonnegative finite length after --max-move, got '{spec}'")
+                    })?;
+                o.heal_max_move = Some(v);
+            }
+            "--verify" if o.cmd == "build" && !o.verify => o.verify = true,
+            "--max-import-bytes" if o.cmd != "example" && o.max_import_bytes.is_none() => {
+                let value = args
+                    .next()
+                    .ok_or("expected positive byte count after --max-import-bytes")?;
+                let spec = value.to_str().ok_or("invalid --max-import-bytes value")?;
+                let n = spec
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|&n| n >= 1)
+                    .ok_or_else(|| {
+                        format!("expected positive integer after --max-import-bytes, got '{spec}'")
+                    })?;
+                o.max_import_bytes = Some(n);
+            }
             "--min-wall" if matches!(o.cmd.as_str(), "audit" | "check") && o.min_wall.is_none() => {
                 let value = args
                     .next()
@@ -316,11 +374,11 @@ fn options() -> Result<Option<Options>, String> {
             }
             "--json" if o.cmd != "example" && !o.json => o.json = true,
             "-o" | "--output"
-                if matches!(o.cmd.as_str(), "build" | "render") && o.output.is_none() =>
+                if matches!(o.cmd.as_str(), "build" | "render" | "heal") && o.output.is_none() =>
             {
                 o.output = Some(args.next().ok_or("expected an output path")?.into())
             }
-            "--set" if o.cmd != "example" => {
+            "--set" if !matches!(o.cmd.as_str(), "example" | "heal") => {
                 let pair = args.next().ok_or("expected NAME=VALUE after --set")?;
                 let (name, n) = pair
                     .to_str()
@@ -362,6 +420,14 @@ fn options() -> Result<Option<Options>, String> {
     }
     if o.cmd == "diff" && o.input_b.is_none() {
         return Err("missing second input file for diff".into());
+    }
+    if o.cmd == "heal" {
+        if !is_step_path(&o.input) {
+            return Err("heal requires a .step or .stp input file".into());
+        }
+        if o.output.is_none() {
+            return Err("heal requires -o OUTPUT.step".into());
+        }
     }
     if o.cmd == "build" && o.render_output.is_none() && (o.view.is_some() || !o.clips.is_empty()) {
         return Err("--view and --clip on build require --render PATH".into());
@@ -849,9 +915,45 @@ impl LoadedInput {
     }
 }
 
+fn read_step_file(path: &Path, max_import_bytes: Option<u64>) -> Result<Vec<u8>, Failure> {
+    if let Some(limit) = max_import_bytes {
+        use std::io::Read;
+        let meta = fs::metadata(path).map_err(|e| diagnostic(path, "E_INPUT", e))?;
+        let meta_len = meta.len();
+        if meta_len > limit {
+            return Err(diagnostic(
+                path,
+                "E_INPUT",
+                format!(
+                    "STEP file '{}' is {meta_len} bytes (exceeds --max-import-bytes limit of {limit} bytes)",
+                    path.display()
+                ),
+            ));
+        }
+        let file = fs::File::open(path).map_err(|e| diagnostic(path, "E_INPUT", e))?;
+        let mut buf = Vec::new();
+        file.take(limit.saturating_add(1))
+            .read_to_end(&mut buf)
+            .map_err(|e| diagnostic(path, "E_INPUT", e))?;
+        if buf.len() as u64 > limit {
+            return Err(diagnostic(
+                path,
+                "E_INPUT",
+                format!(
+                    "STEP file '{}' is >{limit} bytes (exceeds --max-import-bytes limit of {limit} bytes)",
+                    path.display()
+                ),
+            ));
+        }
+        return Ok(buf);
+    }
+    fs::read(path).map_err(|e| diagnostic(path, "E_INPUT", e))
+}
+
 fn load_any(
     path: &Path,
     overrides: &BTreeMap<String, f64>,
+    compile_opts: partup::CompileOptions,
     warnings: &mut Vec<String>,
     quiet_warnings: bool,
 ) -> Result<LoadedInput, Failure> {
@@ -862,7 +964,7 @@ fn load_any(
         warnings.push(s.to_owned());
     };
     if is_step_path(path) {
-        let bytes = fs::read(path).map_err(|e| diagnostic(path, "E_INPUT", e))?;
+        let bytes = read_step_file(path, compile_opts.max_import_bytes)?;
         let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("step");
         let loaded = partup::load_step(&bytes, name).map_err(|e| diagnostic(path, "E_MODEL", e))?;
         for w in loaded.warnings() {
@@ -875,7 +977,8 @@ fn load_any(
         .map_err(|e| diagnostics::syntax(path, &source, &e, false))?;
     let geometry = |e: partup::Error| diagnostics::model(path, &source, &e);
     if doc.kind == partup::DocumentKind::Assembly {
-        let a = partup::compile_assembly_with(&source, path, overrides).map_err(geometry)?;
+        let a = partup::compile_assembly_with_options(&source, path, overrides, compile_opts)
+            .map_err(geometry)?;
         Ok(LoadedInput::Assembly(Box::new(a)))
     } else {
         let part =
@@ -883,7 +986,8 @@ fn load_any(
         if !overrides.is_empty() {
             diagnostics::check_names_for(&part, path, overrides)?;
         }
-        let compiled = partup::compile_at(&part, overrides, path).map_err(geometry)?;
+        let compiled = partup::compile_at_with_options(&part, overrides, path, compile_opts)
+            .map_err(geometry)?;
         Ok(LoadedInput::Part(Box::new(compiled)))
     }
 }
@@ -913,12 +1017,85 @@ fn audit_options_from(o: &Options, is_assembly: bool) -> partup::AuditOptions {
     ao
 }
 
+fn verify_exported_step(
+    path: &Path,
+    step_bytes: &[u8],
+    name: &str,
+) -> (bool, Option<partup::AuditReport>, Vec<serde_json::Value>) {
+    let (clean, report, _) = match partup::verify_step_roundtrip(step_bytes, name) {
+        Ok(res) => res,
+        Err(e) => {
+            return (
+                false,
+                None,
+                vec![json!({
+                    "file": path.to_string_lossy(),
+                    "code": "E_VERIFY",
+                    "line": null,
+                    "column": null,
+                    "message": format!("STEP round-trip readback failed: {e}"),
+                })],
+            );
+        }
+    };
+    let mut errs = Vec::new();
+    for w in &report.warnings {
+        if w.severity == partup::AuditSeverity::Error {
+            errs.push(json!({
+                "file": path.to_string_lossy(),
+                "code": "E_VERIFY",
+                "line": null,
+                "column": null,
+                "message": format!("[{}] {}", w.code, w.message),
+                "location_mm": w.location_mm,
+                "bbox_mm": w.bbox_mm,
+                "faces": w.faces,
+                "edges": w.edges,
+            }));
+        }
+    }
+    if !clean && errs.is_empty() {
+        errs.push(json!({
+            "file": path.to_string_lossy(),
+            "code": "E_VERIFY",
+            "line": null,
+            "column": null,
+            "message": "exported STEP failed strict round-trip verification",
+        }));
+    }
+    (clean && errs.is_empty(), Some(report), errs)
+}
+
 fn run(o: &Options) -> Result<bool, Failure> {
+    let compile_opts = partup::CompileOptions {
+        max_import_bytes: o.max_import_bytes,
+    };
+    if o.cmd == "heal" {
+        let out_path = o.output.as_ref().unwrap();
+        let pending = output::Pending::new(out_path, &o.input, o.force)?;
+        let bytes = read_step_file(&o.input, o.max_import_bytes)?;
+        let name = o
+            .input
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("healed");
+        let defaults = partup::HealOptions::default();
+        let ho = partup::HealOptions {
+            tolerance_mm: o.heal_tolerance.unwrap_or(defaults.tolerance_mm),
+            max_move_mm: o.heal_max_move.unwrap_or(defaults.max_move_mm),
+        };
+        let report =
+            partup::heal_step(&bytes, name, &ho).map_err(|e| diagnostic(&o.input, "E_MODEL", e))?;
+        pending.publish(report.step_output.as_bytes())?;
+        return Ok(cli_audit::print_heal(
+            &o.input, out_path, &report, o.strict, o.json,
+        ));
+    }
     if o.cmd == "audit" {
         let mut load_warnings = Vec::new();
         if is_step_path(&o.input) {
             let ao = audit_options_from(o, false);
-            let bytes = fs::read(&o.input).map_err(|e| diagnostic(&o.input, "E_INPUT", e))?;
+            let bytes = read_step_file(&o.input, o.max_import_bytes)?;
             let name = o
                 .input
                 .file_stem()
@@ -951,8 +1128,13 @@ fn run(o: &Options) -> Result<bool, Failure> {
         let geometry = |e: partup::Error| diagnostics::model(&o.input, &source, &e);
         if doc.kind == partup::DocumentKind::Assembly {
             let ao = audit_options_from(o, true);
-            let a = partup::compile_assembly_report(&source, &o.input, &o.overrides)
-                .map_err(geometry)?;
+            let a = partup::compile_assembly_report_with_options(
+                &source,
+                &o.input,
+                &o.overrides,
+                compile_opts,
+            )
+            .map_err(geometry)?;
             let report = a.audit(&ao);
             return Ok(cli_audit::print_audit(&cli_audit::AuditView {
                 file: &o.input,
@@ -972,7 +1154,8 @@ fn run(o: &Options) -> Result<bool, Failure> {
             diagnostics::check_names(&part, o)?;
         }
         let compiled =
-            partup::compile_at_report(&part, &o.overrides, &o.input).map_err(geometry)?;
+            partup::compile_at_report_with_options(&part, &o.overrides, &o.input, compile_opts)
+                .map_err(geometry)?;
         let report = compiled.audit(&ao);
         return Ok(cli_audit::print_audit(&cli_audit::AuditView {
             file: &o.input,
@@ -998,7 +1181,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
         {
             let mut warnings = Vec::new();
             let report = if is_step_path(&o.input) {
-                let bytes = fs::read(&o.input).map_err(|e| diagnostic(&o.input, "E_INPUT", e))?;
+                let bytes = read_step_file(&o.input, o.max_import_bytes)?;
                 let name = o
                     .input
                     .file_stem()
@@ -1007,7 +1190,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 partup::survey_step_bytes_part(&bytes, name, o.part_index)
                     .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?
             } else {
-                let loaded = load_any(&o.input, &o.overrides, &mut warnings, o.json)?;
+                let loaded = load_any(&o.input, &o.overrides, compile_opts, &mut warnings, o.json)?;
                 let bytes = loaded
                     .step_bytes()
                     .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?;
@@ -1021,8 +1204,8 @@ fn run(o: &Options) -> Result<bool, Failure> {
     if o.cmd == "diff" {
         let mut warnings = Vec::new();
         let b_path = o.input_b.as_ref().unwrap();
-        let a = load_any(&o.input, &o.overrides, &mut warnings, o.json)?;
-        let b = load_any(b_path, &o.overrides, &mut warnings, o.json)?;
+        let a = load_any(&o.input, &o.overrides, compile_opts, &mut warnings, o.json)?;
+        let b = load_any(b_path, &o.overrides, compile_opts, &mut warnings, o.json)?;
         let diff = partup::diff_solids(a.as_solid_ref(), b.as_solid_ref())
             .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?;
         #[cfg(feature = "survey")]
@@ -1060,7 +1243,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
     }
     if o.cmd == "inspect" {
         let mut warnings = Vec::new();
-        let loaded = load_any(&o.input, &o.overrides, &mut warnings, o.json)?;
+        let loaded = load_any(&o.input, &o.overrides, compile_opts, &mut warnings, o.json)?;
         let g = loaded.measurements();
         let report = loaded.inspect(&o.inspect);
         print_inspect(&o.input, loaded.name(), &g, &report, &warnings, o.json);
@@ -1071,7 +1254,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
             &o.input,
             "E_INPUT",
             format!(
-                "direct STEP input is supported for info, inspect, audit, survey, render, and diff (not {})",
+                "direct STEP input is supported for info, inspect, audit, heal, survey, render, and diff (not {})",
                 o.cmd
             ),
         ));
@@ -1101,7 +1284,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
     };
 
     if is_step_path(&o.input) {
-        let bytes = fs::read(&o.input).map_err(|e| diagnostic(&o.input, "E_INPUT", e))?;
+        let bytes = read_step_file(&o.input, o.max_import_bytes)?;
         let step_name = o
             .input
             .file_stem()
@@ -1187,6 +1370,8 @@ fn run(o: &Options) -> Result<bool, Failure> {
 
     let mut design_checks: Vec<partup::CheckResult> = Vec::new();
     let mut audit_report: Option<partup::AuditReport> = None;
+    let mut valid_step: Option<bool> = None;
+    let mut verify_errors: Vec<serde_json::Value> = Vec::new();
 
     let (name, g, faces, version) = if doc.kind == partup::DocumentKind::Assembly {
         if ap242 {
@@ -1197,9 +1382,16 @@ fn run(o: &Options) -> Result<bool, Failure> {
             ));
         }
         let a = if o.cmd == "check" {
-            partup::compile_assembly_report(&source, &o.input, &o.overrides).map_err(geometry)?
+            partup::compile_assembly_report_with_options(
+                &source,
+                &o.input,
+                &o.overrides,
+                compile_opts,
+            )
+            .map_err(geometry)?
         } else {
-            partup::compile_assembly_with(&source, &o.input, &o.overrides).map_err(geometry)?
+            partup::compile_assembly_with_options(&source, &o.input, &o.overrides, compile_opts)
+                .map_err(geometry)?
         };
         if a.uses_facets {
             warn(facets)
@@ -1280,9 +1472,19 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 if let (Some(rp), Some(png)) = (render_pending.as_mut(), png_data.as_deref()) {
                     rp.stage(png)?;
                 }
-                out.commit()?;
-                if let Some(rp) = render_pending {
-                    rp.commit()?;
+                if o.verify {
+                    let target_path = o.output.as_deref().unwrap_or(&o.input);
+                    let (ok, rep, errs) =
+                        verify_exported_step(target_path, step_data.as_bytes(), &a.name);
+                    valid_step = Some(ok);
+                    audit_report = rep;
+                    verify_errors = errs;
+                }
+                if valid_step.unwrap_or(true) {
+                    out.commit()?;
+                    if let Some(rp) = render_pending {
+                        rp.commit()?;
+                    }
                 }
             }
         }
@@ -1294,9 +1496,11 @@ fn run(o: &Options) -> Result<bool, Failure> {
             diagnostics::check_names(&part, o)?;
         }
         let compiled = if o.cmd == "check" {
-            partup::compile_at_report(&part, &o.overrides, &o.input).map_err(geometry)?
+            partup::compile_at_report_with_options(&part, &o.overrides, &o.input, compile_opts)
+                .map_err(geometry)?
         } else {
-            partup::compile_at(&part, &o.overrides, &o.input).map_err(geometry)?
+            partup::compile_at_with_options(&part, &o.overrides, &o.input, compile_opts)
+                .map_err(geometry)?
         };
         let model = compiled.model();
         if model.uses_facets() {
@@ -1390,9 +1594,19 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 if let (Some(rp), Some(png)) = (render_pending.as_mut(), png_data.as_deref()) {
                     rp.stage(png)?;
                 }
-                out.commit()?;
-                if let Some(rp) = render_pending {
-                    rp.commit()?;
+                if o.verify {
+                    let target_path = o.output.as_deref().unwrap_or(&o.input);
+                    let (ok, rep, errs) =
+                        verify_exported_step(target_path, data.as_bytes(), &model.name);
+                    valid_step = Some(ok);
+                    audit_report = rep;
+                    verify_errors = errs;
+                }
+                if valid_step.unwrap_or(true) {
+                    out.commit()?;
+                    if let Some(rp) = render_pending {
+                        rp.commit()?;
+                    }
                 }
             }
         }
@@ -1404,9 +1618,10 @@ fn run(o: &Options) -> Result<bool, Failure> {
             part.version,
         )
     };
-    let failed_checks =
+    let mut all_errors =
         cli_audit::failed_check_diagnostics(&o.input, Some(&source), &design_checks);
-    let checks_ok = failed_checks.is_empty();
+    all_errors.extend(verify_errors);
+    let checks_ok = all_errors.is_empty() && valid_step.unwrap_or(true);
     if o.json {
         let mut payload = json!({
             "ok": checks_ok,
@@ -1423,9 +1638,12 @@ fn run(o: &Options) -> Result<bool, Failure> {
             "faces": faces,
             "output": o.output.as_ref().map(|p| p.to_string_lossy()),
             "warnings": warnings,
-            "errors": failed_checks,
+            "errors": all_errors,
         });
         let map = payload.as_object_mut().unwrap();
+        if let Some(vs) = valid_step {
+            map.insert("valid_step".into(), json!(vs));
+        }
         if !design_checks.is_empty() {
             map.insert(
                 "checks".into(),
@@ -1459,12 +1677,29 @@ fn run(o: &Options) -> Result<bool, Failure> {
         } else {
             println!("Wrote {}", path.display());
         }
+        if let Some(vs) = valid_step {
+            if vs {
+                if let Some(ref rep) = audit_report {
+                    println!(
+                        "Verified STEP: valid ({} solid(s), {} face(s))",
+                        rep.solids, rep.faces
+                    );
+                } else {
+                    println!("Verified STEP: valid");
+                }
+            } else {
+                for d in &all_errors {
+                    let message = d["message"].as_str().unwrap_or_default();
+                    eprintln!("error: {}: {message}", path.display());
+                }
+            }
+        }
     } else {
         let [w, d, h] = g.dimensions;
         println!("{name}: {w} x {d} x {h} mm");
         cli_audit::print_checks_human(&design_checks, Some(&source));
         if !checks_ok {
-            for d in &failed_checks {
+            for d in &all_errors {
                 let file = d["file"].as_str().unwrap_or_default();
                 let message = d["message"].as_str().unwrap_or_default();
                 if d["line"].is_null() {
@@ -1486,7 +1721,9 @@ fn main() -> ExitCode {
             let cmd = env::args_os().nth(1).unwrap_or_default();
             if matches!(
                 cmd.to_str(),
-                Some("check" | "audit" | "build" | "render" | "inspect" | "survey" | "diff")
+                Some(
+                    "check" | "audit" | "heal" | "build" | "render" | "inspect" | "survey" | "diff"
+                )
             ) && env::args_os()
                 .skip(2)
                 .take_while(|x| x != "--")
