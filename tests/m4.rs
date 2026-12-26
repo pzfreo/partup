@@ -146,3 +146,37 @@ fn reject_invalid_declarations() {
     assert!(parse(&unsupported).is_err());
     assert!(check_preamble(&BLOCK.replace("sin(angle)", "sin(pitch)")).is_err());
 }
+
+#[test]
+fn planned_material_and_route_colour_are_independent() {
+    let src = r##"partdown 2 part "Pad" {
+        material "Oak" (density:750 kg/m3)
+        planned material "Cork"
+        mass 4 g
+        color "#bb8844"
+        made by saw
+        or made by print, material "Resin", planned material "Nylon", color "#7766ff"
+        sketch s on xy { p=rect(12,10) }
+        plate=extrude(s,5)
+    }"##;
+    let m = model(src).unwrap();
+    assert!((m.measurements().volume - 600.).abs() < 1e-7);
+    let md = m.metadata;
+    assert_eq!(md.mass_g, Some(4.));
+    assert_eq!(md.material.unwrap().density_g_mm3, Some(0.00075));
+    assert_eq!(md.planned_material.unwrap().name, "Cork");
+    assert_eq!(md.color.as_deref(), Some("#bb8844"));
+    assert!(md.routes[0].planned_material.is_none());
+    let alt = &md.routes[1];
+    assert_eq!(alt.material.as_ref().unwrap().name, "Resin");
+    assert_eq!(alt.planned_material.as_ref().unwrap().name, "Nylon");
+    assert_eq!(alt.color.as_deref(), Some("#7766ff"));
+    for (key, value) in [
+        ("mass", "planned material \"Foam\" mass"),
+        (", color", ", planned material \"Other\", color"),
+        ("#7766ff", "#zzffff"),
+        (", color", ", color \"#112233\", color"),
+    ] {
+        assert!(parse(&src.replace(key, value)).is_err());
+    }
+}

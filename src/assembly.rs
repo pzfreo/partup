@@ -21,6 +21,11 @@ type Frames = BTreeMap<String, Frame>;
 /// Component relationships declared by the author, including nested instances.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Relationship {
+    /// Indexed by the driven revolute joint's name.
+    Motor {
+        drive: String,
+        driven: String,
+    },
     Threaded {
         fastener: String,
         recipient: String,
@@ -40,6 +45,7 @@ fn inherit(out: &mut Relationships, prefix: &str, child: Relationships) {
                 recipient,
             } => (fastener, recipient),
             Relationship::PinSlot { slot, pin, .. } => (slot, pin),
+            Relationship::Motor { drive, driven } => (drive, driven),
         };
         for endpoint in [a, b] {
             *endpoint = format!("{prefix}.{endpoint}");
@@ -87,6 +93,7 @@ struct Use {
     mirror: Option<Plane>,
 }
 struct Joint {
+    motor: Option<String>,
     offset_a: Option<Frame>,
     offset_b: Option<Frame>,
     parent: String,
@@ -198,6 +205,7 @@ impl Reader<'_> {
         let slide = !axial && self.take("prismatic");
         let (mut offset_a, mut offset_b) = (None, None);
         let (mut follows, mut ratio, mut per_turn) = (None, None, None);
+        let mut motor = None;
         let mut pitch = None;
         let mut travel = 0.;
         let mut axial_limit = None;
@@ -236,6 +244,7 @@ impl Reader<'_> {
                         offset_b = Some(f);
                     }
                 }
+                "motor" if turn && !axial => motor = Some(self.endpoint()?),
                 "same_way" => {
                     same = self.take("true");
                     if !same {
@@ -317,7 +326,16 @@ impl Reader<'_> {
         {
             return Err(self.error("joint outside limits"));
         }
+        if let Some(drive) = &motor
+            && (parent.split_once('.').map(|e| e.0) != Some(drive.as_str())
+                || fields.contains("follows"))
+        {
+            return Err(
+                self.error("expected motor on the driving parent component without follows")
+            );
+        }
         Ok(Joint {
+            motor,
             offset_a,
             offset_b,
             parent,
@@ -484,7 +502,21 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
                     });
                 }
                 "joint" => {
-                    joints.push(r.joint(&id, &env, &mut positions, &mut linear, &mut ranges)?)
+                    let joint = r.joint(&id, &env, &mut positions, &mut linear, &mut ranges)?;
+                    if let Some(drive) = &joint.motor {
+                        let (child, _) = joint
+                            .child
+                            .split_once('.')
+                            .ok_or("expected component.frame")?;
+                        relationships.insert(
+                            id.clone(),
+                            Relationship::Motor {
+                                drive: drive.clone(),
+                                driven: child.into(),
+                            },
+                        );
+                    }
+                    joints.push(joint)
                 }
                 "pose" => {
                     r.expect("[")?;
@@ -791,6 +823,11 @@ impl Loader<'_> {
         }
         for (name, rel) in plan.relationships {
             match &rel {
+                Relationship::Motor { drive, driven } => {
+                    if !components.contains(drive) || !components.contains(driven) {
+                        return Err(format!("motor {name} requires two placed components"));
+                    }
+                }
                 Relationship::Threaded {
                     fastener,
                     recipient,

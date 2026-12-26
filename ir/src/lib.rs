@@ -25,6 +25,8 @@ pub struct Metadata {
     /// Declared internal thread by feature. The solid contains the pilot only.
     pub threads: std::collections::BTreeMap<String, String>,
     pub material: Option<Material>,
+    /// Future material intent, separate from the current material and explicit mass.
+    pub planned_material: Option<Material>,
     pub color: Option<String>,
     /// World-space witnesses in mm keyed by (colour declaration, target) indices
     /// in targeted_colors. Metadata only, without selecting or colouring STEP faces.
@@ -48,8 +50,11 @@ pub struct Material {
 }
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Route {
+    pub color: Option<String>,
     pub steps: Vec<Process>,
     pub material: Option<Material>,
+    /// Future material intent, separate from the current material and explicit mass.
+    pub planned_material: Option<Material>,
     pub label: Option<String>,
     pub warning: Option<String>,
 }

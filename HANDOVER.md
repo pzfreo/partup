@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Motor and planned material metadata (#53)
+
+See tests/m4.rs and tests/relationships.rs for independent route colours, future material intent and revolute motor references. No inferred density, speed or torque. The remaining open forms are listed in docs/compatibility.md.
+
 ## Static relationships (#44 and #45)
 
 See tests/relationships.rs for fit metadata, nested names and geometric slot checks. The joint tree must already resolve. See tests/thread_pilots.rs for independent pilot controls. M8 remains an explicit diagnostic. The earlier open notes on fit preservation and slot association below are superseded.

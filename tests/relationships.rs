@@ -118,3 +118,31 @@ fn static_pin_in_finite_slot() {
     assert!(run(src).err().unwrap().contains("through slot"));
     fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn named_motor_preserves_revolute_pose() {
+    let src = r#"partdown 2 assembly "Pivot" {
+        use hub=part("link.part")
+        use lever=part("link.part")
+        joint crank=revolute(hub.tip,lever.pivot,same_way:true,at:90 deg,motor:hub)
+    }"#;
+    let path = Path::new("examples/pair.asm");
+    let run = |s: &str| compile_assembly(s, path);
+    let driven = run(src).unwrap();
+    let passive = run(&src.replace(",motor:hub", "")).unwrap();
+    assert_eq!(
+        driven.relationships["crank"],
+        Relationship::Motor {
+            drive: "hub".into(),
+            driven: "lever".into()
+        }
+    );
+    assert_eq!(driven.frames, passive.frames);
+    for (v, expected) in driven.frames["lever.tip"].origin.iter().zip([4., 4., 0.]) {
+        assert!((v - expected).abs() < 1e-8);
+    }
+    for bad in ["lever", "missing", "hub,motor:hub"] {
+        assert!(run(&src.replace("motor:hub", &format!("motor:{bad}"))).is_err());
+    }
+    assert!(run(&src.replace("revolute", "fixed").replace(",at:90 deg", "")).is_err());
+}

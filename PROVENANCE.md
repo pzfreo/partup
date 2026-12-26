@@ -1168,3 +1168,13 @@ For each outer end face, solve n · (p − o) = 0 for x. Face 6289 references pl
 ### Static relationships (#44 and #45, 2026-12-26)
 
 The Nuno and dragon links in the [public evidence recheck](#public-evidence-recheck-2026-12-26) establish the declaration forms and argument order. The through-slot recognition rule, projection of the pin onto the travel segment, axial overlap and copy validation are independent implementation choices. The closed interval for travel follows by subtracting the pin radius from the radius of each circular end. No motion law, default flag, thread clearance or new pilot size is inferred.
+
+### Motor and material declarations (#53, 2026-12-26)
+
+The [rover assembly](https://github.com/letazancode/claude-3d-builds/blob/fa2d53449a3dfe7c8356695c60f2af1f716740a7/builds/boulder-climbing-rover/source/main.asm.txt#L75) (MIT) names the parent drive use on a revolute joint. The [public pedestal design](https://github.com/yuechen-li-dev/Aetheris/blob/561a8be893f2f2ab2d06df32d7c726bacc28d845/fixtures/Canonical/DeclaredParts/parts/pedestal.part#L3-L7) (AGPL-3.0 per #24) pairs current and planned materials at part and alternative-route scope and includes an alternative colour. Only public design syntax was inspected. Keeping these properties separate in the evaluated metadata without inferring dynamics or mass is a local decision.
+
+### Torso geometry search (#52, 2026-12-26)
+
+The MIT [dragon assembly STEP](https://github.com/letazancode/claude-3d-builds/blob/fa2d53449a3dfe7c8356695c60f2af1f716740a7/builds/city-stomping-dragon/city-stomping-dragon.step) at the same revision as the [torso source](https://github.com/letazancode/claude-3d-builds/blob/fa2d53449a3dfe7c8356695c60f2af1f716740a7/builds/city-stomping-dragon/source/torso.part.txt) contains 25 product records and 24 manifold solid definitions. None of the product names identifies the torso. No isolated slab or radius convention could be established from that inventory. Keep the half-thickness check.
+
+The [pinned public gear revision](https://github.com/rjbarbour/aprilia-450/tree/16dd17da084a10324cf8bce4050a8233ef8d1dce) for #51 had no STEP or STP files in the complete tree inventory on 2026-12-26. The arc construction remains open.

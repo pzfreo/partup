@@ -61,6 +61,16 @@ impl Reader<'_> {
         }
         Ok(m)
     }
+    fn rgb(&mut self) -> Result<String, String> {
+        let color = self.string()?;
+        if color.len() != 7
+            || !color.starts_with('#')
+            || !color[1..].bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(self.error("expected #RRGGBB"));
+        }
+        Ok(color)
+    }
     fn route(&mut self) -> Result<Route, String> {
         self.expect("by")?;
         let mut route = Route::default();
@@ -141,6 +151,13 @@ impl Reader<'_> {
                     let value = self.material()?;
                     self.set(&mut route.material, value)?
                 };
+            } else if self.take("planned") {
+                self.expect("material")?;
+                let value = self.material()?;
+                self.set(&mut route.planned_material, value)?;
+            } else if self.take("color") {
+                let value = self.rgb()?;
+                self.set(&mut route.color, value)?;
             } else {
                 self.expect("warning")?;
                 {
@@ -165,6 +182,10 @@ impl Reader<'_> {
                 let value = self.material()?;
                 self.set(&mut m.material, value)?
             };
+        } else if self.take("planned") {
+            self.expect("material")?;
+            let value = self.material()?;
+            self.set(&mut m.planned_material, value)?;
         } else if self.take("com") {
             let values = self.triple()?;
             let mut p = [0.; 3];
@@ -206,13 +227,7 @@ impl Reader<'_> {
                     }
                 }
             }
-            let color = self.string()?;
-            if color.len() != 7
-                || !color.starts_with('#')
-                || !color[1..].bytes().all(|b| b.is_ascii_hexdigit())
-            {
-                return Err(self.error("expected #RRGGBB"));
-            }
+            let color = self.rgb()?;
             if targets.is_empty() {
                 self.set(&mut m.color, color)?;
             } else {

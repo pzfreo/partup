@@ -63,7 +63,8 @@ See [the locator block](../examples/mount.part). The IR is an evaluated feature 
 - Length literals accept `mm`, `cm`, `m` and angle literals accept `deg`, `rad`, with optional whitespace after a decimal number. The keyword `in` introduces a parameter range. Count parameters accept exact signed integers within ±(2^53 − 1). Ratio and count are dimensionless.
 - Functions include `sin`, `cos`, `tan` (bare angles in degrees), `asin`, `acos`, `atan` (degrees out), `abs`, `floor` for dimensionless arguments (toward negative infinity), binary `min` and `max`, and `sqrt` for nonnegative quantities with even dimension powers. Inline numeric lists support zero-based integer selection. All entries must evaluate and have compatible dimensions. General vector arithmetic and scalar formula declarations are unsupported.
 - Metadata accepts one `material "name"` with optional positive literal properties `density` in g/mm3 and `modulus` and `ultimate` in MPa, a part-wide `color "#RRGGBB"`, positive `mass` in g or kg, `bought` and `designation "text"`. Targeted colour declarations are retained as metadata (see M7).
-- A primary route may be bought or made. Alternatives start with `or made by` or `or bought`. Steps are identifiers or quoted names joined by `then`. Options are `process` (string), `walls` (positive integer), `layer` (positive mm) and `infill` (0 to 100 percent). Routes can carry comma-prefixed material overrides and warning strings and a final `as` label. Routes describe intent only.
+- Use `planned material "Cork"` to retain future material intent separately from the current material. A route can supply its own plan, as in `or made by print, material "Resin", planned material "Nylon", color "#7766ff"`. PartUp retains explicit mass in grams. It does not calculate mass from either density.
+- A primary route may be bought or made. Alternatives start with `or made by` or `or bought`. Steps are identifiers or quoted names joined by `then`. Options are `process` (string), `walls` (positive integer), `layer` (positive mm) and `infill` (0 to 100 percent). Routes can carry comma-prefixed material overrides, planned materials, colours and warning strings and a final `as` label. Routes describe intent only.
 - Named frames resolve after geometry. Explicit `place(origin: [x,y,z], z: [a,b,c], x: [u,v,w])` normalises Z and projects X perpendicular to it. Omitted X uses global X or global Y near the X axis. Zero and parallel directions fail. Y is Z cross X. `place(body.bottom, at: [x,y])` uses cap coordinates, reversing the second coordinate for the lower face. Three-coordinate anchors project onto the plane along its normal. Frame supports accept top, bottom, start and end. Reversing a linear sweep changes which cap is the start. `axis(hole, at: body.top)` uses the named hole centre on that cap.
 - Metadata and frames can precede the sketch or follow the extrusion. STEP carries geometry and supported semantic PMI. Other M4 declarations remain available in the IR. The CLI warns on export. A named through-hole remains separate from a sketch subtraction in the IR.
 
@@ -729,8 +730,6 @@ The [read-only follow-up](../PROVENANCE.md#public-evidence-recheck-2026-12-26) c
 | Rib on an offset plane | Which side grows and where the rib terminates against stock |
 | Wrapped cut | Mapping and depth direction on the observed revolved support |
 | Rides closure | How the stated radius relates to contact and travel at a specified pose |
-| Revolute motor | How the named drive component constrains the static pose |
-| Planned material | The declaration syntax and whether mass uses current or planned density |
 
 ### Bevel ridges on stepped plates
 
@@ -765,6 +764,8 @@ For a 9 mm post radius, bore bottom 1 mm above the plate and 2 mm foot radius, t
 A STEP round trip can check rigid geometry if the intermediate solid is tested against the requested move and the final solid against the original. An inverse alone could cancel a mistaken convention. This exercise crosses file boundaries and makes no promise about feature history, entity numbers or assembly metadata. It cannot establish support for a native move operation, scaling or mirroring.
 
 ### Assembly relationships
+
+In `joint crank = revolute(hub.tip, lever.pivot, motor:hub)`, the motor identifies the placed parent component. PartUp records both components under the joint name. The angle still comes from the normal revolute pose. No torque, speed or motion is inferred. Other motor locations, joint types and combinations with `follows` are unsupported.
 
 `fit fastening = threaded(screws, housing)` records a fastener and recipient. Both must resolve to distinct component uses. A group name covers its active copies, and an index selects a placed copy. This declaration neither cuts a pilot nor certifies mating dimensions. No diameter, pitch or engagement depth is inferred. Use an explicit diameter when a pilot default is unknown.
 
