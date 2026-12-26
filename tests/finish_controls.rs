@@ -270,3 +270,46 @@ fn bevel_ridge_terminates_on_two_walls() {
         assert!(body(&format!("{stock} f=fillet(edges(bevel),16)")).is_err());
     }
 }
+
+#[test]
+fn transverse_drill_preserves_open_rim_at_the_foot() {
+    use springrep::rays::Rays;
+    for (height, low) in [(3, true), (5, false)] {
+        let b = body(&format!(
+            "
+            sketch p on xy(-4) {{ disk=circle(r:15) }} flange=extrude(p,4)
+            post=tube(along:[[0,0,0],[0,0,11]],d:18)
+            blank=union(flange,post)
+            drill=tube(along:[[-13,0,{height}],[13,0,{height}]],d:4)
+            cross=difference(blank,drill)
+            root=fillet(edges(near:[0,9,0]),2)"
+        ))
+        .unwrap();
+        // At the low bore's mouth (9,0,1) a radius-2 ball on the floor
+        // has one mm of vertical separation and sqrt(3) horizontally.
+        // When raised, the mouth clears the ordinary post contact.
+        let center = if low { 9. + 3_f64.sqrt() } else { 11. };
+        for sign in [-1., 1.] {
+            let contact = Vec3::new(sign * 9., 0., if low { 1. } else { 2. });
+            assert!(measure::face_at(&b, contact).unwrap().1 < LINEAR);
+            for a in [0., std::f64::consts::FRAC_PI_6] {
+                let p = Vec3::new(sign * (center - 2. * a.sin()), 0., 2. - 2. * a.cos());
+                assert!(measure::face_at(&b, p).unwrap().1 < LINEAR);
+            }
+        }
+        let rays = Rays::new(&b).unwrap();
+        for y in [-1., 0., 1.] {
+            assert!(
+                rays.cast(Vec3::new(-14., y, height as f64), Vec3::X, (0., 28.))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        assert_eq!(
+            rays.cast(Vec3::new(-14., 0., 9.), Vec3::X, (0., 28.))
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+}

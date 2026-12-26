@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Cross-drilled foot rounds (#105)
+
+See reseamed_drill in src/step.rs. The retry uses the original named stock and re-resolves the point selection. Never reuse edge IDs, trim the completed fillet with the drill or bypass loop validation. The low and high bore controls live in tests/finish_controls.rs.
+
 ## Assembly checks (#104)
 
 src/assembly.rs retains the placed components only for assemblies that request checks. Test the current pose with tests/m10.rs. A subassembly counts as one placed component in its parent. Contact, zero clearance and the exclusion of named poses and sweeps are inferred policies. Keep measurement failures visible.

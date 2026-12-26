@@ -745,3 +745,9 @@ The rear mount in [#49](https://github.com/pzfreo/partup/issues/49) still includ
 Both language versions support [collision and clearance checks](guide/partdown-2/reference/assemblies.md#static-assembly-checks). Checks run once all joints in this assembly have been solved. The two declarations use SpringRep's native classification of shared material, contact and separation. Bounding boxes can rule out collision. Intersecting boxes alone never prove it. Measurement errors fail the check. The original component solids stay separate.
 
 PartUp interprets touching as zero clearance, accepts equality and rejects shared material even at zero required clearance. Negative thresholds, missing or disabled components, and self-comparisons are errors. Indexed copies are separate instances. The policy applies to the active static pose only. Public syntax alone does not establish contact or motion semantics.
+
+### Foot rounds beside transverse bores (#105)
+
+A rolling ball can touch a drilled rim where the cylindrical wall has ended. A periodic seam through the contact interval can prevent the native kernel from joining the trim loops. For a point-selected fillet immediately after a named difference with a straight solid circular tube, PartUp can reconstruct the tool with its seam a quarter turn away. It keeps the axis, endpoints, diameter and stock fixed, repeats the subtraction, resolves the selection again and runs the same fillet and validity checks. Failure preserves the original diagnostic.
+
+For a 9 mm post radius, bore bottom 1 mm above the plate and 2 mm foot radius, the ball at the mouth has centre (9+√3,0,2) mm. Its contact with the rim lies at (9,0,1) mm. Raising the bore bottom to 3 mm restores ordinary contact at (9,0,2) mm. The independent test in `tests/finish_controls.rs` checks both mouths and casts rays through the exported solid.

@@ -907,6 +907,66 @@ fn retry_meridians(m: &Model) -> Result6<Brep> {
     }
     Err(last.into())
 }
+// A transverse drill's cylinder seam can split the bore rim inside the
+// rolling contact interval. Rotate only the parameter origin of a circular
+// two-point tool. Re-cut the original named stock and resolve witnesses anew.
+fn reseamed_drill(
+    prior: &[Operation],
+    named: &BTreeMap<&String, Brep>,
+    edges: &[crate::ir::EdgeSet<[f64; 3]>],
+    radius: f64,
+    name: &str,
+) -> Result6<Brep> {
+    let [
+        ..,
+        Operation::Sweep(tool),
+        Operation::Combine {
+            op: Boolean::Cut,
+            left,
+            right,
+            ..
+        },
+    ] = prior
+    else {
+        return Err("expected named drill subtraction".into());
+    };
+    let (
+        Motion::Tube {
+            points,
+            bore: None,
+            spline: false,
+            ..
+        },
+        Section::Circle { diameter },
+    ) = (&tool.motion, &tool.section)
+    else {
+        return Err("expected solid round drill".into());
+    };
+    let [a, b] = points.as_slice() else {
+        return Err("expected straight drill".into());
+    };
+    if right != &tool.feature
+        || left == right
+        || !edges
+            .iter()
+            .all(|e| matches!(e, crate::ir::EdgeSet::Near(_)))
+    {
+        return Err("expected witnessed drill finish".into());
+    }
+    let delta = vector(*b) - vector(*a);
+    let z = delta.unit().ok_or("short drill")?;
+    let frame = Frame::new(vector(*a), z, z.any_perpendicular().cross(z))?;
+    let cutter = extrude(
+        &Profile::circle(Vec2::ZERO, *diameter),
+        &frame,
+        delta.norm(),
+        right,
+    )?;
+    let stock = named.get(left).ok_or("missing drill stock")?;
+    let body = combine(stock, &cutter, Boolean::Cut)?;
+    witnessed_fillet(&body, edges, radius, name)
+}
+
 // A loft through full circles admits a common change of angular origin.
 // Rotate each section basis, counter-rotate its centre, and recompute the
 // cut and edge witnesses. Do not reuse edge IDs from a different seam.
@@ -945,15 +1005,23 @@ fn reseamed_fillet(
     let stock = sweep(&m.first, m.hole.as_ref(), None)?;
     let tool = springrep::loft::loft(&levels, true, &cut.feature)?;
     let body = combine(&stock, &tool, Boolean::Cut)?;
+    witnessed_fillet(&body, edges, radius, name)
+}
+fn witnessed_fillet(
+    body: &Brep,
+    edges: &[crate::ir::EdgeSet<[f64; 3]>],
+    radius: f64,
+    name: &str,
+) -> Result6<Brep> {
     let mut ids = vec![];
     for set in edges {
-        for id in select::resolve(&body, name, set)? {
+        for id in select::resolve(body, name, set)? {
             if !ids.contains(&id) {
                 ids.push(id);
             }
         }
     }
-    Ok(springrep::blend::fillet_edges(&body, &ids, radius, name)?)
+    Ok(springrep::blend::fillet_edges(body, &ids, radius, name)?)
 }
 
 // Section-normal wall thickness for ruled lofts. Trim the inset loft
@@ -1311,6 +1379,15 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                                 .or_else(|_| lens::finish(m, &solid, &selected, *radius, name))
                                 .or_else(|_| prism::finish(&solid, edges, *radius, name, true))
                                 .or_else(|_| reseamed_fillet(m, edges, *radius, name))
+                                .or_else(|_| {
+                                    reseamed_drill(
+                                        &m.following[..op_index],
+                                        &named,
+                                        edges,
+                                        *radius,
+                                        name,
+                                    )
+                                })
                                 .or_else(|_| retry_meridians(m))
                                 .map_err(|_| err)
                         },

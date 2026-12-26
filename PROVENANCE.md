@@ -1066,3 +1066,7 @@ Reproduced the two self-contained inputs and their controls in [PartUp #103](htt
 ### Static collision checks (2026-12-26)
 
 [PartUp #104](https://github.com/pzfreo/partup/issues/104) supplies a standalone block assembly and reports two check spellings. Used only that issue and original local designs. No external assembly or paired output opened. For two 4 × 2 × 1 links translated by (7,6,0), the nearest edges have a 3 × 4 right triangle between them, giving clearance 5 mm. Translation by (2,0,0) gives shared volume 4 mm³. Translation by (4,0,0) gives a shared boundary alone. Contact, minimum clearance and static scope are PartUp interpretations.
+
+### Bore rim contact (2026-12-26)
+
+[PartUp #105](https://github.com/pzfreo/partup/issues/105) contains a standalone boss, a higher bore and a rolling-ball argument. No external designs used. Rotating the drill section frame while holding the physical tool fixed isolated sensitivity to the seam. An independent 18 mm post and 4 mm cross bore check the radius-2 circular section at each mouth. With 1 mm vertical offset the horizontal offset is √(2²−1²) mm. A raised control checks ordinary tangency. Three parallel rays verify through access after STEP readback.
