@@ -6,6 +6,10 @@ This is a working procedure for independent development. It gives no legal certi
 
 Compiler and conformance contributors may directly inspect publicly available Partdown designs and the matching STEP files published with them. Use these sources to interpret language behaviour, improve the compiler and design conformance tests. Public evidence can be discussed directly in either project without a separate research session or private feedback review.
 
+Read-only review covers public Partdown parts and assemblies, including files with a .txt suffix, and publisher-provided STEP files. Check the licence and relevant notices for restrictions on the proposed inspection. A missing or unidentified licence alone does not prevent reading. Respect any term that forbids the intended use and record the limitation.
+
+Keep the design at its source. Link to it and describe the observation in your own words. Do not copy design text, STEP data or design assets into the project, tests, examples or publications. Write original reductions and derive expected geometry independently. Public visibility does not grant redistribution rights. These rules do not expand access to the excluded evidence below.
+
 Record one source entry per design in PartUp’s PROVENANCE.md or the conformance evidence notes. Cite the entry when reusing it.
 
 `Partdown link | published STEP link (if used) | commit(s) | access date (YYYY-MM-DD) | licence(s) | observation and limits`

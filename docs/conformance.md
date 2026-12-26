@@ -1,6 +1,6 @@
 # Comparing STEP boundaries
 
-This test takes STEP files from two producers. It runs offline with Quiddity and Haecceity. The verifier crate has no dependency on PartUp. Keep external production and its credentials outside the compiler workspace. Only use exports you have permission to test. Do not commit the public inputs or third-party exports.
+This test takes STEP files from two producers. It runs offline with Quiddity and Haecceity. The verifier crate has no dependency on PartUp. Keep external production and its credentials outside the compiler workspace. Only use exports you have permission to test. Do not commit the public inputs or third-party exports. For read-only inspection of public Partdown designs and publisher STEP files, follow the [public evidence policy](../CLEAN_ROOM.md#public-evidence). Missing licence metadata alone does not bar inspection. Check for restrictions before reading and keep external designs at their source.
 
 ## Session boundary
 
