@@ -84,3 +84,86 @@ frame seat=place(seam.floor,at:[0,0])
     assert!(model(&s.replace("d:[4,4]", "d:[4]")).is_err());
     assert!(model(&s.replace("detail:0.25", "detail:0.00001")).is_err());
 }
+
+#[test]
+fn static_pair_checks() {
+    // The two links occupy [0,4] × [-1,1] × [0,1] and its translate.
+    // At (7,6,0) the nearest edges are 3 and 4 mm apart along X and Y.
+    for version in [2, 3] {
+        let pair = |x: i32, y: i32, checks: &str| {
+            assembly(&format!(
+                r#"partdown {version}
+        assembly "Rails" {{
+            let gap=0.5 cm
+            use a=part("link.part")
+            use b=part("link.part")
+            frame base=place(origin:[{x},{y},0],z:[0,0,1])
+            joint first=fixed(world,a.pivot,same_way:true)
+            joint second=fixed(base,b.pivot,same_way:true)
+            {checks}
+        }}"#
+            ))
+        };
+        let clear = "check no_collisions() check clearance(b,a)>=gap";
+        let good = pair(7, 6, clear).unwrap();
+        close(good.measurements.volume, 16.);
+        let read =
+            springrep::step::read_part(good.export_step().unwrap().as_bytes(), "rails").unwrap();
+        assert!(springrep::check::check(&read).is_empty());
+        assert_eq!(read.solid_ids().count(), 2);
+        assert!(
+            pair(7, 6, "check clearance(a,b)>=5.001")
+                .err()
+                .unwrap()
+                .contains("clearance failed")
+        );
+        let contact = "check no_collisions() check clearance(a,b)>=0";
+        pair(4, 0, contact).unwrap();
+        assert!(pair(4, 0, "check clearance(a,b)>=0.1").is_err());
+        for x in [0, 2] {
+            pair(x, 0, "").unwrap();
+            assert!(
+                pair(x, 0, contact)
+                    .err()
+                    .unwrap()
+                    .contains("a and b share material")
+            );
+            assert!(
+                pair(x, 0, "check clearance(b,a)>=0")
+                    .err()
+                    .unwrap()
+                    .contains("share material")
+            );
+        }
+        for bad in [
+            "clearance(a,a)>=1",
+            "clearance(a,c)>=1",
+            "clearance(a,b)>=-1",
+            "clearance(a,b)>=1 deg",
+            "clearance(a,b)>1",
+            "no_collisions(a)",
+            "unknown()",
+        ] {
+            assert!(pair(7, 6, &format!("check {bad}")).is_err(), "{bad}");
+        }
+    }
+}
+
+#[test]
+fn collision_checks_use_placed_copies() {
+    let src = r#"partdown 2 assembly "Array" {
+        use links=part("link.part",copies:2)
+        frame lift=place(origin:[0,0,3],z:[0,0,1])
+        joint first=fixed(world,links[0].pivot,same_way:true)
+        joint second=fixed(lift,links[1].pivot,same_way:true)
+        check no_collisions()
+        check clearance(links[0],links[1])>=2
+    }"#;
+    assembly(src).unwrap();
+    assert!(
+        assembly(&src.replace("0,0,3", "0,0,0.5"))
+            .err()
+            .unwrap()
+            .contains("links[0] and links[1]")
+    );
+}

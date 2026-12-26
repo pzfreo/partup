@@ -739,3 +739,9 @@ PartUp can now round an isolated straight ridge between two planar chamfer faces
 In the independent stepped plate in `tests/finish_controls.rs`, the inset ridge follows (7+h,14+h,h) from h=0 to h=2. A radius r places each tangent line r/√2 away on the horizontal slice. The wall junction moves by r(√2−√1.5) towards the cap at the inward corner and away at the outward corner. Both orientations are checked after STEP readback.
 
 The rear mount in [#49](https://github.com/pzfreo/partup/issues/49) still includes a curved support. The other reductions involve a cylindrical wall beside a miter and a chain that loses contact at a rounded foot.
+
+### Static assembly checks (#104)
+
+Both language versions support [collision and clearance checks](guide/partdown-2/reference/assemblies.md#static-assembly-checks). Checks run once all joints in this assembly have been solved. The two declarations use SpringRep's native classification of shared material, contact and separation. Bounding boxes can rule out collision. Intersecting boxes alone never prove it. Measurement errors fail the check. The original component solids stay separate.
+
+PartUp interprets touching as zero clearance, accepts equality and rejects shared material even at zero required clearance. Negative thresholds, missing or disabled components, and self-comparisons are errors. Indexed copies are separate instances. The policy applies to the active static pose only. Public syntax alone does not establish contact or motion semantics.

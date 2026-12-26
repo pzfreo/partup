@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Assembly checks (#104)
+
+src/assembly.rs retains the placed components only for assemblies that request checks. Test the current pose with tests/m10.rs. A subassembly counts as one placed component in its parent. Contact, zero clearance and the exclusion of named poses and sweeps are inferred policies. Keep measurement failures visible.
+
 ## Invalid curved boundaries (#103)
 
 The failing examples now report invalid input. The reflected arch and simple disk exported byte-identical STEP files before and after the change. See src/planar.rs for the failed-check diagnostic and tests/evidence_controls.rs for original chord, seam, tangency and near-coincidence cases. Reconstructing circle centres from declared endpoints is diagnostic only.

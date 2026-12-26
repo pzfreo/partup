@@ -1062,3 +1062,7 @@ Rechecked the previously pinned MIT rear mount in #49 through line 24. Its nonpl
 ### Curved boundary diagnostics (2026-12-26)
 
 Reproduced the two self-contained inputs and their controls in [PartUp #103](https://github.com/pzfreo/partup/issues/103). No external files or results were used. In an independent radius-5 example the line y=3 cuts the upper semicircle at x=±4. Its reflection encloses a trapezoid of area 33 plus half a disk of area 25π. An off-centre right semicircle traversed three times tests interval overlap across angle zero. Two complementary arcs instead give a disk of area 36π.
+
+### Static collision checks (2026-12-26)
+
+[PartUp #104](https://github.com/pzfreo/partup/issues/104) supplies a standalone block assembly and reports two check spellings. Used only that issue and original local designs. No external assembly or paired output opened. For two 4 × 2 × 1 links translated by (7,6,0), the nearest edges have a 3 × 4 right triangle between them, giving clearance 5 mm. Translation by (2,0,0) gives shared volume 4 mm³. Translation by (4,0,0) gives a shared boundary alone. Contact, minimum clearance and static scope are PartUp interpretations.

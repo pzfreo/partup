@@ -7,6 +7,8 @@ use name = part|assembly("file" [, parameter: value ...] [, copies: count] [, mi
 frame name = place(origin: triple, z: triple [, x: triple])
 joint name = fixed|revolute|prismatic|cylindrical(parent, child [, options ...])
 pose name = [joint: value, ...]
+check no_collisions()
+check clearance(component, component) >= length
 ```
 
 Joint options shared across joint types are `same_way`, `offset_a` and `offset_b`. Revolute angles default to zero, as does prismatic travel. Use `at` for the active coordinate and `limit:low..high` for its inclusive range. A cylindrical joint has a second length coordinate `joint.z`. Use `at_z` and `limit_z` for that coordinate, or couple it with `pitch`. Instances default to one copy. The loader has a shared budget of 128 component instances, including nested loads.
@@ -47,9 +49,13 @@ assembly "Frame sets and copies" {
 }
 ```
 
+## Static assembly checks
+
+Checks run after placement in the active pose. `no_collisions()` rejects shared material between any two direct component instances. Touching is allowed. `clearance(a,b) >= gap` requires two distinct placed instances, no shared material and at least the specified nonnegative distance between them. Coordinates and gaps use millimetres. Each nested assembly counts as one component in its parent. Put checks inside it to test its own children. Checks do not sweep joint ranges or activate named poses.
+
 ## Individual copy indices
 
-Number copies and frame set members from zero. If driving copies individually, supply a joint for each one.
+Number copies and frame set members from zero. If driving copies individually, supply a joint for each one. Two 4 mm pins with centres 12 mm apart leave 8 mm between their walls. Each foot touches the slab.
 
 **`indexed.asm`**
 
@@ -60,6 +66,8 @@ assembly "Individual copy indices" {
   use pins = part("peg.part",copies:2)
   joint first = fixed(slab.seats[0],pins[0].foot,same_way:true)
   joint second = fixed(slab.seats[1],pins[1].foot,same_way:true)
+  check no_collisions()
+  check clearance(pins[0],pins[1]) >= 8 mm
 }
 ```
 

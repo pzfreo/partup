@@ -61,7 +61,69 @@ struct Joint {
     angle: f64,
     travel: f64,
 }
+enum Check {
+    NoCollisions,
+    Clearance(String, String, f64),
+}
+
+fn verify_pose(checks: &[Check], placed: &BTreeMap<String, Brep>) -> Result<()> {
+    use springrep::overlap::{Meeting, between};
+    let meeting = |a: &str, b: &str| {
+        let body = |id: &str| {
+            placed
+                .get(id)
+                .ok_or_else(|| format!("unknown placed component {id}"))
+        };
+        between(body(a)?, body(b)?).map_err(|e| format!("cannot check {a} and {b}: {e}"))
+    };
+    for check in checks {
+        match check {
+            Check::NoCollisions => {
+                let boxes: Vec<_> = placed
+                    .iter()
+                    .map(|(id, b)| (id, measure::bbox(b)))
+                    .collect();
+                for (i, (a, x)) in boxes.iter().enumerate() {
+                    for (b, y) in &boxes[i + 1..] {
+                        // Strict separation proves absence of shared material.
+                        if x.max.x < y.min.x
+                            || y.max.x < x.min.x
+                            || x.max.y < y.min.y
+                            || y.max.y < x.min.y
+                            || x.max.z < y.min.z
+                            || y.max.z < x.min.z
+                        {
+                            continue;
+                        }
+                        if matches!(meeting(a, b)?, Meeting::Shared(_)) {
+                            return Err(format!(
+                                "no_collisions failed: {a} and {b} share material"
+                            ));
+                        }
+                    }
+                }
+            }
+            Check::Clearance(a, b, min) => {
+                let gap = match meeting(a, b)? {
+                    Meeting::Shared(_) => {
+                        return Err(format!("clearance failed: {a} and {b} share material"));
+                    }
+                    Meeting::Touching => 0.,
+                    Meeting::Apart(d) => d,
+                };
+                if gap < *min {
+                    return Err(format!(
+                        "clearance failed: {a} and {b} have {gap} mm, need at least {min} mm"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 struct Plan {
+    checks: Vec<Check>,
     version: crate::LanguageVersion,
     parameters: Vec<Parameter>,
     name: String,
@@ -248,6 +310,7 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
     )]);
     let mut uses = vec![];
     let mut joints = vec![];
+    let mut checks = vec![];
     let mut positions = BTreeMap::new();
     let mut ranges = BTreeMap::new();
     let mut linear = BTreeSet::new();
@@ -256,6 +319,32 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
     let mut names = BTreeSet::from(["world".to_owned()]);
     while !r.take("}") {
         let kind = r.ident()?;
+        if kind == "check" {
+            let operation = r.ident()?;
+            r.expect("(")?;
+            checks.push(match operation {
+                "no_collisions" => {
+                    r.expect(")")?;
+                    Check::NoCollisions
+                }
+                "clearance" => {
+                    let a = r.endpoint()?;
+                    r.expect(",")?;
+                    let b = r.endpoint()?;
+                    r.expect(")")?;
+                    r.expect(">=")?;
+                    let min = env.typed(&r.expr()?, ParameterType::Length)?;
+                    if a == b || min < 0. || !min.is_finite() {
+                        return Err(r.error(
+                            "clearance requires distinct components and a nonnegative length",
+                        ));
+                    }
+                    Check::Clearance(a, b, min)
+                }
+                _ => return Err(r.error("unknown assembly check")),
+            });
+            continue;
+        }
         let id = if matches!(kind, "param" | "let") {
             let b = super::binding(&mut r, doc.version, kind == "param")?;
             if let Some(p) = crate::eval::assembly_binding(&mut env, &b, overrides)? {
@@ -364,6 +453,7 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
         return Err("unknown assembly parameter".into());
     }
     Ok(Plan {
+        checks,
         version: doc.version,
         parameters,
         name,
@@ -514,6 +604,7 @@ impl Loader<'_> {
         Ok(result)
     }
     fn solve(&mut self, plan: Plan) -> Result<Instance> {
+        let mut placed = BTreeMap::new();
         let mut frames = plan.frames;
         let mut sets = BTreeMap::<String, Vec<Frame>>::new();
         let mut solid = Brep::new();
@@ -576,6 +667,9 @@ impl Loader<'_> {
                             frames.insert(format!("{}[{i}].{key}", u.id), f);
                         }
                         solid.append(&copy.solid);
+                        if !plan.checks.is_empty() {
+                            placed.insert(format!("{}[{i}]", u.id), copy.solid);
+                        }
                     }
                     continue;
                 }
@@ -594,10 +688,14 @@ impl Loader<'_> {
                 sets.insert(format!("{}.{}", u.id, k), v);
             }
             solid.append(&instance.solid);
+            if !plan.checks.is_empty() {
+                placed.insert(u.id, instance.solid);
+            }
         }
         if !joints.is_empty() {
             return Err("unknown joint component".into());
         }
+        verify_pose(&plan.checks, &placed)?;
         Ok(Instance {
             uses_facets,
             solid,
