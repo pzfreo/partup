@@ -6,3 +6,13 @@ publish = false
 
 [dependencies]
 quiddity = { version = "=0.7.3", default-features = false, features = ["json"] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# step-io can overflow rustc's Windows worker stack when optimized (see wheels.yml).
+[profile.dev.package.step-io]
+opt-level = 0
