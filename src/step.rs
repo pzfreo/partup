@@ -627,6 +627,20 @@ fn sweep(
         (model.base, model.height)
     };
     let base = frame(start)?;
+    if let Motion::LoftToPoint { frame, apex } = &model.motion {
+        let mut shapes = profiles_for(&model.section)?;
+        if shapes.len() != 1 {
+            return Err("loft requires one island per section".into());
+        }
+        let basis = Frame::new(vector(frame.origin), vector(frame.z), vector(frame.x))?;
+        let level = springrep::loft::Section::new(shapes.remove(0), basis);
+        return Ok(springrep::loft::loft_to_point(
+            &[level],
+            vector(*apex),
+            true,
+            &model.feature,
+        )?);
+    }
     if let Motion::PlacedLoft { sections } = &model.motion {
         let mut items = Vec::with_capacity(sections.len());
         for (f, s) in sections {
@@ -1510,18 +1524,39 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                 }
                 out
             }
-            Operation::CutTool { name, tool, pose } => {
+            Operation::CutTool {
+                name,
+                tool,
+                pose,
+                op,
+            } => {
                 let mut tool = imported(tool, name)?;
                 if let Some(f) = pose {
                     attach(&mut tool, f)?;
                 }
-                let out = combine(&solid, &tool, Boolean::Cut)?;
-                if measure::volume(&out) >= measure::volume(&solid) {
+                let out = boolean_result(&solid, &tool, *op)?;
+                if *op == Boolean::Cut {
+                    if out.solid_ids().next().is_none() {
+                        return Err(format!("{name}: boolean removed all material").into());
+                    }
+                    if measure::volume(&out) >= measure::volume(&solid) {
+                        return Err(format!("{name}: tool misses stock").into());
+                    }
+                } else if out.solid_ids().next().is_none()
+                    || measure::volume(&out) <= springrep::tol::LINEAR.powi(3)
+                {
                     return Err(format!("{name}: tool misses stock").into());
                 }
                 if needed.contains(name) {
-                    feature_kinds.insert(name.clone(), Boolean::Cut);
-                    named.insert(name, tool);
+                    feature_kinds.insert(name.clone(), *op);
+                    named.insert(
+                        name,
+                        if *op == Boolean::Intersect {
+                            out.clone()
+                        } else {
+                            tool
+                        },
+                    );
                 }
                 out
             }
@@ -1998,7 +2033,14 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                     return Err(format!("{}: boolean removed all material", f.feature).into());
                 }
                 if needed.contains(&f.feature) {
-                    named.insert(original_feature, tool);
+                    named.insert(
+                        original_feature,
+                        if f.op == Boolean::Intersect {
+                            result.clone()
+                        } else {
+                            tool
+                        },
+                    );
                 }
                 result
             }

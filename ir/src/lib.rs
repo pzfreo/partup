@@ -239,6 +239,10 @@ pub enum Motion {
     PlacedLoft {
         sections: Vec<(Frame, Section)>,
     },
+    LoftToPoint {
+        frame: Frame,
+        apex: [f64; 3],
+    },
     Loft {
         sections: Vec<(f64, Section)>,
     },
@@ -384,6 +388,7 @@ pub enum Operation {
         name: String,
         tool: Box<Model>,
         pose: Option<Frame>,
+        op: Boolean,
     },
     Pattern {
         name: String,

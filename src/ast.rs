@@ -268,7 +268,12 @@ pub enum Statement {
     },
     WallFinish(String, String, String, Expr, bool),
     Tool(String, String, Vec<(String, Expr)>),
-    CutTool(String, PartRef, Option<Placement>),
+    CutTool {
+        name: String,
+        source: PartRef,
+        pose: Option<Placement>,
+        outside: bool,
+    },
     PathSweep {
         name: String,
         sketch: String,
@@ -327,9 +332,10 @@ pub enum Statement {
         wall: Expr,
     },
     Loft {
-        cut: bool,
+        op: crate::ir::Boolean,
         name: String,
         sections: Vec<String>,
+        to: Option<Box<[Expr; 3]>>,
     },
     Parameter(Box<Binding>),
     Tube {

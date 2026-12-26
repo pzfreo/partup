@@ -200,3 +200,63 @@ part "Split right cap" {
         "expected witness error on split cap, got: {bad_split_witness}"
     );
 }
+
+#[test]
+fn partdown_3_point_refined_top_and_bottom_holes_preserve_bottom_y_reversal() {
+    // Issue #145: Partdown 3 point-refined top and bottom hole targets with counterbore/countersink
+    // preserve X and negate local Y on bottom caps.
+    let src = r#"partdown 3
+part "Bottom and top bores" {
+  sketch s on xy { p = rect(80, 50) }
+  plate = extrude(s, 10)
+  top_cb = hole(plate.top.near([0, 0, 10]), at: [10, -5], d: 4, counterbore_d: 8, counterbore_depth: 2)
+  bot_cb = hole(plate.bottom.near([0, 0, 0]), at: [[-20, -10], [20, -10]], d: 4, counterbore_d: 8, counterbore_depth: 2)
+  bot_cs = hole(plate.bottom.near([0, 0, 0]), at: [[30, 12], [-30, -12]], d: 4, countersink_d: 8)
+}"#;
+    let m = build(src).unwrap();
+    let b = step::read_part(export_step(&m).unwrap().as_bytes(), "v3_holes").unwrap();
+    assert_eq!(b.solid_ids().count(), 1);
+    assert!(check::check(&b).is_empty());
+
+    // Collect distinct (x, y) cylinder axes for r = 2 mm (pilot) and r = 4 mm (counterbore).
+    let mut cb_axes = Vec::new();
+    let mut cs_axes = Vec::new();
+    for id in b.face_ids() {
+        match &b.face(id).surface {
+            springrep::geom::Surface::Cylinder(c) if (c.radius - 4.).abs() < 1e-6 => {
+                cb_axes.push((c.frame.origin.x, c.frame.origin.y));
+            }
+            springrep::geom::Surface::Cone(c) => {
+                cs_axes.push((c.frame.origin.x, c.frame.origin.y));
+            }
+            _ => {}
+        }
+    }
+    let has_pt = |pts: &[(f64, f64)], x: f64, y: f64| {
+        pts.iter()
+            .any(|&(px, py)| (px - x).abs() < 1e-6 && (py - y).abs() < 1e-6)
+    };
+    // Top counterbore stays at (10, -5).
+    assert!(
+        has_pt(&cb_axes, 10., -5.),
+        "missing top counterbore at (10, -5): {cb_axes:?}"
+    );
+    // Bottom counterbores negate local Y while keeping X: (-20, +10) and (+20, +10).
+    assert!(
+        has_pt(&cb_axes, -20., 10.),
+        "missing bottom counterbore at (-20, 10): {cb_axes:?}"
+    );
+    assert!(
+        has_pt(&cb_axes, 20., 10.),
+        "missing bottom counterbore at (20, 10): {cb_axes:?}"
+    );
+    // Bottom countersinks negate local Y while keeping X: (30, -12) and (-30, +12).
+    assert!(
+        has_pt(&cs_axes, 30., -12.),
+        "missing bottom countersink at (30, -12): {cs_axes:?}"
+    );
+    assert!(
+        has_pt(&cs_axes, -30., 12.),
+        "missing bottom countersink at (-30, 12): {cs_axes:?}"
+    );
+}

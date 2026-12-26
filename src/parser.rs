@@ -1064,18 +1064,37 @@ pub fn parse(source: &str) -> Result<Part> {
                     "cut" if r.take("import") => {
                         r.expect(":")?;
                         let source = r.part_ref()?;
-                        let pose = if r.take(",") {
-                            for token in ["origin", ":", "place", "(", "origin"] {
-                                r.expect(token)?
+                        let mut pose = None;
+                        let mut outside = false;
+                        let mut seen_outside = false;
+                        while r.take(",") {
+                            match r.ident()? {
+                                "origin" if pose.is_none() => {
+                                    for token in [":", "place", "(", "origin"] {
+                                        r.expect(token)?
+                                    }
+                                    pose = Some(r.explicit_place()?);
+                                    r.expect(")")?;
+                                }
+                                "outside" if !seen_outside => {
+                                    seen_outside = true;
+                                    r.expect(":")?;
+                                    if r.take("true") {
+                                        outside = true;
+                                    } else {
+                                        r.expect("false")?;
+                                    }
+                                }
+                                _ => return Err(r.error("invalid import cut option")),
                             }
-                            let pose = r.explicit_place()?;
-                            r.expect(")")?;
-                            Some(pose)
-                        } else {
-                            None
-                        };
+                        }
                         r.expect(")")?;
-                        history.push(Statement::CutTool(name, source, pose));
+                        history.push(Statement::CutTool {
+                            name,
+                            source,
+                            pose,
+                            outside,
+                        });
                     }
                     "loft" | "cut"
                         if op == "loft" || {
@@ -1098,11 +1117,42 @@ pub fn parse(source: &str) -> Result<Part> {
                             }
                         }
                         r.expect("]")?;
+                        let mut to = None;
+                        let mut outside = false;
+                        let mut seen_outside = false;
+                        if op == "cut" {
+                            while r.take(",") {
+                                match r.ident()? {
+                                    "to" if to.is_none() => {
+                                        r.expect(":")?;
+                                        to = Some(r.triple()?);
+                                    }
+                                    "outside" if !seen_outside => {
+                                        seen_outside = true;
+                                        r.expect(":")?;
+                                        if r.take("true") {
+                                            outside = true;
+                                        } else {
+                                            r.expect("false")?;
+                                        }
+                                    }
+                                    _ => return Err(r.error("invalid loft cut option")),
+                                }
+                            }
+                        }
                         r.expect(")")?;
+                        let loft_op = if op != "cut" {
+                            Boolean::Add
+                        } else if outside {
+                            Boolean::Intersect
+                        } else {
+                            Boolean::Cut
+                        };
                         history.push(Statement::Loft {
                             name,
                             sections,
-                            cut: op == "cut",
+                            to,
+                            op: loft_op,
                         });
                     }
                     "offset" => {
