@@ -971,13 +971,66 @@ impl MeshTopologyFindings {
 /// Analyze a triangle soup (one solid or open shell) for open boundary edges,
 /// non-manifold edges (shared by > 2 triangles), and non-manifold vertices
 /// (incident triangles forming > 1 disconnected edge-adjacent fan).
+///
+/// Open boundary edges are measured at `springrep::tol::LINEAR` (`1e-7 mm`) so
+/// valid micro-edges are never collapsed into false openings. Non-manifold edges
+/// and vertices are additionally checked at `PINCH_WELD_EPS = 1e-5 mm` so pinched
+/// seams separated by `1e-6..1e-5 mm` on tolerant STEPs are caught cleanly without
+/// merging intentional gaps larger than `1e-5 mm`.
 fn analyze_mesh_topology(
     positions: &[Vec3],
     tris_with_face: &[([u32; 3], usize)],
 ) -> MeshTopologyFindings {
-    const WELD_EPS: f64 = springrep::tol::LINEAR;
-    const WELD_EPS2: f64 = WELD_EPS * WELD_EPS;
-    const CELL: f64 = 2.0 * WELD_EPS;
+    const PINCH_WELD_EPS: f64 = 1e-5;
+    let mut out = analyze_mesh_topology_at(positions, tris_with_face, springrep::tol::LINEAR, true);
+    let pinch = analyze_mesh_topology_at(positions, tris_with_face, PINCH_WELD_EPS, false);
+    if pinch.non_manifold_edges > 0 {
+        out.non_manifold_edges = out.non_manifold_edges.max(pinch.non_manifold_edges);
+        out.non_manifold_edge_faces
+            .extend(pinch.non_manifold_edge_faces);
+        if out.non_manifold_edge_mid.is_none() {
+            out.non_manifold_edge_mid = pinch.non_manifold_edge_mid;
+        }
+        if let Some([lo, hi]) = pinch.non_manifold_edge_bbox {
+            expand_bbox(
+                &mut out.non_manifold_edge_bbox,
+                Vec3::new(lo[0], lo[1], lo[2]),
+            );
+            expand_bbox(
+                &mut out.non_manifold_edge_bbox,
+                Vec3::new(hi[0], hi[1], hi[2]),
+            );
+        }
+    }
+    if pinch.non_manifold_vertices > 0 {
+        out.non_manifold_vertices = out.non_manifold_vertices.max(pinch.non_manifold_vertices);
+        out.non_manifold_vertex_faces
+            .extend(pinch.non_manifold_vertex_faces);
+        if out.non_manifold_vertex_loc.is_none() {
+            out.non_manifold_vertex_loc = pinch.non_manifold_vertex_loc;
+        }
+        if let Some([lo, hi]) = pinch.non_manifold_vertex_bbox {
+            expand_bbox(
+                &mut out.non_manifold_vertex_bbox,
+                Vec3::new(lo[0], lo[1], lo[2]),
+            );
+            expand_bbox(
+                &mut out.non_manifold_vertex_bbox,
+                Vec3::new(hi[0], hi[1], hi[2]),
+            );
+        }
+    }
+    out
+}
+
+fn analyze_mesh_topology_at(
+    positions: &[Vec3],
+    tris_with_face: &[([u32; 3], usize)],
+    weld_eps: f64,
+    check_open: bool,
+) -> MeshTopologyFindings {
+    let weld_eps2 = weld_eps * weld_eps;
+    let cell = 2.0 * weld_eps;
     const MAX_CELL_COORD: f64 = 1e15;
 
     let mut grid: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
@@ -996,9 +1049,9 @@ fn analyze_mesh_topology(
         if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
             return None;
         }
-        let fx = (p.x / CELL).floor();
-        let fy = (p.y / CELL).floor();
-        let fz = (p.z / CELL).floor();
+        let fx = (p.x / cell).floor();
+        let fy = (p.y / cell).floor();
+        let fz = (p.z / cell).floor();
         if fx.abs() > MAX_CELL_COORD || fy.abs() > MAX_CELL_COORD || fz.abs() > MAX_CELL_COORD {
             // Extreme coordinates bypass the grid safely without i64 overflow.
             let id = welded_pos.len();
@@ -1009,6 +1062,7 @@ fn analyze_mesh_topology(
         let cx = fx as i64;
         let cy = fy as i64;
         let cz = fz as i64;
+        let mut best: Option<(f64, usize)> = None;
         for dx in -1_i64..=1 {
             for dy in -1_i64..=1 {
                 for dz in -1_i64..=1 {
@@ -1020,14 +1074,18 @@ fn analyze_mesh_topology(
                     if let Some(bucket) = grid.get(&(nx, ny, nz)) {
                         for &cand in bucket {
                             let d = welded_pos[cand] - p;
-                            if d.dot(d) <= WELD_EPS2 {
-                                raw_to_welded.insert(raw, cand);
-                                return Some(cand);
+                            let d2 = d.dot(d);
+                            if d2 <= weld_eps2 && best.is_none_or(|(bd2, _)| d2 < bd2) {
+                                best = Some((d2, cand));
                             }
                         }
                     }
                 }
             }
+        }
+        if let Some((_, cand)) = best {
+            raw_to_welded.insert(raw, cand);
+            return Some(cand);
         }
         let id = welded_pos.len();
         welded_pos.push(p);
@@ -1069,7 +1127,7 @@ fn analyze_mesh_topology(
     let mut sorted_edges: Vec<_> = edge_use.into_iter().collect();
     sorted_edges.sort_unstable_by_key(|&(k, _)| k);
     for ((u, v), (count, faces)) in sorted_edges {
-        if count == 1 {
+        if check_open && count == 1 {
             out.open_edges += 1;
             out.open_faces.extend(faces);
             let pu = welded_pos[u];
@@ -1427,7 +1485,7 @@ fn faces_with_zero_triangles(m: &mesh::Mesh, face_ids: &[FaceId]) -> BTreeSet<us
 }
 
 /// Run standard + fine tessellation, untriangulated-face check, and per-solid
-/// mesh manifoldness/open-edge analysis. Returns `(cached_std_mesh, has_fatal_mesh_errors, reported_open_edges)`.
+/// mesh manifoldness/open-edge analysis. Returns `(cached_std_mesh, has_fatal_mesh_errors, mesh_checked)`.
 fn audit_tessellation_and_mesh(
     brep: &Brep,
     face_ids: &[FaceId],
@@ -1561,7 +1619,7 @@ fn audit_tessellation_and_mesh(
 
     // Analyze mesh manifoldness & open edges per solid (so touching assembly solids stay isolated).
     let best_mesh = fine_res.as_ref().ok().or(std_res.as_ref().ok());
-    let mut reported_open = false;
+    let mesh_checked = best_mesh.is_some();
     if let Some(m) = best_mesh {
         let mut face_to_solid: HashMap<FaceId, usize> = HashMap::new();
         for (s_idx, sid) in brep.solid_ids().enumerate() {
@@ -1587,7 +1645,6 @@ fn audit_tessellation_and_mesh(
 
         if findings.open_edges > 0 {
             has_fatal = true;
-            reported_open = true;
             let faces: Vec<usize> = findings.open_faces.into_iter().collect();
             warnings.push(AuditWarning {
                 code: "open_mesh_edges".into(),
@@ -1651,7 +1708,7 @@ fn audit_tessellation_and_mesh(
         }
     }
 
-    (std_res.ok(), has_fatal, reported_open)
+    (std_res.ok(), has_fatal, mesh_checked)
 }
 
 #[cfg(any(feature = "ap242", feature = "survey"))]
@@ -1660,54 +1717,59 @@ fn audit_step_with_haecceity(
     face_index: &BTreeMap<FaceId, usize>,
     edge_index: &BTreeMap<EdgeId, usize>,
     bytes: &[u8],
-    already_reported_open: bool,
+    springrep_mesh_checked: bool,
     warnings: &mut Vec<AuditWarning>,
 ) -> bool {
     let Ok(part) = haecceity::step::read_step(bytes) else {
         return false;
     };
     let mut fatal = false;
-    let meshes = part.mesh(0.25, 0.35);
-    let open = haecceity::mesh::open_edges(&meshes);
-    let total_open: usize = open.iter().copied().sum();
-    if total_open > 0 && !already_reported_open {
-        fatal = true;
-        let affected_faces: Vec<usize> = open
-            .iter()
-            .enumerate()
-            .filter_map(|(i, &count)| (count > 0).then_some(i))
-            .collect();
-        let mut obbox: Option<[[f64; 3]; 2]> = None;
-        for &fi in &affected_faces {
-            if let Some(Ok(fm)) = meshes.get(fi) {
-                for &[x, y, z] in &fm.points {
-                    expand_bbox(&mut obbox, Vec3::new(x, y, z));
+    // Only fall back to haecceity open-edge meshing when springrep::mesh could not
+    // produce a mesh; when springrep::mesh already verified a watertight mesh (0 open edges),
+    // do not override it with false-positive haecceity open_mesh_edges on tolerant STEP solids.
+    if !springrep_mesh_checked {
+        let meshes = part.mesh(0.25, 0.35);
+        let open = haecceity::mesh::open_edges(&meshes);
+        let total_open: usize = open.iter().copied().sum();
+        if total_open > 0 {
+            fatal = true;
+            let affected_faces: Vec<usize> = open
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &count)| (count > 0).then_some(i))
+                .collect();
+            let mut obbox: Option<[[f64; 3]; 2]> = None;
+            for &fi in &affected_faces {
+                if let Some(Ok(fm)) = meshes.get(fi) {
+                    for &[x, y, z] in &fm.points {
+                        expand_bbox(&mut obbox, Vec3::new(x, y, z));
+                    }
                 }
             }
+            let loc = obbox.map(|[lo, hi]| {
+                [
+                    clean_zero(0.5 * (lo[0] + hi[0])),
+                    clean_zero(0.5 * (lo[1] + hi[1])),
+                    clean_zero(0.5 * (lo[2] + hi[2])),
+                ]
+            });
+            warnings.push(AuditWarning {
+                code: "open_mesh_edges".into(),
+                severity: AuditSeverity::Error,
+                message: format!(
+                    "tessellated STEP shell has {total_open} open boundary edge(s) across {} face(s)",
+                    affected_faces.len()
+                ),
+                count: Some(total_open),
+                measured_mm: None,
+                threshold_mm: None,
+                location_mm: loc,
+                bbox_mm: obbox,
+                faces: affected_faces,
+                edges: Vec::new(),
+                feature: None,
+            });
         }
-        let loc = obbox.map(|[lo, hi]| {
-            [
-                clean_zero(0.5 * (lo[0] + hi[0])),
-                clean_zero(0.5 * (lo[1] + hi[1])),
-                clean_zero(0.5 * (lo[2] + hi[2])),
-            ]
-        });
-        warnings.push(AuditWarning {
-            code: "open_mesh_edges".into(),
-            severity: AuditSeverity::Error,
-            message: format!(
-                "tessellated STEP shell has {total_open} open boundary edge(s) across {} face(s)",
-                affected_faces.len()
-            ),
-            count: Some(total_open),
-            measured_mm: None,
-            threshold_mm: None,
-            location_mm: loc,
-            bbox_mm: obbox,
-            faces: affected_faces,
-            edges: Vec::new(),
-            feature: None,
-        });
     }
     let solid_ids: Vec<_> = brep.solid_ids().collect();
     for s in 0..part.solids.len() {
@@ -2033,7 +2095,7 @@ pub(crate) fn audit_brep(
 
     // 2. Standard + fine tessellation, untriangulated face, and mesh manifoldness checks.
     #[cfg_attr(not(any(feature = "ap242", feature = "survey")), allow(unused_mut))]
-    let (cached_std_mesh, mut has_fatal_mesh_errors, reported_open) = audit_tessellation_and_mesh(
+    let (cached_std_mesh, mut has_fatal_mesh_errors, mesh_checked) = audit_tessellation_and_mesh(
         brep,
         &face_ids,
         &face_index,
@@ -2050,14 +2112,14 @@ pub(crate) fn audit_brep(
             &face_index,
             &edge_index,
             bytes,
-            reported_open,
+            mesh_checked,
             &mut warnings,
         );
     }
     #[cfg(not(any(feature = "ap242", feature = "survey")))]
     {
         let _ = raw_step;
-        let _ = reported_open;
+        let _ = mesh_checked;
     }
 
     let solid_valid = solids > 0
@@ -2546,5 +2608,55 @@ mod tests {
         }
         let missing = faces_with_zero_triangles(&m, &face_ids);
         assert_eq!(missing.into_iter().collect::<Vec<_>>(), vec![2]);
+    }
+
+    #[test]
+    fn pinched_non_manifold_edge_within_10_microns_is_detected_without_merging_wider_gaps() {
+        // Two cubes whose shared edge is separated by 5e-6 mm (a pinched tolerant seam):
+        // must be flagged as non_manifold_mesh_edges + non_manifold_mesh_vertices with 0 open edges.
+        let mut pos_pinch = Vec::new();
+        let mut tris_pinch = box_tris(
+            Vec3::new(0., 0., 0.),
+            Vec3::new(10., 10., 10.),
+            &mut pos_pinch,
+            0,
+        );
+        tris_pinch.extend(box_tris(
+            Vec3::new(10. + 5e-6, 10., 0.),
+            Vec3::new(20. + 5e-6, 20., 10.),
+            &mut pos_pinch,
+            6,
+        ));
+        let f_pinch = analyze_mesh_topology(&pos_pinch, &tris_pinch);
+        assert_eq!(f_pinch.open_edges, 0);
+        assert_eq!(
+            f_pinch.non_manifold_edges, 1,
+            "expected pinched 5e-6 mm seam to be detected as non-manifold edge"
+        );
+        assert_eq!(f_pinch.non_manifold_vertices, 2);
+        let mid = f_pinch.non_manifold_edge_mid.expect("pinch midpoint");
+        assert!((mid[0] - 10.0).abs() < 1e-4);
+        assert!((mid[1] - 10.0).abs() < 1e-4);
+        assert!((mid[2] - 5.0).abs() < 1e-4);
+
+        // Two cubes separated by 5e-5 mm (> 1e-5 mm intentional clearance):
+        // must NOT be falsely merged into a non-manifold edge.
+        let mut pos_clear = Vec::new();
+        let mut tris_clear = box_tris(
+            Vec3::new(0., 0., 0.),
+            Vec3::new(10., 10., 10.),
+            &mut pos_clear,
+            0,
+        );
+        tris_clear.extend(box_tris(
+            Vec3::new(10. + 5e-5, 10., 0.),
+            Vec3::new(20. + 5e-5, 20., 10.),
+            &mut pos_clear,
+            6,
+        ));
+        let f_clear = analyze_mesh_topology(&pos_clear, &tris_clear);
+        assert_eq!(f_clear.open_edges, 0);
+        assert_eq!(f_clear.non_manifold_edges, 0);
+        assert_eq!(f_clear.non_manifold_vertices, 0);
     }
 }
