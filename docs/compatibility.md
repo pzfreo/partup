@@ -634,9 +634,9 @@ Colour declarations accept a feature's `near([x,y,z])` target (#53). The IR stor
 
 ### Crossed sketch boundaries
 
-When a single sketch outline fails the simplicity check, PartUp reports `invalid input` for a strict interior crossing between two lines or a line and a circular arc. The chord must be transverse and the intersection must lie clear of the endpoints of both segments. For two arcs on the same circle, a shared angular interval longer than twice the linear tolerance also proves invalid input. The reported point lies inside the overlap.
+When a single sketch outline fails the simplicity check, PartUp reports `invalid input` for a strict interior crossing between two lines, a line and a circular arc, or arcs on distinct circles. For distinct circles, PartUp checks both ends of the common chord against both finite arcs. The chord must be transverse and the intersection must lie clear of the endpoints of both segments. For two arcs on the same circle, a shared angular interval longer than twice the linear tolerance also proves invalid input. The reported point lies inside the overlap.
 
-Tangencies, near contacts, different circles and unresolved cases retain the kernel diagnostic. Both categories fail the build without writing a solid. In JSON, both retain the model error code. The message distinguishes `invalid input:` from `unsupported:`.
+Tangencies, near contacts and unresolved cases retain the kernel diagnostic. Both categories fail the build without writing a solid. In JSON, both retain the model error code. The message distinguishes `invalid input:` from `unsupported:`.
 
 ### Straight spline stations and ruled loft rims
 
@@ -694,7 +694,7 @@ The [wall-only form](guide/partdown-3/index.md#closed-shells) applies the existi
 
 ### Finished caps and tangent endpoints
 
-A shell point on the immediately preceding edge finish selects from its finished body, including inherited caps. Earlier feature references keep their provenance filter. Trims, holes and boundary checks still apply. A circular bend can consume an entire straight segment, including the last. The sweep omits a zero-length line and rejects negative remaining lengths. See [the independent controls](../tests/parallels.rs).
+A shell point on the immediately preceding edge finish selects from its finished body, including inherited caps. Earlier feature references keep their provenance filter. Trims, holes and boundary checks still apply. A circular bend can consume an entire straight segment, including the last. The sweep omits a zero-length line. When decimal station subtraction and setback arithmetic leave a residual of either sign within floating-point roundoff, PartUp treats it as zero. Larger overruns still fail. See [the decimal and crossing controls](../tests/evidence_controls.rs). See [the independent controls](../tests/parallels.rs).
 
 ### Circular tracks (#53)
 

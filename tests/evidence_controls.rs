@@ -189,3 +189,45 @@ fn circular_crossings_and_retraces() {
     let simple = test("[-5,0],arc([5,0],through:[0,-5]),line([6,3]),line([-6,3])").unwrap();
     volume(&simple, 66. + 25. * PI);
 }
+
+#[test]
+fn decimal_tangent_endpoint() {
+    // A 4:3 right triangle gives tan(theta/2)=1/2. The centred
+    // rectangular section has area 0.48 and inner radius 0.7.
+    for (z, end) in [("3.1", "3.4"), ("3.4", "3.7")] {
+        let rail = |radius: &str| {
+            solid(
+                2,
+                &format!(
+                    "sketch s on xy {{p=rect(0.6,0.8)}} elbow=sweep(s,along:[[0,0,0],[0,0,{z}],[-0.4,0,{end}]],bend:{radius})"
+                ),
+            )
+        };
+        let length = z.parse::<f64>().unwrap() - 0.5 + 4_f64.atan2(3.);
+        volume(&rail("1").unwrap(), 0.48 * length);
+        assert!(
+            rail("1.0000000001")
+                .err()
+                .unwrap()
+                .contains("exceeds straight run")
+        );
+        let r = 0.99;
+        volume(
+            &rail("0.99").unwrap(),
+            0.48 * (z.parse::<f64>().unwrap() + 0.5 - r + r * 4_f64.atan2(3.)),
+        );
+    }
+}
+
+#[test]
+fn crossing_distinct_circles() {
+    // Radii 5 around (0,+/-3) intersect at (+/-4,0). Only +4 is
+    // shared by construction. Reversing the loop must not change the proof.
+    for sign in [-1, 1] {
+        let e=solid(2,&format!("sketch s on xy {{p=path([4,0],arc([-3,{}],through:[0,{}]),arc([-3,{}],through:[-3.5,0]),arc([4,0],through:[0,{}]))}} block=extrude(s,3)",-sign,8*sign,sign,-8*sign)).err().unwrap();
+        assert!(
+            e.contains("invalid input: the region crosses itself near (-4.000000,"),
+            "{e}"
+        );
+    }
+}

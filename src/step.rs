@@ -186,7 +186,7 @@ fn along_path(
     let base = Frame::new(first, dir, x)?;
     let mut legs = vec![];
     let mut remaining = segments[0].norm();
-    for next in &segments[1..] {
+    for (i, next) in segments[1..].iter().enumerate() {
         let heading = next.unit().ok_or("zero length tube segment")?;
         let cross = dir.cross(heading);
         let angle = cross.norm().atan2(dir.dot(heading));
@@ -207,13 +207,31 @@ fn along_path(
                 radius * (next.norm() - dot) / cross
             }
         });
-        if remaining < trim || next.norm() < trim {
-            return Err("tube bend exceeds straight run".into());
-        }
-        if remaining > trim {
-            legs.push(Leg::Line {
-                length: remaining - trim,
-            });
+        // Subtracting decimal stations and computing a half-angle can
+        // put exact tangency a few ulps on either side of zero. Bound
+        // cancellation locally, never using a modelling tolerance as slack.
+        let residual = |run: f64, station: usize| -> Result6<f64> {
+            let gap = run - trim;
+            if trim > 0. {
+                let scale = points[station]
+                    .iter()
+                    .zip(&points[station + 1])
+                    .filter(|(a, b)| a != b)
+                    .fold(0_f64, |s, (a, b)| s.max(a.abs()).max(b.abs()));
+                let roundoff = f64::EPSILON * (scale + 4. * run.max(trim));
+                if gap.abs() <= roundoff && gap.abs() < springrep::tol::LINEAR {
+                    return Ok(0.);
+                }
+            }
+            if gap < 0. {
+                return Err("tube bend exceeds straight run".into());
+            }
+            Ok(gap)
+        };
+        let straight = residual(remaining, i)?;
+        remaining = residual(next.norm(), i + 1)?;
+        if straight > 0. {
+            legs.push(Leg::Line { length: straight });
         }
         legs.push(if let Some(radius) = bend {
             Leg::Arc {
@@ -224,7 +242,6 @@ fn along_path(
         } else {
             Leg::Miter { angle, axis }
         });
-        remaining = next.norm() - trim;
         dir = heading;
     }
     if remaining > 0. {

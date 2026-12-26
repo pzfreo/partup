@@ -77,11 +77,34 @@ fn crossing(first: &Geom, second: &Geom) -> Option<V> {
                 sweep: w,
             },
         ) => {
-            // Require identical carriers. Close circles can touch without
-            // sharing any interval. Lift the second interval across the seam.
             if c != d || r != q {
-                return None;
+                // The radical axis is perpendicular to the line of centres.
+                // Exclude both kinds of tangency before finding its chord.
+                let distance = c.dist(d);
+                let sum = r + q;
+                let diff = (r - q).abs();
+                if sum - distance <= LINEAR || distance - diff <= LINEAR {
+                    return None;
+                }
+                let u = (d - c) / distance;
+                let foot = c + u * (0.5 * (distance + (r - q) * sum / distance));
+                let half =
+                    ((sum - distance) * (sum + distance) * (distance - diff) * (distance + diff))
+                        .sqrt()
+                        / (2. * distance);
+                let sine = distance * half / (r * q);
+                if sine <= TANGENT {
+                    return None;
+                }
+                let offset = V::new(-u.y, u.x) * half;
+                return [foot + offset, foot - offset].into_iter().find(|&p| {
+                    [first, second].iter().all(|arc| {
+                        let t = arc.param(p);
+                        t.min(1. - t) * arc.len() * sine > LINEAR && arc.at(t).dist(p) <= LINEAR
+                    })
+                });
             }
+            // Identical carriers: lift the second interval across the seam.
             let lo = a0.min(a0 + sweep);
             let hi = lo + sweep.abs();
             let start = lo + (b.min(b + w) - lo).rem_euclid(TAU);
@@ -1913,5 +1936,29 @@ mod gear_tests {
                 assert!(tips.iter().any(|v| v.dist(expected) < 1e-12));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod crossing_tests {
+    use super::*;
+
+    #[test]
+    fn circle_contacts_need_two_interior_arcs() {
+        let half = |x, r, a0| Geom::Arc {
+            c: V::new(x, 0.),
+            r,
+            a0,
+            sweep: PI,
+        };
+        let right = half(0., 5., -PI / 2.);
+        // External and internal tangencies and sub-resolution perturbations.
+        for delta in [0., springrep::tol::LINEAR / 2.] {
+            assert!(crossing(&right, &half(8. - delta, 3., PI / 2.)).is_none());
+            assert!(crossing(&right, &half(2. + delta, 3., -PI / 2.)).is_none());
+        }
+        // Two real intersections on the carriers, but neither on the
+        // outward-facing half of the second circle.
+        assert!(crossing(&right, &half(6., 5., -PI / 2.)).is_none());
     }
 }

@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Decimal sweep endpoints and distinct circular arcs (#110, #111)
+
+Use the same residual calculation at both ends of each bend. Keep the roundoff allowance local to changing station coordinates and the setback. For a failed simplicity check, test both common chord endpoints for transverse interior crossings. See tests/evidence_controls.rs and src/planar.rs for negative controls. Neither change alters kernel tolerances.
+
 ## Straight ribs (#53)
 
 The public Nuno housing STEP settles centred rib thickness and perpendicular clipping at a right-angle corner. See src/step/rib.rs and tests/ribs.rs. Keep ambiguous contacts unsupported.
