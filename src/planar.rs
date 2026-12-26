@@ -31,33 +31,79 @@ fn polar(a: f64) -> V {
 fn array(v: V) -> [f64; 2] {
     [v.x, v.y]
 }
-// The kernel reports contacts and proper crossings together. Only classify
-// a crossing when both line segments strictly straddle the other's support.
-fn transverse_crossing(segs: &[Seg]) -> Option<V> {
+// Refine a failed simplicity check only with a witness in both interiors.
+fn crossing(first: &Geom, second: &Geom) -> Option<V> {
+    use Geom::{Arc, Line};
     use springrep::tol::{LINEAR, TANGENT};
-    let opposite = |a: f64, b: f64| (a > LINEAR && b < -LINEAR) || (b > LINEAR && a < -LINEAR);
-    for (i, first) in segs.iter().enumerate() {
-        let Geom::Line { a, b } = first.geom else {
-            continue;
-        };
-        let u = (b - a) * a.dist(b).recip();
-        for second in &segs[i + 1..] {
-            let Geom::Line { a: c, b: d } = second.geom else {
-                continue;
-            };
+    match (first, second) {
+        (&Line { a, b }, &Line { a: c, b: d }) => {
+            let opposite =
+                |a: f64, b: f64| (a > LINEAR && b < -LINEAR) || (b > LINEAR && a < -LINEAR);
+            let u = (b - a) * a.dist(b).recip();
             let v = (d - c) * c.dist(d).recip();
             let det = u.cross(v);
-            if det.abs() > TANGENT
+            (det.abs() > TANGENT
                 && opposite(u.cross(c - a), u.cross(d - a))
-                && opposite(v.cross(a - c), v.cross(b - c))
-            {
-                return Some(a + u * ((c - a).cross(v) / det));
+                && opposite(v.cross(a - c), v.cross(b - c)))
+            .then(|| a + u * ((c - a).cross(v) / det))
+        }
+        (&Line { a, b }, arc @ &Arc { c, r, .. }) | (arc @ &Arc { c, r, .. }, &Line { a, b }) => {
+            // The foot of the centre on the line bisects the chord.
+            let len = a.dist(b);
+            let u = (b - a) / len;
+            let dist = u.cross(c - a).abs();
+            if r - dist <= LINEAR {
+                return None;
             }
+            let half = ((r - dist) * (r + dist)).sqrt();
+            let sine = half / r;
+            if sine <= TANGENT {
+                return None;
+            }
+            let foot = u.dot(c - a);
+            [foot - half, foot + half].into_iter().find_map(|s| {
+                let p = a + u * s;
+                let t = arc.param(p);
+                let margin = s.min(len - s).min(t.min(1. - t) * arc.len());
+                (margin * sine > LINEAR && arc.at(t).dist(p) <= LINEAR).then_some(p)
+            })
+        }
+        (
+            &Arc { c, r, a0, sweep },
+            &Arc {
+                c: d,
+                r: q,
+                a0: b,
+                sweep: w,
+            },
+        ) => {
+            // Require identical carriers. Close circles can touch without
+            // sharing any interval. Lift the second interval across the seam.
+            if c != d || r != q {
+                return None;
+            }
+            let lo = a0.min(a0 + sweep);
+            let hi = lo + sweep.abs();
+            let start = lo + (b.min(b + w) - lo).rem_euclid(TAU);
+            [start - TAU, start].into_iter().find_map(|s| {
+                let left = lo.max(s);
+                let right = hi.min(s + w.abs());
+                ((right - left) * r > 2. * LINEAR).then(|| c + polar((left + right) / 2.) * r)
+            })
         }
     }
-    None
+}
+fn invalid_overlap(segs: &[Seg]) -> Option<V> {
+    segs.iter().enumerate().find_map(|(i, first)| {
+        segs[i + 1..]
+            .iter()
+            .find_map(|second| crossing(&first.geom, &second.geom))
+    })
 }
 fn outline(edges: Vec<Geom>) -> R<Region> {
+    checked_outline(edges, || None)
+}
+fn checked_outline(edges: Vec<Geom>, retrace: impl FnOnce() -> Option<V>) -> R<Region> {
     if edges.iter().any(|g| !g.len().is_finite() || g.len() < 1e-9) {
         return Err("invalid or zero-length sketch edge".into());
     }
@@ -75,7 +121,7 @@ fn outline(edges: Vec<Geom>) -> R<Region> {
     .outline_ccw();
     if let Err(e) = r.check_simple() {
         if matches!(e, springrep::Error::Unsupported(_))
-            && let Some(p) = transverse_crossing(&r.loops[0].segs)
+            && let Some(p) = invalid_overlap(&r.loops[0].segs).or_else(retrace)
         {
             return Err(error(springrep::Error::InvalidInput(format!(
                 "the region crosses itself near ({:.6}, {:.6})",
@@ -743,7 +789,29 @@ impl SketchEval<'_> {
         if p.dist(first) > 1e-8 {
             edges.push(Geom::Line { a: p, b: first });
         }
-        outline(edges)
+        checked_outline(edges, || {
+            // Trig evaluation of the previous arc's end may perturb the next
+            // centre. Test exact carrier equality again with the declared
+            // endpoints, without changing geometry used for construction.
+            let mut arcs = vec![];
+            let mut from = first;
+            for step in steps {
+                match step {
+                    Step::Line(to) => from = self.p(to).ok()?,
+                    Step::Spline(..) => return None,
+                    Step::Arc(to, spec) => {
+                        let end = self.p(to).ok()?;
+                        let arc = self.arc(from, end, spec).ok()?;
+                        if let Some(p) = arcs.iter().find_map(|other| crossing(other, &arc)) {
+                            return Some(p);
+                        }
+                        arcs.push(arc);
+                        from = end;
+                    }
+                }
+            }
+            None
+        })
     }
     fn pattern(&self, r: Region, t: &Transform) -> R<Region> {
         use Transform::*;

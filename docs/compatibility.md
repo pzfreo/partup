@@ -631,7 +631,9 @@ Colour declarations accept a feature's `near([x,y,z])` target (#53). The IR stor
 
 ### Crossed sketch boundaries
 
-When a single sketch outline fails the simplicity check and two straight segments strictly cross in their interiors, PartUp reports `invalid input` at their intersection. Touches, near contacts and unsupported curved cases retain the kernel diagnostic. The CLI still exits with failure and writes no solid in either case.
+When a single sketch outline fails the simplicity check, PartUp reports `invalid input` for a strict interior crossing between two lines or a line and a circular arc. The chord must be transverse and the intersection must lie clear of the endpoints of both segments. For two arcs on the same circle, a shared angular interval longer than twice the linear tolerance also proves invalid input. The reported point lies inside the overlap.
+
+Tangencies, near contacts, different circles and unresolved cases retain the kernel diagnostic. Both categories fail the build without writing a solid. In JSON, both retain the model error code. The message distinguishes `invalid input:` from `unsupported:`.
 
 ### Straight spline stations and ruled loft rims
 

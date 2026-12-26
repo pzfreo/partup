@@ -1058,3 +1058,7 @@ For a planar grid, the model is O + s U + t V with independent monotone sample p
 ### Planar ridge terminations (2026-12-26)
 
 Rechecked the previously pinned MIT rear mount in #49 through line 24. Its nonplanar support remains outside the new construction. No additional external files were required. An original stepped plate separates the planar four-face endpoint from this curved case. The ball centre is at signed distance r from both planes. For perpendicular walls, projecting its axis onto either 45° support gives the horizontal setback r/√2. The two elliptical trims meet where the distance from the wall intersection to the axis is r. See tests/finish_controls.rs and docs/compatibility.md.
+
+### Curved boundary diagnostics (2026-12-26)
+
+Reproduced the two self-contained inputs and their controls in [PartUp #103](https://github.com/pzfreo/partup/issues/103). No external files or results were used. In an independent radius-5 example the line y=3 cuts the upper semicircle at x=±4. Its reflection encloses a trapezoid of area 33 plus half a disk of area 25π. An off-centre right semicircle traversed three times tests interval overlap across angle zero. Two complementary arcs instead give a disk of area 36π.

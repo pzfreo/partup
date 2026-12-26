@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Invalid curved boundaries (#103)
+
+The failing examples now report invalid input. The reflected arch and simple disk exported byte-identical STEP files before and after the change. See src/planar.rs for the failed-check diagnostic and tests/evidence_controls.rs for original chord, seam, tangency and near-coincidence cases. Reconstructing circle centres from declared endpoints is diagnostic only.
+
 ## Bevel ridges (#49)
 
 The independent stepped plate in tests/finish_controls.rs now rounds both reentrant and convex ridges. src/step/ridge.rs handles a planar three-face endpoint at the cap and a four-face endpoint at the walls. The MIT rear mount still encounters nonplanar supports. The anchor failure also reproduces on an arch after rounding its foot without drilling the eye. The order matters. Keep the root blend intact.

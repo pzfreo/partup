@@ -141,3 +141,51 @@ fn v3_straight_wall_dimensions() {
         }
     }
 }
+
+#[test]
+fn circular_crossings_and_retraces() {
+    let test = |path: &str| {
+        solid(
+            2,
+            &format!("sketch a on xy {{p=path({path})}} stock=extrude(a,2)"),
+        )
+    };
+    // A horizontal chord at height 3 on a radius-5 semicircle
+    // intersects at x = ±4. The vertical sides are outside the disk.
+    for path in [
+        "[-5,0],arc([5,0],through:[0,5]),line([6,3]),line([-6,3])",
+        "[-6,3],line([6,3]),line([5,0]),arc([-5,0],through:[0,5])",
+    ] {
+        let e = test(path).err().unwrap();
+        assert!(
+            e.contains("invalid input:") && e.contains("4.000000, 3.000000"),
+            "{e}"
+        );
+    }
+    for height in ["5", "4.99999999"] {
+        let e = test(&format!(
+            "[-5,0],arc([5,0],through:[0,5]),line([6,{height}]),line([-6,{height}])"
+        ))
+        .err()
+        .unwrap();
+        assert!(e.contains("unsupported:"), "{e}");
+    }
+    // Close carriers that share endpoints need not overlap.
+    let near = test("[2,-7],arc([2,5],through:[8,-1]),arc([2,-7],through:[8.00000001,-1]),arc([2,5],through:[7.99999999,-1])")
+        .err()
+        .unwrap();
+    assert!(near.contains("unsupported:"), "{near}");
+    // Three traversals of the right semicircle straddle the angle seam.
+    let e = test(
+        "[2,-7],arc([2,5],through:[8,-1]),arc([2,-7],through:[8,-1]),arc([2,5],through:[8,-1])",
+    )
+    .err()
+    .unwrap();
+    assert!(e.contains("invalid input:"), "{e}");
+    volume(
+        &test("[2,-7],arc([2,5],through:[8,-1]),arc([2,-7],through:[-4,-1])").unwrap(),
+        72. * PI,
+    );
+    let simple = test("[-5,0],arc([5,0],through:[0,-5]),line([6,3]),line([-6,3])").unwrap();
+    volume(&simple, 66. + 25. * PI);
+}
