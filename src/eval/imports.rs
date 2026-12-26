@@ -13,7 +13,7 @@ pub fn compile_at(
     overrides: &BTreeMap<String, f64>,
     source: &Path,
 ) -> Result<crate::Compiled> {
-    compile_component_inner(part, &numeric_overrides(overrides), source, true)
+    compile_component_inner(part, &numeric_overrides(overrides), source, true, None)
 }
 
 /// Evaluate a part with sibling imports without short-circuiting on failing
@@ -23,7 +23,43 @@ pub fn compile_at_report(
     overrides: &BTreeMap<String, f64>,
     source: &Path,
 ) -> Result<crate::Compiled> {
-    compile_component_inner(part, &numeric_overrides(overrides), source, false)
+    compile_component_inner(part, &numeric_overrides(overrides), source, false, None)
+}
+
+pub(crate) fn compile_at_with_cache(
+    part: &Part,
+    overrides: &BTreeMap<String, f64>,
+    source: &Path,
+    cache: &mut crate::cache::IncrementalCache,
+) -> Result<crate::Compiled> {
+    cache.begin_compile();
+    let res = compile_component_inner(
+        part,
+        &numeric_overrides(overrides),
+        source,
+        true,
+        Some(cache),
+    );
+    cache.ensure_finished();
+    res
+}
+
+pub(crate) fn compile_at_report_with_cache(
+    part: &Part,
+    overrides: &BTreeMap<String, f64>,
+    source: &Path,
+    cache: &mut crate::cache::IncrementalCache,
+) -> Result<crate::Compiled> {
+    cache.begin_compile();
+    let res = compile_component_inner(
+        part,
+        &numeric_overrides(overrides),
+        source,
+        false,
+        Some(cache),
+    );
+    cache.ensure_finished();
+    res
 }
 
 pub(crate) fn compile_component(
@@ -31,7 +67,7 @@ pub(crate) fn compile_component(
     overrides: &Overrides,
     source: &Path,
 ) -> Result<crate::Compiled> {
-    compile_component_inner(part, overrides, source, true)
+    compile_component_inner(part, overrides, source, true, None)
 }
 
 fn compile_component_inner(
@@ -39,6 +75,7 @@ fn compile_component_inner(
     overrides: &Overrides,
     source: &Path,
     enforce_checks: bool,
+    incremental: Option<&mut crate::cache::IncrementalCache>,
 ) -> Result<crate::Compiled> {
     if part.imports.is_empty()
         && !part.history.iter().any(|s| match s {
@@ -55,7 +92,14 @@ fn compile_component_inner(
             _ => false,
         })
     {
-        return resolve(part, overrides, Env::new(), None, enforce_checks);
+        return resolve(
+            part,
+            overrides,
+            Env::new(),
+            None,
+            enforce_checks,
+            incremental,
+        );
     }
     let src = source.canonicalize()?;
     let root = src
@@ -66,7 +110,7 @@ fn compile_component_inner(
         stack: BTreeSet::from([src.clone()]),
         remaining: 64,
     };
-    loader.compiled_inner(part, overrides, enforce_checks)
+    loader.compiled_inner(part, overrides, enforce_checks, incremental)
 }
 pub(crate) fn validate_sibling_name(file: &str, extensions: &[&str]) -> bool {
     !file.contains(['/', '\\', ':']) && extensions.iter().any(|ext| file.ends_with(ext))
@@ -130,16 +174,24 @@ impl Loader<'_> {
         part: &Part,
         overrides: &Overrides,
         enforce_checks: bool,
+        incremental: Option<&mut crate::cache::IncrementalCache>,
     ) -> Result<crate::Compiled> {
         let env = self.imports(&part.imports, &part.import_spans, &part.bindings, overrides)?;
-        resolve(part, overrides, env, Some(self), enforce_checks)
+        resolve(
+            part,
+            overrides,
+            env,
+            Some(self),
+            enforce_checks,
+            incremental,
+        )
     }
 
     pub(super) fn geometry(&mut self, file: &str, overrides: &Overrides) -> Result<Model> {
         let (path, text) = self.open(file)?;
         let part = crate::parse(&text).map_err(|e| e.in_file(file, &text))?;
         let result = self
-            .compiled_inner(&part, overrides, true)
+            .compiled_inner(&part, overrides, true, None)
             .map(crate::Compiled::into_model);
         self.stack.remove(&path);
         result.map_err(|e| e.in_file(file, &text))

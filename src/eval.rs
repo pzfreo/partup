@@ -329,25 +329,26 @@ fn support_position(
     Err(Error::model("expected a principal support plane"))
 }
 
-struct HistoryResult {
+struct HistoryResult<'c> {
     first: SweepFeature,
     first_span: Option<usize>,
     following: Vec<Operation>,
     op_spans: Vec<Option<usize>>,
     metadata: crate::ir::Metadata,
     reversed: BTreeSet<String>,
-    cache: crate::step::SupportCache,
+    cache: crate::step::SupportCache<'c>,
 }
-fn history<'a>(
+fn history<'a, 'c>(
     part: &'a Part,
     env: &mut Env,
     mut special: Special<'a>,
     overrides: &Overrides,
     parameters: &mut Vec<Parameter>,
     loader: Option<&mut imports::Loader<'_>>,
-) -> Result<HistoryResult> {
+    incremental: Option<&'c mut crate::cache::IncrementalCache>,
+) -> Result<HistoryResult<'c>> {
     let mut reversed = BTreeSet::new();
-    let mut cache = crate::step::SupportCache::default();
+    let mut cache = crate::step::SupportCache::with_incremental(part.version, incremental);
     let mut loader = loader;
     let root = loader.as_ref().map(|l| l.root);
     let defaults = BTreeMap::new();
@@ -2169,7 +2170,14 @@ pub fn compile(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<crate::
             "imports require compile_at with a source path",
         ));
     }
-    resolve(part, &numeric_overrides(overrides), Env::new(), None, true)
+    resolve(
+        part,
+        &numeric_overrides(overrides),
+        Env::new(),
+        None,
+        true,
+        None,
+    )
 }
 /// Compile a part without short-circuiting on failing design-stated checks so
 /// callers can inspect all pass/fail results in `compiled.model().checks`.
@@ -2179,17 +2187,74 @@ pub fn compile_report(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<
             "imports require compile_at_report with a source path",
         ));
     }
-    resolve(part, &numeric_overrides(overrides), Env::new(), None, false)
+    resolve(
+        part,
+        &numeric_overrides(overrides),
+        Env::new(),
+        None,
+        false,
+        None,
+    )
+}
+pub(crate) fn compile_with_cache(
+    part: &Part,
+    overrides: &BTreeMap<String, f64>,
+    cache: &mut crate::cache::IncrementalCache,
+) -> Result<crate::Compiled> {
+    cache.begin_compile();
+    if !part.imports.is_empty() {
+        cache.finish_compile(0);
+        return Err(Error::model(
+            "imports require compile_at with a source path",
+        ));
+    }
+    let res = resolve(
+        part,
+        &numeric_overrides(overrides),
+        Env::new(),
+        None,
+        true,
+        Some(cache),
+    );
+    cache.ensure_finished();
+    res
+}
+pub(crate) fn compile_report_with_cache(
+    part: &Part,
+    overrides: &BTreeMap<String, f64>,
+    cache: &mut crate::cache::IncrementalCache,
+) -> Result<crate::Compiled> {
+    cache.begin_compile();
+    if !part.imports.is_empty() {
+        cache.finish_compile(0);
+        return Err(Error::model(
+            "imports require compile_at_report with a source path",
+        ));
+    }
+    let res = resolve(
+        part,
+        &numeric_overrides(overrides),
+        Env::new(),
+        None,
+        false,
+        Some(cache),
+    );
+    cache.ensure_finished();
+    res
 }
 mod imports;
 pub use imports::{compile_at, compile_at_report, evaluate_at};
-pub(crate) use imports::{compile_component, resolve_sibling_file, validate_sibling_name};
+pub(crate) use imports::{
+    compile_at_report_with_cache, compile_at_with_cache, compile_component, resolve_sibling_file,
+    validate_sibling_name,
+};
 fn resolve(
     part: &Part,
     overrides: &Overrides,
     env: Env,
     loader: Option<&mut imports::Loader<'_>>,
     enforce_checks: bool,
+    mut incremental: Option<&mut crate::cache::IncrementalCache>,
 ) -> Result<crate::Compiled> {
     let early = overrides
         .iter()
@@ -2210,7 +2275,23 @@ fn resolve(
         metadata,
         reversed,
         cache,
-    } = history(part, &mut env, special, overrides, &mut parameters, loader)?;
+    } = match history(
+        part,
+        &mut env,
+        special,
+        overrides,
+        &mut parameters,
+        loader,
+        incremental.as_deref_mut(),
+    ) {
+        Ok(res) => res,
+        Err(err) => {
+            if let Some(inc) = incremental {
+                inc.finish_compile(0);
+            }
+            return Err(err);
+        }
+    };
     let section = &first.section;
     let dim = |e: &Expr| {
         let n = length(e, &env)?;
