@@ -1,5 +1,11 @@
 # PartUp and partdown-conformance handover
 
+## Imported Overlaps, Point-Apex Loft Cuts, and Conformance Regressions (post-0.2.8)
+
+- **Imported overlap cuts (`#141`)**: Added `outside: true|false` option (combinable with `origin: place(...)` in either order) to `cut(import: ...)` across `src/ast.rs`, `ir/src/lib.rs` (`Operation::CutTool.op`), `src/parser.rs`, `src/eval.rs`, and `src/step.rs` (`Boolean::Intersect` retaining overlap and rejecting disjoint tools).
+- **Single-section point-apex loft cuts (`#142`)**: Added `to: [x, y, z]` and `outside: true|false` options to `cut(loft: ...)` (`Motion::LoftToPoint { frame, apex }` lowered via `springrep::loft::loft_to_point`), supporting both principal and inclined `place(...)` frames in subtraction and intersection modes, plus multi-section `cut(loft: [...], outside: true)`.
+- **Public evidence regressions (`#143`, `#145`, `#150`, `#158`)**: Verified compiler support and added original analytic regressions in `tests/public_forms.rs` and `tests/support_outline.rs` for major-sweep (`> 180°`) partial revolved cuts with `outside: true`, Partdown 3 top/bottom point-refined hole targets with bottom-face local Y reversal, `spin` on a named depth cut across separated walls, and signed sketch offsets at convex arcs and reentrant corners.
+
 ## Partdown 2 profile examples (#157, #158)
 
 The guide examples in tests/profile_guide.rs check an unconstrained four-station open spline and two signed sketch offsets. The runtime already supports these cases.

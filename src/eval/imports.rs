@@ -27,7 +27,10 @@ pub(crate) fn compile_component(
             | Statement::Mesh(..)
             | Statement::StepStock(..)
             | Statement::Import(_, PartRef::File(_))
-            | Statement::CutTool(_, PartRef::File(_), _) => true,
+            | Statement::CutTool {
+                source: PartRef::File(_),
+                ..
+            } => true,
             #[cfg(feature = "experimental")]
             Statement::StepFile(..) => true,
             _ => false,

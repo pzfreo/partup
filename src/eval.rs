@@ -847,7 +847,12 @@ fn history<'a>(
                         return Err(Error::model("duplicate tool"));
                     }
                 }
-                Statement::CutTool(name, id, pose) => {
+                Statement::CutTool {
+                    name,
+                    source: id,
+                    pose,
+                    outside,
+                } => {
                     if first.is_none() || !names.insert(name.clone()) {
                         return Err(Error::model("invalid imported cut"));
                     }
@@ -868,6 +873,11 @@ fn history<'a>(
                         name: name.clone(),
                         tool: Box::new(tool),
                         pose: pose.as_ref().map(|p| explicit_frame(p, env)).transpose()?,
+                        op: if *outside {
+                            Boolean::Intersect
+                        } else {
+                            Boolean::Cut
+                        },
                     });
                 }
                 Statement::Parameter(b) => {
@@ -1200,10 +1210,52 @@ fn history<'a>(
                 Statement::Loft {
                     name,
                     sections,
-                    cut,
+                    to,
+                    op,
                 } => {
-                    if *cut && first.is_none() {
+                    if *op != Boolean::Add && first.is_none() {
                         return Err(Error::model("loft cut requires stock"));
+                    }
+                    if let Some(apex_expr) = to {
+                        if *op == Boolean::Add {
+                            return Err(Error::model("point loft is only supported in cuts"));
+                        }
+                        if sections.len() != 1 || !names.insert(name.clone()) {
+                            return Err(Error::model("point loft requires one section"));
+                        }
+                        let id = &sections[0];
+                        let (s, plane, base, _, support, section) = sketches
+                            .get(id)
+                            .ok_or_else(|| Error::model("missing loft sketch"))?;
+                        if support.is_some() {
+                            return Err(Error::model("expected independent loft plane"));
+                        }
+                        let mut frame = placed.get(id).cloned().unwrap_or_else(|| Frame {
+                            origin: [0.; 3],
+                            x: plane.world([1., 0.], 0.),
+                            z: plane.world([0., 0.], 1.),
+                        });
+                        frame.origin = std::array::from_fn(|i| frame.origin[i] + base * frame.z[i]);
+                        let apex = xyz(apex_expr, env)?;
+                        let dist: f64 = (0..3)
+                            .map(|i| (apex[i] - frame.origin[i]) * frame.z[i])
+                            .sum();
+                        if !dist.is_finite() || dist.abs() <= 1e-7 {
+                            return Err(Error::model("loft apex must lie off the section plane"));
+                        }
+                        following.push(Operation::Sweep(Box::new(SweepFeature {
+                            feature: name.clone(),
+                            sketch: s.name.clone(),
+                            profile: s.profile_name.clone(),
+                            section: section.clone(),
+                            plane: *plane,
+                            base: *base,
+                            height: 0.,
+                            motion: Motion::LoftToPoint { frame, apex },
+                            op: *op,
+                            support: None,
+                        })));
+                        return Ok(());
                     }
                     if !(2..=128).contains(&sections.len()) || !names.insert(name.clone()) {
                         return Err(Error::model("invalid loft"));
@@ -1274,7 +1326,7 @@ fn history<'a>(
                         base: *base,
                         height: 0.,
                         motion,
-                        op: if *cut { Boolean::Cut } else { Boolean::Add },
+                        op: *op,
                         support: None,
                     };
                     if first.is_none() {

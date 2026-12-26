@@ -692,3 +692,341 @@ fn symmetric_through_cut_spans_both_sides_of_the_plane() {
         assert!(parse(&src).is_err(), "{options}");
     }
 }
+
+#[test]
+fn imported_cut_outside_retains_overlap_and_rejects_disjoint() {
+    // Issue #141: `cut(import: tool, outside: true)` retains the solid intersection.
+    let dir = common::TempDir::new("import_outside");
+    dir.write(
+        "clip.part",
+        r#"partdown 2 part "Clip" {
+            sketch s on xy { p = rect(12, 12, center: [6, 0]) }
+            body = extrude(s, 12)
+        }"#,
+    );
+    dir.write(
+        "miss.part",
+        r#"partdown 2 part "Miss" {
+            sketch s on xy { p = rect(4, 4, center: [40, 0]) }
+            body = extrude(s, 4)
+        }"#,
+    );
+
+    // Quoted sibling filename with `outside: true`.
+    let src_file = r#"partdown 2 part "Trimmed" {
+        sketch s on xy { p = rect(20, 10) }
+        stock = extrude(s, 10)
+        kept = cut(import: "clip.part", outside: true)
+    }"#;
+    let main_file = dir.write("main.part", src_file);
+    let m_file =
+        partup::evaluate_at(&parse(src_file).unwrap(), &Default::default(), &main_file).unwrap();
+    verify_step(&m_file, 1, 1000.);
+    close(m_file.measurements().centroid[0], 5.);
+    close(m_file.measurements().centroid[1], 0.);
+    close(m_file.measurements().centroid[2], 5.);
+
+    // Aliased `use` tool with `outside: true` and with `outside: false` (subtraction).
+    let src_alias = r#"partdown 2 part "Trimmed alias" {
+        use clip = part("clip.part")
+        sketch s on xy { p = rect(20, 10) }
+        stock = extrude(s, 10)
+        kept = cut(import: clip, outside: true)
+    }"#;
+    let m_alias =
+        partup::evaluate_at(&parse(src_alias).unwrap(), &Default::default(), &main_file).unwrap();
+    verify_step(&m_alias, 1, 1000.);
+
+    // Combined `origin: place(...)` and `outside: true` (both option orders).
+    let src_placed = r#"partdown 2 part "Placed trim" {
+        sketch s on xy { p = rect(20, 10) }
+        stock = extrude(s, 10)
+        kept = cut(import: "clip.part", origin: place(origin: [4, 0, 0], z: [0, 0, 1]), outside: true)
+    }"#;
+    let m_placed =
+        partup::evaluate_at(&parse(src_placed).unwrap(), &Default::default(), &main_file).unwrap();
+    // Moving tool source origin to [4, 0, 0] shifts clip x in [0, 12] to [-4, 8] -> overlap with [-10, 10] is [-4, 8], width 12 -> volume 1200.
+    verify_step(&m_placed, 1, 1200.);
+    close(m_placed.measurements().centroid[0], 2.);
+
+    let src_placed_rev = r#"partdown 2 part "Placed trim rev" {
+        sketch s on xy { p = rect(20, 10) }
+        stock = extrude(s, 10)
+        kept = cut(import: "clip.part", outside: true, origin: place(origin: [4, 0, 0], z: [0, 0, 1]))
+    }"#;
+    let m_placed_rev = partup::evaluate_at(
+        &parse(src_placed_rev).unwrap(),
+        &Default::default(),
+        &main_file,
+    )
+    .unwrap();
+    verify_step(&m_placed_rev, 1, 1200.);
+
+    // Duplicate `outside` option is rejected by parser.
+    assert!(parse(&src_file.replace("outside: true", "outside: true, outside: false")).is_err());
+
+    let src_sub = src_alias.replace("outside: true", "outside: false");
+    let m_sub =
+        partup::evaluate_at(&parse(&src_sub).unwrap(), &Default::default(), &main_file).unwrap();
+    verify_step(&m_sub, 1, 1000.);
+    close(m_sub.measurements().centroid[0], -5.);
+
+    // Disjoint tool with `outside: true` fails explicitly with tool-misses-stock error.
+    let src_miss = src_file.replace("clip.part", "miss.part");
+    let miss_err = partup::evaluate_at(&parse(&src_miss).unwrap(), &Default::default(), &main_file)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        miss_err.contains("tool misses stock"),
+        "expected tool misses stock, got: {miss_err}"
+    );
+
+    // Enclosing tool retains the full stock unchanged.
+    dir.write(
+        "huge.part",
+        r#"partdown 2 part "Huge" {
+            sketch s on xy(-2) { p = rect(40, 40) }
+            body = extrude(s, 20)
+        }"#,
+    );
+    let m_huge = partup::evaluate_at(
+        &parse(&src_file.replace("clip.part", "huge.part")).unwrap(),
+        &Default::default(),
+        &main_file,
+    )
+    .unwrap();
+    verify_step(&m_huge, 1, 2000.);
+
+    // Downstream `union(kept, lug)` must use the clipped result `kept`, not the raw imported tool.
+    let src_union = r#"partdown 2 part "Union after outside import" {
+        sketch s on xy { p = rect(20, 10) }
+        stock = extrude(s, 10)
+        kept = cut(import: "clip.part", outside: true)
+        sketch s2 on xy { q = rect(4, 10, center: [-2, 0]) }
+        lug = extrude(s2, 10)
+        joined = union(kept, lug)
+    }"#;
+    let m_union =
+        partup::evaluate_at(&parse(src_union).unwrap(), &Default::default(), &main_file).unwrap();
+    // kept is x in [0, 10] (vol 1000), lug is x in [-4, 0] (vol 400) -> joined vol 1400 (raw clip would be 12*12*12=1728!).
+    verify_step(&m_union, 1, 1400.);
+
+    // Patterning (`spin`) an `outside: true` imported cut is rejected explicitly.
+    let src_spin = r#"partdown 2 part "Bad spin" {
+        sketch s on xy { p = rect(20, 10) }
+        stock = extrude(s, 10)
+        kept = cut(import: "clip.part", outside: true)
+        bad = spin(kept, count: 4, about: z)
+    }"#;
+    assert!(
+        partup::evaluate_at(&parse(src_spin).unwrap(), &Default::default(), &main_file).is_err()
+    );
+}
+
+#[test]
+fn single_section_loft_cut_to_point_both_modes_and_inclined_frame() {
+    // Issue #142: `cut(loft: [s], to: [x, y, z])` and `cut(loft: [s], to: [x, y, z], outside: true)`.
+    let stock = "sketch s on xy { p = rect(12, 12) } body = extrude(s, 10)";
+    let base = "sketch base on xy { q = rect(6, 6) }";
+
+    // Ordinary subtraction removes pyramid volume 1/3 * 36 * 9 = 108 mm³ from 1440 mm³.
+    let m_sub = model(&format!(
+        "{stock} {base} bed = cut(loft: [base], to: [0, 0, 9])"
+    ));
+    verify_step(&m_sub, 1, 1332.);
+
+    // `outside: true` retains the pyramid itself: volume 108 mm³, centroid (0, 0, 2.25).
+    let m_keep = model(&format!(
+        "{stock} {base} keep = cut(loft: [base], to: [0, 0, 9], outside: true)"
+    ));
+    verify_step(&m_keep, 1, 108.);
+    close(m_keep.measurements().centroid[0], 0.);
+    close(m_keep.measurements().centroid[1], 0.);
+    close(m_keep.measurements().centroid[2], 2.25);
+
+    // Every non-base face plane contains the world apex (0, 0, 9).
+    let step = partup::export_step(&m_keep).unwrap();
+    let read = springrep::step::read(step.as_bytes(), "pyramid").unwrap();
+    let apex = springrep::math::Vec3::new(0., 0., 9.);
+    let apex_planes = read
+        .brep
+        .face_ids()
+        .filter(|&id| match &read.brep.face(id).surface {
+            springrep::geom::Surface::Plane(p) => {
+                (apex - p.frame.origin).dot(p.frame.z).abs() < 1e-6
+            }
+            _ => false,
+        })
+        .count();
+    assert_eq!(apex_planes, 4);
+
+    // Inclined placed frame (3-4-5 normal [0.6, 0, 0.8]) with off-axis world-space apex [6.4, 1, 7.2].
+    // Perpendicular height h = 0.6 * 6.4 + 0.8 * 7.2 = 9.6 -> volume = 1/3 * 36 * 9.6 = 115.2 mm³.
+    let inclined = r#"
+        sketch box_s on xy(-20) { b = rect(40, 40) }
+        env = extrude(box_s, 40)
+        sketch tilted on place(origin: [0, 0, 0], z: [0.6, 0, 0.8], x: [0.8, 0, -0.6]) {
+            q = rect(6, 6)
+        }
+        keep = cut(loft: [tilted], to: [6.4, 1, 7.2], outside: true)
+    "#;
+    let m_inc = model(inclined);
+    verify_step(&m_inc, 1, 115.2);
+
+    // Negative-side apex (apex below section plane) and multi-section `cut(loft: ..., outside: true)`.
+    let m_neg = model(
+        "sketch s on xy { p = rect(12, 12) } body = extrude(s, 10) sketch top on xy(10) { q = rect(6, 6) } keep = cut(loft: [top], to: [0, 0, 1], outside: true)",
+    );
+    verify_step(&m_neg, 1, 108.);
+    close(m_neg.measurements().centroid[2], 7.75);
+
+    let m_multi_out = model(
+        "sketch s on xy { p = rect(12, 12) } body = extrude(s, 10) sketch a on xy { q = rect(8, 8) } sketch b on xy(10) { q = rect(4, 4) } keep = cut(loft: [a, b], outside: true)",
+    );
+    // Frustum volume = h/3 * (64 + 16 + sqrt(64*16)) = 10/3 * 112.
+    verify_step(&m_multi_out, 1, 1120. / 3.);
+
+    // Reversed option order (`outside: true, to: [...]`) and downstream `union(keep, lug)`
+    // using the intersected result rather than the untrimmed pyramid.
+    let m_rev_union = model(&format!(
+        "{stock} {base} keep = cut(loft: [base], outside: true, to: [0, 0, 9]) \
+         sketch s2 on xy(-2) {{ r = rect(6, 6) }} lug = extrude(s2, 2) \
+         joined = union(keep, lug)"
+    ));
+    // Pyramid (108) + 6x6x2 base lug (72) = 180 mm³.
+    verify_step(&m_rev_union, 1, 180.);
+
+    // Curved (circular) section on offset `xz(4)` plane lofted to a point: cone volume 1/3 * pi * 3² * 6 = 18 pi.
+    let m_cone = model(
+        "sketch blk on xy(-10) { b = rect(20, 20) } env = extrude(blk, 20) \
+         sketch disk on xz(4) { c = circle(r: 3) } \
+         cone = cut(loft: [disk], to: [0, 2, 0], outside: true)",
+    );
+    // Plane::Xz at offset 4 has y = -4; apex y = 2 gives axial height 6 -> V = 1/3 * pi * 9 * 6 = 18 pi.
+    verify_step(&m_cone, 1, 18. * PI);
+
+    // Negative controls: apex on section plane, multi-section with `to:`, single section without `to:`,
+    // disjoint `outside: true` point loft, and holed section.
+    for bad in [
+        format!("{stock} {base} bad = cut(loft: [base], to: [1, 2, 0])"),
+        format!(
+            "{stock} {base} sketch b2 on xy(4) {{ r = rect(4, 4) }} bad = cut(loft: [base, b2], to: [0, 0, 9])"
+        ),
+        format!("{stock} {base} bad = cut(loft: [base])"),
+        format!(
+            "{stock} sketch far on xy(20) {{ q = rect(4, 4) }} bad = cut(loft: [far], to: [0, 0, 25], outside: true)"
+        ),
+        format!(
+            "{stock} sketch ring on xy {{ q = rect(6, 6) - circle(r: 1) }} bad = cut(loft: [ring], to: [0, 0, 9], outside: true)"
+        ),
+    ] {
+        let parsed = parse(&format!("partdown 2 part \"Bad\" {{ {bad} }}")).unwrap();
+        assert!(evaluate(&parsed, &Default::default()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn partial_revolved_cuts_with_outside_true_and_major_sweeps() {
+    // Issue #143: partial revolved cuts (> 180 deg) on a placed sketch with `outside: true`
+    // and ordinary subtraction.
+    // Full annulus around X: x in [-3, 3], r in [6, 10] -> V = 6 * pi * (100 - 36) = 384 pi.
+    let base = r#"
+        sketch ring_s on xy { p = rect(6, 4, center: [0, 8]) }
+        ring = revolve(ring_s, axis: x)
+        sketch sector on place(origin: [0, 0, 0], z: [0, -0.6, 0.8], x: [1, 0, 0]) {
+            p = rect(10, 8, center: [0, 8])
+        }
+    "#;
+    // Major sweep 210 deg (> 180 deg): retains 210/360 * 384 pi = 224 pi.
+    let m_keep = model(&format!(
+        "{base} lip = cut(sector, axis: x, angle: 210 deg, outside: true)"
+    ));
+    verify_step(&m_keep, 1, 224. * PI);
+
+    // Ordinary subtraction of the same 210 deg sector leaves 150/360 * 384 pi = 160 pi.
+    let m_sub = model(&format!(
+        "{base} mouth = cut(sector, axis: x, angle: 210 deg)"
+    ));
+    verify_step(&m_sub, 1, 160. * PI);
+}
+
+#[test]
+fn spin_on_named_depth_cut_across_separated_walls() {
+    // Issue #150: `spin(bore, count: 8, about: z)` where `bore` cuts across two separated
+    // radial cylindrical walls, yielding 16 inward cylindrical faces of radius 1.
+    let src = r#"
+        sketch walls on xy {
+            outer = circle(r: 19) - circle(r: 16)
+            inner = circle(r: 13) - circle(r: 10)
+            both_rings = outer + inner
+        }
+        body = extrude(walls, 10)
+        sketch port on yz(20) { d = circle(r: 1, center: [0, 5]) }
+        bore = cut(port, depth: 12)
+        all_ports = spin(bore, count: 8, about: z)
+    "#;
+    let m = model(src);
+    let step = partup::export_step(&m).unwrap();
+    let read = springrep::step::read(step.as_bytes(), "spun_ports").unwrap();
+    assert!(read.rejected.is_empty());
+    assert!(springrep::check::check(&read.brep).is_empty());
+    let bore_faces = read
+        .brep
+        .face_ids()
+        .filter(|&id| {
+            matches!(
+                &read.brep.face(id).surface,
+                springrep::geom::Surface::Cylinder(c) if (c.radius - 1.).abs() < 1e-6
+            )
+        })
+        .count();
+    assert_eq!(
+        bore_faces, 16,
+        "expected 8 radial stations x 2 walls = 16 bore faces"
+    );
+}
+
+#[test]
+fn signed_sketch_offsets_preserve_concentric_arcs_and_round_reentrant_corners() {
+    // Issue #158: outward offset of a rounded rectangle keeps concentric corner arcs with r -> r + d;
+    // inward offset of a notched rectangle rounds the sharp reentrant corner to a cylinder of radius |d|.
+    let outward = r#"
+        sketch s on xy {
+            inner = rect(20, 14, corner: 4)
+            band = offset(inner, 3) - inner
+        }
+        rim = extrude(s, 5)
+    "#;
+    let m_out = model(outward);
+    let area_in = 20. * 14. - (4. - PI) * 16.;
+    let area_out = 26. * 20. - (4. - PI) * 49.;
+    verify_step(&m_out, 1, 5. * (area_out - area_in));
+
+    let inward = r#"
+        sketch s on xy {
+            notched = rect(40, 30) - rect(10, 10, center: [20, 15])
+            inset = offset(notched, -2)
+        }
+        panel = extrude(s, 4)
+    "#;
+    let m_in = model(inward);
+    // Inward offset by 2 mm shifts outer walls to [-18, 18] x [-13, 13] (area 936) and shifts the
+    // top-right notch [15, 20] x [10, 15] to x = 13 (y >= 10) and y = 8 (x >= 15), joined by a
+    // quarter-circle of radius 2 centered at (15, 10). Removed from 936:
+    // [13, 18] x [10, 13] (15), [15, 18] x [8, 10] (6), and quarter-disk of radius 2 (pi) -> 915 - pi.
+    verify_step(&m_in, 1, 4. * (915. - PI));
+    let step = partup::export_step(&m_in).unwrap();
+    let read = springrep::step::read(step.as_bytes(), "inset_reentrant").unwrap();
+    let reentrant_cyls: Vec<_> = read
+        .brep
+        .face_ids()
+        .filter_map(|id| match &read.brep.face(id).surface {
+            springrep::geom::Surface::Cylinder(c) => Some((c.frame.origin, c.radius)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reentrant_cyls.len(), 1);
+    close(reentrant_cyls[0].1, 2.);
+    close(reentrant_cyls[0].0.x, 15.);
+    close(reentrant_cyls[0].0.y, 10.);
+}

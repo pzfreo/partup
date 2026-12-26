@@ -819,6 +819,15 @@ The [reported solid form](language-audit.md#point-grid-sewing) `sew([rings])` re
 
 When a ruled `loft([...])` repeats an identical section on parallel frames translated monotonically along their shared normal, PartUp lowers it directly to an exact analytic extrusion (preserving `start`, `end`, and `side` face names) so curved corners stay exact cylinders rather than rational ruled NURBS patches. On multi-section ruled lofts with identical collinear interior sections, strictly redundant interior stations are dropped before skinning. This preserves exact surface area across Boolean unions and STEP round-trips. See `tests/profile_forms.rs`.
 
+### Imported overlaps, point-apex loft cuts, and partial revolved cuts
+
+- `cut(import: tool, outside: true)` intersects the current stock with an imported Partdown part (`use` alias or quoted sibling filename, optionally combined with `origin: place(...)`), retaining the overlap and failing if the tool is disjoint. `outside: false` (default) subtracts the tool.
+- `cut(loft: [section], to: [x, y, z])` and `cut(loft: [section], to: [x, y, z], outside: true)` build a ruled single-section pyramid/cone to a world-space 3D apex (on principal or inclined `place(...)` frames) and either subtract it from or intersect it with the stock. The section must have no holes and the apex must lie strictly off the section plane. Multi-section `cut(loft: [s0, s1, ...], outside: true)` is also supported.
+- Partial revolved cuts `cut(sketch, axis: ..., angle: ..., outside: true)` support major sweeps (> 180°) on both principal and placed rotated sketches, retaining the swept sector (`outside: true`) or subtracting it (default).
+- `spin(bore, count: n, about: axis)` repeats named subtractive depth cuts (including cuts traversing separated lugs/walls) with `count` including the original station.
+- Signed 2D sketch offsets `offset(shape, d)` preserve concentric convex arcs (`r -> r + d`) and round sharp reentrant corners into circular arcs of radius `|d|` centered at the corner.
+- On `bottom` caps (including Partdown 3 `hole(base.bottom.near(...), ...)`), local Y is negated while local X is preserved. See `tests/public_forms.rs` and `tests/support_outline.rs`.
+
 ### Exterior line-contact unions
 
 When `union(a, b)` combines individually valid solids that touch only externally along a zero-area line or point (`Meeting::Touching` with `area(union) == area(a) + area(b)` and `volume(union) == volume(a) + volume(b)`) and the Boolean union introduces a retraced planar inner wire, PartUp preserves the closed shells directly so the exported STEP contains no self-intersecting trimming wires and retains exact total volume and area. Chained exterior line-contact unions and follow-on cuts touching one shell work on the preserved multi-shell body; follow-on blends or cuts spanning both tangent shells still depend on SpringRep's cross-shell validity checks. Enclosed multi-wall tangent cavities remain guarded against invalid inner wires. See `tests/m6.rs`.
