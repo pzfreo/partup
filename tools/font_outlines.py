@@ -39,15 +39,28 @@ class PolygonPen(BasePen):
         loop.reverse()
 
 
-for key, source in [('bold', 'DejaVuSans-Bold'), ('serif', 'DejaVuSerif')]:
-    font = TTFont(Path(sys.argv[1]) / (source + '.ttf'))
-    glyphs = font.getGlyphSet()
-    cap = font['glyf']['H'].yMax
-    records = {}
-    for code in range(32, 127):
-        glyph = glyphs[font.getBestCmap()[code]]
-        pen = PolygonPen(glyphs)
-        glyph.draw(pen)
-        records[chr(code)] = [glyph.width, pen.loops]
-    out = Path(__file__).resolve().parents[1] / 'fonts' / (key + '.json')
-    out.write_text(json.dumps([cap, records], separators=(',', ':')) + '\n')
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) != 1:
+        raise SystemExit("usage: font_outlines.py <dejavu-ttf-dir>")
+    font_dir = Path(args[0])
+    out_dir = Path(__file__).resolve().parents[1] / "fonts"
+    for key, source in [("bold", "DejaVuSans-Bold"), ("serif", "DejaVuSerif")]:
+        font = TTFont(font_dir / (source + ".ttf"))
+        glyphs = font.getGlyphSet()
+        cap = font["glyf"]["H"].yMax
+        records = {}
+        for code in range(32, 127):
+            glyph = glyphs[font.getBestCmap()[code]]
+            pen = PolygonPen(glyphs)
+            glyph.draw(pen)
+            records[chr(code)] = [glyph.width, pen.loops]
+        out = out_dir / (key + ".json")
+        out.write_text(
+            json.dumps([cap, records], separators=(",", ":")) + "\n",
+            encoding="utf-8",
+        )
+
+
+if __name__ == "__main__":
+    main()

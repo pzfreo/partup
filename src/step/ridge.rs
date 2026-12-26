@@ -4,15 +4,13 @@
 use super::*;
 use springrep::{
     geom::{Curve, Cylinder, Ellipse},
-    sew::{Piece, Span, sew},
+    sew::{Piece, Span},
     tol::{ANGULAR, LINEAR},
     topo::EdgeId,
 };
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
-fn reverse(s: &Span) -> Span {
-    Span::new(s.curve.clone(), s.t1, s.t0)
-}
+use super::util::{outward_plane_normal, restore_face_names, reverse_span, sew_valid_solid};
 // Oblique plane section of a cylinder, along the shorter arc.
 fn trim(o: Vec3, k: Vec3, r: f64, n: Vec3, a: Vec3, b: Vec3) -> StepResult<Span> {
     let d = n.dot(k);
@@ -61,13 +59,7 @@ pub(super) fn finish(
     {
         return Fallback::NotApplicable;
     }
-    let normal = |f| -> Option<Vec3> {
-        let face = b.face(f);
-        let Surface::Plane(p) = &face.surface else {
-            return None;
-        };
-        Some(if face.reversed { -p.frame.z } else { p.frame.z })
-    };
+    let normal = |f| outward_plane_normal(b.face(f));
     let mut used = BTreeSet::new();
     let mut incident = BTreeMap::new();
     for id in b.edge_ids() {
@@ -241,8 +233,8 @@ pub(super) fn finish(
                 vec![vec![
                     lip.clone(),
                     Span::line(start[1], end[1])?,
-                    reverse(&right),
-                    reverse(&left),
+                    reverse_span(&right),
+                    reverse_span(&left),
                     Span::line(end[0], start[0])?,
                 ]],
                 "round",
@@ -272,7 +264,7 @@ pub(super) fn finish(
                         spans.push(if s.curve.eval(s.t1).dist(p) <= LINEAR {
                             s.clone()
                         } else {
-                            reverse(s)
+                            reverse_span(s)
                         })
                     }
                     if contacts.contains_key(&(f, id))
@@ -293,7 +285,7 @@ pub(super) fn finish(
                             e.range.0,
                             e.range.1,
                         );
-                        spans.push(if co.reversed { reverse(&s) } else { s })
+                        spans.push(if co.reversed { reverse_span(&s) } else { s })
                     }
                 }
                 loops.push(spans);
@@ -302,16 +294,8 @@ pub(super) fn finish(
             labels.insert(label.clone(), face.names.clone());
             pieces.push(Piece::bounded(face.surface.clone(), loops, &label));
         }
-        let mut out = sew(&pieces, LINEAR, name)?;
-        if out.solid_ids().count() != 1 || !springrep::check::check(&out).is_empty() {
-            return Err("invalid ridge".into());
-        }
-        out.rename_faces(|f| {
-            labels
-                .get(&f.face)
-                .cloned()
-                .unwrap_or_else(|| BTreeSet::from([f.clone()]))
-        });
+        let mut out = sew_valid_solid(&pieces, name, "invalid ridge")?;
+        restore_face_names(&mut out, &labels);
         Ok(out)
     };
     Fallback::from_result(build())

@@ -249,7 +249,7 @@ pub(super) fn parallel(e: &Oval, d: f64) -> StepResult<Profile> {
 pub(super) fn recess(m: &Model, f: &SweepFeature) -> StepResult<Brep> {
     use springrep::{
         geom::{Curve, NurbsCurve, NurbsSurface},
-        sew::{Piece, Span, sew},
+        sew::{Piece, Span},
     };
     let (
         Section::Ellipse { center, radii },
@@ -340,15 +340,14 @@ pub(super) fn recess(m: &Model, f: &SweepFeature) -> StepResult<Brep> {
         if outside {
             pieces.push(wall(0., z, top, "outer")?);
             pieces.push(wall(angle, z, top, "side")?);
-            let mut inner = span(angle, top)?;
-            std::mem::swap(&mut inner.t0, &mut inner.t1);
+            let inner = util::reverse_span(&span(angle, top)?);
             pieces.push(Piece::planar(vec![vec![span(0., top)?, inner]], "end")?);
         }
         floor.push(span(if outside { angle } else { 0. }, z)?);
     }
     pieces.push(Piece::planar(vec![bottom], "start")?);
     pieces.push(Piece::planar(vec![floor], "floor")?);
-    let mut out = sew(&pieces, springrep::tol::LINEAR, &f.feature)?;
+    let mut out = util::sew_valid_solid(&pieces, &f.feature, "invalid recess")?;
     out.rename_faces(|n| {
         let mut k = n.clone();
         if matches!(k.face.as_str(), "outer" | "start" | "end") {
@@ -356,8 +355,5 @@ pub(super) fn recess(m: &Model, f: &SweepFeature) -> StepResult<Brep> {
         }
         [k]
     });
-    if out.solid_ids().count() != 1 || !springrep::check::check(&out).is_empty() {
-        return Err("invalid recess".into());
-    }
     Ok(out)
 }

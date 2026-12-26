@@ -1,0 +1,359 @@
+//! Named frame evaluation, radial pitch recovery, and assembly frame/binding adapters.
+use super::*;
+
+pub(super) fn unit(v: [f64; 3]) -> Result<[f64; 3]> {
+    let norm = v[0].hypot(v[1]).hypot(v[2]);
+    if norm == 0. || !norm.is_finite() {
+        return Err(Error::model("invalid frame direction"));
+    }
+    Ok(v.map(|a| a / norm))
+}
+// A rounded radial frame can tilt an entire mounting face. Recover a
+// tangent and a simple pitch only when they reproduce *all* the supplied
+// direction cosines rounded to seven decimal places.
+fn radial_frame(origin: [f64; 3], x: [f64; 3], z: [f64; 3]) -> Option<Frame> {
+    let r = origin[0].hypot(origin[1]);
+    if r == 0. || x[2] != 0. || z[2] == 0. || z[2].abs() >= 1. {
+        return None;
+    }
+    let (c, s) = (origin[0] / r, origin[1] / r);
+    let agrees = |given: [f64; 3], exact: [f64; 3]| {
+        given
+            .iter()
+            .zip(exact)
+            .all(|(v, w)| *v == (w * 1e7).round() / 1e7)
+    };
+    let tangent = [-s, c, 0.];
+    if !agrees(x, tangent) {
+        return None;
+    }
+    let slope = z[2] / z[0].hypot(z[1]);
+    for run in 1..=64 {
+        let run = run as f64;
+        let rise = (slope * run).round();
+        if rise.abs() > 64. {
+            break;
+        }
+        let len = run.hypot(rise);
+        let axis = [run * c / len, run * s / len, rise / len];
+        if agrees(z, axis) {
+            return Some(Frame {
+                origin,
+                x: tangent,
+                z: axis,
+            });
+        }
+    }
+    None
+}
+pub(super) fn explicit_frame(place: &Placement, env: &Env) -> Result<Frame> {
+    let direction = |v: &[Expr; 3]| -> Result<[f64; 3]> {
+        Ok([
+            scalar(&v[0], env)?,
+            scalar(&v[1], env)?,
+            scalar(&v[2], env)?,
+        ])
+    };
+    match place {
+        Placement::Explicit { origin, z, x } => {
+            let origin = [
+                length(&origin[0], env)?,
+                length(&origin[1], env)?,
+                length(&origin[2], env)?,
+            ];
+            let raw_z = direction(z)?;
+            let z = unit(raw_z)?;
+            let x = if let Some(v) = x {
+                let raw_x = direction(v)?;
+                if let Some(f) = radial_frame(origin, raw_x, raw_z) {
+                    return Ok(f);
+                }
+                unit(raw_x)?
+            } else if z[0].abs() < 0.9 {
+                [1., 0., 0.]
+            } else {
+                [0., 1., 0.]
+            };
+            let dot = x[0] * z[0] + x[1] * z[1] + x[2] * z[2];
+            if dot.abs() > 1. - 1e-12 {
+                return Err(Error::model("parallel frame directions"));
+            }
+            let x = unit(std::array::from_fn(|i| x[i] - dot * z[i]))?;
+            Ok(Frame { origin, x, z })
+        }
+        _ => Err(Error::model("expected explicit frame")),
+    }
+}
+fn spin_frames(seed: &Placement, count: &Expr, axis: usize, env: &Env) -> Result<Vec<Frame>> {
+    let n = typed(count, env, ParameterType::Count)?;
+    if !(1. ..=1024.).contains(&n) || n.fract() != 0. {
+        return Err(Error::model("invalid frame count"));
+    }
+    let f = explicit_frame(seed, env)?;
+    let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
+    Ok((0..n as usize)
+        .map(|i| {
+            let (s, c) = (std::f64::consts::TAU * i as f64 / n).sin_cos();
+            let rotate = |mut v: [f64; 3]| {
+                (v[a], v[b]) = (c * v[a] - s * v[b], s * v[a] + c * v[b]);
+                v
+            };
+            Frame {
+                origin: rotate(f.origin),
+                x: rotate(f.x),
+                z: rotate(f.z),
+            }
+        })
+        .collect())
+}
+type Frames = (BTreeMap<String, Frame>, BTreeMap<String, Vec<Frame>>);
+pub(super) fn frames(
+    part: &Part,
+    env: &Env,
+    model: &Model,
+    reversed: &BTreeSet<String>,
+) -> Result<Frames> {
+    let mut sets = BTreeMap::new();
+    let mut out = BTreeMap::new();
+    let cap = |face: &FaceRef| -> Result<Frame> {
+        let key = if transverse(face) {
+            format!("{}.{}", face.feature, face.role)
+        } else {
+            cap_key(face, reversed)?.0
+        };
+        model.topology.face(&key).map_err(Error::model)?;
+        model
+            .topology
+            .planes
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| Error::model(format!("not a planar cap: {key}")))
+    };
+    let mut seen = BTreeSet::new();
+    for (frame_idx, decl) in part.frames.iter().enumerate() {
+        let frame_span = part.frame_spans.get(frame_idx).copied();
+        (|| -> Result<()> {
+            if !seen.insert(&decl.name) {
+                return Err(Error::model(format!("duplicate frame {}", decl.name)));
+            }
+            if let Placement::Axis { hole, support } = &decl.definition
+                && let Some(p) = model.following.iter().find_map(|o| match o {
+                    Operation::Drill(p) if &p.name == hole => Some(p),
+                    _ => None,
+                })
+            {
+                if let Some(frame) = &p.placement {
+                    let mut target = cap(support)?;
+                    let x = frame.x;
+                    let [a, b, c] = x;
+                    let [u, v, w] = frame.z;
+                    let y = [v * c - w * b, w * a - u * c, u * b - v * a];
+                    let dot =
+                        |d: [f64; 3]| -> f64 { d.iter().zip(frame.z).map(|(i, j)| i * j).sum() };
+                    let along = dot(std::array::from_fn(|i| frame.origin[i] - target.origin[i]));
+                    if dot(target.z).abs() < 1. - 1e-12
+                        || along < 0.
+                        || p.depth.is_some_and(|h| along > h)
+                    {
+                        return Err(Error::model("axis outside drilled span"));
+                    }
+                    target.x = x;
+                    let group = p
+                        .centers
+                        .iter()
+                        .map(|[dx, dy]| Frame {
+                            origin: std::array::from_fn(|i| {
+                                frame.origin[i] + x[i] * dx + y[i] * dy - frame.z[i] * along
+                            }),
+                            ..target.clone()
+                        })
+                        .collect();
+                    sets.insert(decl.name.clone(), group);
+                    return Ok(());
+                }
+                let mut sign = if p.top { 1. } else { -1. };
+                let offset = if support.feature == *hole && support.role == "floor" {
+                    p.start
+                        - sign
+                            * p.depth
+                                .ok_or_else(|| Error::model("through hole has no floor"))?
+                } else {
+                    let key = if support.role == "floor" {
+                        floor_key(support, &model.following, reversed)?
+                    } else if transverse(support) {
+                        format!("{}.{}", support.feature, support.role)
+                    } else {
+                        cap_key(support, reversed)?.0
+                    };
+                    if key == p.support {
+                        p.start
+                    } else {
+                        let f =
+                            model.topology.planes.get(&key).ok_or_else(|| {
+                                Error::model("axis requires a unique planar support")
+                            })?;
+                        let [a, b, z] = p.plane.local(f.z);
+                        let w = p.plane.local(f.origin)[2];
+                        let along = (p.start - w) * sign;
+                        if a.hypot(b) > 1e-10 || along < 0. || p.depth.is_some_and(|h| along > h) {
+                            return Err(Error::model("axis outside drilled span"));
+                        }
+                        sign = z.signum();
+                        w
+                    }
+                };
+                let group = p
+                    .centers
+                    .iter()
+                    .map(|&pt| Frame {
+                        origin: p.plane.world(pt, offset),
+                        x: p.plane.world([1., 0.], 0.),
+                        z: p.plane.world([0., 0.], sign),
+                    })
+                    .collect();
+                sets.insert(decl.name.clone(), group);
+                return Ok(());
+            }
+            let frame = match &decl.definition {
+                Placement::Track(_) => return Ok(()),
+                Placement::Explicit { .. } => explicit_frame(&decl.definition, env)?,
+                Placement::Spin { seed, count, axis } => {
+                    sets.insert(decl.name.clone(), spin_frames(seed, count, *axis, env)?);
+                    return Ok(());
+                }
+                Placement::Face { support, at, x } => {
+                    let (mut f, top) = if support.role == "floor" {
+                        let Some(Operation::Split {
+                            plane: Plane::Xy,
+                            at,
+                            positive,
+                            ..
+                        }) = model.following.iter().find(
+                            |o| matches!(o,Operation::Split{name,..} if *name==support.feature),
+                        )
+                        else {
+                            return Err(Error::model("missing planar split"));
+                        };
+                        (
+                            Frame {
+                                origin: [0., 0., *at],
+                                x: [1., 0., 0.],
+                                z: [0., 0., if *positive { -1. } else { 1. }],
+                            },
+                            !*positive,
+                        )
+                    } else {
+                        let (key, top) = if transverse(support) {
+                            (format!("{}.{}", support.feature, support.role), true)
+                        } else {
+                            cap_key(support, reversed)?
+                        };
+                        let f = if let Some(end) = model.topology.extremities.get(&key) {
+                            end.clone()
+                        } else {
+                            cap(support)?
+                        };
+                        (f, top)
+                    };
+                    if !(2..=3).contains(&at.len()) {
+                        return Err(Error::model("expected 2 or 3 coordinates"));
+                    }
+                    let a = length(&at[0], env)?;
+                    let b = length(&at[1], env)?;
+                    let k = f
+                        .z
+                        .iter()
+                        .position(|v| v.abs() > 1. - 1e-8)
+                        .ok_or_else(|| Error::model("oblique frame needs explicit placement"))?;
+                    if at.len() == 3 {
+                        // A world-space anchor is projected onto the support plane.
+                        let mut point = [a, b, length(&at[2], env)?];
+                        point[k] = f.origin[k];
+                        f.origin = point;
+                    } else {
+                        let b = if top { b } else { -b };
+                        f.origin = match k {
+                            0 => [f.origin[0], a, b],
+                            1 => [a, f.origin[1], b],
+                            _ => [a, b, f.origin[2]],
+                        };
+                    }
+                    if let Some(dir) = x {
+                        let dir = unit([
+                            scalar(&dir[0], env)?,
+                            scalar(&dir[1], env)?,
+                            scalar(&dir[2], env)?,
+                        ])?;
+                        let dot: f64 = dir.iter().zip(f.z).map(|(a, b)| a * b).sum();
+                        if dot.abs() > 1. - 1e-12 {
+                            return Err(Error::model("parallel frame directions"));
+                        }
+                        f.x = unit(std::array::from_fn(|i| dir[i] - dot * f.z[i]))?;
+                    }
+                    f
+                }
+                Placement::Axis {
+                    hole: name,
+                    support,
+                } => {
+                    let h = model
+                        .hole
+                        .as_ref()
+                        .filter(|h| h.name == *name)
+                        .ok_or_else(|| Error::model(format!("unknown hole {name}")))?;
+                    let mut f = cap(support)?;
+                    f.origin = model
+                        .first
+                        .plane
+                        .world(h.center, model.first.plane.local(f.origin)[2]);
+                    f
+                }
+            };
+            if out.insert(decl.name.clone(), frame).is_some() {
+                return Err(Error::model(format!("duplicate frame {}", decl.name)));
+            }
+            Ok(())
+        })()
+        .map_err(|e| e.with_byte_opt(frame_span))?;
+    }
+    Ok((out, sets))
+}
+
+pub(crate) fn assembly_binding(
+    env: &mut Env,
+    b: &Binding,
+    overrides: &Overrides,
+) -> Result<Option<Parameter>> {
+    let mut supplied = BTreeMap::new();
+    if let Some(value) = overrides.get(&b.name) {
+        supplied.insert(b.name.clone(), *value);
+    }
+    let (next, mut params, special) =
+        bindings(std::slice::from_ref(b), &supplied, std::mem::take(env))?;
+    if !special.world.is_empty() || !special.formulas.is_empty() || !special.grids.is_empty() {
+        return Err(Error::model("unsupported assembly binding"));
+    }
+    *env = next;
+    Ok(params.pop())
+}
+pub(crate) fn assembly_frame(place: &Placement, env: &Env) -> Result<Frame> {
+    explicit_frame(place, env)
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::radial_frame;
+    #[test]
+    fn rounded_radial_pitch_requires_all_six_cosines() {
+        let origin = [10., 10., 3.];
+        let t = (std::f64::consts::FRAC_1_SQRT_2 * 1e7).round() / 1e7;
+        let x = [-t, t, 0.];
+        let mut z = [0.5656854, 0.5656854, 0.6];
+        let f = radial_frame(origin, x, z).unwrap();
+        assert_eq!(f.origin, origin);
+        assert!((f.z[0] - 0.8 / 2_f64.sqrt()).abs() < 1e-14);
+        z[0] += 0.0000001;
+        assert!(radial_frame(origin, x, z).is_none());
+        assert!(radial_frame(origin, [0., 1., 0.], z).is_none());
+    }
+}

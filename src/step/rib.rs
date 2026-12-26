@@ -1,6 +1,6 @@
 //! A straight brace in a right-angle corner. The two end planes are
 //! perpendicular to the segment. The stock clips the remaining sides.
-use super::{Brep, Surface, array, vector};
+use super::{Brep, array, vector};
 use crate::ir::{Edge, Plane, Point, Section};
 use springrep::{
     geom::Curve,
@@ -10,11 +10,7 @@ use springrep::{
 };
 
 fn normal(b: &Brep, id: FaceId, plane: Plane) -> Option<[f64; 3]> {
-    let face = b.face(id);
-    let Surface::Plane(p) = &face.surface else {
-        return None;
-    };
-    Some(plane.local(array(if face.reversed { -p.frame.z } else { p.frame.z })))
+    super::util::outward_plane_normal(b.face(id)).map(|n| plane.local(array(n)))
 }
 
 struct Corner {

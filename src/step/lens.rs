@@ -3,7 +3,7 @@
 use super::*;
 use springrep::{
     geom::{Curve, NurbsCurve, NurbsSurface},
-    sew::{Piece, Span, sew},
+    sew::{Piece, Span},
     tol::LINEAR,
     topo::EdgeId,
 };
@@ -161,9 +161,7 @@ fn patch(
         name,
     )?)
 }
-fn reverse(s: &Span) -> Span {
-    Span::new(s.curve.clone(), s.t1, s.t0)
-}
+use super::util::{reverse_span, sew_valid_solid};
 pub(super) fn finish(m: &Model, b: &Brep, ids: &[EdgeId], r: f64, name: &str) -> Fallback {
     let [Operation::Sweep(f), Operation::EdgeFinish { .. }] = m.following.as_slice() else {
         return Fallback::NotApplicable;
@@ -258,7 +256,7 @@ pub(super) fn finish(m: &Model, b: &Brep, ids: &[EdgeId], r: f64, name: &str) ->
                 r,
                 "round",
             )?;
-            opening.push(reverse(&round.loops()[0][2]));
+            opening.push(reverse_span(&round.loops()[0][2]));
             pieces.push(round);
             let weight = ((1. + u.dot(v)) * 0.5).sqrt();
             let arc = [
@@ -267,7 +265,7 @@ pub(super) fn finish(m: &Model, b: &Brep, ids: &[EdgeId], r: f64, name: &str) ->
                 (p, p + v * r, 1.),
             ];
             let corner = patch(2, vec![0., 0., 0., 1., 1., 1.], arc.into_iter(), r, "round")?;
-            opening.push(reverse(&corner.loops()[0][1]));
+            opening.push(reverse_span(&corner.loops()[0][1]));
             pieces.push(Piece::bounded(
                 Surface::Torus(springrep::geom::Torus {
                     frame: Frame::new(p - Vec3::Z * r, Vec3::Z, u)?,
@@ -285,13 +283,13 @@ pub(super) fn finish(m: &Model, b: &Brep, ids: &[EdgeId], r: f64, name: &str) ->
             if !face.names.iter().any(|n| n.feature == m.first.feature) {
                 continue;
             }
-            let key = format!("{id:?}");
+            let key = labels.len().to_string();
             labels.insert(key.clone(), face.names.clone());
             let mut loops = vec![];
             for &lp in &face.loops {
                 let cs = &b.lp(lp).coedges;
                 if cs.iter().all(|&c| ids.contains(&b.coedge(c).edge)) {
-                    loops.push(opening.iter().rev().map(reverse).collect());
+                    loops.push(opening.iter().rev().map(reverse_span).collect());
                 } else {
                     loops.push(
                         cs.iter()
@@ -307,7 +305,7 @@ pub(super) fn finish(m: &Model, b: &Brep, ids: &[EdgeId], r: f64, name: &str) ->
             }
             pieces.push(Piece::planar(loops, &key)?);
         }
-        let mut out = sew(&pieces, LINEAR, name)?;
+        let mut out = sew_valid_solid(&pieces, name, "invalid pocket")?;
         out.rename_faces(|n| {
             labels.get(&n.face).cloned().unwrap_or_else(|| {
                 let mut k = n.clone();
@@ -322,9 +320,6 @@ pub(super) fn finish(m: &Model, b: &Brep, ids: &[EdgeId], r: f64, name: &str) ->
                 BTreeSet::from([k])
             })
         });
-        if out.solid_ids().count() != 1 || !springrep::check::check(&out).is_empty() {
-            return Err("invalid pocket".into());
-        }
         Ok(out)
     };
     Fallback::from_result(build())

@@ -1,0 +1,520 @@
+//! Intermediate support-solid caching, face topology extraction, and model inspection.
+use super::*;
+
+// A repeated cut can have several disjoint floors. Resolve each drill
+// against one complete disk, never an arbitrary fragment of a split face.
+fn circular_floors(
+    b: &Brep,
+    key: &str,
+    count: usize,
+    points: &[[f64; 2]],
+) -> Option<crate::ir::Frame> {
+    let (feature, role) = key.rsplit_once('.')?;
+    let cap = if role == "bottom" { "start" } else { "end" };
+    let mut disks = Vec::new();
+    for id in b.face_ids() {
+        let face = b.face(id);
+        if !face
+            .names
+            .iter()
+            .any(|n| n.feature == feature && n.face == cap)
+        {
+            continue;
+        }
+        let (Surface::Plane(p), [lp]) = (&face.surface, face.loops.as_slice()) else {
+            return None;
+        };
+        let [co] = b.lp(*lp).coedges.as_slice() else {
+            return None;
+        };
+        let Some(springrep::geom::Curve::Circle(c)) = &b.edge(b.coedge(*co).edge).curve else {
+            return None;
+        };
+        disks.push((
+            c.frame.origin,
+            c.radius,
+            util::plane_normal(face, p),
+            p.frame.x,
+        ));
+    }
+    let &(origin, _, z, x) = disks.first()?;
+    if disks.len() != count
+        || disks
+            .iter()
+            .any(|(o, _, n, _)| *n != z || (*o - origin).dot(z) != 0.)
+    {
+        return None;
+    }
+    use crate::ir::Plane;
+    let plane = [Plane::Xy, Plane::Xz, Plane::Yz]
+        .into_iter()
+        .find(|p| p.local(array(z))[2].abs() == 1.)?;
+    let w = plane.local(array(origin))[2];
+    for &[mut u, v] in points {
+        if plane.local(array(z))[2] < 0. {
+            u = -u;
+        }
+        let pt = vector(plane.world([u, v], w));
+        if disks
+            .iter()
+            .filter(|(o, r, _, _)| (pt - *o).norm() < *r)
+            .count()
+            != 1
+        {
+            return None;
+        }
+    }
+    Some(crate::ir::Frame {
+        origin: array(origin),
+        z: array(z),
+        x: array(x),
+    })
+}
+
+fn support_model(first: &SweepFeature, following: &[Operation]) -> Model {
+    Model {
+        first: first.clone(),
+        following: following.to_vec(),
+        name: String::new(),
+        metadata: Default::default(),
+        hole: None,
+        frames: Default::default(),
+        frame_sets: Default::default(),
+        parameters: vec![],
+        topology: Default::default(),
+        evaluated: None,
+        pmi: Default::default(),
+    }
+}
+/// Caches the intermediate B-rep (and lazily its topology) at a given
+/// `following.len()` so consecutive support queries (transverse sketches,
+/// drills, ribs) and the final inspection avoid rebuilding the same prefix
+/// from scratch.
+#[derive(Default)]
+pub(crate) struct SupportCache {
+    cached: Option<(usize, Brep, Option<Topology>)>,
+    #[cfg(test)]
+    builds: usize,
+    #[cfg(test)]
+    topo_builds: usize,
+}
+
+impl SupportCache {
+    fn ensure_solid(
+        &mut self,
+        first: &SweepFeature,
+        following: &[Operation],
+    ) -> crate::Result<&Brep> {
+        let len = following.len();
+        if self.cached.as_ref().is_none_or(|(n, _, _)| *n != len) {
+            let m = support_model(first, following);
+            let solid = build(&m)?;
+            self.cached = Some((len, solid, None));
+            #[cfg(test)]
+            {
+                self.builds += 1;
+            }
+        }
+        Ok(&self.cached.as_ref().unwrap().1)
+    }
+
+    fn ensure_with_topology(
+        &mut self,
+        first: &SweepFeature,
+        following: &[Operation],
+    ) -> crate::Result<(&Brep, &Topology)> {
+        self.ensure_solid(first, following)?;
+        let (_, solid, topo) = self.cached.as_mut().unwrap();
+        if topo.is_none() {
+            let m = support_model(first, following);
+            *topo = Some(topology(solid, &m));
+            #[cfg(test)]
+            {
+                self.topo_builds += 1;
+            }
+        }
+        Ok((solid, topo.as_ref().unwrap()))
+    }
+
+    pub(crate) fn rib_section(
+        &mut self,
+        first: &SweepFeature,
+        following: &[Operation],
+        plane: crate::ir::Plane,
+        mid: f64,
+        width: f64,
+        ends: [crate::ir::Point; 2],
+    ) -> crate::Result<Section> {
+        let solid = self.ensure_solid(first, following)?;
+        rib::section(solid, plane, mid, width, ends)
+    }
+
+    pub(crate) fn plane(
+        &mut self,
+        first: &SweepFeature,
+        following: &[Operation],
+        key: &str,
+        drills: Option<&[[f64; 2]]>,
+    ) -> crate::Result<crate::ir::Frame> {
+        let (solid, t) = self.ensure_with_topology(first, following)?;
+        if let Some(points) = drills
+            && let Some(&count) = t.faces.get(key)
+            && count > 1
+            && let Some(frame) = circular_floors(solid, key, count, points)
+        {
+            return Ok(frame);
+        }
+        t.face(key).map_err(Error::model)?;
+        t.planes
+            .get(key)
+            .cloned()
+            .ok_or_else(|| Error::model(format!("expected planar face {key}")))
+    }
+}
+
+pub(super) fn direction([x, y, _]: [f64; 3]) -> Option<&'static str> {
+    let parallel = 1. - 1e-12;
+    if x.abs() > parallel {
+        Some(if x > 0. { "right" } else { "left" })
+    } else if y.abs() > parallel {
+        Some(if y > 0. { "back" } else { "front" })
+    } else {
+        None
+    }
+}
+/// Resolve the whole pattern on the pre-drill solid. A preceding hole in
+/// this same pattern must not change the face selected for later centres.
+pub(super) fn verify_drill_cap(
+    b: &Brep,
+    drill: &crate::ir::DrillPattern,
+    point: [f64; 3],
+) -> StepResult<()> {
+    use springrep::tol::LINEAR;
+    let interior = |p: Vec3| {
+        let (id, d) = measure::face_at(b, p)?;
+        if d > LINEAR || measure::edge_at(b, p).is_some_and(|(_, gap)| gap <= LINEAR) {
+            return None;
+        }
+        Some(id)
+    };
+    let selected = interior(vector(point)).ok_or("expected an interior cap witness")?;
+    let (feature, role) = drill
+        .support
+        .rsplit_once('.')
+        .ok_or("expected a cap support")?;
+    let alias = if drill.top { "end" } else { "start" };
+    let face = b.face(selected);
+    if !matches!(face.surface, Surface::Plane(_))
+        || !face
+            .names
+            .iter()
+            .any(|n| n.feature == feature && (n.face == role || n.face == alias))
+    {
+        return Err("witness is outside the named cap".into());
+    }
+    for &center in &drill.centers {
+        if interior(vector(drill.plane.world(center, drill.start))) != Some(selected) {
+            return Err("drill centre is outside the selected cap fragment".into());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn topology(b: &Brep, m: &Model) -> Topology {
+    let mut t = Topology::default();
+    let mut labels = BTreeMap::new();
+    for id in b.face_ids() {
+        let f = b.face(id);
+        t.face_count += 1;
+        if let Surface::Cylinder(c) = &f.surface {
+            let z = c.frame.z;
+            let q = c.frame.origin - z * c.frame.origin.dot(z);
+            t.cylinders.push([c.radius, z.x, z.y, z.z, q.x, q.y, q.z]);
+        }
+        let mut keys = BTreeSet::new();
+        let plane = if let Surface::Plane(p) = &f.surface {
+            Some(crate::ir::Frame {
+                origin: array(p.frame.origin),
+                x: array(p.frame.x),
+                z: array(util::plane_normal(f, p)),
+            })
+        } else {
+            None
+        };
+        for name in &f.names {
+            keys.insert(name.to_string());
+            if let Some(role) = plane.as_ref().and_then(|p| direction(p.z)) {
+                keys.insert(format!("{}.{role}", name.feature));
+            }
+            let alias = match name.face.as_str() {
+                "start" => Some("bottom"),
+                "end" => Some("top"),
+                "side" => Some("wall"),
+                _ => None,
+            };
+            if let Some(role) = alias {
+                keys.insert(format!("{}.{role}", name.feature));
+            }
+            if let Some(p) = &plane
+                && let Some(feature) = m.sweeps().find(|s| s.feature == name.feature)
+                && let Motion::Revolve {
+                    direction,
+                    ref placement,
+                    ..
+                } = feature.motion
+            {
+                let axis = if let Some(f) = placement {
+                    let x = vector(f.x);
+                    x * direction[0] + vector(f.z).cross(x) * direction[1]
+                } else {
+                    vector(feature.plane.world(direction, 0.))
+                };
+                let dot = axis.dot(vector(p.z));
+                if dot.abs() > 1. - 1e-9 {
+                    let key = format!(
+                        "{}.{}",
+                        name.feature,
+                        if dot > 0. { "top" } else { "bottom" }
+                    );
+                    let entry = t
+                        .extremities
+                        .entry(key.clone())
+                        .or_insert_with(|| p.clone());
+                    if (vector(p.origin) - vector(entry.origin)).dot(vector(p.z)) > 0. {
+                        *entry = p.clone();
+                    }
+                    keys.insert(key);
+                }
+            }
+        }
+        for key in &keys {
+            let count = t.faces.entry(key.clone()).or_default();
+            *count += 1;
+            // Keep a candidate only as long as every fragment agrees. Once
+            // lost, a later plane cannot restore an ambiguous support.
+            if *count == 1 {
+                if let Some(p) = &plane {
+                    t.planes.insert(key.clone(), p.clone());
+                }
+            } else if let Some(first) = t.planes.get(key)
+                && !plane.as_ref().is_some_and(|p| {
+                    let z = vector(first.z);
+                    (z - vector(p.z)).norm() <= 1e-12
+                        && (vector(first.origin) - vector(p.origin)).dot(z).abs()
+                            <= springrep::tol::LINEAR
+                })
+            {
+                t.planes.remove(key);
+            }
+        }
+        labels.insert(id, keys);
+    }
+    for (key, p) in &t.planes {
+        if t.faces[key] > 1 && (key.ends_with(".top") || key.ends_with(".bottom")) {
+            t.extremities
+                .entry(key.clone())
+                .or_insert_with(|| p.clone());
+        }
+    }
+    t.planes.retain(|k, _| t.faces.get(k) == Some(&1));
+    for edge in b.edge_ids() {
+        let adjacent: BTreeSet<_> = b
+            .edge_uses(edge)
+            .iter()
+            .map(|c| b.coedge_face(*c))
+            .collect();
+        let mut pairs = BTreeSet::new();
+        for a in &adjacent {
+            for z in adjacent.range((std::ops::Bound::Excluded(a), std::ops::Bound::Unbounded)) {
+                for x in &labels[a] {
+                    for y in &labels[z] {
+                        if x != y {
+                            pairs.insert((x.min(y).clone(), x.max(y).clone()));
+                        }
+                    }
+                }
+            }
+        }
+        let e = b.edge(edge);
+        if e.is_degenerate() {
+            continue;
+        }
+        for key in pairs {
+            t.edges
+                .entry(key)
+                .or_default()
+                .push(crate::ir::EdgeLocation {
+                    start: array(b.vertex(e.start).point),
+                    end: array(b.vertex(e.end).point),
+                });
+        }
+    }
+    t
+}
+pub(crate) fn inspect(m: &mut Model, cache: SupportCache) -> Result<Brep, BuildError> {
+    let (b, topo) = match cache.cached {
+        Some((len, solid, cached_topo)) if len == m.following.len() && m.hole.is_none() => {
+            let topo = cached_topo.unwrap_or_else(|| topology(&solid, m));
+            (solid, topo)
+        }
+        _ => {
+            let b = build_located(m)?;
+            let topo = topology(&b, m);
+            (b, topo)
+        }
+    };
+    m.topology = topo;
+    if !m.following.is_empty()
+        || m.first.motion != Motion::Linear
+        || matches!(
+            m.first.section,
+            Section::InsetEllipse(..)
+                | Section::OrientedEllipses(_)
+                | Section::SplinePath(_)
+                | Section::NotchedRect(..)
+                | Section::RectUnion(..)
+                | Section::EllipticRegion { .. }
+        )
+    {
+        let bb = measure::bbox(&b);
+        let mass = measure::mass_properties(&b);
+        m.evaluated = Some(Measurements {
+            dimensions: array(bb.max - bb.min),
+            bbox_min: array(bb.min),
+            bbox_max: array(bb.max),
+            centroid: array(mass.centre),
+            volume: mass.volume,
+            solids: b.solid_ids().count(),
+            diameters: Vec::new(),
+        });
+    }
+    Ok(b)
+}
+
+#[cfg(test)]
+mod support_cache_tests {
+    use super::{SupportCache, inspect, support_model};
+    use crate::ir::{Boolean, Motion, Operation, Plane, Section, SweepFeature, ThroughHole};
+    use springrep::measure;
+
+    fn box_stock() -> SweepFeature {
+        SweepFeature {
+            feature: "stock".into(),
+            sketch: "base".into(),
+            profile: "p".into(),
+            section: Section::Rectangle {
+                width: 20.,
+                depth: 10.,
+                bore: None,
+            },
+            plane: Plane::Xy,
+            base: 0.,
+            height: 6.,
+            motion: Motion::Linear,
+            op: Boolean::Add,
+            support: None,
+        }
+    }
+
+    fn boss_on_top() -> Operation {
+        Operation::Sweep(Box::new(SweepFeature {
+            feature: "boss".into(),
+            sketch: "top_s".into(),
+            profile: "q".into(),
+            section: Section::Rectangle {
+                width: 6.,
+                depth: 6.,
+                bore: None,
+            },
+            plane: Plane::Xy,
+            base: 6.,
+            height: 4.,
+            motion: Motion::Linear,
+            op: Boolean::Add,
+            support: Some("stock.top".into()),
+        }))
+    }
+
+    #[test]
+    fn reuses_same_prefix_and_invalidates_on_growth() {
+        let first = box_stock();
+        let mut following = Vec::new();
+        let mut cache = SupportCache::default();
+
+        let right = cache
+            .plane(&first, &following, "stock.right", None)
+            .unwrap();
+        let left = cache.plane(&first, &following, "stock.left", None).unwrap();
+        let front = cache
+            .plane(&first, &following, "stock.front", None)
+            .unwrap();
+        assert_eq!(cache.builds, 1);
+        assert!((right.origin[0] - 10.).abs() < 1e-9);
+        assert!((left.origin[0] + 10.).abs() < 1e-9);
+        assert!((front.origin[1] + 5.).abs() < 1e-9);
+
+        following.push(boss_on_top());
+        let boss_right = cache.plane(&first, &following, "boss.right", None).unwrap();
+        let boss_back = cache.plane(&first, &following, "boss.back", None).unwrap();
+        assert_eq!(cache.builds, 2);
+        assert!((boss_right.origin[0] - 3.).abs() < 1e-9);
+        assert!((boss_back.origin[1] - 3.).abs() < 1e-9);
+
+        // inspect() reuses the cached solid when following.len() matches and hole is None.
+        let mut model = support_model(&first, &following);
+        let solid = inspect(&mut model, cache).unwrap();
+        assert!((measure::volume(&solid) - (20. * 10. * 6. + 6. * 6. * 4.)).abs() < 1e-6);
+        assert!(model.topology.face("boss.top").is_ok());
+    }
+
+    #[test]
+    fn inspect_bypasses_cache_when_hole_present() {
+        let first = box_stock();
+        let mut cache = SupportCache::default();
+        cache.plane(&first, &[], "stock.right", None).unwrap();
+        assert_eq!(cache.builds, 1);
+
+        let mut model = support_model(&first, &[]);
+        model.hole = Some(ThroughHole {
+            name: "bore".into(),
+            center: [0., 0.],
+            diameter: 4.,
+        });
+        let solid = inspect(&mut model, cache).unwrap();
+        let expected = 20. * 10. * 6. - std::f64::consts::PI * 4. * 6.;
+        assert!((measure::volume(&solid) - expected).abs() < 1e-4);
+        assert!(model.topology.face("bore.wall").is_ok());
+    }
+
+    #[test]
+    fn rib_section_defers_topology_and_shares_brep_with_plane() {
+        let first = box_stock();
+        let mut cache = SupportCache::default();
+
+        // A standalone rib query builds the B-rep without computing topology.
+        let _ = cache.rib_section(&first, &[], Plane::Yz, 0., 2., [[0., 0.], [2., 2.]]);
+        assert_eq!(cache.builds, 1);
+        assert_eq!(cache.topo_builds, 0);
+
+        // A subsequent plane query at the same prefix reuses the cached B-rep
+        // and computes topology lazily once.
+        let right = cache.plane(&first, &[], "stock.right", None).unwrap();
+        assert_eq!(cache.builds, 1);
+        assert_eq!(cache.topo_builds, 1);
+        assert!((right.origin[0] - 10.).abs() < 1e-9);
+    }
+
+    #[test]
+    fn inspect_bypasses_stale_cache_when_following_grows() {
+        let first = box_stock();
+        let mut cache = SupportCache::default();
+        cache.plane(&first, &[], "stock.right", None).unwrap();
+        assert_eq!(cache.builds, 1);
+
+        let following = vec![boss_on_top()];
+        let mut model = support_model(&first, &following);
+        let solid = inspect(&mut model, cache).unwrap();
+        assert!((measure::volume(&solid) - (20. * 10. * 6. + 6. * 6. * 4.)).abs() < 1e-6);
+        assert!(model.topology.face("boss.top").is_ok());
+    }
+}

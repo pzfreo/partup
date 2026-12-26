@@ -1,0 +1,219 @@
+//! Face/edge selector and PMI requirement grammar parsers.
+use super::Reader;
+use crate::{Result, ast::*};
+
+impl Reader<'_> {
+    pub(super) fn face_group(&mut self, id: &str) -> Result<crate::ir::FaceGroup> {
+        let mut id = id.to_owned();
+        let mut group = vec![];
+        loop {
+            let role = if self.take(".") { self.ident()? } else { "" };
+            if role == "side" {
+                self.expect("(")?;
+                let profile = self.ident()?;
+                self.expect(".")?;
+                let member = self.ident()?;
+                let key = if matches!(member, "edge" | "seg") {
+                    self.expect("[")?;
+                    let n = self.number()?;
+                    if n.fract() != 0. || n > 1023. {
+                        return Err(self.error("invalid side index"));
+                    }
+                    self.expect("]")?;
+                    format!("{member}.{n}")
+                } else {
+                    member.to_owned()
+                };
+                self.expect(")")?;
+                group.push((id, format!("side.{profile}.{key}")));
+            } else {
+                if !matches!(
+                    role,
+                    "" | "top"
+                        | "bottom"
+                        | "start"
+                        | "end"
+                        | "left"
+                        | "right"
+                        | "front"
+                        | "back"
+                        | "walls"
+                        | "floor"
+                        | "sides"
+                ) {
+                    return Err(self.error("expected face group"));
+                }
+                group.push((id, role.to_owned()));
+            }
+            if !self.take("+") {
+                break;
+            }
+            if group.len() >= 256 {
+                return Err(self.error("face group limit"));
+            }
+            id = self.ident()?.to_owned();
+        }
+        Ok(crate::ir::FaceGroup(group))
+    }
+    fn grouped_edges(
+        &mut self,
+        combined: bool,
+        id: &str,
+    ) -> Result<Option<crate::ir::EdgeSet<Box<[Expr; 3]>>>> {
+        let a = self.face_group(id)?;
+        let mut b = crate::ir::FaceGroup(vec![]);
+        let mut convex = None;
+        if self.take(",") {
+            let other = self.ident()?;
+            match other {
+                "circular"
+                    if a.0.iter().all(|(_, role)| {
+                        matches!(role.as_str(), "start" | "end" | "top" | "bottom")
+                    }) =>
+                {
+                    return Ok(Some(crate::ir::EdgeSet::Circular(a)));
+                }
+                "circular" => return Ok(None),
+                "convex" | "concave" => convex = Some(other == "convex"),
+                _ => {
+                    b = self.face_group(other)?;
+                    convex = self.edge_filter()?;
+                }
+            }
+        }
+        self.skip();
+        if !self.rest.starts_with(')') {
+            return Ok(None);
+        }
+        // Keep the dedicated pocket-floor construction for its own walls.
+        if !combined
+            && convex.is_none()
+            && !self.rest[1..].trim_start().starts_with('+')
+            && matches!(a.0.as_slice(), [(_,role)] if role=="floor")
+            && matches!(b.0.as_slice(), [(owner,role)] if owner==id && role=="walls")
+        {
+            return Ok(None);
+        }
+        // Preserve the existing cap-specific bevel and pocket construction.
+        if !combined
+            && !self.rest[1..].trim_start().starts_with('+')
+            && convex.is_none()
+            && a.0
+                .iter()
+                .all(|(f, r)| f == id && matches!(r.as_str(), "start" | "end" | "top" | "bottom"))
+            && (b.0.is_empty()
+                || (b.0.len() == 1
+                    && ((b.0[0].0 == id && b.0[0].1 == "sides")
+                        || (a.0.len() == 1
+                            && matches!(a.0[0].1.as_str(), "bottom" | "start")
+                            && b.0[0].1 == "walls"))))
+        {
+            return Ok(None);
+        }
+        if a.0.len() == 1
+            && b.0.len() == 1
+            && ((a.0[0].1.is_empty() && b.0[0].1.is_empty())
+                || (a.0[0].1 == "sides" && b.0[0].1 == "walls"))
+        {
+            return Ok(None);
+        }
+        Ok(Some(crate::ir::EdgeSet::Faces {
+            first: a,
+            second: b,
+            convex,
+        }))
+    }
+    // Leave cap and circular selectors for the existing finish grammar.
+    pub(super) fn edge_set(
+        &mut self,
+        combined: bool,
+        feature: &str,
+    ) -> Result<Option<crate::ir::EdgeSet<Box<[Expr; 3]>>>> {
+        use crate::ir::EdgeSet;
+        self.skip();
+        if self.rest.starts_with(')') {
+            return Ok(Some(EdgeSet::All(feature.into())));
+        }
+        if feature == "near" && self.take(":") {
+            return Ok(Some(EdgeSet::Near(self.triple()?)));
+        }
+        let mark = self.snapshot();
+        if let Ok(Some(group)) = self.grouped_edges(combined, feature) {
+            return Ok(Some(group));
+        }
+        self.restore(mark);
+        let lateral = self.take(".");
+        if lateral && !self.take("sides") {
+            self.restore(mark);
+            return Ok(None);
+        }
+        self.expect(",")?;
+        let second = self.ident()?;
+        if !lateral && second == "vertical" {
+            return Ok(Some(EdgeSet::Vertical(feature.into())));
+        }
+        if !lateral && second == "circular" {
+            self.restore(mark);
+            return Ok(None);
+        }
+        if lateral {
+            self.expect(".")?;
+            self.expect("walls")?;
+        }
+        Ok(Some(EdgeSet::Shared {
+            first: feature.into(),
+            second: second.into(),
+            lateral,
+            convex: self.edge_filter()?,
+        }))
+    }
+    fn edge_filter(&mut self) -> Result<Option<bool>> {
+        if !self.take(",") {
+            return Ok(None);
+        }
+        match self.ident()? {
+            "convex" => Ok(Some(true)),
+            "concave" => Ok(Some(false)),
+            _ => Err(self.error("expected convex or concave")),
+        }
+    }
+    pub(super) fn face_ref(&mut self) -> Result<FaceRef> {
+        let feature = self.ident()?.into();
+        self.expect(".")?;
+        Ok(FaceRef {
+            feature,
+            role: self.ident()?.into(),
+        })
+    }
+    pub(super) fn requirement(&mut self, datum: bool) -> Result<Requirement> {
+        let name = self.ident()?.into();
+        self.expect("=")?;
+        let op = self.ident()?;
+        self.expect("(")?;
+        let target = self.face_ref()?;
+        let kind = match (datum, op) {
+            (true, "face") => RequirementKind::Datum,
+            (false, "size") => {
+                for t in [",", "fit", ":"] {
+                    self.expect(t)?;
+                }
+                RequirementKind::Fit(self.string()?)
+            }
+            (false, "position") => {
+                for t in [",", "within", ":"] {
+                    self.expect(t)?;
+                }
+                let within = self.expr()?;
+                for t in [",", "from", ":", "["] {
+                    self.expect(t)?;
+                }
+                let datum = self.ident()?.into();
+                self.expect("]")?;
+                RequirementKind::Position { within, datum }
+            }
+            _ => return Err(self.error("unsupported PMI declaration")),
+        };
+        self.expect(")")?;
+        Ok(Requirement { name, target, kind })
+    }
+}

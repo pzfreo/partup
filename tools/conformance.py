@@ -7,7 +7,8 @@ import struct
 import sys
 import tempfile
 
-VERIFY = Path("verify/target/release/partup-verify")
+ROOT = Path(__file__).resolve().parents[1]
+VERIFY = ROOT / "verify/target/release/partup-verify"
 MANIFEST = Path(__file__).with_name("designs.tsv")
 
 

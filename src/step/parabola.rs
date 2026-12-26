@@ -83,11 +83,9 @@ fn stock(b: &Brep) -> StepResult<Brep> {
             Surface::Plane(p) if flat_normal(p.frame.z) && cs.len() == 5 => {
                 caps.push((p.frame.origin.z, id))
             }
-            Surface::Plane(p) if p.frame.z.z.abs() <= ANGULAR && cs.len() == 4 => planes.push((
-                if face.reversed { -p.frame.z } else { p.frame.z },
-                p.frame.origin,
-                id,
-            )),
+            Surface::Plane(p) if p.frame.z.z.abs() <= ANGULAR && cs.len() == 4 => {
+                planes.push((util::plane_normal(face, p), p.frame.origin, id))
+            }
             Surface::Nurbs(s) if cs.len() == 4 => walls.push((s, id)),
             _ => return Err("not a trimmed channel".into()),
         }
@@ -213,8 +211,7 @@ fn stock(b: &Brep) -> StepResult<Brep> {
     let mut out = difference(&block, &tool)?;
     if (measure::volume(b) - measure::volume(&out)).abs() > LINEAR
         || out.face_ids().count() != 6
-        || out.solid_ids().count() != 1
-        || !springrep::check::check(&out).is_empty()
+        || !util::is_valid_single_solid(&out)
     {
         return Err("invalid recovered loft".into());
     }

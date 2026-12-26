@@ -4,7 +4,10 @@ mod pin_slot;
 use crate::parser::{DocumentKind, Reader, binding, document, document_header};
 use crate::{
     Error, ErrorKind, Result,
-    eval::{Env, Overrides, compile_component, numeric_overrides},
+    eval::{
+        Env, Overrides, compile_component, numeric_overrides, resolve_sibling_file,
+        validate_sibling_name,
+    },
     ir::{Frame, Measurements, Parameter, ParameterType, Plane},
 };
 use springrep::{geom::Surface, math::Vec3, measure, topo::Brep};
@@ -717,28 +720,13 @@ impl Loader<'_> {
             .remaining
             .checked_sub(u.copies)
             .ok_or_else(|| Error::model("component count limit").with_byte(u.span))?;
-        if u.file.contains(['/', ':', '\\'])
-            || !u.file.ends_with(if u.nested { ".asm" } else { ".part" })
-        {
+        let ext = if u.nested { ".asm" } else { ".part" };
+        if !validate_sibling_name(&u.file, &[ext]) {
             return Err(Error::io("expected sibling component").with_byte(u.span));
         }
-        let mut p = self.root.join(&u.file);
-        if !p.exists() {
-            p = self.root.join(format!("{}.txt", u.file));
-        }
-        let path = p
-            .canonicalize()
-            .map_err(|e| Error::from(e).with_file(&u.file))?;
-        if path.parent() != Some(self.root)
-            || !path.is_file()
-            || path
-                .metadata()
-                .map_err(|e| Error::from(e).with_file(&u.file))?
-                .len()
-                > 1_048_576
-        {
-            return Err(Error::io("invalid component").with_file(&u.file));
-        }
+        let (path, _) =
+            resolve_sibling_file(self.root, &u.file, true, 1_048_576, "invalid component")
+                .map_err(|e| e.with_file(&u.file))?;
         if !self.stack.insert(path.clone()) {
             return Err(Error::model("cyclic component").with_file(&u.file));
         }
