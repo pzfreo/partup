@@ -725,7 +725,6 @@ The [read-only follow-up](../PROVENANCE.md#public-evidence-recheck-2026-12-26) c
 | Spline in a stroke | A parallel curve with measured width through a bend and defined end caps |
 | SVG import | View-box transform and fill rule for the observed width and placement |
 | Indexed counterbore floor | Which step the index denotes and the resulting frame origin and normal |
-| Rib on an offset plane | Which side grows and where the rib terminates against stock |
 | Wrapped cut | Mapping and depth direction on the observed revolved support |
 | Rides closure | How the stated radius relates to contact and travel at a specified pose |
 
@@ -780,3 +779,9 @@ In a sketch on the unmodified cap of the first linear extrusion, `mark = band & 
 For `hole(base.top.near([-8,0,5]), at:[[-6,3],[-6,-3]], d:2)`, the 3D witness must be inside the named cap on the solid immediately before drilling. The point selects a single surviving fragment. All drilling centres must project onto the interior of that same fragment. Edges, witnesses away from the surface and patterns spanning fragments fail. The same check applies to `bottom`, `start` and `end` on ascending linear supports.
 
 The [independent tests](https://github.com/pzfreo/partup/blob/main/tests/support_outline.rs) integrate a band across a triangle, repeat the integral with corner rounds and measure two cylindrical bores on a grooved deck after STEP transfer.
+
+### Straight ribs
+
+`gusset = rib([[1,6],[7,-2]], on:yz(2), thickness:2)` adds a brace between two perpendicular planar faces. The segment uses plane coordinates. Thickness is centred on the specified plane. The exposed diagonal stops at stock or at a line perpendicular to the segment through each end. For a wall at local X = 0 and a floor at local Y = 0 the example reaches the wall at 5.25 mm and the floor at 5.5 mm. Its added volume is 38.25 mm³.
+
+PartUp checks for a unique inside corner with two clear contact strips. Use a principal plane normal to the corner edge. The whole thickness must fit strictly inside the edge span. Oblique walls, interrupted contacts, unsupported trims and ambiguous corners give errors. Circular trims use conservative bounding boxes. See [the bracket tests](https://github.com/pzfreo/partup/blob/main/tests/ribs.rs).

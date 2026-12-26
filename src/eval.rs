@@ -566,6 +566,45 @@ fn history<'a>(
     };
     for item in &part.history {
         match item {
+            Statement::Rib {
+                name,
+                ends,
+                plane,
+                offset,
+                thickness,
+            } => {
+                let width = length(thickness, env)?;
+                if width <= 0. || !names.insert(name.clone()) {
+                    return Err("rib requires positive thickness and a unique name".into());
+                }
+                let mid = len(offset, env)?;
+                let point = |a: &Coord| -> Result<[f64; 2], String> {
+                    Ok([length(&a[0], env)?, length(&a[1], env)?])
+                };
+                let stock = crate::step::support_solid(
+                    first.as_ref().ok_or("rib needs stock")?,
+                    &following,
+                )?;
+                let section = crate::step::rib::section(
+                    &stock,
+                    *plane,
+                    mid,
+                    width,
+                    [point(&ends[0])?, point(&ends[1])?],
+                )?;
+                following.push(Operation::Sweep(Box::new(SweepFeature {
+                    feature: name.clone(),
+                    sketch: name.clone(),
+                    profile: name.clone(),
+                    section,
+                    plane: *plane,
+                    base: mid - width / 2.,
+                    height: width,
+                    motion: Motion::Linear,
+                    op: Boolean::Add,
+                    support: None,
+                })));
+            }
             Statement::DraftCaps(name, faces, args) => {
                 if first.is_none() || !names.insert(name.clone()) {
                     return Err("draft requires stock and a unique name".into());

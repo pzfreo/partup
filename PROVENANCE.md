@@ -1182,3 +1182,9 @@ The [pinned public gear revision](https://github.com/rjbarbour/aprilia-450/tree/
 ### Outline and qualified drilling controls (#53, 2026-12-26)
 
 The warning corner and hood entries in the [public evidence recheck](#public-evidence-recheck-2026-12-26) establish a supported XZ cap intersection and a point qualifier on a named drilling cap. Only design syntax was used. Reusing the section of a single-loop unmodified extrusion, requiring a world point in the cap interior and constraining all drill centres to that fragment are conservative local rules. The triangle integral and split-deck controls are original.
+
+### Straight rib support (#53, 2026-12-26)
+
+At df914d3e52aa1a69b8505131654087e31e30812b the [base declarations](https://github.com/kylebrussell/nuno-player/blob/df914d3e52aa1a69b8505131654087e31e30812b/dock/housing/source/base.part.txt#L54-L56) and [housing STEP](https://github.com/kylebrussell/nuno-player/blob/df914d3e52aa1a69b8505131654087e31e30812b/dock/housing/nuno-disc-ripper.step) are public with unconfirmed licence. Read-only vertex measurements on three braces give offsets of ±1.2 mm for 2.4 mm thickness. From the exposed endpoint a 0.1 mm horizontal gap closes with a 0.092857 mm drop, matching the negative reciprocal of the segment slope. At the other end the exposed diagonal meets the floor 0.4 mm above its specified end, shortening its horizontal run by 0.371429 mm. This supports centred thickness, perpendicular end cuts and clipping against the stock. Generalisation to other principal planes is by rigid rotation. The original test bracket checks section integrals and first moments.
+
+The public STEP inventory at the pinned #53 revisions for the LCD, SVG lid, earth and face plate had no STEP or STP paths. The counterbore repository tree was unavailable. The #51 starter revision also had no STEP or STP paths. See the [source register](#public-evidence-recheck-2026-12-26) for revisions and licence status.

@@ -210,6 +210,13 @@ pub enum PartRef {
 }
 #[derive(Debug, PartialEq)]
 pub enum Statement {
+    Rib {
+        name: String,
+        ends: [Coord; 2],
+        plane: crate::ir::Plane,
+        offset: Option<Expr>,
+        thickness: Expr,
+    },
     DraftCaps(String, Vec<FaceRef>, Box<[Expr; 2]>),
     Skin(String, String, Expr),
     SurfaceCut(String, String, Box<[Expr; 3]>),

@@ -1204,6 +1204,38 @@ pub fn parse(source: &str) -> Result<Part, String> {
             let op = r.ident()?;
             r.expect("(")?;
             match op {
+                "rib" => {
+                    use crate::ir::Plane;
+                    r.expect("[")?;
+                    let a = r.coord()?;
+                    r.expect(",")?;
+                    let b = r.coord()?;
+                    r.expect("]")?;
+                    r.arg("on")?;
+                    let plane = match r.ident()? {
+                        "xy" => Plane::Xy,
+                        "xz" => Plane::Xz,
+                        "yz" => Plane::Yz,
+                        _ => return Err(r.error("expected rib plane")),
+                    };
+                    let offset = if r.take("(") {
+                        let n = r.expr()?;
+                        r.expect(")")?;
+                        Some(n)
+                    } else {
+                        None
+                    };
+                    r.arg("thickness")?;
+                    let thickness = r.expr()?;
+                    r.expect(")")?;
+                    history.push(Statement::Rib {
+                        name,
+                        ends: [a, b],
+                        plane,
+                        offset,
+                        thickness,
+                    });
+                }
                 "draft" if version == LanguageVersion::V3 => {
                     let mut caps = vec![];
                     loop {

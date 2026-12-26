@@ -11,6 +11,7 @@ mod partition;
 #[cfg(feature = "experimental")]
 mod precision;
 mod prism;
+pub(crate) mod rib;
 mod ridge;
 mod rolling;
 mod scallop;
@@ -2065,13 +2066,8 @@ fn circular_floors(
     })
 }
 
-pub(crate) fn support_plane(
-    first: &SweepFeature,
-    following: &[Operation],
-    key: &str,
-    drills: Option<&[[f64; 2]]>,
-) -> Result<crate::ir::Frame, String> {
-    let m = Model {
+fn support_model(first: &SweepFeature, following: &[Operation]) -> Model {
+    Model {
         first: first.clone(),
         following: following.to_vec(),
         name: String::new(),
@@ -2083,7 +2079,18 @@ pub(crate) fn support_plane(
         topology: Default::default(),
         evaluated: None,
         pmi: Default::default(),
-    };
+    }
+}
+pub(crate) fn support_solid(first: &SweepFeature, following: &[Operation]) -> Result<Brep, String> {
+    build(&support_model(first, following)).map_err(|e| e.to_string())
+}
+pub(crate) fn support_plane(
+    first: &SweepFeature,
+    following: &[Operation],
+    key: &str,
+    drills: Option<&[[f64; 2]]>,
+) -> Result<crate::ir::Frame, String> {
+    let m = support_model(first, following);
     let solid = build(&m).map_err(|e| e.to_string())?;
     let t = topology(&solid, &m);
     if let Some(points) = drills

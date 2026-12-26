@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Straight ribs (#53)
+
+The public Nuno housing STEP settles centred rib thickness and perpendicular clipping at a right-angle corner. See src/step/rib.rs and tests/ribs.rs. Keep ambiguous contacts unsupported.
+
 ## Supported sketches and cap fragments (#53)
 
 See tests/support_outline.rs for exact outline clipping and qualified drilling. Keep side projections, edited outlines and multi-loop rules separate. A drilling witness must resolve before applying any member of the pattern.

@@ -3,7 +3,7 @@ use crate::ast::*;
 type R<T> = Result<T, String>;
 
 impl Reader<'_> {
-    fn arg(&mut self, key: &str) -> R<()> {
+    pub(super) fn arg(&mut self, key: &str) -> R<()> {
         self.expect(",")?;
         self.expect(key)?;
         self.expect(":")
