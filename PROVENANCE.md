@@ -1204,3 +1204,14 @@ The public STEP inventory at the pinned #53 revisions for the LCD, SVG lid, eart
 ### Grouped slabs and standalone splines (2026-12-26)
 
 Reused the [registered #52 beak and #53 LCD observations](#public-evidence-recheck-2026-12-26). No external designs or exports were opened. Group translation follows the existing placed slab. Formula arguments use the same capture and call scopes as profile formulas. Reflection after translation and the blend fold are local interpretations. Independent controls integrate a bored plate and a capsule and check the parallel body of a cube. For a standalone spline PartUp applies the existing open path convention. Three equally spaced chord stations on a symmetric arch give a quadratic with a straight base. This does not establish a clipping convention.
+
+### Point-grid sew declarations (2026-12-26)
+
+[PartUp #115](https://github.com/pzfreo/partup/issues/115) reports the following public source observations from 2026-12-26 at revision 2987393f3a7ab6fac61c8d1c9f309fb1989de00f. Licence reported as [MIT](https://github.com/MGC-inc/article-claude-3d-builds-moving-automata/blob/2987393f3a7ab6fac61c8d1c9f309fb1989de00f/LICENSE). Recorded from the issue on 2026-12-26 without independently accessing the publisher or a STEP export.
+
+| Design | Reported syntax and context |
+| --- | --- |
+| [Bird body](https://github.com/MGC-inc/article-claude-3d-builds-moving-automata/blob/2987393f3a7ab6fac61c8d1c9f309fb1989de00f/claude-3d-builds/bird/design/body.part.txt#L14-L17) | Nested plots provide nine rows of 25 spatial samples. A one-element list containing the grid supplies a solid-producing sew call. A later cut uses the result. |
+| [Neck](https://github.com/MGC-inc/article-claude-3d-builds-moving-automata/blob/2987393f3a7ab6fac61c8d1c9f309fb1989de00f/claude-3d-builds/bird/design/neck_shape.part.txt#L12-L15) | The same form uses twelve rows of 17 samples. The angular plot spans a full turn. |
+
+Both are evidence for the spelling and nesting only. The samples do not establish a spline basis, interpolation method, seam policy or end caps. See [the language audit](docs/language-audit.md#point-grid-sewing).

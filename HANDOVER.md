@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Evidence review (2026-12-26)
+
+Recorded the reported point-grid sewing syntax from #115 in the language audit. No geometry was inferred. During issue triage after 96a943e, restricted material appeared in #114. Work on that topic stopped. Assign it to a fresh isolated contributor with independently sourced evidence and no inherited issue text. No changes in this batch derive from that exposure.
+
 ## Grouped slabs and spline regions (#52, #53)
 
 See tests/mixed_sculpt.rs for group-local slab fields, formula arguments, nested translations, reflection and the analytic smooth union of identical boxes. Preserve the original sampler for a placed slab and one ellipsoid. The slab radius limit still applies. See tests/profile_forms.rs for standalone open interpolation closed by a chord. A planar Boolean on that curve still needs an exact trimming implementation.

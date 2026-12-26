@@ -213,3 +213,9 @@ See [the original controls](../tests/evidence_controls.rs). Projected contact lo
 The reported bicubic face interpolates 5 × 15 positions with 7 × 17 poles. Its distinct knots match normalized cumulative square roots of successive Euclidean distances (centripetal spacing). Each sample row gives the same parameter vector, as does each column in the other direction. Continuous third derivatives across the first and last interior knots suggest not-a-knot end conditions. This example does not settle how to combine parameter vectors that differ across rows or columns.
 
 PartUp currently accepts the uniform rectangular planar case. The interpolation hypothesis above has no effect on this reduction. See [surface cut controls](../tests/grid_tubes.rs).
+
+## Point-grid sewing
+
+Two source observations reported in [#115](https://github.com/pzfreo/partup/issues/115) use `body = sew([rings])`. Here `rings` is a grid of triples produced by nested plots, and the outer list contains one grid. A later cut in one design indicates that the call supplies a solid. See the [pinned source register](../PROVENANCE.md#point-grid-sew-declarations-2026-12-26).
+
+**Observed syntax only.** PartUp does not yet compile this solid feature. The existing `cut(sew: ...)` consumes pairs of rails. The grid examples give no rule for sewing imported faces, specifying a tolerance, treating samples as control points, closing the angular seam or capping the ends.

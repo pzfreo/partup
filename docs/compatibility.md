@@ -788,3 +788,7 @@ The [independent tests](https://github.com/pzfreo/partup/blob/main/tests/support
 `gusset = rib([[1,6],[7,-2]], on:yz(2), thickness:2)` adds a brace between two perpendicular planar faces. The segment uses plane coordinates. Thickness is centred on the specified plane. The exposed diagonal stops at stock or at a line perpendicular to the segment through each end. For a wall at local X = 0 and a floor at local Y = 0 the example reaches the wall at 5.25 mm and the floor at 5.5 mm. Its added volume is 38.25 mm³.
 
 PartUp checks for a unique inside corner with two clear contact strips. Use a principal plane normal to the corner edge. The whole thickness must fit strictly inside the edge span. Oblique walls, interrupted contacts, unsupported trims and ambiguous corners give errors. Circular trims use conservative bounding boxes. See [the bracket tests](https://github.com/pzfreo/partup/blob/main/tests/ribs.rs).
+
+### Point-grid sewing
+
+The [reported solid form](language-audit.md#point-grid-sewing) `sew([rings])` remains unsupported. Keep it separate from `cut(sew: ...)` and STEP import options. The reported calls provide no numerical construction rule.
