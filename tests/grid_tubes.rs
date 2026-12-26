@@ -238,3 +238,46 @@ fn v3_open_tapers_keep_normal_thickness() {
     }
     surface(&pot, [0., 0., 2.54]);
 }
+
+#[test]
+fn v3_named_caps_rotate_about_the_neutral_plane() {
+    let base = "sketch s on yz { p=rect(12,10,center:[0,5]) } block=extrude(s,18,both:true)";
+    let design = |faces: &str| format!("{base} taper=draft({faces},angle:12 deg,from:xy(3 mm))");
+    let slope = 12_f64.to_radians().tan();
+    for (faces, both) in [
+        ("block.start+block.end", true),
+        ("block.end+block.start", true),
+        ("block.end", false),
+    ] {
+        let src = design(faces);
+        assert!(read(2, &src).is_err());
+        let b = read(3, &src).unwrap();
+        // Integrate the linear width over z in [0,10]. Its mean is
+        // the value at z=5. Only the selected caps contribute to taper.
+        let width = 18. - if both { 4. } else { 2. } * slope;
+        assert!((measure::volume(&b) - 120. * width).abs() < LINEAR);
+        for z in [0., 3., 7., 10.] {
+            let half = 9. - (z - 3.) * slope;
+            surface(&b, [half, 0., z]);
+            surface(&b, [if both { -half } else { -9. }, 0., z]);
+        }
+    }
+    for faces in [
+        "missing.end",
+        "block.end+block.end",
+        "block.near([9,0,3])",
+        "block.sides",
+    ] {
+        assert!(read(3, &design(faces)).is_err(), "{faces}");
+    }
+    let good = design("block.end");
+    for bad in [
+        good.replace("xy(3", "xz(3"),
+        good.replace("yz {", "xy {"),
+        good.replace("12 deg", "90 deg"),
+        good.replace("12 deg", "12 mm"),
+        good.replace("3 mm", "3 deg"),
+    ] {
+        assert!(read(3, &bad).is_err(), "{bad}");
+    }
+}

@@ -1231,6 +1231,51 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
             _ => false,
         };
         solid = match op {
+            Operation::DraftCaps {
+                name,
+                caps,
+                radians,
+                neutral_z,
+            } => {
+                let mut selected = BTreeSet::new();
+                for (feature, role) in caps {
+                    let mut matching = solid.face_ids().filter(|&f| {
+                        solid
+                            .face(f)
+                            .names
+                            .iter()
+                            .any(|n| n.feature == *feature && n.face == *role)
+                    });
+                    let id = matching
+                        .next()
+                        .ok_or_else(|| format!("missing draft cap {feature}.{role}"))?;
+                    if matching.next().is_some() || !selected.insert(id) {
+                        return Err(
+                            format!("ambiguous or repeated draft cap {feature}.{role}").into()
+                        );
+                    }
+                    if !matches!(&solid.face(id).surface,Surface::Plane(p) if p.frame.z.z.abs()<=springrep::tol::ANGULAR)
+                    {
+                        return Err("draft requires vertical planar caps".into());
+                    }
+                }
+                let neutral = Frame::new(Vec3::Z * *neutral_z, Vec3::Z, Vec3::X)?;
+                let out = springrep::edit::draft(
+                    &solid,
+                    &selected.into_iter().collect::<Vec<_>>(),
+                    &neutral,
+                    *radians,
+                )?;
+                if out.solid_ids().count() != solid.solid_ids().count()
+                    || !springrep::check::check(&out).is_empty()
+                {
+                    return Err("invalid drafted solid".into());
+                }
+                if needed.contains(name) {
+                    named.insert(name, out.clone());
+                }
+                out
+            }
             Operation::SewCut { name, rails } => {
                 let cutter = sewn_tool(rails, name)?;
                 let out = combine(&solid, &cutter, Boolean::Cut)?;

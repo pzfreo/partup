@@ -209,6 +209,7 @@ pub enum PartRef {
 }
 #[derive(Debug, PartialEq)]
 pub enum Statement {
+    DraftCaps(String, Vec<FaceRef>, Box<[Expr; 2]>),
     Skin(String, String, Expr),
     SurfaceCut(String, String, Box<[Expr; 3]>),
     EdgeFinish {

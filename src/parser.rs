@@ -1203,6 +1203,30 @@ pub fn parse(source: &str) -> Result<Part, String> {
             let op = r.ident()?;
             r.expect("(")?;
             match op {
+                "draft" if version == LanguageVersion::V3 => {
+                    let mut caps = vec![];
+                    loop {
+                        let face = r.face_ref()?;
+                        if !matches!(face.role.as_str(), "start" | "end") {
+                            return Err(r.error("draft expects a named start or end cap"));
+                        }
+                        caps.push(face);
+                        if !r.take("+") {
+                            break;
+                        }
+                    }
+                    for token in [",", "angle", ":"] {
+                        r.expect(token)?;
+                    }
+                    let angle = r.expr()?;
+                    for token in [",", "from", ":", "xy", "("] {
+                        r.expect(token)?;
+                    }
+                    let neutral = r.expr()?;
+                    r.expect(")")?;
+                    r.expect(")")?;
+                    history.push(Statement::DraftCaps(name, caps, Box::new([angle, neutral])));
+                }
                 "skin" => {
                     r.skip();
                     let grid = if version == LanguageVersion::V3 && r.rest.starts_with('[') {

@@ -179,3 +179,20 @@ part "Tapered socket" {
 At the default height, the radius grows by 0.75 inch per inch of rise. The wall is 0.1 inch thick **perpendicular to the slope**. The radial gap at equal heights is 0.1 × √(1 + 0.75²) = 0.125 inch. The floor is 0.1 inch thick.
 
 A positive draft narrows a downward extrusion as it travels away from the sketch. At depth h each straight side moves inward by h tan(angle). Rounded corner radii decrease by the same amount while the corners survive. See [the measurements behind this rule](https://github.com/pzfreo/partup/blob/main/PROVENANCE.md#downward-draft-and-tapered-walls-2026-12-26).
+
+## Draft on an existing solid
+
+[Published hood measurements](https://github.com/pzfreo/partup/blob/main/PROVENANCE.md#partdown-3-selected-face-draft-2026-12-26) show a separate operation on the two end faces of an existing extrusion. Above the neutral plane, the observed half-width is 55 − (z − 26) tan(7°) mm. Apply `draft` after extrusion to tilt just the named faces.
+
+```text
+partdown 3
+part "Riser" {
+  sketch profile on yz { p = rect(12,10,center:[0,5]) }
+  blank = extrude(profile,18,both:true)
+  lean = draft(blank.start + blank.end,angle:12 deg,from:xy(3 mm))
+}
+```
+
+The riser stays 18 mm wide at z = 3 mm. The top narrows by 14 tan(12°) mm across both faces. The base widens by 6 tan(12°) mm. Below-plane continuation is a PartUp interpretation. Select only `blank.end` to keep the start cap vertical.
+
+Use unique vertical planar start or end caps, a positive angle below 90° and an XY neutral plane. The parser rejects point selection and other pull directions. The separate extrusion option `draft:` changes a profile as it travels along its extrusion direction.

@@ -157,6 +157,7 @@ AP242 includes stable identifiers by default. Use `--no-uuids` to omit them. Sup
 - Assemblies export a flat AP214 snapshot. Joint motion and hierarchy are omitted. Component volumes include overlaps.
 - For a positive quarter-turn about local Y, a positive X radius turns toward the sketch normal. Recheck partial turns and cuts that compensated for the old sign outside XZ.
 - Check the active assembly pose in Partdown 2 and 3 with `check no_collisions()` and `check clearance(a,b) >= 2 mm`. See [static checks](docs/guide/partdown-2/reference/assemblies.md#static-assembly-checks).
+- [Draft existing vertical caps](docs/guide/partdown-3/index.md#draft-on-an-existing-solid) about an XY plane in Partdown 3. For a rigid move across STEP files, see [source-frame placement](docs/compatibility.md#rigid-placement-of-imported-step-in-partdown-2).
 - Use [Partdown 3 inch literals](docs/guide/partdown-3/index.md#inch-lengths-and-tapered-walls) in dimensions and parameter ranges. CLI length overrides remain in millimetres.
 - [Place a Partdown 3 skin](docs/guide/partdown-3/index.md#skin-samples-and-thickness) with the grid on the exposed face. Partdown 2 keeps the grid at mid-thickness. Both support planar parallelograms.
 - Preserve [tangent cylindrical cavities](docs/compatibility.md#tangent-cavities-and-closed-faces) in a two-sweep named difference. Contact remains singular and some readers may reject it.

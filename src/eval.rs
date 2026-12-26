@@ -566,6 +566,26 @@ fn history<'a>(
     };
     for item in &part.history {
         match item {
+            Statement::DraftCaps(name, faces, args) => {
+                if first.is_none() || !names.insert(name.clone()) {
+                    return Err("draft requires stock and a unique name".into());
+                }
+                let radians = typed(&args[0], env, ParameterType::Angle)?.to_radians();
+                if !(0.0 < radians && radians < std::f64::consts::FRAC_PI_2) {
+                    return Err("expected a positive draft angle below 90 degrees".into());
+                }
+                let neutral_z = length(&args[1], env)?;
+                let caps = faces
+                    .iter()
+                    .map(|face| (face.feature.clone(), face.role.clone()))
+                    .collect();
+                following.push(Operation::DraftCaps {
+                    name: name.clone(),
+                    caps,
+                    radians,
+                    neutral_z,
+                });
+            }
             Statement::SurfaceCut(name, grid, toward) => {
                 if first.is_none() || !names.insert(name.clone()) {
                     return Err("surface cut requires stock and a unique name".into());
@@ -2185,6 +2205,7 @@ fn resolve(
                 | Operation::DirectEdit { name, .. }
                 | Operation::PointFinish { name, .. }
                 | Operation::WallFinish { name, .. }
+                | Operation::DraftCaps { name, .. }
                 | Operation::SewCut { name, .. }
                 | Operation::Split { name, .. }
                 | Operation::CutTool { name, .. }

@@ -303,6 +303,12 @@ pub enum EdgeSet<P> {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Operation {
+    DraftCaps {
+        name: String,
+        caps: Vec<(String, String)>,
+        radians: f64,
+        neutral_z: f64,
+    },
     EdgeFinish {
         along: Option<(f64, String, String)>,
         stop_at_ends: bool,

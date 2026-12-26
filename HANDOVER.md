@@ -555,3 +555,7 @@ checks remain unchanged. Run python3 -B tools/test_downloads.py offline.
 The README links the versioned documentation, printable guide and
 example archive. Its quick start uses the bundled jig. Recheck both
 the shell and Python examples when CLI flags or JSON fields change.
+
+## Independent draft and placement evidence
+
+See the two version-specific entries at the end of PROVENANCE.md. The V3 hood supports a positive inward draft of existing caps above an XY neutral plane. The V3 DraftCaps operation tilts named vertical start and end caps around an XY neutral plane. See tests/grid_tubes.rs for the signed continuation below the neutral plane. The V2 attachment test in tests/agent_cli.rs verifies the intermediate and restored solids across two STEP imports. The supplied frame describes source coordinates.
