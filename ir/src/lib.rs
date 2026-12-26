@@ -555,10 +555,12 @@ pub struct Measurements {
     pub solids: usize,
 }
 impl Model {
-    /// Integrate signed triangles plus the segment between each arc and its chord.
-    pub fn measurements(&self) -> Measurements {
+    /// Compute analytical measurements when the model is already evaluated or
+    /// its section has a closed-form 2D formula. Returns `None` for unbuilt
+    /// specialized sections or degenerate/empty contours.
+    pub fn try_measurements(&self) -> Option<Measurements> {
         if let Some(m) = &self.evaluated {
-            return m.clone();
+            return Some(m.clone());
         }
         use std::f64::consts::{PI, TAU};
         let mut area = 0.;
@@ -589,7 +591,7 @@ impl Model {
             | Section::NotchedRect(..)
             | Section::RectUnion(..)
             | Section::EllipticRegion { .. } => {
-                unreachable!("measurements require a built model")
+                return None;
             }
             Section::Rectangle { width, depth, bore } => {
                 include([-width / 2., -depth / 2.]);
@@ -667,24 +669,60 @@ impl Model {
             }
             diameters.push(h.diameter);
         }
+        if !area.is_finite()
+            || area <= 0.
+            || !self.base.is_finite()
+            || !self.height.is_finite()
+            || lo.iter().chain(&hi).any(|v| !v.is_finite())
+        {
+            return None;
+        }
+        let volume = area * self.height;
+        let centroid = self
+            .plane
+            .world(moment.map(|v| v / area), self.base + self.height / 2.);
         let p0 = self.plane.world(lo, self.base);
         let p1 = self.plane.world(hi, self.base + self.height);
         let bbox_min = std::array::from_fn(|k| p0[k].min(p1[k]));
         let bbox_max = std::array::from_fn(|k| p0[k].max(p1[k]));
-        Measurements {
-            volume: area * self.height,
-            centroid: self
-                .plane
-                .world(moment.map(|v| v / area), self.base + self.height / 2.),
-            dimensions: self
-                .plane
-                .world([hi[0] - lo[0], hi[1] - lo[1]], self.height)
-                .map(f64::abs),
+        let dimensions = self
+            .plane
+            .world([hi[0] - lo[0], hi[1] - lo[1]], self.height)
+            .map(f64::abs);
+        if !volume.is_finite()
+            || centroid
+                .iter()
+                .chain(&bbox_min)
+                .chain(&bbox_max)
+                .chain(&dimensions)
+                .any(|v| !v.is_finite())
+        {
+            return None;
+        }
+        Some(Measurements {
+            volume,
+            centroid,
+            dimensions,
             bbox_min,
             bbox_max,
             diameters,
             solids,
-        }
+        })
+    }
+
+    /// Integrate signed triangles plus the segment between each arc and its chord.
+    /// Returns zeroed measurements when the section requires kernel evaluation
+    /// or has no finite non-zero area.
+    pub fn measurements(&self) -> Measurements {
+        self.try_measurements().unwrap_or(Measurements {
+            dimensions: [0.; 3],
+            bbox_min: [0.; 3],
+            bbox_max: [0.; 3],
+            centroid: [0.; 3],
+            volume: 0.,
+            diameters: vec![],
+            solids: 0,
+        })
     }
 }
 pub mod precise;
@@ -823,5 +861,55 @@ mod tests {
         assert_eq!(rm.dimensions, [8., 2., 8.]);
         assert_eq!(rm.bbox_min, [-4., -2., -4.]);
         assert_eq!(rm.bbox_max, [4., 0., 4.]);
+    }
+
+    #[test]
+    fn unbuilt_specialized_and_empty_sections_return_finite_zero_measurements() {
+        let specialized = sweep(Section::OrientedEllipses(vec![]), Plane::Xy, 0., 5.);
+        assert_eq!(specialized.try_measurements(), None);
+        let sm = specialized.measurements();
+        assert_eq!(sm.volume, 0.);
+        assert_eq!(sm.solids, 0);
+        assert!(sm.dimensions.iter().all(|v| v.is_finite() && *v == 0.));
+        assert!(sm.centroid.iter().all(|v| v.is_finite() && *v == 0.));
+        assert!(sm.bbox_min.iter().all(|v| v.is_finite() && *v == 0.));
+        assert!(sm.bbox_max.iter().all(|v| v.is_finite() && *v == 0.));
+
+        let empty_contours = sweep(Section::Contours(vec![]), Plane::Xy, 0., 5.);
+        assert_eq!(empty_contours.try_measurements(), None);
+        let em = empty_contours.measurements();
+        assert_eq!(em.volume, 0.);
+        assert_eq!(em.solids, 0);
+        assert!(em.dimensions.iter().all(|v| v.is_finite()));
+        assert!(em.centroid.iter().all(|v| v.is_finite()));
+
+        // Non-empty contour with finite bounds but zero signed area.
+        let zero_area = sweep(
+            Section::Contours(vec![vec![vec![
+                Edge::Line([0., 0.], [5., 0.]),
+                Edge::Line([5., 0.], [0., 0.]),
+            ]]]),
+            Plane::Xy,
+            0.,
+            5.,
+        );
+        assert_eq!(zero_area.try_measurements(), None);
+        let zm = zero_area.measurements();
+        assert_eq!(zm.volume, 0.);
+        assert!(zm.centroid.iter().all(|v| v.is_finite()));
+
+        // Negative net area (oversized bore) is also rejected safely.
+        let negative_area = sweep(
+            Section::Rectangle {
+                width: 2.,
+                depth: 2.,
+                bore: Some(10.),
+            },
+            Plane::Xy,
+            0.,
+            5.,
+        );
+        assert_eq!(negative_area.try_measurements(), None);
+        assert_eq!(negative_area.measurements().volume, 0.);
     }
 }

@@ -1792,14 +1792,18 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                         || result.solid_ids().next().is_none()
                         || result.solid_ids().any(|id| {
                             let body = result.solid(id);
+                            // springrep stores the `body.outer` exterior shells first
+                            // and any void/cavity shells after them.
                             !body.shells.iter().skip(body.outer).any(|&shell| {
-                                result.shell(shell).faces.iter().all(|&f| {
-                                    result
-                                        .face(f)
-                                        .names
-                                        .iter()
-                                        .any(|n| n.feature == *name && n.face == "inner")
-                                })
+                                let faces = &result.shell(shell).faces;
+                                !faces.is_empty()
+                                    && faces.iter().all(|&f| {
+                                        result
+                                            .face(f)
+                                            .names
+                                            .iter()
+                                            .any(|n| n.feature == *name && n.face == "inner")
+                                    })
                             })
                         })
                     {
@@ -1932,18 +1936,27 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                     return Err(format!("missing or duplicate edge selection for {feature}").into());
                 }
                 let result = if *fillet {
-                    springrep::blend::fillet_edges(&solid, &selected, *radius, name)
+                    springrep::blend::fillet_edges(&solid, &selected, *radius, name)?
                 } else {
                     match springrep::blend::chamfer_edges(&solid, &selected, *radius, name) {
-                        Err(e) if feature == &m.feature && caps == &["end"] => {
-                            return scallop::bevel(m, *radius, name).map_err(|_| e.into());
+                        Ok(body) => body,
+                        Err(e)
+                            if op_index + 1 == m.following.len()
+                                && feature == &m.feature
+                                && caps == &["end"] =>
+                        {
+                            scallop::bevel(m, *radius, name).map_err(|_| e)?
                         }
-                        Err(_) if feature == &m.feature && caps == &["start"] => {
-                            return bevel_base(m, op_index, *radius);
+                        Err(e)
+                            if op_index + 1 == m.following.len()
+                                && feature == &m.feature
+                                && caps == &["start"] =>
+                        {
+                            bevel_base(m, op_index, *radius).map_err(|_| e)?
                         }
-                        r => r,
+                        Err(e) => return Err(e.into()),
                     }
-                }?;
+                };
                 if needed.contains(name) {
                     named.insert(name, result.clone());
                 }
@@ -2759,6 +2772,27 @@ fn separated_cap_fallback_keeps_both_rims() {
         let expected = 400. * 4. + 64. * 7. + (400. + 360. + 324. + 64. + 48. + 36.) / 3.;
         assert!((measure::volume(&body) - expected).abs() < 1e-6);
     }
+}
+
+#[test]
+fn finish_start_chamfer_preserves_kernel_error_when_fallback_declines() {
+    // A chamfer radius exceeding the half-width and height fails in chamfer_edges
+    // and is also rejected by bevel_base; the kernel error must be preserved.
+    let source = r#"partdown 2 part "TooDeep" {
+        sketch a on xy { p = rect(10, 10) }
+        foot = extrude(a, 2)
+        finish = chamfer(edges(foot.start, foot.sides), 6)
+    }"#;
+    let parsed = crate::parse(source).unwrap();
+    assert!(matches!(
+        parsed.history.last(),
+        Some(crate::ast::Statement::Finish { .. })
+    ));
+    let err = crate::evaluate(&parsed, &Default::default()).unwrap_err();
+    assert!(
+        !err.contains("unsupported base bevel") && !err.contains("overlapping base bevel"),
+        "expected original chamfer_edges error, got: {err}"
+    );
 }
 
 #[cfg(test)]

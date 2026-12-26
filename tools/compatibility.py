@@ -50,12 +50,17 @@ def fetch(url):
             time.sleep(wait)
 
 
+def first_line(text, fallback):
+    lines = text.strip().splitlines()
+    return lines[0] if lines else fallback
+
+
 def probe(source, step):
     run = subprocess.run([PROBE, source, step], capture_output=True,
                          check=True, text=True, timeout=420)
     stage, *measurements = run.stdout.split()
     if stage == "kernel":
-        return "parsed", run.stderr.strip().splitlines()[0][:200]
+        return "parsed", first_line(run.stderr, "kernel: stage failed without diagnostics")[:200]
     if stage == "exported":
         if len(measurements) < 9:
             raise ValueError("invalid reference measurements")
@@ -66,7 +71,7 @@ def probe(source, step):
         return "verified", ""
     if stage not in STAGES[:4]:
         raise ValueError("invalid probe stage")
-    return stage, run.stderr.strip().splitlines()[0][:160]
+    return stage, first_line(run.stderr, f"stage {stage} failed without diagnostics")[:160]
 
 
 def stage_input(item, root, offline, cache=None):
@@ -105,10 +110,14 @@ def stage_input(item, root, offline, cache=None):
     return source
 
 
+def step_path_for(source):
+    return source.with_name(source.name + ".step")
+
+
 def run_case(item):
     source, (baseline, _, _) = item
     try:
-        stage, reason = probe(source, source.with_suffix(".step"))
+        stage, reason = probe(source, step_path_for(source))
         return stage, reason, stage == "exported" or STAGES.index(stage) < STAGES.index(baseline)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         return "error", str(error), True
@@ -155,7 +164,7 @@ def main():
             args.keep_steps.mkdir()
             for index, (stage, _, _) in enumerate(results):
                 if stage == "verified":
-                    shutil.copyfile(sources[index].with_suffix(".step"), args.keep_steps / f"{index}.step")
+                    shutil.copyfile(step_path_for(sources[index]), args.keep_steps / f"{index}.step")
 
     counts = [sum(stage in STAGES[i:] for stage, _, _ in results) for i in range(len(STAGES))]
     failures = sum(failed for _, _, failed in all_results)

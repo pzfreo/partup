@@ -335,7 +335,12 @@ impl Reader<'_> {
                 _ => return Err(self.error("invalid follower conversion")),
             };
             let at = if slide { &mut travel } else { &mut angle };
-            if !driven.is_finite() || (fields.contains("at") && *at != driven) {
+            let tol = if slide {
+                springrep::tol::LINEAR
+            } else {
+                springrep::tol::ANGULAR.to_degrees()
+            };
+            if !driven.is_finite() || (fields.contains("at") && (*at - driven).abs() > tol) {
                 return Err(self.error("inconsistent follower position"));
             }
             *at = driven;

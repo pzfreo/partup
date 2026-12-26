@@ -68,10 +68,27 @@ fn samples(p: &Part, i: usize) -> Result<Vec<V3>, String> {
     }
     Ok(points)
 }
+struct CachedSolid {
+    points: Vec<V3>,
+    tree: KdTree,
+}
+
+fn cached_solid<'a>(
+    part: &Part,
+    index: usize,
+    cache: &'a mut [Option<Result<CachedSolid, String>>],
+) -> Result<&'a CachedSolid, String> {
+    let slot = cache[index].get_or_insert_with(|| {
+        let points = samples(part, index)?;
+        let tree = KdTree::new(&points);
+        Ok(CachedSolid { points, tree })
+    });
+    slot.as_ref().map_err(Clone::clone)
+}
+
 // A nearby sample is a witness. Where the sampling grids differ, query
 // the trimmed faces themselves, building one face probe at a time.
-fn directed(from: &[V3], target: &Part, i: usize, to: &[V3]) -> Result<(), String> {
-    let tree = KdTree::new(to);
+fn directed(from: &[V3], target: &Part, i: usize, tree: &KdTree) -> Result<(), String> {
     let mut pending: Vec<_> = from
         .iter()
         .copied()
@@ -103,7 +120,14 @@ fn directed(from: &[V3], target: &Part, i: usize, to: &[V3]) -> Result<(), Strin
     }
     Ok(())
 }
-fn pair(a: &Part, i: usize, b: &Part, j: usize) -> Result<(), String> {
+fn pair(
+    a: &Part,
+    i: usize,
+    b: &Part,
+    j: usize,
+    cache_a: &mut [Option<Result<CachedSolid, String>>],
+    cache_b: &mut [Option<Result<CachedSolid, String>>],
+) -> Result<(), String> {
     let x = a.solid_bounds(i);
     let y = b.solid_bounds(j);
     if ![dist(x.min, y.min), dist(x.max, y.max)]
@@ -126,10 +150,10 @@ fn pair(a: &Part, i: usize, b: &Part, j: usize) -> Result<(), String> {
     if !area.is_finite() || !other.is_finite() || area <= 0. || other <= 0. || !rel(area, other) {
         return Err(format!("area {area} vs {other} mm^2"));
     }
-    let u = samples(a, i)?;
-    let v = samples(b, j)?;
-    directed(&u, b, j, &v).map_err(|e| format!("forward: {e}"))?;
-    directed(&v, a, i, &u).map_err(|e| format!("reverse: {e}"))
+    let u = cached_solid(a, i, cache_a)?;
+    let v = cached_solid(b, j, cache_b)?;
+    directed(&u.points, b, j, &v.tree).map_err(|e| format!("forward: {e}"))?;
+    directed(&v.points, a, i, &u.tree).map_err(|e| format!("reverse: {e}"))
 }
 // Find a bijection even when repeated solids have overlapping tolerance windows.
 fn assign(i: usize, edges: &[Vec<usize>], owners: &mut [Option<usize>], seen: &mut [bool]) -> bool {
@@ -145,25 +169,34 @@ fn assign(i: usize, edges: &[Vec<usize>], owners: &mut [Option<usize>], seen: &m
     }
     false
 }
+fn format_candidate_errors(reasons: &[String]) -> String {
+    if reasons.is_empty() {
+        String::from("world bounds differ")
+    } else {
+        reasons.join("; ")
+    }
+}
 fn compare(a: &Part, b: &Part) -> Result<(), String> {
     let n = a.solids.len();
     if b.solids.len() != n {
         return Err(format!("solid count {n} vs {}", b.solids.len()));
     }
+    let mut cache_a: Vec<Option<Result<CachedSolid, String>>> = (0..n).map(|_| None).collect();
+    let mut cache_b: Vec<Option<Result<CachedSolid, String>>> = (0..n).map(|_| None).collect();
     let mut edges = vec![];
     let mut owners = vec![None; n];
     for i in 0..n {
         let mut choices = vec![];
-        let mut why = String::from("world bounds differ");
+        let mut reasons = vec![];
         for j in 0..n {
-            match pair(a, i, b, j) {
+            match pair(a, i, b, j, &mut cache_a, &mut cache_b) {
                 Ok(()) => choices.push(j),
-                Err(e) if e != "world bounds differ" => why = format!("candidate {j}: {e}"),
+                Err(e) if e != "world bounds differ" => reasons.push(format!("candidate {j}: {e}")),
                 Err(_) => {}
             }
         }
         if choices.is_empty() {
-            return Err(format!("solid {i}: {why}"));
+            return Err(format!("solid {i}: {}", format_candidate_errors(&reasons)));
         }
         edges.push(choices);
         if !assign(i, &edges, &mut owners, &mut vec![false; n]) {
@@ -193,5 +226,17 @@ mod tests {
             assert!(assign(i, &edges, &mut owners, &mut [false; 3]));
         }
         assert_eq!(owners, vec![Some(1), Some(0), Some(2)]);
+    }
+
+    #[test]
+    fn format_candidate_errors_preserves_all_reasons() {
+        assert_eq!(format_candidate_errors(&[]), "world bounds differ");
+        let reasons = vec![
+            "candidate 0: volume 10 vs 12 mm^3".to_string(),
+            "candidate 1: area 24 vs 28 mm^2".to_string(),
+        ];
+        let joined = format_candidate_errors(&reasons);
+        assert!(joined.contains("candidate 0: volume 10 vs 12 mm^3"));
+        assert!(joined.contains("candidate 1: area 24 vs 28 mm^2"));
     }
 }

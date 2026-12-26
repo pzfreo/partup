@@ -294,8 +294,12 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value, String> {
                 dim: Some(d),
             }
         }
-        ExprKind::Call(name, args) => call(name, args, env).map_err(|s| err(&s))?,
-        ExprKind::PointComponent(id, args) => call(id, args, env)?,
+        ExprKind::Call(name, args) => {
+            call(name, args, env).map_err(|s| super::prefix_byte(s, Some(e.span.start)))?
+        }
+        ExprKind::PointComponent(id, args) => {
+            call(id, args, env).map_err(|s| super::prefix_byte(s, Some(e.span.start)))?
+        }
         ExprKind::List(_)
         | ExprKind::Triple(_)
         | ExprKind::Function(..)
@@ -452,5 +456,41 @@ mod tests {
             vec![expr(ExprKind::Quantity(4., Unit::Mm))],
         ));
         assert!(eval(&sqrt_len, &env).is_err());
+    }
+
+    #[test]
+    fn point_component_errors_preserve_byte_span() {
+        let env = Env::new();
+        let e = Expr {
+            kind: ExprKind::PointComponent("bogus".into(), vec![].into()),
+            span: 42..47,
+        };
+        let err = eval(&e, &env).unwrap_err();
+        assert!(
+            err.starts_with("byte 42: "),
+            "expected byte offset prefix on PointComponent error, got: {err}"
+        );
+
+        // An inner argument failure keeps its own byte offset instead of double-prefixing.
+        let inner_bad = || Expr {
+            kind: ExprKind::Reference("missing".into()),
+            span: 50..57,
+        };
+        let call_with_bad_arg = Expr {
+            kind: ExprKind::Call("sin".into(), vec![inner_bad()]),
+            span: 42..58,
+        };
+        assert_eq!(
+            eval(&call_with_bad_arg, &env).unwrap_err(),
+            "byte 50: unknown binding missing"
+        );
+        let point_with_bad_arg = Expr {
+            kind: ExprKind::PointComponent("sin".into(), vec![inner_bad()].into()),
+            span: 42..58,
+        };
+        assert_eq!(
+            eval(&point_with_bad_arg, &env).unwrap_err(),
+            "byte 50: unknown binding missing"
+        );
     }
 }
