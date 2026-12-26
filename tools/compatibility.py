@@ -69,11 +69,30 @@ def probe(source, step):
     return stage, run.stderr.strip().splitlines()[0][:160]
 
 
-def stage_input(item, root, offline):
+def stage_input(item, root, offline, cache=None):
     index, (_, digest, url) = item
-    data = (offline / str(index)).read_bytes() if offline else fetch(url)
+    cache_hit = False
+    if offline:
+        data = (offline / str(index)).read_bytes()
+    elif cache:
+        cached = cache / digest
+        if cached.is_file():
+            data = cached.read_bytes()
+            if hashlib.sha256(data).hexdigest() == digest:
+                cache_hit = True
+            else:
+                data = fetch(url)
+        else:
+            data = fetch(url)
+    else:
+        data = fetch(url)
     if hashlib.sha256(data).hexdigest() != digest:
         raise ValueError(f"SHA-256 mismatch for {url}")
+    if cache and not offline and not cache_hit:
+        cached = cache / digest
+        tmp_path = cache / f".{digest}.{os.getpid()}.{index}.tmp"
+        tmp_path.write_bytes(data)
+        os.replace(tmp_path, cached)
     # Sibling imports share only their original repository, revision and directory.
     group, name = url.rsplit("/", 1)
     if name in ("", ".", ".."):
@@ -98,8 +117,13 @@ def run_case(item):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--offline", type=Path, help="directory of inputs numbered 0..99 and dependencies 100..129 and asset 130")
+    parser.add_argument("--cache", type=Path, help="content-addressed SHA-256 cache directory for downloaded inputs")
     parser.add_argument("--keep-steps", type=Path, help="new directory for verified numbered design exports")
     args = parser.parse_args()
+    if args.offline and args.cache:
+        raise ValueError("specify at most one of --offline and --cache")
+    if args.cache:
+        args.cache.mkdir(parents=True, exist_ok=True)
     rows = [line.split("\t") for line in MANIFEST.read_text().splitlines()]
     if len(rows) != 100:
         raise ValueError("expected 100 designs")
@@ -121,9 +145,10 @@ def main():
             if probe(Path("examples") / f"{name}.part", root / f"{name}.step")[0] != "verified":
                 raise RuntimeError(f"failed positive control: {name}")
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            sources = list(pool.map(lambda item: stage_input(item, root, args.offline), enumerate(all_rows)))
-            stage_input((len(all_rows), asset), root, args.offline)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            sources = list(pool.map(lambda item: stage_input(item, root, args.offline, args.cache), enumerate(all_rows)))
+            stage_input((len(all_rows), asset), root, args.offline, args.cache)
+        workers = max(1, min(os.cpu_count() or 4, 8))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
             all_results = list(pool.map(run_case, zip(sources, all_rows)))
             results, extra = all_results[:len(rows)], all_results[len(rows):]
         if args.keep_steps:

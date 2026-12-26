@@ -1,4 +1,5 @@
 """Offline controls for the pinned public input downloader."""
+import hashlib
 import io
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -52,6 +53,45 @@ class DownloadTests(unittest.TestCase):
                 compatibility.stage_input((0, ("verified", "0" * 64, URL)), Path(directory), None)
             self.assertEqual(list(Path(directory).iterdir()), [])
         self.assertEqual(request.call_count, 2)
+
+    def test_cache_populates_reuses_and_revalidates_by_digest(self, request, sleep):
+        payload = b"partdown 2 part \"Cached\" {}"
+        digest = hashlib.sha256(payload).hexdigest()
+        request.side_effect = [io.BytesIO(payload), io.BytesIO(payload), io.BytesIO(b"still-bad")]
+        with TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "cache"
+            cache.mkdir()
+            r1 = Path(tmp) / "r1"
+            r2 = Path(tmp) / "r2"
+            r3 = Path(tmp) / "r3"
+            r4 = Path(tmp) / "r4"
+            for r in (r1, r2, r3, r4):
+                r.mkdir()
+
+            # First call fetches and caches by digest.
+            s1 = compatibility.stage_input((0, ("verified", digest, URL)), r1, None, cache)
+            self.assertEqual(s1.read_bytes(), payload)
+            self.assertEqual(request.call_count, 1)
+            self.assertTrue((cache / digest).is_file())
+
+            # Second call hits cache without issuing a network request.
+            s2 = compatibility.stage_input((0, ("verified", digest, URL)), r2, None, cache)
+            self.assertEqual(s2.read_bytes(), payload)
+            self.assertEqual(request.call_count, 1)
+
+            # Corrupt cache entry triggers re-fetch, repairs cache, and enforces SHA-256.
+            (cache / digest).write_bytes(b"corrupt")
+            s3 = compatibility.stage_input((0, ("verified", digest, URL)), r3, None, cache)
+            self.assertEqual(s3.read_bytes(), payload)
+            self.assertEqual((cache / digest).read_bytes(), payload)
+            self.assertEqual(request.call_count, 2)
+
+            # Corrupt cache + bad re-fetch raises SHA-256 mismatch without staging.
+            (cache / digest).write_bytes(b"corrupt")
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                compatibility.stage_input((0, ("verified", digest, URL)), r4, None, cache)
+            self.assertEqual(list(r4.iterdir()), [])
+            self.assertEqual(request.call_count, 3)
 
 
 if __name__ == "__main__":
