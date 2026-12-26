@@ -1,3 +1,4 @@
+mod common;
 use partup::{Model, evaluate, export_step, parse};
 use std::f64::consts::PI;
 
@@ -11,15 +12,11 @@ fn make(plane: &str, profile: &str, flags: &str) -> Result<Model, String> {
     evaluate(&parse(&source)?, &Default::default())
 }
 fn close(x: f64, y: f64) {
-    assert!((x - y).abs() < 1e-7, "{x} vs {y}")
+    common::assert_close(x, y, 1e-7);
 }
 fn check(profile: &str, area: f64) -> Model {
     let m = make("xy", profile, "").unwrap();
-    close(m.measurements().volume, area * 2.);
-    let data = export_step(&m).unwrap();
-    let part = springrep::step::read(data.as_bytes(), "test").unwrap();
-    assert!(part.rejected.is_empty());
-    close(springrep::measure::volume(&part.brep), area * 2.);
+    common::verify_step_volume(&m, area * 2., 1e-7);
     m
 }
 #[test]
@@ -33,6 +30,14 @@ fn signed_planes_and_symmetric_thickness() {
         assert_eq!(m.dimensions(), dims);
         assert_eq!(m.measurements().centroid, centroid);
         let data = export_step(&m).unwrap();
+        let brep = common::read_valid_step(&data);
+        let mass = springrep::measure::mass_properties(&brep);
+        for (actual, expected) in [mass.centre.x, mass.centre.y, mass.centre.z]
+            .into_iter()
+            .zip(centroid)
+        {
+            close(actual, expected);
+        }
         #[cfg(feature = "ap242")]
         {
             let part = haecceity::step::read_step(data.as_bytes()).unwrap();
@@ -41,7 +46,6 @@ fn signed_planes_and_symmetric_thickness() {
                 close(actual, expected)
             }
         }
-        assert!(!data.is_empty());
     }
 }
 #[test]
@@ -137,7 +141,17 @@ fn transformed_pmi() {
     let m = evaluate(&parse(&s).unwrap(), &Default::default()).unwrap();
     assert_eq!(m.frames["mount"].origin, [17., 10., 0.]);
     assert_eq!(m.frames["bed"].z, [-1., 0., 0.]);
-    assert!(export_step(&m).unwrap().contains("AP242_MANAGED"));
+    let text = export_step(&m).unwrap();
+    assert!(text.contains("AP242_MANAGED"));
+    let defs = haecceity::step::read_part_definitions(text.as_bytes()).unwrap();
+    let doc = haecceity::p21::Document::parse(text.into_bytes()).unwrap();
+    assert!(haecceity::express::validate_document(&doc).is_empty());
+    let read = haecceity::pmi::read(&doc, &defs).unwrap();
+    assert!(read.findings.is_empty(), "{:?}", read.findings);
+    assert_eq!(read.parts.len(), 1);
+    assert_eq!(read.parts[0].datums.len(), 1);
+    assert_eq!(read.parts[0].dimensions.len(), 1);
+    assert_eq!(read.parts[0].tolerances.len(), 1);
 }
 
 #[test]

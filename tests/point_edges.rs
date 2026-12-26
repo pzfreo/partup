@@ -1,6 +1,7 @@
 #![cfg(feature = "experimental")]
 
-use partup::{Model, evaluate, export_step, parse};
+mod common;
+use partup::{Model, evaluate, parse};
 
 fn make(action: &str) -> Result<Model, String> {
     let source = format!(
@@ -18,23 +19,23 @@ fn make(action: &str) -> Result<Model, String> {
 fn select_separate_edges_with_expressions() {
     let m = make("round = fillet(edges(at:[[half,6,1],[-5,-6,4]]),1)").unwrap();
     let v = 960. - 16. * (1. - std::f64::consts::PI / 4.);
-    assert!((m.measurements().volume - v).abs() < 1e-6);
-    assert!(export_step(&m).unwrap().contains("MANIFOLD_SOLID_BREP"));
+    let brep = common::verify_step_volume(&m, v, 1e-6);
+    assert_eq!(brep.solid_ids().count(), 1);
 }
 
 #[test]
 fn select_after_a_cut() {
     let m=make("sketch hole on block.top { c = circle(r:2) } bore = cut(hole) rim = chamfer(edges(at:[[0,2,8]]),1)").unwrap();
     let removed = std::f64::consts::PI * (4. * 7. + (4. + 6. + 9.) / 3.);
-    assert!((m.measurements().volume - (960. - removed)).abs() < 1e-6);
+    let brep = common::verify_step_volume(&m, 960. - removed, 1e-6);
+    assert_eq!(brep.solid_ids().count(), 1);
 }
 
 #[test]
 fn two_points_on_one_edge_select_it_once() {
     let m = make("round = fillet(edges(at:[[5,6,1],[5,6,4]]),1)").unwrap();
-    assert!(
-        (m.measurements().volume - (960. - 8. * (1. - std::f64::consts::PI / 4.))).abs() < 1e-6
-    );
+    let brep = common::verify_step_volume(&m, 960. - 8. * (1. - std::f64::consts::PI / 4.), 1e-6);
+    assert_eq!(brep.solid_ids().count(), 1);
 }
 
 #[test]

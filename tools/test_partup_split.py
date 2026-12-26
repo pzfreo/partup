@@ -70,6 +70,38 @@ class Export(unittest.TestCase):
     def test_whole_torus(self):
         self.compare(RING, False)
 
+    def test_needs_split_detector(self):
+        # Untrimmed torus with two seams does not need splitting.
+        untrimmed_torus = (
+            b"#10=TOROIDAL_SURFACE('',#1,5.,2.);\n"
+            b"#20=PCURVE('',#10,#21);\n"
+            b"#22=PCURVE('',#10,#23);\n"
+            b"#30=SEAM_CURVE('',#31,(#20,#22));\n"
+            b"#32=SEAM_CURVE('',#33,(#20,#22));\n"
+        )
+        self.assertFalse(needs_split(untrimmed_torus))
+        # Adding a shared surface curve triggers splitting on a two-seam torus.
+        trimmed_torus = untrimmed_torus + (
+            b"#40=PLANE('',#2);\n"
+            b"#41=PCURVE('',#40,#42);\n"
+            b"#43=SURFACE_CURVE('',#44,(#20,#41));\n"
+        )
+        self.assertTrue(needs_split(trimmed_torus))
+        # A trimmed surface of revolution needs only one seam.
+        trimmed_rev = (
+            b"#10=SURFACE_OF_REVOLUTION('',#1,#2);\n"
+            b"#20=PCURVE('',#10,#21);\n"
+            b"#22=PCURVE('',#10,#23);\n"
+            b"#30=SEAM_CURVE('',#31,(#20,#22));\n"
+            b"#40=PLANE('',#3);\n"
+            b"#41=PCURVE('',#40,#42);\n"
+            b"#43=SURFACE_CURVE('',#44,(#20,#41));\n"
+        )
+        self.assertTrue(needs_split(trimmed_rev))
+        # A single-seam torus is already split along one periodic parameter.
+        one_seam_torus = trimmed_torus.replace(b"#32=SEAM_CURVE('',#33,(#20,#22));\n", b"")
+        self.assertFalse(needs_split(one_seam_torus))
+
 
 if __name__ == "__main__":
     unittest.main()

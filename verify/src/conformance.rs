@@ -183,4 +183,15 @@ mod tests {
         assert!(assign(1, &edges, &mut owners, &mut [false; 3]));
         assert!(!assign(2, &edges, &mut owners, &mut [false; 3]));
     }
+
+    #[test]
+    fn augmenting_path_finds_unique_assignment() {
+        // Solid 0 initially claims 0; solid 1 forces 0 to move to 1; solid 2 takes 2.
+        let edges = vec![vec![0, 1], vec![0], vec![1, 2]];
+        let mut owners = vec![None; 3];
+        for i in 0..3 {
+            assert!(assign(i, &edges, &mut owners, &mut [false; 3]));
+        }
+        assert_eq!(owners, vec![Some(1), Some(0), Some(2)]);
+    }
 }

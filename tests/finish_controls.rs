@@ -30,8 +30,12 @@ fn sloped_lip_interval() {
             "{a} {c}"
         );
     }
+    let before = body(&roots).unwrap();
     let lip = format!("{roots} lip=fillet(edges(near:[-7,7,3]),0.5)");
-    body(&lip).unwrap();
+    let after = body(&lip).unwrap();
+    assert!(measure::volume(&after) < measure::volume(&before));
+    // Rounding the convex lip removes the sharp edge at (-7, 7, 3).
+    assert!(measure::edge_at(&after, Vec3::new(-7., 7., 3.)).unwrap().1 > LINEAR);
     for outside in ["-9,7,1", "-7,7.1,3", "10,7,6"] {
         assert!(body(&lip.replace("-7,7,3", outside)).is_err());
     }

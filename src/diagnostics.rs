@@ -110,3 +110,49 @@ pub(super) fn check_names(part: &partup::ast::Part, o: &crate::Options) -> Resul
         Err(errors)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn located_resolves_line_column_and_byte_offsets() {
+        let src = "partdown 2\npart \"Ø\" {\n  x = 1\n}";
+        let d = located(Path::new("root.part"), src, "E_SYNTAX", "2:7: bad token");
+        assert_eq!(d["file"], "root.part");
+        assert_eq!(d["line"], 2);
+        assert_eq!(d["column"], 7);
+        assert_eq!(d["message"], "bad token");
+
+        // Byte offset on the same line past multi-byte UTF-8 'Ø' reports character column (10, not byte 11).
+        let offset = src.find('{').unwrap();
+        let d = located(
+            Path::new("root.part"),
+            src,
+            "E_MODEL",
+            &format!("byte {offset}: invalid"),
+        );
+        assert_eq!(d["line"], 2);
+        assert_eq!(d["column"], 10);
+        assert_eq!(d["message"], "invalid");
+
+        // Sibling prefix updates reported file path.
+        let root = Path::new("dir").join("root.part");
+        let expected_child = Path::new("dir").join("child.part");
+        let d = located(&root, src, "E_MODEL", "child.part: 4:2: missing binding");
+        assert_eq!(d["file"], expected_child.to_string_lossy().as_ref());
+        assert_eq!(d["line"], 4);
+        assert_eq!(d["column"], 2);
+        assert_eq!(d["message"], "missing binding");
+    }
+
+    #[test]
+    fn syntax_recovers_independent_single_line_errors() {
+        let src = "partdown 2\npart \"Bad\" {\n  a = wobble(1)\n  b = wobble(2)\n}";
+        let first = partup::parse(src).unwrap_err();
+        let errs = syntax(Path::new("bad.part"), src, first, true);
+        assert_eq!(errs.len(), 2);
+        assert_eq!(errs[0]["line"], 3);
+        assert_eq!(errs[1]["line"], 4);
+    }
+}

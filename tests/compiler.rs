@@ -1,4 +1,5 @@
-use partup::{evaluate, export_step, parse};
+mod common;
+use partup::{evaluate, parse};
 use std::collections::BTreeMap;
 const SOURCE: &str = include_str!("../examples/coupon.part");
 
@@ -64,9 +65,7 @@ fn step_roundtrip() {
         ),
     ] {
         let model = evaluate(&parse(s).unwrap(), &BTreeMap::new()).unwrap();
-        let text = export_step(&model).unwrap();
-        let read = springrep::step::read(text.as_bytes(), "test").unwrap();
-        assert!(read.rejected.is_empty());
-        assert!((springrep::measure::volume(&read.brep) - v).abs() < 1e-6);
+        let brep = common::verify_step_volume(&model, v, 1e-6);
+        assert_eq!(brep.solid_ids().count(), 1);
     }
 }

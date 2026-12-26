@@ -1,3 +1,4 @@
+mod common;
 use partup::{Model, evaluate, parse};
 use std::{collections::BTreeMap, f64::consts::PI, path::Path};
 
@@ -291,12 +292,10 @@ fn invalid_extensions_still_fail_closed() {
 
 #[test]
 fn nested_sibling_geometry() {
-    use std::fs;
-    let dir = std::env::temp_dir().join(format!("partup-nested-{}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
+    let dir = common::TempDir::new("nested");
     let write = |file: &str, body: &str| {
         let text = format!(r#"partdown 2 part "Sample" {{ {body} }}"#);
-        fs::write(dir.join(file), &text).unwrap();
+        dir.write(file, &text);
         text
     };
     let load = |file: &str, body: &str| {
@@ -377,7 +376,6 @@ fn nested_sibling_geometry() {
             .unwrap_err()
             .contains("expected sibling")
     );
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -416,31 +414,27 @@ fn diametral_cut_of_quadratic_revolution() {
 
 #[test]
 fn imported_cut_pattern_preserves_subtraction() {
-    use std::fs;
-    let dir = std::env::temp_dir().join(format!("partup-spin-tool-{}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
+    let dir = common::TempDir::new("spin-tool");
     let plate = r#"partdown 2 part "Rotor" {
         sketch p on xy { r=rect(10,10) } stock=extrude(p,2)
         use die=part("die.part")
         port=cut(import:die,origin:place(origin:[0,0,0],z:[0,0,1],x:[1,0,0]))
         ports=spin(port,count:4,about:z)
     }"#;
-    let path = dir.join("rotor.part");
-    fs::write(&path, plate).unwrap();
+    let path = dir.write("rotor.part", plate);
     let part = parse(plate).unwrap();
     // Both punches remove 2 x 1 x 2 per copy. An internal port adds
     // 12 of wall area, an open notch adds 8 net. Both lose 4 on the caps.
     for (width, offset, wall) in [(2, 3., 12.), (3, 4.5, 8.)] {
-        fs::write(
-            dir.join("die.part"),
+        dir.write(
+            "die.part",
             format!(
                 r#"partdown 2 part "Die" {{
             sketch s on xy {{ p=rect({width},1,center:[{offset},0]) }}
             tool=extrude(s,2)
         }}"#
             ),
-        )
-        .unwrap();
+        );
         let m = partup::evaluate_at(&part, &BTreeMap::new(), &path).unwrap();
         let step = partup::export_step(&m).unwrap();
         let read = springrep::step::read(step.as_bytes(), "rotor").unwrap();
@@ -453,7 +447,6 @@ fn imported_cut_pattern_preserves_subtraction() {
         close(m.measurements().centroid[0], 0.);
         close(m.measurements().centroid[1], 0.);
     }
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

@@ -1,17 +1,11 @@
+mod common;
 use partup::{Model, evaluate, evaluate_at, export_step, parse};
 use std::{f64::consts::PI, fs, process::Command};
 fn model(s: &str) -> Result<Model, String> {
     evaluate(&parse(s)?, &Default::default())
 }
 fn check(m: &Model, v: f64) {
-    assert!((m.measurements().volume - v).abs() < 1e-6);
-    let step = export_step(m).unwrap();
-    assert!(step.contains("MANIFOLD_SOLID_BREP"));
-    #[cfg(feature = "ap242")]
-    {
-        let p = haecceity::step::read_step(step.as_bytes()).unwrap();
-        assert!((p.solid_inertia(0).unwrap().volume - v).abs() < 1e-6);
-    }
+    common::verify_step_volume(m, v, 1e-6);
 }
 #[test]
 fn path_sweeps() {
@@ -25,8 +19,13 @@ fn path_sweeps() {
 #[test]
 fn spline_edges_survive() {
     let m = model(include_str!("../examples/fin.part")).unwrap();
-    assert!(export_step(&m).unwrap().contains("B_SPLINE_CURVE"));
-    check(&m, m.measurements().volume);
+    let step = export_step(&m).unwrap();
+    assert!(step.contains("B_SPLINE_CURVE"));
+    let brep = common::verify_step_text_volume(&step, m.measurements().volume, 1e-6);
+    assert_eq!(brep.solid_ids().count(), 1);
+    // Inscribed polygon [0,0],[3,1],[6,4],[7,8],[6,10],[0,10] has area 54;
+    // convex bounding box [0,7]x[0,10] has area 70, extruded by 1 mm.
+    assert!(m.measurements().volume > 54. && m.measurements().volume < 70.);
     let s = r#"partdown 2 part "Strip" {let e=[[2,0],[4,0],[6,0]] sketch p on xy {s=path([0,0],spline(e),line([6,2]),line([0,2]))} a=extrude(p,2)}"#;
     check(&model(s).unwrap(), 24.);
     assert!(model(&s.replace("[4,0]", "[2,0]")).is_err());
@@ -44,21 +43,17 @@ fn gear_envelope() {
 }
 #[test]
 fn imports_are_local_and_scoped() {
-    let dir = std::env::temp_dir().join(format!("partup-import-{}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
-    let src = dir.join("root.part");
+    let dir = common::TempDir::new("import");
     let a = r#"partdown 2 part "A" { use b=part("b.part") sketch p on xy {s=rect(b.size,3)} a=extrude(p,2)}"#;
-    fs::write(&src, a).unwrap();
+    let src = dir.write("root.part", a);
     let load = |s: &str| evaluate_at(&parse(s).unwrap(), &Default::default(), &src);
     assert!(load(a).is_err());
-    let b = dir.join("b.part.txt");
-    fs::write(&b,r#"partdown 2 part "B" {param span:length=4 let size=span*2 sketch p on xy {s=circle(d:size)} b=extrude(p,1)}"#).unwrap();
+    let b = dir.write("b.part.txt", r#"partdown 2 part "B" {param span:length=4 let size=span*2 sketch p on xy {s=circle(d:size)} b=extrude(p,1)}"#);
     check(&load(a).unwrap(), 48.);
     assert!(load(&a.replace("b.part", "../b.part")).is_err());
     assert!(model(a).is_err());
     fs::write(&b, a.replace("b.part", "root.part")).unwrap();
     assert!(load(a).unwrap_err().contains("cyclic"));
-    fs::remove_dir_all(dir).unwrap();
 }
 #[test]
 fn world_drilling_and_bound_grid() {

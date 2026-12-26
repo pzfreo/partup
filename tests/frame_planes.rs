@@ -1,3 +1,4 @@
+mod common;
 use partup::{Model, evaluate, export_step, parse};
 use std::f64::consts::PI;
 fn model(src: &str) -> Result<Model, String> {
@@ -59,13 +60,13 @@ fn indexed_centres() {
 #[test]
 fn sibling_coordinate() {
     use std::fs;
-    let root = std::env::temp_dir().join(format!("partup-axis-{}", std::process::id()));
-    fs::create_dir(&root).unwrap();
+    let root = common::TempDir::new("axis");
     let src = r#"partdown 2 part "Entry" {use guide=part("guide.part") let h=guide.high[0]+1.2 sketch s on xy { p=rect(2,4) } stock=extrude(s,-h)}"#;
-    let path = root.join("entry.part");
-    fs::write(&path, src).unwrap();
-    let sibling = root.join("guide.part");
-    fs::write(&sibling,r#"partdown 2 part "Guide" {let high=[-32,-13.5] sketch s on xy { p=rect(1,1) } b=extrude(s,1)}"#).unwrap();
+    let path = root.write("entry.part", src);
+    let sibling = root.write(
+        "guide.part",
+        r#"partdown 2 part "Guide" {let high=[-32,-13.5] sketch s on xy { p=rect(1,1) } b=extrude(s,1)}"#,
+    );
     let load = |s: &str| partup::evaluate_at(&parse(s).unwrap(), &Default::default(), &path);
     verify(&load(src).unwrap(), 8. * 30.8);
     for field in ["high[2]", "absent[0]"] {
@@ -73,5 +74,4 @@ fn sibling_coordinate() {
     }
     fs::write(&sibling, src.replace("guide.part", "entry.part")).unwrap();
     assert!(load(src).unwrap_err().contains("cyclic"));
-    fs::remove_dir_all(root).unwrap();
 }

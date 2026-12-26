@@ -1,6 +1,7 @@
 #![cfg(feature = "experimental")]
 
 //! PartUp-specific controls. These are not language evidence.
+mod common;
 use partup::{evaluate, evaluate_at, export_step, parse};
 fn source(body: &str) -> String {
     format!(r#"partdown 2 part "Control" {{ {body} }}"#)
@@ -11,10 +12,7 @@ fn build(body: &str) -> Result<partup::Model, String> {
 const BASE: &str = "sketch s on xy { p = rect(6,4) } stock = extrude(s,5)";
 fn volume(body: &str, v: f64) {
     let model = build(body).unwrap();
-    assert!((model.measurements().volume - v).abs() < 1e-6);
-    let text = export_step(&model).unwrap();
-    let b = springrep::step::read_part(text.as_bytes(), "control").unwrap();
-    assert!((springrep::measure::volume(&b) - v).abs() < 1e-6);
+    common::verify_step_volume(&model, v, 1e-6);
 }
 #[test]
 fn edit_and_exchange() {
@@ -68,6 +66,13 @@ fn curves_and_slab() {
     ))
     .unwrap();
     assert!(model.measurements().volume > 10.);
+    let brep = common::read_valid_step(&export_step(&model).unwrap());
+    assert_eq!(brep.solid_ids().count(), 1);
+    common::assert_close(
+        springrep::measure::volume(&brep),
+        model.measurements().volume,
+        1e-6,
+    );
     assert!(
         build(&format!(
             "part1 = precisionSweep(extrude,{FRAME},[[line([0,0],[2,0])]],5)"
@@ -77,15 +82,9 @@ fn curves_and_slab() {
 }
 #[test]
 fn step_dependency() {
-    let dir = std::env::temp_dir().join(format!("partup-exchange-{}", std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
-    let design = dir.join("drawing.part");
-    std::fs::write(&design, source("stock = readStep(\"block.step\")")).unwrap();
-    std::fs::write(
-        dir.join("block.step"),
-        export_step(&build(BASE).unwrap()).unwrap(),
-    )
-    .unwrap();
+    let dir = common::TempDir::new("exchange");
+    let design = dir.write("drawing.part", source("stock = readStep(\"block.step\")"));
+    dir.write("block.step", export_step(&build(BASE).unwrap()).unwrap());
     let load = |path: &str| {
         evaluate_at(
             &parse(&source(&format!("stock = readStep(\"{path}\")"))).unwrap(),
@@ -97,7 +96,6 @@ fn step_dependency() {
     for path in ["../block.step", "drawing.part", "absent.step"] {
         assert!(load(path).is_err());
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 #[test]
 fn signed_radius_and_loops_are_preserved() {

@@ -1,3 +1,4 @@
+mod common;
 use partup::{Model, evaluate, parse};
 fn compile(body: &str) -> Result<Model, String> {
     let p = parse(&format!("partdown 2 part \"Grid\" {{ {body} }}"))?;
@@ -9,7 +10,8 @@ fn row_scope() {
     let m = compile(src).unwrap();
     let props = m.measurements();
     // Length of the rising direction is 13, transverse width is 6.
-    assert!((props.volume - 156.).abs() < 1e-7);
+    let brep = common::verify_step_volume(&m, 156., 1e-7);
+    assert_eq!(brep.solid_ids().count(), 1);
     for (a, b) in props.centroid.into_iter().zip([6., 3., 2.5]) {
         assert!((a - b).abs() < 1e-7);
     }
@@ -35,9 +37,11 @@ fn brush_size() {
 #[test]
 fn select_points_by_index() {
     let body = "let p=[[-6,0],[0,7],[4,2]] sketch s on xy { disks=repeat(circle(r:1),at:[p[2],p[0]]) } stock=extrude(s,2)";
-    let m = compile(body).unwrap().measurements();
+    let model = compile(body).unwrap();
+    let m = model.measurements();
     assert_eq!(m.solids, 2);
-    assert!((m.volume - 4. * std::f64::consts::PI).abs() < 1e-7);
+    let brep = common::verify_step_volume(&model, 4. * std::f64::consts::PI, 1e-7);
+    assert_eq!(brep.solid_ids().count(), 2);
     for (a, b) in m.centroid.into_iter().zip([-1., 1., 1.]) {
         assert!((a - b).abs() < 1e-7);
     }

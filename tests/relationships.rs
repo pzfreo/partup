@@ -1,3 +1,4 @@
+mod common;
 use partup::{Relationship, compile_assembly};
 use std::{fs, path::Path};
 
@@ -18,12 +19,12 @@ fn threaded_intent_survives_nesting_without_cutting() {
     for invalid in ["arm, absent", "arm, arm", "arm.tip, base", "arm[1], base"] {
         assert!(compile_assembly(&src.replace("arm, base", invalid), path).is_err());
     }
-    let d = temp("fit");
-    fs::write(d.join("child.asm"), src).unwrap();
+    let d = common::TempDir::new("fit");
+    d.write("child.asm", src);
     fs::copy("examples/link.part", d.join("link.part")).unwrap();
     let top = r#"partdown 2 assembly "Parent" { use sub = assembly("child.asm") }"#;
-    fs::write(d.join("top.asm"), top).unwrap();
-    let a = compile_assembly(top, &d.join("top.asm")).unwrap();
+    let top_path = d.write("top.asm", top);
+    let a = compile_assembly(top, &top_path).unwrap();
     assert_eq!(
         a.relationships["sub.fastening"],
         Relationship::Threaded {
@@ -31,18 +32,11 @@ fn threaded_intent_survives_nesting_without_cutting() {
             recipient: "sub.base".into()
         }
     );
-    fs::remove_dir_all(d).unwrap();
-}
-
-fn temp(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("partup-{name}-{}", std::process::id()));
-    fs::create_dir_all(&d).unwrap();
-    d
 }
 
 #[test]
 fn static_pin_in_finite_slot() {
-    let d = temp("slot");
+    let d = common::TempDir::new("slot");
     fs::write(d.join("plate.part"),r#"partdown 2 part "Plate" {
         sketch s on xy { blank=rect(24,12) void_slot=slot(from:[-5,0],to:[5,0],width:4) outline=blank-void_slot }
         body=extrude(s,3)
@@ -116,7 +110,6 @@ fn static_pin_in_finite_slot() {
     )
     .unwrap();
     assert!(run(src).err().unwrap().contains("through slot"));
-    fs::remove_dir_all(d).unwrap();
 }
 
 #[test]
