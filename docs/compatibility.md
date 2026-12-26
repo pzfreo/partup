@@ -8,6 +8,11 @@ Source arguments keep their dimensions through sibling imports, imported tools a
 
 Rust callers can read `ast::Part::version` and `Assembly::version`. Code constructing a `Part` using a struct literal must now provide its language version.
 
+## Parallel-axis spline prism differences and gear option diagnostics (#168, #169, #51)
+
+- When subtracting two parallel-axis linear extrusions whose walls include cubic B-splines and whose 2D boundaries cross transversely (such as a `1e-6` rad relative rotation), PartUp recovers both failed 3D Booleans (#169) and silent overlap-band drops (#168) by solving `P_a \ P_b` and `P_a ∩ P_b` directly in the perpendicular plane, verifying exact 2D area and 3D volume conservation, and sewing the stepped walls and caps with preserved face names.
+- `gear(...)` explicitly parses and rejects `arcs: true|false` (`unsupported gear arcs convention`), `inside: true|false` (`unsupported internal gear option`), and their combination (`unsupported internal gear arcs convention`) pending independent general arc-fitting, backlash, rotation and low-tooth evidence (#51).
+
 ## Partdown 3 open path splines, C² multi-span joins and offset mask diagnostics (#173, #175, #176)
 
 - In Partdown 3, unconstrained open `spline(...)` path runs with four or more stations use centripetal (`α = 0.5`) not-a-knot cubic interpolation (`BSpline::interpolate_at`). This rule travels with each evaluated `PathRun` so mixed-version sibling imports preserve the child document's language rule. Partdown 2 keeps centripetal not-a-knot for four-station runs (`#160`) and chord-length Bessel for five or more stations; closed `spline(plot(...))`, spatial `tube(spline(...))` and `smooth:`-constrained runs remain separate.

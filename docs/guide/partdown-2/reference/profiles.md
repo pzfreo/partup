@@ -182,7 +182,7 @@ Both sketches start at Z = 2 mm and both extrusions finish at Z = 7 mm. The sign
 
 ## Gear outlines
 
-`gear(teeth,module:value)` uses a length for module. Backlash changes tooth clearance, pressure angle controls the flank and turn sets orientation. Use a pressure angle strictly between 0 and 90 degrees and nonnegative backlash. Use at most 128 teeth and satisfy n × sin²(pressure angle) ≥ 2. The default 20 degree angle requires at least 18 teeth. Inspect the geometry before using a gear pair.
+`gear(teeth,module:value)` uses a length for module. Backlash changes tooth clearance, pressure angle controls the flank and turn sets orientation. Use a pressure angle strictly between 0 and 90 degrees and nonnegative backlash. Use at most 128 teeth and satisfy n × sin²(pressure angle) ≥ 2. The default 20 degree angle requires at least 18 teeth. The `arcs` (circular-arc flank fitting) and `inside` (internal ring gear) options—both separately and combined—remain unsupported and fail with explicit diagnostics pending independent general fitting, backlash, rotation and low-tooth evidence. Inspect the geometry before using a gear pair.
 
 **`gear.part`**
 
