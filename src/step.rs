@@ -12,6 +12,7 @@ mod partition;
 #[cfg(feature = "experimental")]
 mod precision;
 mod prism;
+mod prisms;
 pub(crate) mod rib;
 mod ridge;
 mod rolling;
@@ -869,7 +870,25 @@ fn each_solid_valid(body: &Brep) -> bool {
 
 // Empty is a valid intermediate set for independent sweep operations.
 fn boolean_result(a: &Brep, b: &Brep, op: Boolean) -> StepResult<Brep> {
-    try_boolean(a, b, op).or_else(|err| separated::recover(a, b, op).ok_or(err))
+    match try_boolean(a, b, op) {
+        Ok(out) => {
+            if op == Boolean::Cut
+                && prisms::dropped_parallel_difference(a, b, &out)
+                && let Some(recovered) = prisms::recover_difference(a, b)
+            {
+                return Ok(recovered);
+            }
+            Ok(out)
+        }
+        Err(err) => {
+            if op == Boolean::Cut
+                && let Some(recovered) = prisms::recover_difference(a, b)
+            {
+                return Ok(recovered);
+            }
+            separated::recover(a, b, op).ok_or(err)
+        }
+    }
 }
 
 fn try_boolean(a: &Brep, b: &Brep, op: Boolean) -> StepResult<Brep> {

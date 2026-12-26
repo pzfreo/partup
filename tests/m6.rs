@@ -757,3 +757,166 @@ fn joined_parabola_covers_entire_boss_after_union() {
     near((wall.curve.eval(hi).y - wall.curve.eval(lo).y).abs(), 6.);
     near(wall.curve.eval((lo + hi) / 2.).x, 6.);
 }
+
+#[test]
+fn slightly_rotated_spline_prism_difference_preserves_upper_regions() {
+    // Issue #168: 1e-6 rad rotation between two identical four-station parabolic lenses
+    // (x = 100(31t - t³)/12, y = ±50(9 - t²), cross-section area 768,000 mm²) leaves two
+    // upper crescents of exact area ½ θ (r_max² - r_min²) = 0.5e-6 * (550² - 450²) = 0.05 mm²
+    // each over z in [2, 8], for total volume 2 * 768,000 + 6 * 0.1 = 1,536,000.6 mm³.
+    for sign in [1.0_f64, -1.0_f64] {
+        let sin_t = sign * 1e-6;
+        let cos_t = (1. - sin_t * sin_t).sqrt();
+        let src = format!(
+            r#"
+            sketch basePlan on xy {{
+                a = path([550,0], spline([[250,400],[-250,400],[-550,0]]), spline([[-250,-400],[250,-400],[550,0]]))
+            }}
+            stock = extrude(basePlan, 8)
+            sketch toolPlan on place(origin: [0,0,2], z: [0,0,1], x: [{cos_t:.17},{sin_t:.17},0]) {{
+                b = path([550,0], spline([[250,400],[-250,400],[-550,0]]), spline([[-250,-400],[250,-400],[550,0]]))
+            }}
+            tool = extrude(toolPlan, 8)
+            result = difference(stock, tool)
+        "#
+        );
+        let m = model(&src).unwrap();
+        let read = common::verify_step_volume(&m, 1_536_000.6, 1e-4);
+        assert_eq!(read.solid_ids().count(), 1);
+        let bb = springrep::measure::bbox(&read);
+        assert!((bb.max.z - 8.).abs() < springrep::tol::LINEAR);
+        assert!((bb.min.z - 0.).abs() < springrep::tol::LINEAR);
+        // Verify the surviving upper column at (-450, sign * 249.99994, 8) lands on the top cap.
+        let top_pt = springrep::math::Vec3::new(-450., sign * 249.99994, 8.);
+        let (fid, dist) = springrep::measure::face_at(&read, top_pt).unwrap();
+        assert!(
+            dist < springrep::tol::LINEAR,
+            "top point missed solid: dist={dist}"
+        );
+        assert!(
+            matches!(&read.face(fid).surface, springrep::geom::Surface::Plane(p) if (p.frame.origin.z - 8.).abs() < springrep::tol::LINEAR),
+            "expected top cap face at z=8"
+        );
+    }
+
+    // Bottom recess (z in [-2, 6]) and through cut (z in [-1, 9]) on the same 1e-6 rad pair.
+    let bottom_recess = r#"
+        sketch basePlan on xy {
+            a = path([550,0], spline([[250,400],[-250,400],[-550,0]]), spline([[-250,-400],[250,-400],[550,0]]))
+        }
+        stock = extrude(basePlan, 8)
+        sketch toolPlan on place(origin: [0,0,-2], z: [0,0,1], x: [0.9999999999995,0.000001,0]) {
+            b = path([550,0], spline([[250,400],[-250,400],[-550,0]]), spline([[-250,-400],[250,-400],[550,0]]))
+        }
+        tool = extrude(toolPlan, 8)
+        result = difference(stock, tool)
+    "#;
+    let m_bot = model(bottom_recess).unwrap();
+    let read_bot = common::verify_step_volume(&m_bot, 1_536_000.6, 1e-4);
+    assert_eq!(read_bot.solid_ids().count(), 1);
+    assert!((springrep::measure::bbox(&read_bot).min.z - 0.).abs() < springrep::tol::LINEAR);
+    let bot_step = export_step(&m_bot).unwrap();
+    assert!(bot_step.contains("stock.start") && bot_step.contains("stock.end"));
+    assert!(bot_step.contains("tool.end"));
+
+    let through_cut = r#"
+        sketch basePlan on xy {
+            a = path([550,0], spline([[250,400],[-250,400],[-550,0]]), spline([[-250,-400],[250,-400],[550,0]]))
+        }
+        stock = extrude(basePlan, 8)
+        sketch toolPlan on place(origin: [0,0,-1], z: [0,0,1], x: [0.9999999999995,0.000001,0]) {
+            b = path([550,0], spline([[250,400],[-250,400],[-550,0]]), spline([[-250,-400],[250,-400],[550,0]]))
+        }
+        tool = extrude(toolPlan, 10)
+        result = difference(stock, tool)
+    "#;
+    let m_thru = model(through_cut).unwrap();
+    let read_thru = common::verify_step_volume(&m_thru, 0.8, 1e-4);
+    assert_eq!(read_thru.solid_ids().count(), 2);
+    let thru_step = export_step(&m_thru).unwrap();
+    assert!(thru_step.contains("stock.start") && thru_step.contains("stock.end"));
+
+    // Non-Z extrusion axis (`xz`, extruding along -Y): same 1e-6 rad rotation preserves full -Y extent.
+    let xz_recess = r#"
+        sketch basePlan on xz {
+            a = path([550,0], spline([[250,400],[-250,400],[-550,0]]), spline([[-250,-400],[250,-400],[550,0]]))
+        }
+        stock = extrude(basePlan, 8)
+        sketch toolPlan on place(origin: [0,-2,0], z: [0,-1,0], x: [0.9999999999995,0,0.000001]) {
+            b = path([550,0], spline([[250,400],[-250,400],[-550,0]]), spline([[-250,-400],[250,-400],[550,0]]))
+        }
+        tool = extrude(toolPlan, 8)
+        result = difference(stock, tool)
+    "#;
+    let m_xz = model(xz_recess).unwrap();
+    let read_xz = common::verify_step_volume(&m_xz, 1_536_000.6, 1e-4);
+    assert_eq!(read_xz.solid_ids().count(), 1);
+    assert!((springrep::measure::bbox(&read_xz).min.y - (-8.)).abs() < springrep::tol::LINEAR);
+
+    // Negative control: when the upper tool genuinely covers the entire stock cross-section,
+    // only the lower [0, 2] slab remains.
+    let enclosed = r#"
+        sketch basePlan on xy {
+            a = path([550,0], spline([[250,400],[-250,400],[-550,0]]), spline([[-250,-400],[250,-400],[550,0]]))
+        }
+        stock = extrude(basePlan, 8)
+        sketch cover on xy(2) { b = rect(1400, 1200) }
+        tool = extrude(cover, 8)
+        result = difference(stock, tool)
+    "#;
+    let m_enc = model(enclosed).unwrap();
+    let read_enc = common::verify_step_volume(&m_enc, 1_536_000., 1e-3);
+    assert!((springrep::measure::bbox(&read_enc).max.z - 2.).abs() < springrep::tol::LINEAR);
+}
+
+#[test]
+fn slightly_rotated_spline_wedges_preserve_transverse_corner() {
+    // Issue #169: 1e-6 rad rotation between two extruded spline wedges produces a valid
+    // transverse corner at (4.103006392, -3.071010575, 2.0) without self-intersection.
+    let src = r#"
+        sketch basePlan on xy {
+            leftSide = path([1.53,-4.34], spline([[2.58,-4.08],[3.49,-3.64],[4.14,-3.02]]), line([0,0]))
+        }
+        stock = extrude(basePlan, 8)
+        sketch toolPlan on place(origin: [0,0,2], z: [0,0,1], x: [0.9999999999995,0.000001,0]) {
+            rightSide = path([1.53,-4.34], spline([[2.58,-4.08],[3.49,-3.64],[4.14,-3.02]]), line([0,1]))
+        }
+        tool = extrude(toolPlan, 8)
+        result = difference(stock, tool)
+    "#;
+    let m = model(src).unwrap();
+    let step_data = export_step(&m).unwrap();
+    let read = springrep::step::read(step_data.as_bytes(), "wedge_corner").unwrap();
+    assert!(read.rejected.is_empty());
+    assert_eq!(read.brep.solid_ids().count(), 1);
+    assert!(springrep::check::check(&read.brep).is_empty());
+    let bb = springrep::measure::bbox(&read.brep);
+    assert!((bb.max.z - 8.).abs() < springrep::tol::LINEAR);
+    // Confirm the transverse corner vertex (4.103006392, -3.071010575, 2.0) is present.
+    let corner = springrep::math::Vec3::new(4.103006392, -3.071010575, 2.0);
+    let min_v = read
+        .brep
+        .vertex_ids()
+        .map(|vid| read.brep.vertex(vid).point.dist(corner))
+        .fold(f64::INFINITY, f64::min);
+    assert!(
+        min_v < 1e-6,
+        "missing transverse corner vertex, nearest dist={min_v}"
+    );
+    // Volume must exceed the intact lower 2 mm slab and stay strictly below the full 8 mm stock.
+    let stock_only = model(
+        r#"
+        sketch basePlan on xy {
+            leftSide = path([1.53,-4.34], spline([[2.58,-4.08],[3.49,-3.64],[4.14,-3.02]]), line([0,0]))
+        }
+        stock = extrude(basePlan, 8)
+    "#,
+    )
+    .unwrap();
+    let v_stock = stock_only.measurements().volume;
+    let v_diff = springrep::measure::volume(&read.brep);
+    assert!(
+        v_diff > v_stock * 0.25 && v_diff < v_stock * 0.5,
+        "unexpected diff vol {v_diff} vs stock {v_stock}"
+    );
+}

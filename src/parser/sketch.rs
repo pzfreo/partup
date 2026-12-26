@@ -389,7 +389,11 @@ impl Reader<'_> {
                         self.arg("module")?;
                         let module = self.expr()?;
                         let (mut backlash, mut turn, mut pressure) = (None, None, None);
+                        let (mut arcs, mut inside) = (None, None);
+                        let mut first_unsupported = None;
                         while self.take(",") {
+                            self.skip();
+                            let opt_start = self.snapshot();
                             let k = self.ident()?;
                             self.expect(":")?;
                             match k {
@@ -398,11 +402,40 @@ impl Reader<'_> {
                                 }
                                 "backlash" if backlash.is_none() => backlash = Some(self.expr()?),
                                 "turn" if turn.is_none() => turn = Some(self.expr()?),
-                                "arcs" => {
-                                    return Err(self.error("unsupported gear arcs convention"));
+                                "arcs" if arcs.is_none() => {
+                                    let val = self.take("true");
+                                    if !val {
+                                        self.expect("false")?;
+                                    }
+                                    first_unsupported.get_or_insert(opt_start);
+                                    arcs = Some(val);
+                                }
+                                "inside" if inside.is_none() => {
+                                    let val = self.take("true");
+                                    if !val {
+                                        self.expect("false")?;
+                                    }
+                                    first_unsupported.get_or_insert(opt_start);
+                                    inside = Some(val);
                                 }
                                 _ => return Err(self.error("invalid gear option")),
                             }
+                        }
+                        if let Some(pos) = first_unsupported {
+                            self.restore(pos);
+                            let msg = match (arcs, inside) {
+                                (Some(true), Some(true)) | (Some(false), Some(false)) => {
+                                    "unsupported internal gear arcs convention"
+                                }
+                                (Some(true), Some(false)) | (Some(_), None) => {
+                                    "unsupported gear arcs convention"
+                                }
+                                (Some(false), Some(true)) | (None, Some(_)) => {
+                                    "unsupported internal gear option"
+                                }
+                                (None, None) => unreachable!(),
+                            };
+                            return Err(self.error(msg));
                         }
                         Profile::Gear {
                             teeth,

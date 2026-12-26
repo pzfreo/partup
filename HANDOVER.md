@@ -1,5 +1,10 @@
 # PartUp and partdown-conformance handover
 
+## Parallel-axis spline prism differences and gear option diagnostics (#168, #169, #51)
+
+- **Parallel-axis spline prism difference recovery (`#168`, `#169`)**: Added `src/step/prisms.rs` wired into `boolean_result(..., Boolean::Cut)` (`src/step.rs`) to recover both rejected transverse corners (`#169`) and silently dropped thin overlap-band regions (`#168`, via `dropped_parallel_difference`). Uses exact Boehm cubic B-spline trimming, recursive Bézier subdivision + damped 2D Newton intersection, ray-cast loop classification, exact Green's-theorem 2D area conservation, and conformal B-rep wall/cap sewing with preserved face names and 3D volume validation. See `tests/m6.rs`.
+- **Internal and circular-arc gear option diagnostics (`#51`)**: Updated `gear(...)` parsing (`src/parser/sketch.rs`) to recognize boolean `arcs:` and `inside:` options and emit distinct unsupported diagnostics (`unsupported gear arcs convention`, `unsupported internal gear option`, `unsupported internal gear arcs convention`), documented the CERN-OHL-P-2.0 NIRVANA `DR-01` evidence and remaining limits in `docs/guide/partdown-2/reference/profiles.md`, `PROVENANCE.md`, and `docs/compatibility.md`, and added parser/compiler tests in `tests/public_forms.rs`.
+
 ## Partdown 3 open path splines, C² multi-span spline joins, and side-offset mask diagnostics (#173, #175, #176)
 
 - **Partdown 3 centripetal not-a-knot open splines (`#175`)**: Added `centripetal: bool` to `ir::PathRun` (populated from `Env.version == LanguageVersion::V3`, initialized at the start of `resolve()` before top-level formula capture) so unconstrained Partdown 3 open path splines with `>= 4` stations use centripetal not-a-knot interpolation (`src/step/smooth.rs`), including across mixed-version imports, while preserving Partdown 2 longer Bessel splines, closed `spline(plot(...))`, spatial `tube(spline(...))`, and `smooth:`-constrained runs. Updated `docs/guide/partdown-3/index.md` and `PROVENANCE.md`.
