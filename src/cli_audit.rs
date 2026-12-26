@@ -1,6 +1,6 @@
 //! CLI formatting and check-report helpers for `partup audit` and `partup check`.
 
-use partup::{AuditReport, CheckResult, Location};
+use partup::{AuditReport, AuditSeverity, CheckResult, HealReport, Location};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -75,10 +75,13 @@ pub fn audit_report_json(report: &AuditReport) -> Value {
                 "code": w.code,
                 "severity": w.severity.as_str(),
                 "message": w.message,
+                "count": w.count,
                 "measured_mm": w.measured_mm,
                 "threshold_mm": w.threshold_mm,
                 "location_mm": w.location_mm,
+                "bbox_mm": w.bbox_mm,
                 "faces": w.faces,
+                "edges": w.edges,
                 "feature": w.feature,
             })
         })
@@ -169,12 +172,19 @@ pub fn print_audit(v: &AuditView<'_>) -> bool {
                 .location_mm
                 .map(|[x, y, z]| format!(" at [{x:.2}, {y:.2}, {z:.2}]"))
                 .unwrap_or_default();
+            let refs = match (w.faces.is_empty(), w.edges.is_empty()) {
+                (false, false) => format!(" (faces {:?}, edges {:?})", w.faces, w.edges),
+                (false, true) => format!(" (faces {:?})", w.faces),
+                (true, false) => format!(" (edges {:?})", w.edges),
+                (true, true) => String::new(),
+            };
             println!(
-                "  [{}] {}: {}{}",
+                "  [{}] {}: {}{}{}",
                 w.severity.as_str(),
                 w.code,
                 w.message,
-                loc
+                loc,
+                refs
             );
         }
     }
@@ -264,4 +274,155 @@ pub fn append_cli_checks(
             byte: None,
         });
     }
+}
+
+fn heal_defects_json(report: &AuditReport) -> Value {
+    let mut base = audit_report_json(report);
+    let fatal_count = report
+        .warnings
+        .iter()
+        .filter(|w| w.severity == AuditSeverity::Error)
+        .count();
+    let defects: Vec<Value> = report
+        .warnings
+        .iter()
+        .map(|w| {
+            json!({
+                "kind": w.code,
+                "severity": w.severity.as_str(),
+                "count": w.count.unwrap_or(1),
+                "message": w.message,
+                "face_ids": w.faces,
+                "edge_ids": w.edges,
+                "location_mm": w.location_mm,
+                "bbox_mm": w.bbox_mm,
+            })
+        })
+        .collect();
+    let map = base.as_object_mut().unwrap();
+    map.insert("fatal_count".into(), json!(fatal_count));
+    map.insert("defects".into(), json!(defects));
+    base
+}
+
+pub fn print_heal(
+    input: &Path,
+    output: &Path,
+    report: &HealReport,
+    strict: bool,
+    as_json: bool,
+) -> bool {
+    let strict_ok = !strict || report.clean;
+    if as_json {
+        let mut errors = Vec::new();
+        if !strict_ok {
+            for w in &report.defects_after.warnings {
+                if w.severity == AuditSeverity::Error {
+                    errors.push(json!({
+                        "file": output.to_string_lossy(),
+                        "code": "E_HEAL",
+                        "line": null,
+                        "column": null,
+                        "message": format!("[{}] {}", w.code, w.message),
+                        "location_mm": w.location_mm,
+                        "bbox_mm": w.bbox_mm,
+                        "face_ids": w.faces,
+                        "edge_ids": w.edges,
+                    }));
+                }
+            }
+            if errors.is_empty() {
+                errors.push(json!({
+                    "file": output.to_string_lossy(),
+                    "code": "E_HEAL",
+                    "line": null,
+                    "column": null,
+                    "message": "healed STEP still failed strict post-export audit",
+                }));
+            }
+        }
+        let metrics_before = report.metrics_before.as_ref().map(|m| {
+            json!({
+                "volume_mm3": m.volume_mm3,
+                "bbox_min_mm": m.bbox_min_mm,
+                "bbox_max_mm": m.bbox_max_mm,
+                "faces": m.faces,
+                "solids": m.solids,
+            })
+        });
+        let payload = json!({
+            "ok": strict_ok,
+            "command": "heal",
+            "input": input.to_string_lossy(),
+            "output": output.to_string_lossy(),
+            "name": report.name,
+            "changed": report.changed,
+            "clean": report.clean,
+            "actions": report.actions,
+            "max_displacement_mm": report.max_displacement_mm,
+            "delta_volume_mm3": report.delta_volume_mm3,
+            "delta_bbox_mm": report.delta_bbox_mm,
+            "metrics_before": metrics_before,
+            "metrics_after": {
+                "volume_mm3": report.metrics_after.volume_mm3,
+                "bbox_min_mm": report.metrics_after.bbox_min_mm,
+                "bbox_max_mm": report.metrics_after.bbox_max_mm,
+                "faces": report.metrics_after.faces,
+                "solids": report.metrics_after.solids,
+            },
+            "import_diagnostics": {
+                "rejected": report.import_diagnostics.rejected,
+                "healed": report.import_diagnostics.healed_count,
+                "healed_max_moved_mm": report.import_diagnostics.healed_max_moved_mm,
+                "healed_max_surfaces_mm": report.import_diagnostics.healed_max_surfaces_mm,
+                "tolerant": report.import_diagnostics.tolerant_count,
+                "tolerant_max_mm": report.import_diagnostics.tolerant_max_mm,
+                "crossed": report.import_diagnostics.crossed_count,
+                "turned_bounds": report.import_diagnostics.turned_bounds_count,
+                "placement_adjustments": report.import_diagnostics.placement_adjustments_count,
+                "placement_max_moved_mm": report.import_diagnostics.placement_max_moved_mm,
+            },
+            "defects_before": heal_defects_json(&report.defects_before),
+            "defects_after": heal_defects_json(&report.defects_after),
+            "warnings": report.warnings,
+            "errors": errors,
+        });
+        println!("{payload}");
+        return strict_ok;
+    }
+
+    let status = if report.clean {
+        "CLEAN"
+    } else {
+        "RESIDUAL DEFECTS"
+    };
+    println!(
+        "Healed {} -> {} [{status}] (changed={}, max_move={:.4} mm, actions={:?})",
+        input.display(),
+        output.display(),
+        report.changed,
+        report.max_displacement_mm,
+        report.actions,
+    );
+    println!(
+        "  After: {} solid(s), {} face(s), volume={:.4} mm³ (delta {:+.4} mm³)",
+        report.metrics_after.solids,
+        report.metrics_after.faces,
+        report.metrics_after.volume_mm3,
+        report.delta_volume_mm3,
+    );
+    for w in &report.defects_after.warnings {
+        let loc = w
+            .location_mm
+            .map(|[x, y, z]| format!(" at [{x:.2}, {y:.2}, {z:.2}]"))
+            .unwrap_or_default();
+        println!(
+            "  [{}] {}: {}{}",
+            w.severity.as_str(),
+            w.code,
+            w.message,
+            loc
+        );
+    }
+    strict_ok
 }

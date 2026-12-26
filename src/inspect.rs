@@ -46,25 +46,30 @@ fn aabb_distance_to_point(bb: &Aabb, p: Vec3) -> f64 {
 
 fn brep_measurements(solid: &Brep) -> Result<crate::ir::Measurements> {
     let bb = measure::bbox(solid);
-    let mass = measure::mass_properties(solid);
     let bmin = arr(bb.min);
     let bmax = arr(bb.max);
-    let centroid = arr(mass.centre);
-    if !mass.volume.is_finite()
-        || !bmin.iter().all(|v| v.is_finite())
-        || !bmax.iter().all(|v| v.is_finite())
-        || !centroid.iter().all(|v| v.is_finite())
-    {
+    if !bmin.iter().all(|v| v.is_finite()) || !bmax.iter().all(|v| v.is_finite()) {
         return Err(Error::model("invalid or non-closed B-rep geometry"));
     }
+    let solids = solid.solid_ids().count();
+    let mass = measure::mass_properties(solid);
+    let raw_centroid = arr(mass.centre);
+    let (volume, centroid) =
+        if mass.volume.is_finite() && raw_centroid.iter().all(|v| v.is_finite()) {
+            (mass.volume, raw_centroid)
+        } else if solids == 0 {
+            (0.0, arr((bb.min + bb.max) * 0.5))
+        } else {
+            return Err(Error::model("invalid or non-closed B-rep geometry"));
+        };
     Ok(crate::ir::Measurements {
         dimensions: arr(bb.max - bb.min),
         bbox_min: bmin,
         bbox_max: bmax,
         centroid,
-        volume: mass.volume,
+        volume,
         diameters: Vec::new(),
-        solids: solid.solid_ids().count(),
+        solids,
     })
 }
 
@@ -75,6 +80,7 @@ pub struct LoadedStep {
     measurements: crate::ir::Measurements,
     faces: usize,
     warnings: Vec<String>,
+    rejected: Vec<String>,
     solid: Brep,
     raw_step: Vec<u8>,
 }
@@ -89,10 +95,30 @@ impl std::fmt::Debug for LoadedStep {
     }
 }
 
-/// Load a STEP file directly for `info`, `render`, `inspect`, and `diff`.
+fn format_rejected(rejected: &[String]) -> String {
+    let preview: Vec<&str> = rejected.iter().take(4).map(String::as_str).collect();
+    if rejected.len() > 4 {
+        format!(
+            "{} (+{} more)",
+            preview.join("; "),
+            rejected.len() - preview.len()
+        )
+    } else {
+        preview.join("; ")
+    }
+}
+
+/// Load a STEP file directly for `info`, `render`, `inspect`, `audit`, and `diff`.
 pub fn load_step(bytes: &[u8], name: &str) -> Result<LoadedStep> {
     let import = step::read(bytes, name).map_err(|e| Error::io(e.to_string()))?;
     if import.brep.face_count() == 0 {
+        if !import.rejected.is_empty() {
+            return Err(Error::model(format!(
+                "STEP import rejected {} entity/entities: {}",
+                import.rejected.len(),
+                format_rejected(&import.rejected)
+            )));
+        }
         return Err(Error::model("STEP file contains no readable faces"));
     }
     let measurements = brep_measurements(&import.brep)?;
@@ -102,7 +128,7 @@ pub fn load_step(bytes: &[u8], name: &str) -> Result<LoadedStep> {
         warnings.push(format!(
             "STEP import rejected {} entity/entities: {}",
             import.rejected.len(),
-            import.rejected[0]
+            format_rejected(&import.rejected)
         ));
     }
     if !import.healed.is_empty() {
@@ -116,6 +142,7 @@ pub fn load_step(bytes: &[u8], name: &str) -> Result<LoadedStep> {
         measurements,
         faces,
         warnings,
+        rejected: import.rejected,
         solid: import.brep,
         raw_step: bytes.to_vec(),
     })
@@ -183,7 +210,27 @@ impl LoadedStep {
     /// Audit the loaded STEP solid for validity, thin walls, suspect fillets,
     /// sliver faces, and mesh/edge gaps.
     pub fn audit(&self, options: &crate::AuditOptions) -> crate::AuditReport {
-        crate::audit::audit_brep(&self.solid, None, Some(&self.raw_step), options)
+        let mut rep = crate::audit::audit_brep(&self.solid, None, Some(&self.raw_step), options);
+        if !self.rejected.is_empty() {
+            for msg in self.rejected.iter().take(8) {
+                rep.warnings.push(crate::AuditWarning {
+                    code: "step_rejected".into(),
+                    severity: crate::AuditSeverity::Error,
+                    message: format!("STEP entity rejected during import: {msg}"),
+                    count: Some(1),
+                    measured_mm: None,
+                    threshold_mm: None,
+                    location_mm: None,
+                    bbox_mm: None,
+                    faces: Vec::new(),
+                    edges: Vec::new(),
+                    feature: None,
+                });
+            }
+            rep.passed = false;
+            rep.solid_valid = false;
+        }
+        rep
     }
 
     pub(crate) fn solid(&self) -> &Brep {

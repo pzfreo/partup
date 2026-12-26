@@ -2,6 +2,13 @@
 use super::*;
 use std::{collections::BTreeSet, fs, path::Path};
 
+/// Options controlling file-backed Partdown compilation.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CompileOptions {
+    /// Optional maximum byte size for imported STEP/STL files (`None` = unlimited).
+    pub max_import_bytes: Option<u64>,
+}
+
 /// Resolve declarations in sibling .part files relative to the root design.
 pub fn evaluate_at(part: &Part, overrides: &BTreeMap<String, f64>, source: &Path) -> Result<Model> {
     compile_at(part, overrides, source).map(crate::Compiled::into_model)
@@ -13,7 +20,24 @@ pub fn compile_at(
     overrides: &BTreeMap<String, f64>,
     source: &Path,
 ) -> Result<crate::Compiled> {
-    compile_component_inner(part, &numeric_overrides(overrides), source, true, None)
+    compile_at_with_options(part, overrides, source, CompileOptions::default())
+}
+
+/// Evaluate a part with sibling imports and explicit [`CompileOptions`].
+pub fn compile_at_with_options(
+    part: &Part,
+    overrides: &BTreeMap<String, f64>,
+    source: &Path,
+    options: CompileOptions,
+) -> Result<crate::Compiled> {
+    compile_component_inner(
+        part,
+        &numeric_overrides(overrides),
+        source,
+        true,
+        options.max_import_bytes,
+        None,
+    )
 }
 
 /// Evaluate a part with sibling imports without short-circuiting on failing
@@ -23,7 +47,25 @@ pub fn compile_at_report(
     overrides: &BTreeMap<String, f64>,
     source: &Path,
 ) -> Result<crate::Compiled> {
-    compile_component_inner(part, &numeric_overrides(overrides), source, false, None)
+    compile_at_report_with_options(part, overrides, source, CompileOptions::default())
+}
+
+/// Evaluate a part with sibling imports and explicit [`CompileOptions`] without
+/// short-circuiting on failing design-stated checks.
+pub fn compile_at_report_with_options(
+    part: &Part,
+    overrides: &BTreeMap<String, f64>,
+    source: &Path,
+    options: CompileOptions,
+) -> Result<crate::Compiled> {
+    compile_component_inner(
+        part,
+        &numeric_overrides(overrides),
+        source,
+        false,
+        options.max_import_bytes,
+        None,
+    )
 }
 
 pub(crate) fn compile_at_with_cache(
@@ -38,6 +80,7 @@ pub(crate) fn compile_at_with_cache(
         &numeric_overrides(overrides),
         source,
         true,
+        None,
         Some(cache),
     );
     cache.ensure_finished();
@@ -56,6 +99,7 @@ pub(crate) fn compile_at_report_with_cache(
         &numeric_overrides(overrides),
         source,
         false,
+        None,
         Some(cache),
     );
     cache.ensure_finished();
@@ -66,8 +110,9 @@ pub(crate) fn compile_component(
     part: &Part,
     overrides: &Overrides,
     source: &Path,
+    max_import_bytes: Option<u64>,
 ) -> Result<crate::Compiled> {
-    compile_component_inner(part, overrides, source, true, None)
+    compile_component_inner(part, overrides, source, true, max_import_bytes, None)
 }
 
 fn compile_component_inner(
@@ -75,6 +120,7 @@ fn compile_component_inner(
     overrides: &Overrides,
     source: &Path,
     enforce_checks: bool,
+    max_import_bytes: Option<u64>,
     incremental: Option<&mut crate::cache::IncrementalCache>,
 ) -> Result<crate::Compiled> {
     if part.imports.is_empty()
@@ -109,6 +155,7 @@ fn compile_component_inner(
         root,
         stack: BTreeSet::from([src.clone()]),
         remaining: 64,
+        max_import_bytes,
     };
     loader.compiled_inner(part, overrides, enforce_checks, incremental)
 }
@@ -120,7 +167,7 @@ pub(crate) fn resolve_sibling_file(
     root: &Path,
     file: &str,
     allow_txt_fallback: bool,
-    max_bytes: u64,
+    max_bytes: Option<u64>,
     invalid_msg: &str,
 ) -> Result<(std::path::PathBuf, bool)> {
     let mut path = root.join(file);
@@ -129,8 +176,16 @@ pub(crate) fn resolve_sibling_file(
         path = root.join(format!("{file}.txt"));
     }
     let path = path.canonicalize()?;
-    if path.parent() != Some(root) || !path.is_file() || path.metadata()?.len() > max_bytes {
+    if path.parent() != Some(root) || !path.is_file() {
         return Err(Error::io(invalid_msg));
+    }
+    if let Some(limit) = max_bytes {
+        let len = path.metadata()?.len();
+        if len > limit {
+            return Err(Error::io(format!(
+                "{invalid_msg}: '{file}' is {len} bytes (exceeds limit of {limit} bytes)"
+            )));
+        }
     }
     Ok((path, used_txt))
 }
@@ -140,7 +195,7 @@ pub(super) fn sibling(root: &Path, file: &str) -> Result<std::path::PathBuf> {
         return Err(Error::io(format!("expected sibling .part file: {file}")));
     }
     let invalid = format!("invalid dependency {file}");
-    resolve_sibling_file(root, file, true, 1_048_576, &invalid)
+    resolve_sibling_file(root, file, true, Some(1_048_576), &invalid)
         .map(|(path, _)| path)
         .map_err(|e| {
             if e.message() == invalid {
@@ -154,6 +209,7 @@ pub(super) struct Loader<'a> {
     pub(super) root: &'a Path,
     stack: BTreeSet<std::path::PathBuf>,
     remaining: usize,
+    pub(super) max_import_bytes: Option<u64>,
 }
 impl Loader<'_> {
     fn open(&mut self, file: &str) -> Result<(std::path::PathBuf, String)> {
@@ -251,13 +307,13 @@ impl Loader<'_> {
     }
 }
 
-pub(super) fn stl(root: &Path, file: &str) -> Result<Vec<[[f64; 3]; 3]>> {
+pub(super) fn stl(root: &Path, file: &str, max_bytes: Option<u64>) -> Result<Vec<[[f64; 3]; 3]>> {
     use base64::Engine;
     if !validate_sibling_name(file, &[".stl"]) {
         return Err(Error::io("expected sibling STL file"));
     }
     let (path, encoded) =
-        resolve_sibling_file(root, file, true, 16_777_216, "invalid mesh dependency")?;
+        resolve_sibling_file(root, file, true, max_bytes, "invalid mesh dependency")?;
     let mut data = fs::read(path)?;
     if encoded {
         data.retain(|b| !b.is_ascii_whitespace());
@@ -292,10 +348,70 @@ pub(super) fn stl(root: &Path, file: &str) -> Result<Vec<[[f64; 3]; 3]>> {
     Ok(facets)
 }
 
-pub(super) fn step_file(root: &Path, file: &str) -> Result<std::sync::Arc<[u8]>> {
+pub(super) fn step_file(
+    root: &Path,
+    file: &str,
+    max_bytes: Option<u64>,
+) -> Result<std::sync::Arc<[u8]>> {
     if !validate_sibling_name(file, &[".step", ".stp"]) {
         return Err(Error::io("expected sibling STEP file"));
     }
-    let (path, _) = resolve_sibling_file(root, file, false, 16_777_216, "invalid STEP dependency")?;
+    let (path, _) = resolve_sibling_file(root, file, false, max_bytes, "invalid STEP dependency")?;
     Ok(fs::read(path)?.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_sibling_file;
+    use std::fs;
+
+    #[test]
+    fn resolve_sibling_file_allows_unlimited_and_reports_configured_limit() {
+        let dir = std::env::temp_dir().join(format!(
+            "partup_import_limit_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let sample = root.join("sample.step");
+        fs::write(&sample, vec![b'X'; 4096]).unwrap();
+
+        // None (default for STEP/STL) imposes no size limit.
+        let (resolved, used_txt) =
+            resolve_sibling_file(&root, "sample.step", false, None, "invalid STEP dependency")
+                .unwrap();
+        assert_eq!(resolved, sample);
+        assert!(!used_txt);
+
+        // Some(limit) below actual file size reports actual size and limit cleanly.
+        let err = resolve_sibling_file(
+            &root,
+            "sample.step",
+            false,
+            Some(1024),
+            "invalid STEP dependency",
+        )
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("4096"), "expected actual size in error: {msg}");
+        assert!(msg.contains("1024"), "expected limit in error: {msg}");
+
+        // Some(limit) at or above actual file size succeeds.
+        assert!(
+            resolve_sibling_file(
+                &root,
+                "sample.step",
+                false,
+                Some(4096),
+                "invalid STEP dependency",
+            )
+            .is_ok()
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

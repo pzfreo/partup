@@ -775,6 +775,7 @@ struct Loader<'a> {
     root: &'a Path,
     stack: BTreeSet<PathBuf>,
     remaining: usize,
+    max_import_bytes: Option<u64>,
 }
 impl Loader<'_> {
     fn load(&mut self, u: &Use) -> Result<Instance> {
@@ -789,9 +790,14 @@ impl Loader<'_> {
         if !validate_sibling_name(&u.file, &[ext]) {
             return Err(Error::io("expected sibling component").with_byte(u.span));
         }
-        let (path, _) =
-            resolve_sibling_file(self.root, &u.file, true, 1_048_576, "invalid component")
-                .map_err(|e| e.with_file(&u.file))?;
+        let (path, _) = resolve_sibling_file(
+            self.root,
+            &u.file,
+            true,
+            Some(1_048_576),
+            "invalid component",
+        )
+        .map_err(|e| e.with_file(&u.file))?;
         if !self.stack.insert(path.clone()) {
             return Err(Error::model("cyclic component").with_file(&u.file));
         }
@@ -807,7 +813,7 @@ impl Loader<'_> {
             inst
         } else {
             let part = crate::parse(&text).map_err(|e| e.in_file(&u.file, &text))?;
-            let compiled = compile_component(&part, &u.params, &path)
+            let compiled = compile_component(&part, &u.params, &path, self.max_import_bytes)
                 .map_err(|e| e.in_file(&u.file, &text))?;
             if !compiled.model().pmi.is_empty() {
                 return Err(Error::model("cannot flatten component PMI").with_file(&u.file));
@@ -1040,7 +1046,17 @@ pub fn compile_assembly_with(
     path: &Path,
     overrides: &BTreeMap<String, f64>,
 ) -> Result<Assembly> {
-    compile_assembly_inner(source, path, overrides, true).map_err(|e| e.resolve_byte(source))
+    compile_assembly_with_options(source, path, overrides, crate::CompileOptions::default())
+}
+
+pub fn compile_assembly_with_options(
+    source: &str,
+    path: &Path,
+    overrides: &BTreeMap<String, f64>,
+    options: crate::CompileOptions,
+) -> Result<Assembly> {
+    compile_assembly_inner(source, path, overrides, true, options.max_import_bytes)
+        .map_err(|e| e.resolve_byte(source))
 }
 
 /// Compile an assembly without short-circuiting on failing `check` statements
@@ -1050,7 +1066,19 @@ pub fn compile_assembly_report(
     path: &Path,
     overrides: &BTreeMap<String, f64>,
 ) -> Result<Assembly> {
-    compile_assembly_inner(source, path, overrides, false).map_err(|e| e.resolve_byte(source))
+    compile_assembly_report_with_options(source, path, overrides, crate::CompileOptions::default())
+}
+
+/// Compile an assembly with explicit [`crate::CompileOptions`] without
+/// short-circuiting on failing `check` statements.
+pub fn compile_assembly_report_with_options(
+    source: &str,
+    path: &Path,
+    overrides: &BTreeMap<String, f64>,
+    options: crate::CompileOptions,
+) -> Result<Assembly> {
+    compile_assembly_inner(source, path, overrides, false, options.max_import_bytes)
+        .map_err(|e| e.resolve_byte(source))
 }
 
 fn compile_assembly_inner(
@@ -1058,6 +1086,7 @@ fn compile_assembly_inner(
     path: &Path,
     overrides: &BTreeMap<String, f64>,
     enforce_checks: bool,
+    max_import_bytes: Option<u64>,
 ) -> Result<Assembly> {
     let plan = parse(source, &numeric_overrides(overrides))?;
     let version = plan.version;
@@ -1078,6 +1107,7 @@ fn compile_assembly_inner(
         root,
         stack: BTreeSet::from([path.clone()]),
         remaining: 128,
+        max_import_bytes,
     }
     .solve(plan)?;
     if enforce_checks && let Some(failed) = checks.iter().find(|c| !c.passed) {

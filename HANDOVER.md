@@ -1,5 +1,13 @@
 # PartUp and partdown-conformance handover
 
+## STEP Import Diagnostics, Extended Audit, `build --verify`, and `partup heal`
+
+- **Unlimited STEP/STL imports + `--max-import-bytes <N>`**: Removed the hard-coded 16 MiB cap in `src/eval/imports.rs` (`step_file`, `stl`), making STEP/STL imports unlimited by default (`Option<u64> = None`). Added `CompileOptions { max_import_bytes }` and CLI `--max-import-bytes <N>` reporting actual size vs. configured limit when exceeded.
+- **Direct STEP import error propagation**: `load_step()` in `src/inspect.rs` now surfaces real `springrep` entity rejection details when `face_count() == 0` instead of collapsing them into `"STEP file contains no readable faces"`, and allows open shells (`solids == 0`) with finite bounding boxes to load for `audit`/`info`/`inspect`/`render`.
+- **Extended `partup audit` + `partup build --verify`**: Extended `src/audit.rs` with spatially-welded per-solid mesh checks (`open_mesh_edges`, `non_manifold_mesh_edges`, `non_manifold_mesh_vertices`), standard + fine tessellation checks (`untriangulated_faces`, `fine_tessellation_failed`), and exact 3D `location_mm`, `bbox_mm`, `faces`, and `edges` across topological and mesh defects. Added `partup build --verify` for post-export STEP round-trip readback and strict validity reporting (`valid_step`).
+- **Opt-in `partup heal` (`src/heal.rs`)**: Added `partup heal <INPUT.step> -o <OUTPUT.step> [--force] [--json] [--tolerance MM] [--max-move MM] [--strict]` running ordered repair passes (standard `springrep` healing, progressive open-shell sewing, targeted micro-edge/pcurve cleanup) with `--max-move` displacement and volume/face guardrails and post-export AP214 round-trip audit (`defects_before` -> `defects_after`). See `tests/step_heal_audit.rs`.
+- **External kernel boundary**: `springrep` `src/step/heal.rs` tolerant face-intersection vertex acceptance and pre-check micro-edge collapse belong in the external `pzfreo/springrep` repository (`Cargo.toml` currently depends on `springrep = "2.6.1"`).
+
 ## Incremental prefix compilation (#156)
 
 - Added caller-owned bounded `partup::IncrementalCache` and `partup::BuildStats` (`src/cache.rs`, wired into `src/step.rs`, `src/step/support.rs`, `src/eval.rs`, `src/eval/imports.rs`, `tests/incremental.rs`).

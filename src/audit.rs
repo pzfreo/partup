@@ -11,9 +11,9 @@ use springrep::{
     geom::Surface,
     math::{Aabb, Vec3},
     measure, mesh,
-    topo::{Brep, FaceId},
+    topo::{Brep, EdgeId, FaceId},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 /// Thresholds controlling geometric and manufacturability warnings in [`audit_brep`].
 #[derive(Debug, Clone, PartialEq)]
@@ -69,10 +69,13 @@ pub struct AuditWarning {
     pub code: String,
     pub severity: AuditSeverity,
     pub message: String,
+    pub count: Option<usize>,
     pub measured_mm: Option<f64>,
     pub threshold_mm: Option<f64>,
     pub location_mm: Option<[f64; 3]>,
+    pub bbox_mm: Option<[[f64; 3]; 2]>,
     pub faces: Vec<usize>,
+    pub edges: Vec<usize>,
     pub feature: Option<String>,
 }
 
@@ -90,12 +93,21 @@ pub struct WallMeasurement {
 pub struct AuditReport {
     /// True iff no warnings or errors were reported.
     pub passed: bool,
-    /// True iff `springrep::check::check` and `self_crossings` found no errors and `solids > 0`.
+    /// True iff B-rep validity, self-crossing, and watertight manifold mesh checks all pass and `solids > 0`.
     pub solid_valid: bool,
     pub solids: usize,
     pub faces: usize,
     pub min_wall: Option<WallMeasurement>,
     pub warnings: Vec<AuditWarning>,
+}
+
+impl AuditReport {
+    /// Returns true if any finding has [`AuditSeverity::Error`].
+    pub fn has_errors(&self) -> bool {
+        self.warnings
+            .iter()
+            .any(|w| w.severity == AuditSeverity::Error)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -125,14 +137,37 @@ fn bbox_center(bb: &Aabb) -> [f64; 3] {
     arr_clean((bb.min + bb.max) * 0.5)
 }
 
-fn build_face_mesh_groups(brep: &Brep, face_index: &BTreeMap<FaceId, usize>) -> Vec<FaceMeshGroup> {
-    let diag = measure::bbox(brep).diagonal();
-    let tol = (diag * 1e-3).clamp(0.02, 0.25);
-    let built = mesh::tessellate(brep, &mesh::MeshOptions::within(tol))
-        .or_else(|_| mesh::tessellate(brep, &mesh::MeshOptions::within((tol * 4.0).max(0.25))));
-    let Ok(m) = built else {
-        return Vec::new();
-    };
+fn bbox_pair(bb: &Aabb) -> Option<[[f64; 3]; 2]> {
+    let lo = arr_clean(bb.min);
+    let hi = arr_clean(bb.max);
+    (lo.iter().all(|v| v.is_finite()) && hi.iter().all(|v| v.is_finite())).then_some([lo, hi])
+}
+
+fn expand_bbox(slot: &mut Option<[[f64; 3]; 2]>, p: Vec3) {
+    if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+        return;
+    }
+    let a = arr_clean(p);
+    match slot {
+        Some([lo, hi]) => {
+            for k in 0..3 {
+                lo[k] = lo[k].min(a[k]);
+                hi[k] = hi[k].max(a[k]);
+            }
+        }
+        None => *slot = Some([a, a]),
+    }
+}
+
+fn merge_bbox(slot: &mut Option<[[f64; 3]; 2]>, bb: &Aabb) {
+    expand_bbox(slot, bb.min);
+    expand_bbox(slot, bb.max);
+}
+
+fn face_mesh_groups_from_mesh(
+    m: &mesh::Mesh,
+    face_index: &BTreeMap<FaceId, usize>,
+) -> Vec<FaceMeshGroup> {
     let mut groups = Vec::with_capacity(m.faces.len());
     for (fid, range) in &m.faces {
         let Some(&fidx) = face_index.get(fid) else {
@@ -171,6 +206,17 @@ fn build_face_mesh_groups(brep: &Brep, face_index: &BTreeMap<FaceId, usize>) -> 
         }
     }
     groups
+}
+
+fn build_face_mesh_groups(brep: &Brep, face_index: &BTreeMap<FaceId, usize>) -> Vec<FaceMeshGroup> {
+    let diag = measure::bbox(brep).diagonal();
+    let tol = (diag * 1e-3).clamp(0.02, 0.25);
+    let built = mesh::tessellate(brep, &mesh::MeshOptions::within(tol))
+        .or_else(|_| mesh::tessellate(brep, &mesh::MeshOptions::within((tol * 4.0).max(0.25))));
+    let Ok(m) = built else {
+        return Vec::new();
+    };
+    face_mesh_groups_from_mesh(&m, face_index)
 }
 
 fn ray_hits_aabb(origin: Vec3, dir: Vec3, bb_min: Vec3, bb_max: Vec3, max_t: f64) -> bool {
@@ -426,6 +472,13 @@ fn refine_ray_hit(brep: &Brep, fid: FaceId, origin: Vec3, dir: Vec3, t_mesh: f64
 /// raycast over sampled B-rep faces so general oblique/curved walls are also
 /// detected without false positives at sharp corners or across air gaps.
 pub(crate) fn measure_min_wall(brep: &Brep) -> Option<WallMeasurement> {
+    measure_min_wall_with_mesh(brep, None)
+}
+
+fn measure_min_wall_with_mesh(
+    brep: &Brep,
+    cached_mesh: Option<&mesh::Mesh>,
+) -> Option<WallMeasurement> {
     if brep.solid_ids().next().is_none() || brep.face_count() == 0 {
         return None;
     }
@@ -435,7 +488,10 @@ pub(crate) fn measure_min_wall(brep: &Brep) -> Option<WallMeasurement> {
         .enumerate()
         .map(|(idx, &id)| (id, idx))
         .collect();
-    let groups = build_face_mesh_groups(brep, &face_index);
+    let groups = match cached_mesh {
+        Some(m) => face_mesh_groups_from_mesh(m, &face_index),
+        None => build_face_mesh_groups(brep, &face_index),
+    };
     if groups.is_empty() {
         return None;
     }
@@ -850,20 +906,792 @@ fn cylinder_arc_sweep_rad(brep: &Brep, fid: FaceId, origin: Vec3, axis: Vec3) ->
     Some((std::f64::consts::TAU - max_gap).max(0.0))
 }
 
-#[cfg(any(feature = "ap242", feature = "survey"))]
-fn audit_step_with_haecceity(bytes: &[u8], warnings: &mut Vec<AuditWarning>) {
-    let Ok(part) = haecceity::step::read_step(bytes) else {
-        return;
+#[derive(Default)]
+struct MeshTopologyFindings {
+    open_edges: usize,
+    open_faces: BTreeSet<usize>,
+    open_mid: Option<[f64; 3]>,
+    open_bbox: Option<[[f64; 3]; 2]>,
+    non_manifold_edges: usize,
+    non_manifold_edge_faces: BTreeSet<usize>,
+    non_manifold_edge_mid: Option<[f64; 3]>,
+    non_manifold_edge_bbox: Option<[[f64; 3]; 2]>,
+    non_manifold_vertices: usize,
+    non_manifold_vertex_faces: BTreeSet<usize>,
+    non_manifold_vertex_loc: Option<[f64; 3]>,
+    non_manifold_vertex_bbox: Option<[[f64; 3]; 2]>,
+}
+
+impl MeshTopologyFindings {
+    fn merge(&mut self, other: Self) {
+        self.open_edges += other.open_edges;
+        self.open_faces.extend(other.open_faces);
+        if self.open_mid.is_none() {
+            self.open_mid = other.open_mid;
+        }
+        if let Some([lo, hi]) = other.open_bbox {
+            expand_bbox(&mut self.open_bbox, Vec3::new(lo[0], lo[1], lo[2]));
+            expand_bbox(&mut self.open_bbox, Vec3::new(hi[0], hi[1], hi[2]));
+        }
+        self.non_manifold_edges += other.non_manifold_edges;
+        self.non_manifold_edge_faces
+            .extend(other.non_manifold_edge_faces);
+        if self.non_manifold_edge_mid.is_none() {
+            self.non_manifold_edge_mid = other.non_manifold_edge_mid;
+        }
+        if let Some([lo, hi]) = other.non_manifold_edge_bbox {
+            expand_bbox(
+                &mut self.non_manifold_edge_bbox,
+                Vec3::new(lo[0], lo[1], lo[2]),
+            );
+            expand_bbox(
+                &mut self.non_manifold_edge_bbox,
+                Vec3::new(hi[0], hi[1], hi[2]),
+            );
+        }
+        self.non_manifold_vertices += other.non_manifold_vertices;
+        self.non_manifold_vertex_faces
+            .extend(other.non_manifold_vertex_faces);
+        if self.non_manifold_vertex_loc.is_none() {
+            self.non_manifold_vertex_loc = other.non_manifold_vertex_loc;
+        }
+        if let Some([lo, hi]) = other.non_manifold_vertex_bbox {
+            expand_bbox(
+                &mut self.non_manifold_vertex_bbox,
+                Vec3::new(lo[0], lo[1], lo[2]),
+            );
+            expand_bbox(
+                &mut self.non_manifold_vertex_bbox,
+                Vec3::new(hi[0], hi[1], hi[2]),
+            );
+        }
+    }
+}
+
+/// Analyze a triangle soup (one solid or open shell) for open boundary edges,
+/// non-manifold edges (shared by > 2 triangles), and non-manifold vertices
+/// (incident triangles forming > 1 disconnected edge-adjacent fan).
+fn analyze_mesh_topology(
+    positions: &[Vec3],
+    tris_with_face: &[([u32; 3], usize)],
+) -> MeshTopologyFindings {
+    const WELD_EPS: f64 = springrep::tol::LINEAR;
+    const WELD_EPS2: f64 = WELD_EPS * WELD_EPS;
+    const CELL: f64 = 2.0 * WELD_EPS;
+    const MAX_CELL_COORD: f64 = 1e15;
+
+    let mut grid: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
+    let mut welded_pos: Vec<Vec3> = Vec::new();
+    let mut raw_to_welded: HashMap<u32, usize> = HashMap::new();
+
+    let weld_index = |raw: u32,
+                      grid: &mut HashMap<(i64, i64, i64), Vec<usize>>,
+                      welded_pos: &mut Vec<Vec3>,
+                      raw_to_welded: &mut HashMap<u32, usize>|
+     -> Option<usize> {
+        if let Some(&id) = raw_to_welded.get(&raw) {
+            return Some(id);
+        }
+        let p = *positions.get(raw as usize)?;
+        if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+            return None;
+        }
+        let fx = (p.x / CELL).floor();
+        let fy = (p.y / CELL).floor();
+        let fz = (p.z / CELL).floor();
+        if fx.abs() > MAX_CELL_COORD || fy.abs() > MAX_CELL_COORD || fz.abs() > MAX_CELL_COORD {
+            // Extreme coordinates bypass the grid safely without i64 overflow.
+            let id = welded_pos.len();
+            welded_pos.push(p);
+            raw_to_welded.insert(raw, id);
+            return Some(id);
+        }
+        let cx = fx as i64;
+        let cy = fy as i64;
+        let cz = fz as i64;
+        for dx in -1_i64..=1 {
+            for dy in -1_i64..=1 {
+                for dz in -1_i64..=1 {
+                    let (Some(nx), Some(ny), Some(nz)) =
+                        (cx.checked_add(dx), cy.checked_add(dy), cz.checked_add(dz))
+                    else {
+                        continue;
+                    };
+                    if let Some(bucket) = grid.get(&(nx, ny, nz)) {
+                        for &cand in bucket {
+                            let d = welded_pos[cand] - p;
+                            if d.dot(d) <= WELD_EPS2 {
+                                raw_to_welded.insert(raw, cand);
+                                return Some(cand);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let id = welded_pos.len();
+        welded_pos.push(p);
+        grid.entry((cx, cy, cz)).or_default().push(id);
+        raw_to_welded.insert(raw, id);
+        Some(id)
     };
+
+    let mut clean_tris: Vec<([usize; 3], usize)> = Vec::with_capacity(tris_with_face.len());
+    let mut edge_use: HashMap<(usize, usize), (usize, Vec<usize>)> = HashMap::new();
+
+    for &([i0, i1, i2], fidx) in tris_with_face {
+        let Some(a) = weld_index(i0, &mut grid, &mut welded_pos, &mut raw_to_welded) else {
+            continue;
+        };
+        let Some(b) = weld_index(i1, &mut grid, &mut welded_pos, &mut raw_to_welded) else {
+            continue;
+        };
+        let Some(c) = weld_index(i2, &mut grid, &mut welded_pos, &mut raw_to_welded) else {
+            continue;
+        };
+        // Keep every triangle with 3 distinct welded vertices so edge pairing stays
+        // intact even on valid micro-triangles and pole fans.
+        if a == b || b == c || c == a {
+            continue;
+        }
+        clean_tris.push(([a, b, c], fidx));
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            let key = if u < v { (u, v) } else { (v, u) };
+            let entry = edge_use.entry(key).or_insert_with(|| (0, Vec::new()));
+            entry.0 += 1;
+            if !entry.1.contains(&fidx) {
+                entry.1.push(fidx);
+            }
+        }
+    }
+
+    let mut out = MeshTopologyFindings::default();
+    let mut sorted_edges: Vec<_> = edge_use.into_iter().collect();
+    sorted_edges.sort_unstable_by_key(|&(k, _)| k);
+    for ((u, v), (count, faces)) in sorted_edges {
+        if count == 1 {
+            out.open_edges += 1;
+            out.open_faces.extend(faces);
+            let pu = welded_pos[u];
+            let pv = welded_pos[v];
+            if out.open_mid.is_none() {
+                out.open_mid = Some(arr_clean((pu + pv) * 0.5));
+            }
+            expand_bbox(&mut out.open_bbox, pu);
+            expand_bbox(&mut out.open_bbox, pv);
+        } else if count > 2 {
+            out.non_manifold_edges += 1;
+            out.non_manifold_edge_faces.extend(faces);
+            let pu = welded_pos[u];
+            let pv = welded_pos[v];
+            if out.non_manifold_edge_mid.is_none() {
+                out.non_manifold_edge_mid = Some(arr_clean((pu + pv) * 0.5));
+            }
+            expand_bbox(&mut out.non_manifold_edge_bbox, pu);
+            expand_bbox(&mut out.non_manifold_edge_bbox, pv);
+        }
+    }
+
+    // Check every welded vertex for > 1 disconnected edge-adjacent triangle fan.
+    let mut vert_tris: Vec<Vec<usize>> = vec![Vec::new(); welded_pos.len()];
+    for (ti, &(verts, _)) in clean_tris.iter().enumerate() {
+        for v in verts {
+            vert_tris[v].push(ti);
+        }
+    }
+    for (v, incident) in vert_tris.iter().enumerate() {
+        if incident.len() < 2 {
+            continue;
+        }
+        // Two triangles incident to `v` share a spoke edge `(v, u)` iff they both contain `u != v`.
+        let mut spoke_map: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (local_i, &ti) in incident.iter().enumerate() {
+            for u in clean_tris[ti].0 {
+                if u != v {
+                    spoke_map.entry(u).or_default().push(local_i);
+                }
+            }
+        }
+        let has_branch_spoke = spoke_map.values().any(|peers| peers.len() > 2);
+        let mut visited = vec![false; incident.len()];
+        let mut queue = VecDeque::new();
+        let mut fans = 0usize;
+        for start in 0..incident.len() {
+            if visited[start] {
+                continue;
+            }
+            fans += 1;
+            visited[start] = true;
+            queue.push_back(start);
+            while let Some(cur) = queue.pop_front() {
+                let ti = incident[cur];
+                for u in clean_tris[ti].0 {
+                    if u == v {
+                        continue;
+                    }
+                    if let Some(peers) = spoke_map.get(&u)
+                        && peers.len() == 2
+                    {
+                        for &nbr in peers {
+                            if !visited[nbr] {
+                                visited[nbr] = true;
+                                queue.push_back(nbr);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if fans > 1 || has_branch_spoke {
+            out.non_manifold_vertices += 1;
+            for &ti in incident {
+                out.non_manifold_vertex_faces.insert(clean_tris[ti].1);
+            }
+            let p = welded_pos[v];
+            if out.non_manifold_vertex_loc.is_none() {
+                out.non_manifold_vertex_loc = Some(arr_clean(p));
+            }
+            expand_bbox(&mut out.non_manifold_vertex_bbox, p);
+        }
+    }
+    out
+}
+
+fn parse_named_indices(msg: &str, keyword: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    let bytes = msg.as_bytes();
+    let kw = keyword.as_bytes();
+    let mut i = 0;
+    while i + kw.len() < bytes.len() {
+        if bytes[i..].starts_with(kw)
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+            && bytes[i + kw.len()].is_ascii_whitespace()
+        {
+            let mut j = i + kw.len();
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'#' {
+                j += 1;
+            }
+            let start = j;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j > start
+                && let Ok(idx) = msg[start..j].parse::<usize>()
+                && !out.contains(&idx)
+            {
+                out.push(idx);
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+struct IssueLocation {
+    location_mm: Option<[f64; 3]>,
+    bbox_mm: Option<[[f64; 3]; 2]>,
+    faces: Vec<usize>,
+    edges: Vec<usize>,
+}
+
+fn locate_check_issue(
+    brep: &Brep,
+    msg: &str,
+    face_ids: &[FaceId],
+    face_index: &BTreeMap<FaceId, usize>,
+    edge_ids: &[EdgeId],
+    edge_index: &BTreeMap<EdgeId, usize>,
+) -> IssueLocation {
+    let mut faces = Vec::new();
+    let mut edges = Vec::new();
+    let mut bbox: Option<[[f64; 3]; 2]> = None;
+
+    for idx in parse_named_indices(msg, "face") {
+        if let Some(&fid) = face_ids.get(idx) {
+            faces.push(idx);
+            merge_bbox(&mut bbox, &measure::face_bbox(brep, fid));
+        }
+    }
+    for idx in parse_named_indices(msg, "edge") {
+        if let Some(&eid) = edge_ids.get(idx) {
+            edges.push(idx);
+            let e = brep.edge(eid);
+            expand_bbox(&mut bbox, brep.vertex(e.start).point);
+            expand_bbox(&mut bbox, brep.vertex(e.end).point);
+            if let Some(c) = &e.curve {
+                expand_bbox(&mut bbox, c.eval(0.5 * (e.range.0 + e.range.1)));
+            }
+            for &co in brep.edge_uses(eid) {
+                if let Some(&fidx) = face_index.get(&brep.coedge_face(co))
+                    && !faces.contains(&fidx)
+                {
+                    faces.push(fidx);
+                }
+            }
+        }
+    }
+    let vert_ids: Vec<_> = brep.vertex_ids().collect();
+    for idx in parse_named_indices(msg, "vertex") {
+        if let Some(&vid) = vert_ids.get(idx) {
+            let p = brep.vertex(vid).point;
+            expand_bbox(&mut bbox, p);
+            for eid in brep.edge_ids() {
+                let e = brep.edge(eid);
+                if (e.start == vid || e.end == vid)
+                    && let Some(&eidx) = edge_index.get(&eid)
+                    && !edges.contains(&eidx)
+                {
+                    edges.push(eidx);
+                }
+            }
+        }
+    }
+    if bbox.is_none() {
+        let solid_bb = measure::bbox(brep);
+        bbox = bbox_pair(&solid_bb);
+    }
+    let loc = bbox.map(|[lo, hi]| {
+        [
+            clean_zero(0.5 * (lo[0] + hi[0])),
+            clean_zero(0.5 * (lo[1] + hi[1])),
+            clean_zero(0.5 * (lo[2] + hi[2])),
+        ]
+    });
+    faces.sort_unstable();
+    edges.sort_unstable();
+    IssueLocation {
+        location_mm: loc,
+        bbox_mm: bbox,
+        faces,
+        edges,
+    }
+}
+
+#[cfg(any(feature = "ap242", feature = "survey"))]
+#[derive(Clone)]
+struct BrepGapLocation {
+    location_mm: [f64; 3],
+    bbox_mm: [[f64; 3]; 2],
+    faces: Vec<usize>,
+    edges: Vec<usize>,
+}
+
+#[cfg(any(feature = "ap242", feature = "survey"))]
+fn locate_worst_brep_gaps(
+    brep: &Brep,
+    face_index: &BTreeMap<FaceId, usize>,
+    edge_index: &BTreeMap<EdgeId, usize>,
+    solid_filter: Option<&BTreeSet<FaceId>>,
+) -> (Option<BrepGapLocation>, Option<BrepGapLocation>) {
+    let mut worst_edge: Option<(f64, BrepGapLocation)> = None;
+    let mut worst_corner: Option<(f64, BrepGapLocation)> = None;
+
+    for eid in brep.edge_ids() {
+        let e = brep.edge(eid);
+        if e.is_degenerate() {
+            continue;
+        }
+        let Some(&eidx) = edge_index.get(&eid) else {
+            continue;
+        };
+        let incident_faces: Vec<FaceId> = brep
+            .edge_uses(eid)
+            .iter()
+            .map(|&co| brep.coedge_face(co))
+            .collect();
+        if let Some(allowed) = solid_filter
+            && !incident_faces.iter().any(|fid| allowed.contains(fid))
+        {
+            continue;
+        }
+        let mut f_indices: Vec<usize> = incident_faces
+            .iter()
+            .filter_map(|fid| face_index.get(fid).copied())
+            .collect();
+        f_indices.sort_unstable();
+        f_indices.dedup();
+
+        let p0 = brep.vertex(e.start).point;
+        let p1 = brep.vertex(e.end).point;
+        let mut ebb = None;
+        expand_bbox(&mut ebb, p0);
+        expand_bbox(&mut ebb, p1);
+        let mut max_edge_gap = brep.edge_tolerance(eid);
+        let mut worst_pt = (p0 + p1) * 0.5;
+        if let Some(curve) = &e.curve {
+            let (t0, t1) = e.range;
+            for frac in [0.25, 0.5, 0.75] {
+                let pt = curve.eval(t0 + frac * (t1 - t0));
+                expand_bbox(&mut ebb, pt);
+                for &fid in &incident_faces {
+                    let surf = &brep.face(fid).surface;
+                    let uv = surf.project(pt);
+                    let d = (surf.eval(uv.x, uv.y) - pt).norm();
+                    if d.is_finite() && d > max_edge_gap {
+                        max_edge_gap = d;
+                        worst_pt = pt;
+                    }
+                }
+            }
+            for (vid, t_end) in [(e.start, t0), (e.end, t1)] {
+                let vp = brep.vertex(vid).point;
+                let mut d_corner = brep.vertex_tolerance(vid);
+                let dc = (curve.eval(t_end) - vp).norm();
+                if dc.is_finite() && dc > d_corner {
+                    d_corner = dc;
+                }
+                for &fid in &incident_faces {
+                    let surf = &brep.face(fid).surface;
+                    let uv = surf.project(vp);
+                    let df = (surf.eval(uv.x, uv.y) - vp).norm();
+                    if df.is_finite() && df > d_corner {
+                        d_corner = df;
+                    }
+                }
+                if worst_corner.as_ref().is_none_or(|c| d_corner > c.0) {
+                    let loc = arr_clean(vp);
+                    worst_corner = Some((
+                        d_corner,
+                        BrepGapLocation {
+                            location_mm: loc,
+                            bbox_mm: [loc, loc],
+                            faces: f_indices.clone(),
+                            edges: vec![eidx],
+                        },
+                    ));
+                }
+            }
+        }
+        if let Some(bb) = ebb
+            && worst_edge.as_ref().is_none_or(|c| max_edge_gap > c.0)
+        {
+            worst_edge = Some((
+                max_edge_gap,
+                BrepGapLocation {
+                    location_mm: arr_clean(worst_pt),
+                    bbox_mm: bb,
+                    faces: f_indices,
+                    edges: vec![eidx],
+                },
+            ));
+        }
+    }
+
+    (
+        worst_edge.map(|(_, loc)| loc),
+        worst_corner.map(|(_, loc)| loc),
+    )
+}
+
+fn faces_with_zero_triangles(m: &mesh::Mesh, face_ids: &[FaceId]) -> BTreeSet<usize> {
+    let mut tri_counts: HashMap<FaceId, usize> = HashMap::with_capacity(m.faces.len());
+    for (fid, range) in &m.faces {
+        let valid = m.triangles[range.clone()]
+            .iter()
+            .filter(|&&[i0, i1, i2]| {
+                if i0 == i1 || i1 == i2 || i2 == i0 {
+                    return false;
+                }
+                let (Some(&p0), Some(&p1), Some(&p2)) = (
+                    m.positions.get(i0 as usize),
+                    m.positions.get(i1 as usize),
+                    m.positions.get(i2 as usize),
+                ) else {
+                    return false;
+                };
+                p0.x.is_finite()
+                    && p0.y.is_finite()
+                    && p0.z.is_finite()
+                    && p1.x.is_finite()
+                    && p1.y.is_finite()
+                    && p1.z.is_finite()
+                    && p2.x.is_finite()
+                    && p2.y.is_finite()
+                    && p2.z.is_finite()
+            })
+            .count();
+        *tri_counts.entry(*fid).or_default() += valid;
+    }
+    let mut missing = BTreeSet::new();
+    for (idx, &fid) in face_ids.iter().enumerate() {
+        if tri_counts.get(&fid).copied().unwrap_or(0) == 0 {
+            missing.insert(idx);
+        }
+    }
+    missing
+}
+
+/// Run standard + fine tessellation, untriangulated-face check, and per-solid
+/// mesh manifoldness/open-edge analysis. Returns `(cached_std_mesh, has_fatal_mesh_errors, reported_open_edges)`.
+fn audit_tessellation_and_mesh(
+    brep: &Brep,
+    face_ids: &[FaceId],
+    face_index: &BTreeMap<FaceId, usize>,
+    edge_ids: &[EdgeId],
+    edge_index: &BTreeMap<EdgeId, usize>,
+    warnings: &mut Vec<AuditWarning>,
+) -> (Option<mesh::Mesh>, bool, bool) {
+    if face_ids.is_empty() {
+        return (None, false, false);
+    }
+    let bb = measure::bbox(brep);
+    let diag = bb.diagonal();
+    if !(diag.is_finite() && diag > 0.0) {
+        return (None, false, false);
+    }
+
+    let tol_std = (diag * 1e-3).clamp(0.02, 0.25);
+    // Keep <= 0.01 mm deflection for typical parts while scaling with diag * 1e-4
+    // on meter-scale parts so springrep's per-face point cap is not tripped spuriously.
+    let tol_fine = (diag * 0.002).clamp(1e-4, 0.01).max(diag * 1e-4);
+
+    let std_res = mesh::tessellate(brep, &mesh::MeshOptions::within(tol_std));
+    let fine_res = mesh::tessellate(brep, &mesh::MeshOptions::new(tol_fine, 0.2));
+
+    let mut has_fatal = false;
+    let mut untriangulated: BTreeSet<usize> = BTreeSet::new();
+
+    if let Ok(ref m_std) = std_res {
+        untriangulated.extend(faces_with_zero_triangles(m_std, face_ids));
+    }
+    match &fine_res {
+        Ok(m_fine) => {
+            untriangulated.extend(faces_with_zero_triangles(m_fine, face_ids));
+        }
+        Err(err) => {
+            let unsupported_with_std_ok =
+                matches!(err, springrep::Error::Unsupported(_)) && std_res.is_ok();
+            let msg = err.to_string();
+            let loc = locate_check_issue(brep, &msg, face_ids, face_index, edge_ids, edge_index);
+            if unsupported_with_std_ok {
+                warnings.push(AuditWarning {
+                    code: "fine_tessellation_skipped".into(),
+                    severity: AuditSeverity::Warning,
+                    message: format!(
+                        "fine tessellation (tol {tol_fine:.4} mm) skipped due to kernel point limit (standard tessellation succeeded): {msg}"
+                    ),
+                    count: Some(1),
+                    measured_mm: None,
+                    threshold_mm: Some(tol_fine),
+                    location_mm: loc.location_mm,
+                    bbox_mm: loc.bbox_mm,
+                    faces: loc.faces,
+                    edges: loc.edges,
+                    feature: None,
+                });
+            } else {
+                has_fatal = true;
+                warnings.push(AuditWarning {
+                    code: "fine_tessellation_failed".into(),
+                    severity: AuditSeverity::Error,
+                    message: format!("fine tessellation (tol {tol_fine:.4} mm) failed: {msg}"),
+                    count: Some(1),
+                    measured_mm: None,
+                    threshold_mm: Some(tol_fine),
+                    location_mm: loc.location_mm,
+                    bbox_mm: loc.bbox_mm,
+                    faces: loc.faces,
+                    edges: loc.edges,
+                    feature: None,
+                });
+            }
+        }
+    }
+
+    if let Err(ref err) = std_res
+        && fine_res.is_err()
+    {
+        has_fatal = true;
+        let msg = err.to_string();
+        let loc = locate_check_issue(brep, &msg, face_ids, face_index, edge_ids, edge_index);
+        warnings.push(AuditWarning {
+            code: "untriangulated_faces".into(),
+            severity: AuditSeverity::Error,
+            message: format!(
+                "standard tessellation (tol {tol_std:.4} mm) failed across {} face(s): {msg}",
+                face_ids.len()
+            ),
+            count: Some(face_ids.len()),
+            measured_mm: None,
+            threshold_mm: Some(tol_std),
+            location_mm: loc.location_mm,
+            bbox_mm: loc.bbox_mm,
+            faces: loc.faces,
+            edges: loc.edges,
+            feature: None,
+        });
+    } else if !untriangulated.is_empty() {
+        has_fatal = true;
+        let faces: Vec<usize> = untriangulated.into_iter().collect();
+        let mut ubbox: Option<[[f64; 3]; 2]> = None;
+        let mut first_loc = None;
+        for &idx in &faces {
+            let fbb = measure::face_bbox(brep, face_ids[idx]);
+            merge_bbox(&mut ubbox, &fbb);
+            if first_loc.is_none() {
+                let c = bbox_center(&fbb);
+                if c.iter().all(|v| v.is_finite()) {
+                    first_loc = Some(c);
+                }
+            }
+        }
+        warnings.push(AuditWarning {
+            code: "untriangulated_faces".into(),
+            severity: AuditSeverity::Error,
+            message: format!(
+                "{} face(s) produced zero triangles during tessellation (faces {:?})",
+                faces.len(),
+                faces.iter().take(8).collect::<Vec<_>>()
+            ),
+            count: Some(faces.len()),
+            measured_mm: None,
+            threshold_mm: None,
+            location_mm: first_loc,
+            bbox_mm: ubbox,
+            faces,
+            edges: Vec::new(),
+            feature: None,
+        });
+    }
+
+    // Analyze mesh manifoldness & open edges per solid (so touching assembly solids stay isolated).
+    let best_mesh = fine_res.as_ref().ok().or(std_res.as_ref().ok());
+    let mut reported_open = false;
+    if let Some(m) = best_mesh {
+        let mut face_to_solid: HashMap<FaceId, usize> = HashMap::new();
+        for (s_idx, sid) in brep.solid_ids().enumerate() {
+            for fid in brep.solid_faces(sid) {
+                face_to_solid.insert(fid, s_idx);
+            }
+        }
+        let mut per_solid: BTreeMap<Option<usize>, Vec<([u32; 3], usize)>> = BTreeMap::new();
+        for (fid, range) in &m.faces {
+            let Some(&fidx) = face_index.get(fid) else {
+                continue;
+            };
+            let bucket = face_to_solid.get(fid).copied();
+            let entry = per_solid.entry(bucket).or_default();
+            for &tri in &m.triangles[range.clone()] {
+                entry.push((tri, fidx));
+            }
+        }
+        let mut findings = MeshTopologyFindings::default();
+        for tris in per_solid.values() {
+            findings.merge(analyze_mesh_topology(&m.positions, tris));
+        }
+
+        if findings.open_edges > 0 {
+            has_fatal = true;
+            reported_open = true;
+            let faces: Vec<usize> = findings.open_faces.into_iter().collect();
+            warnings.push(AuditWarning {
+                code: "open_mesh_edges".into(),
+                severity: AuditSeverity::Error,
+                message: format!(
+                    "tessellated mesh has {} open boundary edge(s) across {} face(s)",
+                    findings.open_edges,
+                    faces.len()
+                ),
+                count: Some(findings.open_edges),
+                measured_mm: None,
+                threshold_mm: None,
+                location_mm: findings.open_mid,
+                bbox_mm: findings.open_bbox,
+                faces,
+                edges: Vec::new(),
+                feature: None,
+            });
+        }
+        if findings.non_manifold_edges > 0 {
+            has_fatal = true;
+            let faces: Vec<usize> = findings.non_manifold_edge_faces.into_iter().collect();
+            warnings.push(AuditWarning {
+                code: "non_manifold_mesh_edges".into(),
+                severity: AuditSeverity::Error,
+                message: format!(
+                    "tessellated mesh has {} non-manifold edge(s) shared by >2 triangles across {} face(s)",
+                    findings.non_manifold_edges,
+                    faces.len()
+                ),
+                count: Some(findings.non_manifold_edges),
+                measured_mm: None,
+                threshold_mm: None,
+                location_mm: findings.non_manifold_edge_mid,
+                bbox_mm: findings.non_manifold_edge_bbox,
+                faces,
+                edges: Vec::new(),
+                feature: None,
+            });
+        }
+        if findings.non_manifold_vertices > 0 {
+            has_fatal = true;
+            let faces: Vec<usize> = findings.non_manifold_vertex_faces.into_iter().collect();
+            warnings.push(AuditWarning {
+                code: "non_manifold_mesh_vertices".into(),
+                severity: AuditSeverity::Error,
+                message: format!(
+                    "tessellated mesh has {} non-manifold vertex/vertices with >1 disconnected triangle fan across {} face(s)",
+                    findings.non_manifold_vertices,
+                    faces.len()
+                ),
+                count: Some(findings.non_manifold_vertices),
+                measured_mm: None,
+                threshold_mm: None,
+                location_mm: findings.non_manifold_vertex_loc,
+                bbox_mm: findings.non_manifold_vertex_bbox,
+                faces,
+                edges: Vec::new(),
+                feature: None,
+            });
+        }
+    }
+
+    (std_res.ok(), has_fatal, reported_open)
+}
+
+#[cfg(any(feature = "ap242", feature = "survey"))]
+fn audit_step_with_haecceity(
+    brep: &Brep,
+    face_index: &BTreeMap<FaceId, usize>,
+    edge_index: &BTreeMap<EdgeId, usize>,
+    bytes: &[u8],
+    already_reported_open: bool,
+    warnings: &mut Vec<AuditWarning>,
+) -> bool {
+    let Ok(part) = haecceity::step::read_step(bytes) else {
+        return false;
+    };
+    let mut fatal = false;
     let meshes = part.mesh(0.25, 0.35);
     let open = haecceity::mesh::open_edges(&meshes);
     let total_open: usize = open.iter().copied().sum();
-    if total_open > 0 {
+    if total_open > 0 && !already_reported_open {
+        fatal = true;
         let affected_faces: Vec<usize> = open
             .iter()
             .enumerate()
             .filter_map(|(i, &count)| (count > 0).then_some(i))
             .collect();
+        let mut obbox: Option<[[f64; 3]; 2]> = None;
+        for &fi in &affected_faces {
+            if let Some(Ok(fm)) = meshes.get(fi) {
+                for &[x, y, z] in &fm.points {
+                    expand_bbox(&mut obbox, Vec3::new(x, y, z));
+                }
+            }
+        }
+        let loc = obbox.map(|[lo, hi]| {
+            [
+                clean_zero(0.5 * (lo[0] + hi[0])),
+                clean_zero(0.5 * (lo[1] + hi[1])),
+                clean_zero(0.5 * (lo[2] + hi[2])),
+            ]
+        });
         warnings.push(AuditWarning {
             code: "open_mesh_edges".into(),
             severity: AuditSeverity::Error,
@@ -871,53 +1699,87 @@ fn audit_step_with_haecceity(bytes: &[u8], warnings: &mut Vec<AuditWarning>) {
                 "tessellated STEP shell has {total_open} open boundary edge(s) across {} face(s)",
                 affected_faces.len()
             ),
+            count: Some(total_open),
             measured_mm: None,
             threshold_mm: None,
-            location_mm: None,
+            location_mm: loc,
+            bbox_mm: obbox,
             faces: affected_faces,
+            edges: Vec::new(),
             feature: None,
         });
     }
+    let solid_ids: Vec<_> = brep.solid_ids().collect();
     for s in 0..part.solids.len() {
         if let Some(gaps) = part.solid_gaps(s) {
+            let need_edge = gaps.largest_gap.is_some_and(|g| g > 1e-3);
+            let need_corner = gaps.largest_corner_gap.is_some_and(|g| g > 1e-3);
+            if !need_edge && !need_corner {
+                continue;
+            }
+            let solid_face_filter: Option<BTreeSet<FaceId>> = if part.solids.len() > 1 {
+                solid_ids
+                    .get(s)
+                    .map(|&sid| brep.solid_faces(sid).into_iter().collect())
+            } else {
+                None
+            };
+            let (edge_loc, corner_loc) =
+                locate_worst_brep_gaps(brep, face_index, edge_index, solid_face_filter.as_ref());
             if let Some(edge_gap) = gaps.largest_gap
                 && edge_gap > 1e-3
             {
+                let (loc, bb, faces, edges) = edge_loc
+                    .map_or((None, None, Vec::new(), Vec::new()), |g| {
+                        (Some(g.location_mm), Some(g.bbox_mm), g.faces, g.edges)
+                    });
                 warnings.push(AuditWarning {
                     code: "edge_gap".into(),
                     severity: AuditSeverity::Warning,
                     message: format!(
                         "solid {s} has edge-to-face gap of {edge_gap:.4} mm (> 0.001 mm)"
                     ),
+                    count: Some(1),
                     measured_mm: Some(edge_gap),
                     threshold_mm: Some(1e-3),
-                    location_mm: None,
-                    faces: Vec::new(),
+                    location_mm: loc,
+                    bbox_mm: bb,
+                    faces,
+                    edges,
                     feature: None,
                 });
             }
             if let Some(corner_gap) = gaps.largest_corner_gap
                 && corner_gap > 1e-3
             {
+                let (loc, bb, faces, edges) = corner_loc
+                    .map_or((None, None, Vec::new(), Vec::new()), |g| {
+                        (Some(g.location_mm), Some(g.bbox_mm), g.faces, g.edges)
+                    });
                 warnings.push(AuditWarning {
                     code: "corner_gap".into(),
                     severity: AuditSeverity::Warning,
                     message: format!(
                         "solid {s} has vertex-to-edge corner gap of {corner_gap:.4} mm (> 0.001 mm)"
                     ),
+                    count: Some(1),
                     measured_mm: Some(corner_gap),
                     threshold_mm: Some(1e-3),
-                    location_mm: None,
-                    faces: Vec::new(),
+                    location_mm: loc,
+                    bbox_mm: bb,
+                    faces,
+                    edges,
                     feature: None,
                 });
             }
         }
     }
+    fatal
 }
 
 /// Audit a B-rep solid (and optional IR model / STEP bytes) for solid validity,
-/// thin walls, suspect/tiny fillets, sliver faces, and vanished finishes.
+/// mesh manifoldness, untriangulated faces, thin walls, suspect/tiny fillets,
+/// sliver faces, and vanished finishes.
 pub(crate) fn audit_brep(
     brep: &Brep,
     model: Option<&Model>,
@@ -926,34 +1788,182 @@ pub(crate) fn audit_brep(
 ) -> AuditReport {
     let mut warnings = Vec::new();
     let solids = brep.solid_ids().count();
-    let faces = brep.face_count();
+    let face_ids: Vec<FaceId> = brep.face_ids().collect();
+    let faces = face_ids.len();
+    let face_index: BTreeMap<FaceId, usize> = face_ids
+        .iter()
+        .enumerate()
+        .map(|(idx, &id)| (id, idx))
+        .collect();
+    let edge_ids: Vec<EdgeId> = brep.edge_ids().collect();
+    let edge_index: BTreeMap<EdgeId, usize> = edge_ids
+        .iter()
+        .enumerate()
+        .map(|(idx, &id)| (id, idx))
+        .collect();
 
     // 1. Solid count and per-solid B-rep topological/geometric validity.
     // Validate each solid individually when multiple solids share one B-rep (e.g., assemblies
-    // or multi-part STEPs) so touching components are not falsely flagged as self-intersecting.
-    let (check_issues, crossing_count) = if solids <= 1 {
-        (check::check(brep), check::self_crossings(brep).len())
-    } else {
-        let mut issues = Vec::new();
-        let mut crossings = 0usize;
-        for sid in brep.solid_ids() {
-            let single = springrep::boolean::solids_of(brep, &[sid]);
-            issues.extend(check::check(&single));
-            crossings += check::self_crossings(&single).len();
-        }
-        (issues, crossings)
-    };
-    let solid_valid = solids > 0 && check_issues.is_empty() && crossing_count == 0;
+    // or multi-part STEPs) so touching components are not falsely flagged as self-intersecting,
+    // and map per-solid issue & crossing locations directly on each solid's own arena before
+    // translating face indices back to `brep`'s global numbering.
+    struct LocatedCheckIssue {
+        message: String,
+        location_mm: Option<[f64; 3]>,
+        bbox_mm: Option<[[f64; 3]; 2]>,
+        faces: Vec<usize>,
+        edges: Vec<usize>,
+    }
+    struct CrossingRecord {
+        faces: Vec<usize>,
+        at: [f64; 3],
+        depth: f64,
+    }
+    let (located_issues, crossing_records): (Vec<LocatedCheckIssue>, Vec<CrossingRecord>) =
+        if solids <= 1 {
+            let issues = check::check(brep)
+                .into_iter()
+                .map(|issue| {
+                    let loc = locate_check_issue(
+                        brep,
+                        &issue.message,
+                        &face_ids,
+                        &face_index,
+                        &edge_ids,
+                        &edge_index,
+                    );
+                    LocatedCheckIssue {
+                        message: issue.to_string(),
+                        location_mm: loc.location_mm,
+                        bbox_mm: loc.bbox_mm,
+                        faces: loc.faces,
+                        edges: loc.edges,
+                    }
+                })
+                .collect();
+            let recs = check::self_crossings(brep)
+                .into_iter()
+                .map(|c| {
+                    let mut fs = Vec::new();
+                    if let Some(&ia) = face_index.get(&c.a) {
+                        fs.push(ia);
+                    }
+                    if let Some(&ib) = face_index.get(&c.b)
+                        && !fs.contains(&ib)
+                    {
+                        fs.push(ib);
+                    }
+                    fs.sort_unstable();
+                    CrossingRecord {
+                        faces: fs,
+                        at: arr_clean(c.at),
+                        depth: c.depth,
+                    }
+                })
+                .collect();
+            (issues, recs)
+        } else {
+            let mut issues = Vec::new();
+            let mut recs = Vec::new();
+            for sid in brep.solid_ids() {
+                let global_solid_faces: Vec<(usize, Vec3)> = brep
+                    .solid_faces(sid)
+                    .into_iter()
+                    .filter_map(|fid| {
+                        let gidx = *face_index.get(&fid)?;
+                        let bb = measure::face_bbox(brep, fid);
+                        Some((gidx, (bb.min + bb.max) * 0.5))
+                    })
+                    .collect();
+                let single = springrep::boolean::solids_of(brep, &[sid]);
+                let s_face_ids: Vec<FaceId> = single.face_ids().collect();
+                let s_face_index: BTreeMap<FaceId, usize> = s_face_ids
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &id)| (id, i))
+                    .collect();
+                let s_edge_ids: Vec<EdgeId> = single.edge_ids().collect();
+                let s_edge_index: BTreeMap<EdgeId, usize> = s_edge_ids
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &id)| (id, i))
+                    .collect();
+                let map_local_face = |local_idx: usize| -> Option<usize> {
+                    let lfid = *s_face_ids.get(local_idx)?;
+                    let lbb = measure::face_bbox(&single, lfid);
+                    let lcenter = (lbb.min + lbb.max) * 0.5;
+                    global_solid_faces
+                        .iter()
+                        .min_by(|(_, a), (_, b)| {
+                            let da = *a - lcenter;
+                            let db = *b - lcenter;
+                            da.dot(da).total_cmp(&db.dot(db))
+                        })
+                        .map(|&(gidx, _)| gidx)
+                };
+                for issue in check::check(&single) {
+                    let loc = locate_check_issue(
+                        &single,
+                        &issue.message,
+                        &s_face_ids,
+                        &s_face_index,
+                        &s_edge_ids,
+                        &s_edge_index,
+                    );
+                    let mut g_fs: Vec<usize> =
+                        loc.faces.into_iter().filter_map(&map_local_face).collect();
+                    g_fs.sort_unstable();
+                    g_fs.dedup();
+                    issues.push(LocatedCheckIssue {
+                        message: issue.to_string(),
+                        location_mm: loc.location_mm,
+                        bbox_mm: loc.bbox_mm,
+                        faces: g_fs,
+                        edges: Vec::new(),
+                    });
+                }
+                for c in check::self_crossings(&single) {
+                    let mut fs = Vec::new();
+                    for fid in [c.a, c.b] {
+                        if let Some(&lidx) = s_face_index.get(&fid)
+                            && let Some(gidx) = map_local_face(lidx)
+                            && !fs.contains(&gidx)
+                        {
+                            fs.push(gidx);
+                        }
+                    }
+                    fs.sort_unstable();
+                    recs.push(CrossingRecord {
+                        faces: fs,
+                        at: arr_clean(c.at),
+                        depth: c.depth,
+                    });
+                }
+            }
+            (issues, recs)
+        };
 
     if solids == 0 {
+        let solid_bb = measure::bbox(brep);
+        let bb = bbox_pair(&solid_bb);
+        let loc = bb.map(|[lo, hi]| {
+            [
+                clean_zero(0.5 * (lo[0] + hi[0])),
+                clean_zero(0.5 * (lo[1] + hi[1])),
+                clean_zero(0.5 * (lo[2] + hi[2])),
+            ]
+        });
         warnings.push(AuditWarning {
             code: "empty_solid".into(),
             severity: AuditSeverity::Error,
             message: "geometry contains no closed solids".into(),
+            count: Some(1),
             measured_mm: None,
             threshold_mm: None,
-            location_mm: None,
+            location_mm: loc,
+            bbox_mm: bb,
             faces: Vec::new(),
+            edges: Vec::new(),
             feature: None,
         });
     } else if let Some(max_solids) = options.max_solids
@@ -965,54 +1975,103 @@ pub(crate) fn audit_brep(
             message: format!(
                 "geometry contains {solids} disconnected solids (expected at most {max_solids})"
             ),
+            count: Some(solids),
             measured_mm: None,
             threshold_mm: None,
             location_mm: None,
+            bbox_mm: None,
             faces: Vec::new(),
+            edges: Vec::new(),
             feature: None,
         });
     }
 
-    for issue in check_issues.iter().take(8) {
+    for issue in located_issues.iter().take(8) {
         warnings.push(AuditWarning {
             code: "solid_invalid".into(),
             severity: AuditSeverity::Error,
-            message: format!("B-rep validity issue: {issue}"),
+            message: format!("B-rep validity issue: {}", issue.message),
+            count: Some(1),
             measured_mm: None,
             threshold_mm: None,
-            location_mm: None,
-            faces: Vec::new(),
+            location_mm: issue.location_mm,
+            bbox_mm: issue.bbox_mm,
+            faces: issue.faces.clone(),
+            edges: issue.edges.clone(),
             feature: None,
         });
     }
-    if crossing_count > 0 {
+    if !crossing_records.is_empty() {
+        let mut cross_faces = BTreeSet::new();
+        let mut cross_bbox: Option<[[f64; 3]; 2]> = None;
+        let mut max_depth = 0.0_f64;
+        for rec in &crossing_records {
+            cross_faces.extend(rec.faces.iter().copied());
+            expand_bbox(&mut cross_bbox, Vec3::new(rec.at[0], rec.at[1], rec.at[2]));
+            if rec.depth.is_finite() && rec.depth > max_depth {
+                max_depth = rec.depth;
+            }
+        }
+        let first_at = crossing_records[0].at;
         warnings.push(AuditWarning {
             code: "self_intersection".into(),
             severity: AuditSeverity::Error,
-            message: format!("B-rep has {crossing_count} self-crossing face pair(s)"),
-            measured_mm: None,
+            message: format!(
+                "B-rep has {} self-crossing face pair(s)",
+                crossing_records.len()
+            ),
+            count: Some(crossing_records.len()),
+            measured_mm: (max_depth > 0.0).then_some(max_depth),
             threshold_mm: None,
-            location_mm: None,
-            faces: Vec::new(),
+            location_mm: Some(first_at),
+            bbox_mm: cross_bbox,
+            faces: cross_faces.into_iter().collect(),
+            edges: Vec::new(),
             feature: None,
         });
     }
 
-    // 2. Haecceity edge/corner gap and open-mesh checks when STEP bytes are available.
+    // 2. Standard + fine tessellation, untriangulated face, and mesh manifoldness checks.
+    #[cfg_attr(not(any(feature = "ap242", feature = "survey")), allow(unused_mut))]
+    let (cached_std_mesh, mut has_fatal_mesh_errors, reported_open) = audit_tessellation_and_mesh(
+        brep,
+        &face_ids,
+        &face_index,
+        &edge_ids,
+        &edge_index,
+        &mut warnings,
+    );
+
+    // 3. Haecceity edge/corner gap and fallback open-mesh checks when STEP bytes are available.
     #[cfg(any(feature = "ap242", feature = "survey"))]
     if let Some(bytes) = raw_step {
-        audit_step_with_haecceity(bytes, &mut warnings);
+        has_fatal_mesh_errors |= audit_step_with_haecceity(
+            brep,
+            &face_index,
+            &edge_index,
+            bytes,
+            reported_open,
+            &mut warnings,
+        );
     }
     #[cfg(not(any(feature = "ap242", feature = "survey")))]
-    let _ = raw_step;
+    {
+        let _ = raw_step;
+        let _ = reported_open;
+    }
 
-    // 3. Per-face surface, sliver, and fillet checks.
+    let solid_valid = solids > 0
+        && located_issues.is_empty()
+        && crossing_records.is_empty()
+        && !has_fatal_mesh_errors;
+
+    // 4. Per-face surface, sliver, and fillet checks.
     let finish_names: BTreeSet<String> = model
         .map(|m| finish_feature_names(m).into_iter().collect())
         .unwrap_or_default();
     let mut surviving_finishes: BTreeSet<String> = BTreeSet::new();
 
-    for (idx, fid) in brep.face_ids().enumerate() {
+    for (idx, &fid) in face_ids.iter().enumerate() {
         let face = brep.face(fid);
         let mut face_finish: Option<String> = None;
         for name in &face.names {
@@ -1026,6 +2085,7 @@ pub(crate) fn audit_brep(
         let bb = measure::face_bbox(brep, fid);
         let diag = bb.diagonal();
         let center = bbox_center(&bb);
+        let fbbox = bbox_pair(&bb);
         let kind = surface_kind_name(&face.surface);
 
         // Sliver / degenerate face check (report effective width in mm).
@@ -1044,10 +2104,13 @@ pub(crate) fn audit_brep(
                 message: format!(
                     "face #{idx} ({kind}) is a sliver or near-degenerate patch (area {area:.5} mm², diag {diag:.3} mm, eff width {eff_width_mm:.5} mm)"
                 ),
+                count: Some(1),
                 measured_mm: Some(eff_width_mm),
                 threshold_mm: Some(thresh_mm),
                 location_mm: Some(center),
+                bbox_mm: fbbox,
                 faces: vec![idx],
+                edges: Vec::new(),
                 feature: face_finish.clone(),
             });
         }
@@ -1063,10 +2126,13 @@ pub(crate) fn audit_brep(
                             "face #{idx} (torus) is self-intersecting (minor radius {:.4} mm >= major radius {:.4} mm)",
                             t.minor, t.major
                         ),
+                        count: Some(1),
                         measured_mm: Some(t.minor),
                         threshold_mm: Some(t.major),
                         location_mm: Some(center),
+                        bbox_mm: fbbox,
                         faces: vec![idx],
+                        edges: Vec::new(),
                         feature: face_finish.clone(),
                     });
                 } else if options.min_fillet_mm > 0.0 && t.minor < options.min_fillet_mm {
@@ -1077,10 +2143,13 @@ pub(crate) fn audit_brep(
                             "face #{idx} (torus fillet) has tiny radius {:.4} mm (< {:.3} mm)",
                             t.minor, options.min_fillet_mm
                         ),
+                        count: Some(1),
                         measured_mm: Some(t.minor),
                         threshold_mm: Some(options.min_fillet_mm),
                         location_mm: Some(center),
+                        bbox_mm: fbbox,
                         faces: vec![idx],
+                        edges: Vec::new(),
                         feature: face_finish.clone(),
                     });
                 }
@@ -1100,10 +2169,13 @@ pub(crate) fn audit_brep(
                             "face #{idx} (cylindrical fillet) has tiny radius {:.4} mm (< {:.3} mm)",
                             c.radius, options.min_fillet_mm
                         ),
+                        count: Some(1),
                         measured_mm: Some(c.radius),
                         threshold_mm: Some(options.min_fillet_mm),
                         location_mm: Some(center),
+                        bbox_mm: fbbox,
                         faces: vec![idx],
+                        edges: Vec::new(),
                         feature: face_finish.clone(),
                     });
                 }
@@ -1112,7 +2184,7 @@ pub(crate) fn audit_brep(
         }
     }
 
-    // 4. Vanished finish check (a declared fillet/chamfer with zero surviving faces).
+    // 5. Vanished finish check (a declared fillet/chamfer with zero surviving faces).
     if let Some(m) = model {
         for fname in finish_feature_names(m) {
             if !surviving_finishes.contains(&fname) {
@@ -1122,18 +2194,21 @@ pub(crate) fn audit_brep(
                     message: format!(
                         "finish '{fname}' has no surviving faces in the final solid (possibly removed by a later cut)"
                     ),
+                    count: Some(1),
                     measured_mm: None,
                     threshold_mm: None,
                     location_mm: None,
+                    bbox_mm: None,
                     faces: Vec::new(),
+                    edges: Vec::new(),
                     feature: Some(fname),
                 });
             }
         }
     }
 
-    // 5. Thin-wall check.
-    let min_wall = measure_min_wall(brep);
+    // 6. Thin-wall check (reusing the standard mesh when available).
+    let min_wall = measure_min_wall_with_mesh(brep, cached_std_mesh.as_ref());
     if options.min_wall_mm > 0.0
         && let Some(ref wall) = min_wall
         && wall.min_thickness_mm + 1e-6 < options.min_wall_mm
@@ -1143,6 +2218,23 @@ pub(crate) fn audit_brep(
             0.5 * (wall.points_mm[0][1] + wall.points_mm[1][1]),
             0.5 * (wall.points_mm[0][2] + wall.points_mm[1][2]),
         ];
+        let mut wbb = None;
+        expand_bbox(
+            &mut wbb,
+            Vec3::new(
+                wall.points_mm[0][0],
+                wall.points_mm[0][1],
+                wall.points_mm[0][2],
+            ),
+        );
+        expand_bbox(
+            &mut wbb,
+            Vec3::new(
+                wall.points_mm[1][0],
+                wall.points_mm[1][1],
+                wall.points_mm[1][2],
+            ),
+        );
         warnings.push(AuditWarning {
             code: "thin_wall".into(),
             severity: AuditSeverity::Warning,
@@ -1150,10 +2242,13 @@ pub(crate) fn audit_brep(
                 "minimum wall thickness is {:.4} mm (< {:.3} mm) between faces #{} and #{}",
                 wall.min_thickness_mm, options.min_wall_mm, wall.faces[0], wall.faces[1]
             ),
+            count: Some(1),
             measured_mm: Some(wall.min_thickness_mm),
             threshold_mm: Some(options.min_wall_mm),
             location_mm: Some(mid),
+            bbox_mm: wbb,
             faces: wall.faces.to_vec(),
+            edges: Vec::new(),
             feature: None,
         });
     }
@@ -1339,5 +2434,117 @@ mod tests {
             rep_c.warnings
         );
         assert!(rep_c.solid_valid);
+    }
+
+    fn box_tris(
+        lo: Vec3,
+        hi: Vec3,
+        base_pos: &mut Vec<Vec3>,
+        face_base: usize,
+    ) -> Vec<([u32; 3], usize)> {
+        let p = [
+            Vec3::new(lo.x, lo.y, lo.z), // 0
+            Vec3::new(hi.x, lo.y, lo.z), // 1
+            Vec3::new(hi.x, hi.y, lo.z), // 2
+            Vec3::new(lo.x, hi.y, lo.z), // 3
+            Vec3::new(lo.x, lo.y, hi.z), // 4
+            Vec3::new(hi.x, lo.y, hi.z), // 5
+            Vec3::new(hi.x, hi.y, hi.z), // 6
+            Vec3::new(lo.x, hi.y, hi.z), // 7
+        ];
+        let o = base_pos.len() as u32;
+        base_pos.extend_from_slice(&p);
+        let quads: [([u32; 4], usize); 6] = [
+            ([0, 3, 2, 1], face_base),     // -Z
+            ([4, 5, 6, 7], face_base + 1), // +Z
+            ([0, 1, 5, 4], face_base + 2), // -Y
+            ([2, 3, 7, 6], face_base + 3), // +Y
+            ([0, 4, 7, 3], face_base + 4), // -X
+            ([1, 2, 6, 5], face_base + 5), // +X
+        ];
+        let mut tris = Vec::with_capacity(12);
+        for ([a, b, c, d], fidx) in quads {
+            tris.push(([o + a, o + b, o + c], fidx));
+            tris.push(([o + a, o + c, o + d], fidx));
+        }
+        tris
+    }
+
+    #[test]
+    fn mesh_topology_detects_pinched_edge_pinched_vertex_open_shell_and_untriangulated_face() {
+        // (a1) Two cubes sharing one edge along x=10, y=10, z in [0,10]: non-manifold edge + vertices.
+        let mut pos = Vec::new();
+        let mut tris = box_tris(Vec3::new(0., 0., 0.), Vec3::new(10., 10., 10.), &mut pos, 0);
+        tris.extend(box_tris(
+            Vec3::new(10., 10., 0.),
+            Vec3::new(20., 20., 10.),
+            &mut pos,
+            6,
+        ));
+        let f_edge = analyze_mesh_topology(&pos, &tris);
+        assert_eq!(f_edge.open_edges, 0);
+        assert_eq!(f_edge.non_manifold_edges, 1);
+        assert_eq!(f_edge.non_manifold_edge_mid, Some([10.0, 10.0, 5.0]));
+        assert_eq!(f_edge.non_manifold_vertices, 2);
+        assert!(f_edge.non_manifold_vertex_loc.is_some());
+
+        // (a2) Two cubes touching at a single corner vertex (10, 10, 10): non-manifold vertex only.
+        let mut pos_v = Vec::new();
+        let mut tris_v = box_tris(
+            Vec3::new(0., 0., 0.),
+            Vec3::new(10., 10., 10.),
+            &mut pos_v,
+            0,
+        );
+        tris_v.extend(box_tris(
+            Vec3::new(10., 10., 10.),
+            Vec3::new(20., 20., 20.),
+            &mut pos_v,
+            6,
+        ));
+        let f_vert = analyze_mesh_topology(&pos_v, &tris_v);
+        assert_eq!(f_vert.open_edges, 0);
+        assert_eq!(f_vert.non_manifold_edges, 0);
+        assert_eq!(f_vert.non_manifold_vertices, 1);
+        assert_eq!(f_vert.non_manifold_vertex_loc, Some([10.0, 10.0, 10.0]));
+
+        // (b) Cube missing its +Z face (face 1): 4 open boundary edges around z=10.
+        let mut pos_o = Vec::new();
+        let tris_o: Vec<_> = box_tris(
+            Vec3::new(0., 0., 0.),
+            Vec3::new(10., 10., 10.),
+            &mut pos_o,
+            0,
+        )
+        .into_iter()
+        .filter(|&(_, fidx)| fidx != 1)
+        .collect();
+        let f_open = analyze_mesh_topology(&pos_o, &tris_o);
+        assert_eq!(f_open.open_edges, 4);
+        assert_eq!(f_open.non_manifold_edges, 0);
+        assert_eq!(f_open.non_manifold_vertices, 0);
+        let [lo, hi] = f_open.open_bbox.expect("open bbox");
+        assert!((lo[2] - 10.0).abs() < 1e-9 && (hi[2] - 10.0).abs() < 1e-9);
+        assert!((lo[0] - 0.0).abs() < 1e-9 && (hi[0] - 10.0).abs() < 1e-9);
+
+        // (c) Untriangulated face detection: drop triangles of face #2 from a real cube mesh.
+        let block = compile(
+            &parse(r#"partdown 2 part "Cube" { sketch s on xy { p = rect(10, 10) } b = extrude(s, 10) }"#).unwrap(),
+            &Default::default(),
+        )
+        .unwrap();
+        let brep = block.solid();
+        let face_ids: Vec<FaceId> = brep.face_ids().collect();
+        let mut m = mesh::tessellate(brep, &mesh::MeshOptions::within(0.1)).unwrap();
+        assert!(faces_with_zero_triangles(&m, &face_ids).is_empty());
+        // Zero out the triangle range of face #2 to simulate an untriangulated degenerate face.
+        let target_fid = face_ids[2];
+        for (fid, range) in &mut m.faces {
+            if *fid == target_fid {
+                *range = 0..0;
+            }
+        }
+        let missing = faces_with_zero_triangles(&m, &face_ids);
+        assert_eq!(missing.into_iter().collect::<Vec<_>>(), vec![2]);
     }
 }

@@ -706,9 +706,11 @@ fn history<'a, 'c>(
                     if sew.is_some_and(|d| d <= 0.) {
                         return Err(Error::model("expected positive sewing tolerance"));
                     }
+                    let max_import_bytes = loader.as_deref().and_then(|l| l.max_import_bytes);
                     let data = imports::step_file(
                         root.ok_or_else(|| Error::model("STEP requires path"))?,
                         path,
+                        max_import_bytes,
                     )?;
                     first = Some(SweepFeature {
                         feature: name.clone(),
@@ -736,9 +738,11 @@ fn history<'a, 'c>(
                         }),
                         Some(StepOrigin::Frame(p)) => Some(explicit_frame(p, env)?),
                     };
+                    let max_import_bytes = loader.as_deref().and_then(|l| l.max_import_bytes);
                     let data = imports::step_file(
                         root.ok_or_else(|| Error::model("STEP requires path"))?,
                         path,
+                        max_import_bytes,
                     )?;
                     first = Some(SweepFeature {
                         feature: name.clone(),
@@ -757,9 +761,11 @@ fn history<'a, 'c>(
                     if first.is_some() || !names.insert(name.clone()) {
                         return Err(Error::model("mesh import requires empty stock"));
                     }
+                    let max_import_bytes = loader.as_deref().and_then(|l| l.max_import_bytes);
                     let facets = imports::stl(
                         root.ok_or_else(|| Error::model("mesh requires path"))?,
                         path,
+                        max_import_bytes,
                     )?;
                     first = Some(SweepFeature {
                         feature: name.clone(),
@@ -2243,7 +2249,10 @@ pub(crate) fn compile_report_with_cache(
     res
 }
 mod imports;
-pub use imports::{compile_at, compile_at_report, evaluate_at};
+pub use imports::{
+    CompileOptions, compile_at, compile_at_report, compile_at_report_with_options,
+    compile_at_with_options, evaluate_at,
+};
 pub(crate) use imports::{
     compile_at_report_with_cache, compile_at_with_cache, compile_component, resolve_sibling_file,
     validate_sibling_name,
