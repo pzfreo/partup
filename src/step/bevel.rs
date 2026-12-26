@@ -136,10 +136,10 @@ pub(super) fn finish(
     let [cap] = caps.as_slice() else {
         return Fallback::NotApplicable;
     };
-    if feature != &m.feature || m.motion != Motion::Linear || m.hole.is_some() {
+    if feature != &m.first.feature || m.first.motion != Motion::Linear || m.hole.is_some() {
         return Fallback::NotApplicable;
     }
-    let Section::Contours(islands) = &m.section else {
+    let Section::Contours(islands) = &m.first.section else {
         return Fallback::NotApplicable;
     };
     let [island] = islands.as_slice() else {
@@ -148,14 +148,14 @@ pub(super) fn finish(
     let [boundary] = island.as_slice() else {
         return Fallback::NotApplicable;
     };
-    let h = m.height;
+    let h = m.first.height;
     let (base, sign, other) = match cap.as_str() {
-        "start" => (m.base + h, -1., "end"),
-        "end" => (m.base, 1., "start"),
+        "start" => (m.first.base + h, -1., "end"),
+        "end" => (m.first.base, 1., "start"),
         _ => return Fallback::NotApplicable,
     };
-    let world = |p| vector(m.plane.world(p, base));
-    let z = vector(m.plane.world([0., 0.], 1.));
+    let world = |p| vector(m.first.plane.world(p, base));
+    let z = vector(m.first.plane.world([0., 0.], 1.));
     let axis = z * sign;
     // Each 45-degree change of normal consumes r*tan(pi/8) on both supports.
     let t = r * (SQRT_2 - 1.);
@@ -185,8 +185,8 @@ pub(super) fn finish(
                 }
                 turn += sweep;
                 let center = world(center);
-                let normal =
-                    [start, start + sweep].map(|a| vector(m.plane.world([a.cos(), a.sin()], 0.)));
+                let normal = [start, start + sweep]
+                    .map(|a| vector(m.first.plane.world([a.cos(), a.sin()], 0.)));
                 Side {
                     base: normal.map(|n| center + n * radius),
                     normal,
@@ -194,6 +194,7 @@ pub(super) fn finish(
                     bend: Some((center, radius, sweep)),
                 }
             }
+            _ => return Fallback::NotApplicable,
         };
         sides.push(side);
     }

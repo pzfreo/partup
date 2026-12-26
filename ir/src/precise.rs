@@ -8,6 +8,7 @@ pub struct Spline<const N: usize> {
     pub knots: Vec<f64>,
     pub controls: Vec<[f64; N]>,
 }
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Curve2 {
     Line(Xy, Xy),
@@ -17,11 +18,13 @@ pub enum Curve2 {
     Spline(Spline<2>),
 }
 pub type Outline = Vec<Vec<Curve2>>;
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Leg {
     Straight(f64),
     Bend(f64, f64),
 }
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Form {
     Sphere(f64),

@@ -168,20 +168,20 @@ pub(super) fn finish(m: &Model, b: &Brep, ids: &[EdgeId], r: f64, name: &str) ->
     let [Operation::Sweep(f), Operation::EdgeFinish { .. }] = m.following.as_slice() else {
         return Fallback::NotApplicable;
     };
-    let top = m.base + m.height;
+    let top = m.first.base + m.first.height;
     let [left, right] = ids else {
         return Fallback::NotApplicable;
     };
-    if m.plane != crate::ir::Plane::Xy
-        || f.plane != m.plane
-        || m.motion != Motion::Linear
+    if m.first.plane != crate::ir::Plane::Xy
+        || f.plane != m.first.plane
+        || m.first.motion != Motion::Linear
         || f.motion != Motion::Linear
         || m.hole.is_some()
-        || !(matches!(m.section, Section::Rectangle { bore: None, .. })
-            || matches!(&m.section,Section::Contours(i) if i.len()==1 && i[0].len()==1 && i[0][0].len()==4 && i[0][0].iter().all(|e|matches!(e,crate::ir::Edge::Line(a,b) if a[0]==b[0]||a[1]==b[1]))))
+        || !(matches!(m.first.section, Section::Rectangle { bore: None, .. })
+            || matches!(&m.first.section,Section::Contours(i) if i.len()==1 && i[0].len()==1 && i[0][0].len()==4 && i[0][0].iter().all(|e|matches!(e,crate::ir::Edge::Line(a,b) if a[0]==b[0]||a[1]==b[1]))))
         || !matches!(&f.section,Section::SplinePath(x) if x.len()==2)
         || f.op != Boolean::Cut
-        || f.base <= m.base
+        || f.base <= m.first.base
         || f.base + f.height < top
         || b.face_ids().count() != 9
     {
@@ -282,7 +282,7 @@ pub(super) fn finish(m: &Model, b: &Brep, ids: &[EdgeId], r: f64, name: &str) ->
         let mut labels = BTreeMap::new();
         for id in b.face_ids() {
             let face = b.face(id);
-            if !face.names.iter().any(|n| n.feature == m.feature) {
+            if !face.names.iter().any(|n| n.feature == m.first.feature) {
                 continue;
             }
             let key = format!("{id:?}");

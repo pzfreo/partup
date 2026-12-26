@@ -54,7 +54,10 @@ pub(super) fn finish(
     else {
         return Fallback::NotApplicable;
     };
-    if ids.is_empty() || caps.len() != 1 || m.motion != Motion::Linear || b.solid_ids().count() != 1
+    if ids.is_empty()
+        || caps.len() != 1
+        || m.first.motion != Motion::Linear
+        || b.solid_ids().count() != 1
     {
         return Fallback::NotApplicable;
     }

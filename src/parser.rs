@@ -18,7 +18,39 @@ struct Reader<'a> {
     rest: &'a str,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Snapshot<'a> {
+    rest: &'a str,
+    nodes: usize,
+}
+
 impl<'a> Reader<'a> {
+    pub(super) fn snapshot(&self) -> Snapshot<'a> {
+        Snapshot {
+            rest: self.rest,
+            nodes: self.nodes,
+        }
+    }
+
+    pub(super) fn restore(&mut self, snap: Snapshot<'a>) {
+        self.rest = snap.rest;
+        self.nodes = snap.nodes;
+    }
+
+    pub(super) fn try_parse<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Option<T> {
+        let snap = self.snapshot();
+        match f(self) {
+            Ok(value) => Some(value),
+            Err(_) => {
+                self.restore(snap);
+                None
+            }
+        }
+    }
+
     fn slab(&mut self, name: &str, placed: bool) -> Result<Slab, String> {
         let shape = self.shape(0, 0)?;
         self.expect(",")?;
@@ -197,14 +229,14 @@ impl<'a> Reader<'a> {
         if feature == "near" && self.take(":") {
             return Ok(Some(EdgeSet::Near(self.triple()?)));
         }
-        let mark = self.rest;
+        let mark = self.snapshot();
         if let Ok(Some(group)) = self.grouped_edges(combined, feature) {
             return Ok(Some(group));
         }
-        self.rest = mark;
+        self.restore(mark);
         let lateral = self.take(".");
         if lateral && !self.take("sides") {
-            self.rest = mark;
+            self.restore(mark);
             return Ok(None);
         }
         self.expect(",")?;
@@ -213,7 +245,7 @@ impl<'a> Reader<'a> {
             return Ok(Some(EdgeSet::Vertical(feature.into())));
         }
         if !lateral && second == "circular" {
-            self.rest = mark;
+            self.restore(mark);
             return Ok(None);
         }
         if lateral {
@@ -253,7 +285,7 @@ impl<'a> Reader<'a> {
     }
     fn binding_value(&mut self, name: &str) -> Result<Expr, String> {
         let start = self.offset();
-        let mark = self.rest;
+        let mark = self.snapshot();
         if self.take("[") && self.take("[") {
             self.skip();
             if self.rest.starts_with('[') {
@@ -292,12 +324,12 @@ impl<'a> Reader<'a> {
                 });
             }
         }
-        self.rest = mark;
+        self.restore(mark);
         if self.take("[") {
-            let inner = self.rest;
+            let inner = self.snapshot();
             if self.take("[") {
-                self.rest = inner;
-                if let Ok(p) = self.triple() {
+                self.restore(inner);
+                if let Some(p) = self.try_parse(|r| r.triple()) {
                     let mut points = vec![*p];
                     while self.take(",") {
                         if points.len() >= 1024 {
@@ -313,7 +345,7 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-        self.rest = mark;
+        self.restore(mark);
         if self.take("plot") {
             let outer = self.plot_range()?;
             if self.take("plot") {
@@ -327,7 +359,7 @@ impl<'a> Reader<'a> {
                 });
             }
         }
-        self.rest = mark;
+        self.restore(mark);
         if (self.take("grid")
             || self.take("row")
             || self.take("ring")
@@ -335,25 +367,25 @@ impl<'a> Reader<'a> {
             || self.take("plot"))
             && self.take("(")
         {
-            self.rest = mark;
+            self.restore(mark);
             let p = self.placements()?;
             return Ok(Expr {
                 span: start..self.offset(),
                 kind: ExprKind::Pattern(Box::new(p)),
             });
         }
-        self.rest = mark;
+        self.restore(mark);
         if !self.take("formula") {
             if self.take("[") && self.take("[") {
-                self.rest = mark;
-                if let Ok(pts) = self.points() {
+                self.restore(mark);
+                if let Some(pts) = self.try_parse(|r| r.points()) {
                     return Ok(Expr {
                         span: start..self.offset(),
                         kind: ExprKind::Points(pts),
                     });
                 }
             }
-            self.rest = mark;
+            self.restore(mark);
             return self.expr();
         }
         self.expect("(")?;
@@ -370,9 +402,9 @@ impl<'a> Reader<'a> {
         self.skip();
         // Scalar formula bodies share ordinary expression parsing. Leave
         // profile calls and literal points to the existing profile grammar.
-        let start_body = self.rest;
+        let start_body = self.snapshot();
         let head = self.ident().ok();
-        self.rest = start_body;
+        self.restore(start_body);
         if !self.rest.starts_with('[')
             && !matches!(
                 head,
@@ -400,15 +432,17 @@ impl<'a> Reader<'a> {
                 )
             )
             && !head.is_some_and(|k| self.formulas.contains_key(k))
-            && let Ok(expr) = self.expr()
-            && self.take(")")
+            && let Some(expr) = self.try_parse(|r| {
+                let expr = r.expr()?;
+                r.expect(")")?;
+                Ok(expr)
+            })
         {
             return Ok(Expr {
                 span: start..self.offset(),
                 kind: ExprKind::Function(args, std::sync::Arc::new(expr)),
             });
         }
-        self.rest = start_body;
         let body = if head == Some("group") {
             Profile::SculptGroup(Box::new(self.sculpt_item(0)?))
         } else if self.take("plot") {
@@ -1376,11 +1410,9 @@ pub fn parse(source: &str) -> Result<Part, String> {
                     }
                     "sculpt" => {
                         r.expect("[")?;
-                        let mark = (r.rest, r.nodes);
-                        if let Ok(placed) = r.placed_sculpt(&name) {
+                        if let Some(placed) = r.try_parse(|r| r.placed_sculpt(&name)) {
                             history.push(Statement::Sculpt(name, Box::new(placed)));
                         } else {
-                            (r.rest, r.nodes) = mark;
                             let seed = if r.take("slab") {
                                 r.expect("(")?;
                                 let slab = r.slab(&name, false)?;
@@ -2007,7 +2039,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         // Cap pairs normally use the specialised equal-distance
                         // construction. Keep the explicit face for a V3 pair.
                         if version == LanguageVersion::V3 && op == "chamfer" {
-                            let mark = (r.rest, r.nodes);
+                            let mark = r.snapshot();
                             if let Ok(Some(set)) = r.edge_set(true, &feature)
                                 && r.take(")")
                                 && r.take(",")
@@ -2033,7 +2065,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
                                 });
                                 break 'stmt;
                             }
-                            (r.rest, r.nodes) = mark;
+                            r.restore(mark);
                         }
                         if let Some(first) = r.edge_set(false, &feature)? {
                             let mut edges = vec![first];
@@ -2216,29 +2248,28 @@ pub fn parse(source: &str) -> Result<Part, String> {
                             None
                         };
                         let support = FaceRef { feature, role };
-                        let before = r.rest;
+                        let before = r.snapshot();
                         for t in [",", "at", ":"] {
                             r.expect(t)?;
                         }
-                        let start = r.rest;
+                        let start = r.snapshot();
                         let mut simple = r.take("[") && !r.take("[") && {
-                            let mark = r.rest;
+                            let mark = r.snapshot();
                             let is_formula = r.ident().is_ok_and(|id| r.formulas.contains_key(id))
                                 && r.take("(");
-                            r.rest = mark;
+                            r.restore(mark);
                             !is_formula
                         };
                         let mut at = if simple {
-                            r.rest = start;
-                            if let Ok(c) = r.coord() {
+                            r.restore(start);
+                            if let Some(c) = r.try_parse(|r| r.coord()) {
                                 Transform::Repeat(vec![c])
                             } else {
                                 simple = false;
-                                r.rest = start;
                                 Transform::World(vec![*r.triple()?])
                             }
                         } else {
-                            r.rest = before;
+                            r.restore(before);
                             r.pattern()?
                         };
                         r.expect(",")?;
@@ -2634,3 +2665,34 @@ pub(crate) fn declarations_of(source: &str) -> Result<Declarations, String> {
 
 #[path = "assembly.rs"]
 pub(crate) mod assembly;
+
+#[cfg(test)]
+mod tests {
+    use super::Reader;
+
+    #[test]
+    fn try_parse_restores_rest_and_node_budget_on_backtrack() {
+        let mut r = Reader::new("1 + 2 + 3 + ?");
+        r.nodes = 5;
+        let result = r.try_parse(|r| {
+            let _ = r.expr()?;
+            r.expect(")")
+        });
+        assert!(result.is_none());
+        assert_eq!(r.rest, "1 + 2 + 3 + ?");
+        assert_eq!(r.nodes, 5);
+    }
+
+    #[test]
+    fn stroke_width_syntax_error_is_not_swallowed_by_backtracking() {
+        let src = r#"partdown 2 part "BadStroke" {
+            sketch s on xy { p = stroke([[0, 0], [10, 0]], width: 1 + ) }
+            b = extrude(s, 2)
+        }"#;
+        let err = super::parse(src).unwrap_err();
+        assert!(
+            !err.contains("expected indexed points"),
+            "stroke width syntax error should not backtrack into coord: {err}"
+        );
+    }
+}

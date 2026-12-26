@@ -2382,24 +2382,7 @@ fn resolve(
             let center = [length(&hole.at[0], &env)?, length(&hole.at[1], &env)?];
             let d = dim(&hole.diameter)?;
             if hole.name == first.feature
-                || following.iter().any(|op| match op {
-                    Operation::Drill(d) => d.name == hole.name,
-                    Operation::Sweep(f) => f.feature == hole.name,
-                    Operation::Pattern { name, .. }
-                    | Operation::Mirror { name, .. }
-                    | Operation::FaceOffset { name, .. }
-                    | Operation::Shell { name, .. }
-                    | Operation::EdgeFinish { name, .. }
-                    | Operation::Finish { name, .. }
-                    | Operation::DirectEdit { name, .. }
-                    | Operation::PointFinish { name, .. }
-                    | Operation::WallFinish { name, .. }
-                    | Operation::DraftCaps { name, .. }
-                    | Operation::SewCut { name, .. }
-                    | Operation::Split { name, .. }
-                    | Operation::CutTool { name, .. }
-                    | Operation::Combine { name, .. } => *name == hole.name,
-                })
+                || following.iter().any(|op| op.feature_name() == hole.name)
             {
                 return Err("duplicate hole name".into());
             }
@@ -2917,7 +2900,10 @@ fn frames(
                         .filter(|h| h.name == *name)
                         .ok_or_else(|| format!("unknown hole {name}"))?;
                     let mut f = cap(support)?;
-                    f.origin = model.plane.world(h.center, model.plane.local(f.origin)[2]);
+                    f.origin = model
+                        .first
+                        .plane
+                        .world(h.center, model.first.plane.local(f.origin)[2]);
                     f
                 }
             };

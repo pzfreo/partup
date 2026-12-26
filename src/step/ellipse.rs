@@ -258,21 +258,21 @@ pub(super) fn recess(m: &Model, f: &SweepFeature) -> Result6<Brep> {
             radii: b,
         },
         Motion::Placed(frame),
-    ) = (&m.section, &f.section, &f.motion)
+    ) = (&m.first.section, &f.section, &f.motion)
     else {
         return Err("ellipse stock and placed tool required".into());
     };
     let [a, b0] = *radii;
-    let top = m.base + m.height;
+    let top = m.first.base + m.first.height;
     let z = frame.origin[2] + f.base;
-    if m.motion != Motion::Linear
-        || m.plane != crate::ir::Plane::Xy
+    if m.first.motion != Motion::Linear
+        || m.first.plane != crate::ir::Plane::Xy
         || m.hole.is_some()
         || f.op != Boolean::Cut
         || frame.z != [0., 0., 1.]
         || radii != b
         || a == b0
-        || z <= m.base
+        || z <= m.first.base
         || z >= top
         || z + f.height < top
         || *c != [0., 0.]
@@ -332,11 +332,11 @@ pub(super) fn recess(m: &Model, f: &SweepFeature) -> Result6<Brep> {
         let span = |rot, h| -> Result6<Span> {
             Ok(Span::new(Curve::Nurbs(Box::new(arc(rot, h)?)), 0., 1.))
         };
-        bottom.push(span(0., m.base)?);
+        bottom.push(span(0., m.first.base)?);
         let mid = arc(0., z)?.eval(0.5) - Vec3::new(x, y, z);
         let (s, c) = angle.sin_cos();
         let outside = ((mid.x * c + mid.y * s) / a).hypot((mid.y * c - mid.x * s) / b0) > 1.;
-        pieces.push(wall(0., m.base, z, "outer")?);
+        pieces.push(wall(0., m.first.base, z, "outer")?);
         if outside {
             pieces.push(wall(0., z, top, "outer")?);
             pieces.push(wall(angle, z, top, "side")?);
@@ -352,7 +352,7 @@ pub(super) fn recess(m: &Model, f: &SweepFeature) -> Result6<Brep> {
     out.rename_faces(|n| {
         let mut k = n.clone();
         if matches!(k.face.as_str(), "outer" | "start" | "end") {
-            k.feature = m.feature.clone()
+            k.feature = m.first.feature.clone()
         }
         [k]
     });

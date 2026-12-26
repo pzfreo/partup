@@ -42,7 +42,7 @@ impl Value {
             return Ok(self.n);
         }
         if self.dim.is_some() && self.dim != expected.dim && self.alternate != expected.dim {
-            return Err(format!("expected {kind:?}"));
+            return Err(format!("expected {kind}"));
         }
         Ok(self.n)
     }
@@ -52,8 +52,8 @@ impl Value {
 pub(crate) struct Env {
     pub(super) arguments: BTreeMap<String, Overrides>,
     pub(super) values: BTreeMap<String, Value>,
-    functions: BTreeMap<String, std::rc::Rc<Function>>,
-    calls: std::rc::Rc<std::cell::Cell<usize>>,
+    functions: BTreeMap<String, std::sync::Arc<Function>>,
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     depth: usize,
 }
 struct Function {
@@ -62,6 +62,12 @@ struct Function {
     captured: Env,
 }
 impl Env {
+    pub(super) fn get(&self, key: &str) -> Option<&Value> {
+        self.values.get(key)
+    }
+    pub(super) fn contains_key(&self, key: &str) -> bool {
+        self.values.contains_key(key)
+    }
     pub(super) fn insert(&mut self, key: String, v: Value) -> Option<Value> {
         self.values.insert(key, v)
     }
@@ -77,24 +83,13 @@ impl Env {
             body: body.clone(),
             captured: self.clone(),
         };
-        self.functions.insert(name.into(), std::rc::Rc::new(f));
+        self.functions.insert(name.into(), std::sync::Arc::new(f));
     }
     pub(crate) fn argument(&self, e: &Expr) -> Result<Value, String> {
         eval(e, self)
     }
     pub(crate) fn typed(&self, e: &Expr, k: ParameterType) -> Result<f64, String> {
         typed(e, self, k)
-    }
-}
-impl std::ops::Deref for Env {
-    type Target = BTreeMap<String, Value>;
-    fn deref(&self) -> &Self::Target {
-        &self.values
-    }
-}
-impl std::ops::DerefMut for Env {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.values
     }
 }
 fn compatible(x: Value, y: Value) -> Result<Option<Dimension>, String> {
@@ -154,12 +149,22 @@ fn product(x: Value, y: Value, divide: bool) -> Result<Value, String> {
         dim,
     })
 }
+fn reserve_call(calls: &std::sync::atomic::AtomicUsize) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut current = calls.load(Relaxed);
+    while current < 65536 {
+        match calls.compare_exchange_weak(current, current + 1, Relaxed, Relaxed) {
+            Ok(_) => return true,
+            Err(next) => current = next,
+        }
+    }
+    false
+}
 fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value, String> {
     if let Some(f) = env.functions.get(name) {
-        if f.params.len() != args.len() || env.depth >= 24 || env.calls.get() >= 65536 {
+        if f.params.len() != args.len() || env.depth >= 24 || !reserve_call(&env.calls) {
             return Err("invalid scalar formula arity or expansion limit".into());
         }
-        env.calls.set(env.calls.get() + 1);
         let mut local = f.captured.clone();
         local.depth = env.depth + 1;
         for (k, arg) in f.params.iter().zip(args) {
@@ -492,5 +497,11 @@ mod tests {
             eval(&point_with_bad_arg, &env).unwrap_err(),
             "byte 50: unknown binding missing"
         );
+    }
+
+    #[test]
+    fn env_is_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Env>();
     }
 }

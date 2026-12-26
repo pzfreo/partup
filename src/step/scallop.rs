@@ -1,10 +1,14 @@
 //! Equal-setback chamfers on a circular plate with separate circular bites.
 use super::*;
 pub(super) fn bevel(m: &Model, d: f64, name: &str) -> Result6<Brep> {
-    if m.motion != Motion::Linear || m.height <= d || m.hole.is_some() || m.following.len() != 1 {
+    if m.first.motion != Motion::Linear
+        || m.first.height <= d
+        || m.hole.is_some()
+        || m.following.len() != 1
+    {
         return Err("unsupported scalloped bevel".into());
     }
-    let Section::Contours(islands) = &m.section else {
+    let Section::Contours(islands) = &m.first.section else {
         return Err("expected circular contours".into());
     };
     let [island] = islands.as_slice() else {
@@ -53,14 +57,24 @@ pub(super) fn bevel(m: &Model, d: f64, name: &str) -> Result6<Brep> {
     let blank = |q: Vec2, a: f64, delta: f64, tag: &str| -> Result6<Brep> {
         let frame = |z| {
             Frame::new(
-                vector(m.plane.world([q.x, q.y], z)),
-                vector(m.plane.world([0., 0.], 1.)),
-                vector(m.plane.world([1., 0.], 0.)),
+                vector(m.first.plane.world([q.x, q.y], z)),
+                vector(m.first.plane.world([0., 0.], 1.)),
+                vector(m.first.plane.world([1., 0.], 0.)),
             )
         };
-        let lower = springrep::primitive::cylinder(&frame(m.base)?, a, m.height - d, &m.feature)?;
-        let upper =
-            springrep::primitive::cone(&frame(m.base + m.height - d)?, a, a + delta, d, tag)?;
+        let lower = springrep::primitive::cylinder(
+            &frame(m.first.base)?,
+            a,
+            m.first.height - d,
+            &m.first.feature,
+        )?;
+        let upper = springrep::primitive::cone(
+            &frame(m.first.base + m.first.height - d)?,
+            a,
+            a + delta,
+            d,
+            tag,
+        )?;
         combine(&lower, &upper, Boolean::Add)
     };
     let mut out = blank(center, r, -d, name)?;

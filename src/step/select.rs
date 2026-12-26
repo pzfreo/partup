@@ -122,6 +122,7 @@ pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> Result6<
                     || (has(c, first, *lateral) && has(a, second, *lateral))
             }
             EdgeSet::Near(_) => unreachable!(),
+            _ => return Err("unsupported edge set".into()),
         };
         if !matches {
             continue;

@@ -230,7 +230,7 @@ part "Radial" {
  body = extrude(s,2)
 }"#).unwrap();
     let m = partup::evaluate(&p, &Default::default()).unwrap();
-    let partup::Section::Contours(islands) = &m.section else {
+    let partup::Section::Contours(islands) = &m.first.section else {
         panic!()
     };
     let mut signs = vec![];
