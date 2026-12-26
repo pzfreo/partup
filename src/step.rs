@@ -2409,6 +2409,8 @@ pub(crate) fn inspect(m: &mut Model, cache: SupportCache) -> Result<Brep, BuildE
         let mass = measure::mass_properties(&b);
         m.evaluated = Some(Measurements {
             dimensions: array(bb.max - bb.min),
+            bbox_min: array(bb.min),
+            bbox_max: array(bb.max),
             centroid: array(mass.centre),
             volume: mass.volume,
             solids: b.solid_ids().count(),

@@ -85,6 +85,11 @@ impl Compiled {
     pub fn render_png_with(&self, options: &RenderOptions) -> Result<Vec<u8>, String> {
         render::render_with(&self.solid, options)
     }
+
+    /// Compute cross-section areas and 2D extents along a principal axis from the cached B-rep.
+    pub fn slice_profile(&self, axis: ClipAxis, count: usize) -> Result<Vec<CrossSection>, String> {
+        render::slice_profile(&self.solid, axis, count)
+    }
 }
 
 pub fn parse_blank(source: &str) -> Result<Blank, String> {
@@ -107,4 +112,7 @@ pub use parser::assembly::{
     Assembly, Relationship, compile_assembly, compile_assembly_with, is_assembly,
 };
 mod render;
-pub use render::{ClipAxis, ClipPlane, RenderOptions, RenderView, render_png, render_png_with};
+pub use render::{
+    ClipAxis, ClipPlane, CrossSection, DEFAULT_SLICE_COUNT, RenderOptions, RenderView,
+    parse_slice_spec, render_png, render_png_with,
+};

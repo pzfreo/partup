@@ -683,3 +683,112 @@ fn e_model_diagnostics_include_line_and_column() {
     assert_eq!(r["errors"][0]["line"], 5);
     assert_eq!(r["errors"][0]["column"], 3);
 }
+
+#[test]
+fn info_bbox_bounds_and_slices() {
+    let d = Dir::new("info_slices");
+
+    // 1. Stepped cylinder shifted to [3, -4]:
+    //    lower d=20, z in [0, 6] => area = 100*pi; upper d=10, z in [6, 12] => area = 25*pi.
+    d.write(
+        "stepped.part",
+        r#"partdown 2
+part "Stepped" {
+  sketch s0 on xy { c = circle(d: 20, center: [3, -4]) }
+  lower = extrude(s0, 6)
+  sketch s1 on lower.top { c = circle(d: 10, center: [3, -4]) }
+  upper = extrude(s1, 6)
+}"#,
+    );
+    let base_info = d.run(&["info", "stepped.part"], 0);
+    assert!(base_info.get("slices").is_none());
+    assert!(base_info.get("slice_axis").is_none());
+    for (k, expected) in [-7., -14., 0.].into_iter().enumerate() {
+        assert!((base_info["bbox_min_mm"][k].as_f64().unwrap() - expected).abs() < 1e-6);
+    }
+    for (k, expected) in [13., 6., 12.].into_iter().enumerate() {
+        assert!((base_info["bbox_max_mm"][k].as_f64().unwrap() - expected).abs() < 1e-6);
+    }
+
+    let sliced = d.run(&["info", "stepped.part", "--slices", "z:6"], 0);
+    assert_eq!(sliced["slice_axis"], "z");
+    let slices = sliced["slices"].as_array().unwrap();
+    assert_eq!(slices.len(), 6);
+    for s in slices {
+        let z = s["station_mm"].as_f64().unwrap();
+        let area = s["area_mm2"].as_f64().unwrap();
+        let ext_x = s["extents_mm"][0].as_f64().unwrap();
+        let ext_y = s["extents_mm"][1].as_f64().unwrap();
+        if z < 6. {
+            assert!(
+                (area - 100. * std::f64::consts::PI).abs() < 2.0,
+                "z={z}, area={area}"
+            );
+            assert!((ext_x - 20.).abs() < 0.1 && (ext_y - 20.).abs() < 0.1);
+        } else {
+            assert!(
+                (area - 25. * std::f64::consts::PI).abs() < 1.0,
+                "z={z}, area={area}"
+            );
+            assert!((ext_x - 10.).abs() < 0.1 && (ext_y - 10.).abs() < 0.1);
+        }
+    }
+
+    // 2. Hollow box 20x12x10 with 8x6 through pocket => exact 192 mm² at every Z station.
+    d.write(
+        "hollow.part",
+        r#"partdown 2
+part "Hollow" {
+  sketch s0 on xy { outer = rect(20, 12) }
+  block = extrude(s0, 10)
+  sketch s1 on block.top { inner = rect(8, 6) }
+  pocket = cut(s1)
+}"#,
+    );
+    let hollow = d.run(&["info", "hollow.part", "--slices", "z"], 0);
+    assert_eq!(hollow["slice_axis"], "z");
+    let slices = hollow["slices"].as_array().unwrap();
+    assert_eq!(slices.len(), partup::DEFAULT_SLICE_COUNT);
+    for (k, expected) in [-10., -6., 0.].into_iter().enumerate() {
+        assert!((hollow["bbox_min_mm"][k].as_f64().unwrap() - expected).abs() < 1e-6);
+    }
+    for (k, expected) in [10., 6., 10.].into_iter().enumerate() {
+        assert!((hollow["bbox_max_mm"][k].as_f64().unwrap() - expected).abs() < 1e-6);
+    }
+    for s in slices {
+        let area = s["area_mm2"].as_f64().unwrap();
+        assert!((area - 192.).abs() < 1e-5, "expected 192, got {area}");
+        assert!((s["extents_mm"][0].as_f64().unwrap() - 20.).abs() < 1e-5);
+        assert!((s["extents_mm"][1].as_f64().unwrap() - 12.).abs() < 1e-5);
+    }
+
+    // 3. Human output shows Bounds and Cross-sections table.
+    let human = Command::new(env!("CARGO_BIN_EXE_partup"))
+        .current_dir(d.0.path())
+        .args(["info", "hollow.part", "--slices", "z:3"])
+        .output()
+        .unwrap();
+    assert!(human.status.success());
+    let stdout = String::from_utf8(human.stdout).unwrap();
+    assert!(stdout.contains("Bounds"));
+    assert!(stdout.contains("Cross-sections along z"));
+
+    // 4. Invalid --slices specs exit with code 2.
+    for bad in ["w", "z:0", "z:999", "z:abc"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_partup"))
+            .current_dir(d.0.path())
+            .args(["info", "hollow.part", "--slices", bad])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{bad}");
+    }
+
+    // 5. Assembly info supports bbox bounds and --slices.
+    d.write("link.part", include_str!("../examples/link.part"));
+    d.write("pair.asm", include_str!("../examples/pair.asm"));
+    let asm_info = d.run(&["info", "pair.asm", "--slices", "z:3"], 0);
+    assert_eq!(asm_info["slice_axis"], "z");
+    assert_eq!(asm_info["slices"].as_array().unwrap().len(), 3);
+    assert!(asm_info["bbox_min_mm"].is_array());
+    assert!(asm_info["bbox_max_mm"].is_array());
+}

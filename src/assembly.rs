@@ -73,6 +73,13 @@ impl Assembly {
     pub fn render_png_with(&self, options: &crate::RenderOptions) -> Result<Vec<u8>> {
         crate::render::render_with(&self.solid, options)
     }
+    pub fn slice_profile(
+        &self,
+        axis: crate::ClipAxis,
+        count: usize,
+    ) -> Result<Vec<crate::CrossSection>> {
+        crate::render::slice_profile(&self.solid, axis, count)
+    }
     pub fn export_step(&self) -> Result<String> {
         crate::step::check_bounds(&self.solid).map_err(|e| e.to_string())?;
         springrep::step::write_with(
@@ -973,6 +980,8 @@ pub fn compile_assembly_with(
     let mass = measure::mass_properties(&solid);
     let measurements = Measurements {
         dimensions: arr(bb.max - bb.min),
+        bbox_min: arr(bb.min),
+        bbox_max: arr(bb.max),
         volume: mass.volume,
         centroid: arr(mass.centre),
         solids: solid.solid_ids().count(),

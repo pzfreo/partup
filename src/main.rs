@@ -42,7 +42,8 @@ fn help(cmd: &str) -> Result<(), String> {
             "Usage: partup render FILE [-o OUTPUT.png] [--view VIEW] [--clip SPEC]... [--json] [--force] [--set NAME=VALUE]...\n\nWrite a 768 × 768 orthographic preview. Use --force to replace an existing output.\n  --view VIEW          Camera preset: iso (default), iso-back, iso-bottom, front, back, right, left, top, bottom, sheet\n  --clip SPEC          Section half-space clip [+-]x|y|z[=<mm>] (repeatable; defaults to keeping <= offset)"
         ),
         "info" => println!(
-            "Usage: partup info FILE [--set NAME=VALUE]... [--json]\n\nShow the resolved dimensions, volume, solid count, parameters and ranges.\n  --json    Emit machine-readable output."
+            "Usage: partup info FILE [--slices AXIS[:COUNT]] [--set NAME=VALUE]... [--json]\n\nShow the resolved dimensions, bounding box, volume, solid count, parameters and ranges.\n  --slices AXIS[:COUNT]  Sample cross-section areas along x, y, or z (default {} stations)\n  --json                 Emit machine-readable output.",
+            partup::DEFAULT_SLICE_COUNT
         ),
         "build" => println!(
             "Usage: partup build FILE [--json] [--force] [-o OUTPUT.step] [--set NAME=VALUE]... [--ap242] [--no-uuids | --uuid-namespace UUID]\n\n  -o, --output PATH    Write to PATH (default: FILE with .step extension)\n  --ap242              Request AP242 even without manufacturing data\n  --no-uuids           Omit stable AP242 identifiers\n  --uuid-namespace UUID  Use this part namespace and select AP242\n\nUse --force to replace an existing output after success. Geometry defaults to AP214. PMI selects AP242.\nAssembly files produce a flat AP214 snapshot of the declared pose."
@@ -72,6 +73,7 @@ struct Options {
     force: bool,
     view: Option<partup::RenderView>,
     clips: Vec<partup::ClipPlane>,
+    slices: Option<(partup::ClipAxis, usize)>,
     input: PathBuf,
     output: Option<PathBuf>,
     overrides: BTreeMap<String, f64>,
@@ -141,6 +143,11 @@ fn options() -> Result<Option<Options>, String> {
                     o.clips.push(clip);
                 }
             }
+            "--slices" if o.cmd == "info" && o.slices.is_none() => {
+                let value = args.next().ok_or("expected AXIS[:COUNT] after --slices")?;
+                let spec = value.to_str().ok_or("invalid slices spec")?;
+                o.slices = Some(partup::parse_slice_spec(spec)?);
+            }
             "--json" if o.cmd != "example" && !o.json => o.json = true,
             "-o" | "--output"
                 if matches!(o.cmd.as_str(), "build" | "render") && o.output.is_none() =>
@@ -194,32 +201,91 @@ fn options() -> Result<Option<Options>, String> {
     }
     Ok(Some(o))
 }
-fn info(
+struct InfoReport<'a> {
     version: partup::LanguageVersion,
-    name: &str,
-    g: &Measurements,
+    name: &'a str,
+    measurements: &'a Measurements,
     faces: usize,
-    parameters: &[Parameter],
+    parameters: &'a [Parameter],
     pmi: bool,
+    slices: Option<(partup::ClipAxis, &'a [partup::CrossSection])>,
     as_json: bool,
-) {
-    if as_json {
-        let parameters=parameters.iter().map(|p|json!({"name":p.name,"label":p.label,"kind":format!("{:?}",p.kind),"default":p.default,"value":p.value,"range":p.bounded.then_some(p.range)})).collect::<Vec<_>>();
-        println!(
-            "{}",
-            json!({"partdown_version":version as u8,"name":name,"dimensions_mm":g.dimensions,"volume_mm3":g.volume,"centroid_mm":g.centroid,"solids":g.solids,"faces":faces,"parameters":parameters,"has_pmi":pmi})
-        );
+}
+
+fn info(r: InfoReport<'_>) {
+    let g = r.measurements;
+    if r.as_json {
+        let parameters = r
+            .parameters
+            .iter()
+            .map(|p| {
+                json!({
+                    "name": p.name,
+                    "label": p.label,
+                    "kind": format!("{:?}", p.kind),
+                    "default": p.default,
+                    "value": p.value,
+                    "range": p.bounded.then_some(p.range),
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut payload = json!({
+            "partdown_version": r.version as u8,
+            "name": r.name,
+            "dimensions_mm": g.dimensions,
+            "bbox_min_mm": g.bbox_min,
+            "bbox_max_mm": g.bbox_max,
+            "volume_mm3": g.volume,
+            "centroid_mm": g.centroid,
+            "solids": g.solids,
+            "faces": r.faces,
+            "parameters": parameters,
+            "has_pmi": r.pmi,
+        });
+        if let Some((axis, sections)) = r.slices {
+            let map = payload.as_object_mut().unwrap();
+            map.insert("slice_axis".into(), json!(axis.as_str()));
+            map.insert(
+                "slices".into(),
+                json!(
+                    sections
+                        .iter()
+                        .map(|s| json!({
+                            "station_mm": s.station_mm,
+                            "area_mm2": s.area_mm2,
+                            "extents_mm": s.extents_mm,
+                        }))
+                        .collect::<Vec<_>>()
+                ),
+            );
+        }
+        println!("{payload}");
         return;
     }
     let [x, y, z] = g.dimensions;
+    let [x0, y0, z0] = g.bbox_min;
+    let [x1, y1, z1] = g.bbox_max;
     println!(
-        "{}\n  Size     {x:.3} × {y:.3} × {z:.3} mm\n  Volume   {:.3} mm³\n  Solids   {}\n  Faces    {}",
-        name, g.volume, g.solids, faces
+        "{}\n  Size     {x:.3} × {y:.3} × {z:.3} mm\n  Bounds   [{x0:.3}, {y0:.3}, {z0:.3}] .. [{x1:.3}, {y1:.3}, {z1:.3}] mm\n  Volume   {:.3} mm³\n  Solids   {}\n  Faces    {}",
+        r.name, g.volume, g.solids, r.faces
     );
-    if !parameters.is_empty() {
+    if let Some((axis, sections)) = r.slices {
+        let [u_ax, v_ax] = axis.plane_axes();
+        println!(
+            "\nCross-sections along {} (mm | area mm² | {u_ax} × {v_ax} mm)",
+            axis.as_str()
+        );
+        for s in sections {
+            println!(
+                "  {:>8.3}   {:>10.3}   {:.3} × {:.3}",
+                s.station_mm, s.area_mm2, s.extents_mm[0], s.extents_mm[1]
+            );
+        }
+    }
+    if !r.parameters.is_empty() {
         println!("\nParameters (override with --set NAME=VALUE)");
     }
-    for p in parameters {
+    for p in r.parameters {
         let bounds = if p.bounded {
             format!("   range {}..{}", p.range[0], p.range[1])
         } else {
@@ -267,15 +333,21 @@ fn run(o: &Options) -> Result<(), Failure> {
             warn(facets)
         }
         if o.cmd == "info" {
-            info(
-                a.version,
-                &a.name,
-                &a.measurements,
-                a.faces,
-                &a.parameters,
-                false,
-                o.json,
-            );
+            let sliced = o
+                .slices
+                .map(|(axis, count)| a.slice_profile(axis, count).map(|s| (axis, s)))
+                .transpose()
+                .map_err(geometry)?;
+            info(InfoReport {
+                version: a.version,
+                name: &a.name,
+                measurements: &a.measurements,
+                faces: a.faces,
+                parameters: &a.parameters,
+                pmi: false,
+                slices: sliced.as_ref().map(|(ax, s)| (*ax, s.as_slice())),
+                as_json: o.json,
+            });
             return Ok(());
         }
         if let Some(out) = output {
@@ -305,15 +377,22 @@ fn run(o: &Options) -> Result<(), Failure> {
             warn(facets)
         }
         if o.cmd == "info" {
-            info(
-                part.version,
-                &model.name,
-                &model.measurements(),
-                model.topology.face_count,
-                &model.parameters,
-                !model.pmi.is_empty(),
-                o.json,
-            );
+            let sliced = o
+                .slices
+                .map(|(axis, count)| compiled.slice_profile(axis, count).map(|s| (axis, s)))
+                .transpose()
+                .map_err(geometry)?;
+            let measurements = model.measurements();
+            info(InfoReport {
+                version: part.version,
+                name: &model.name,
+                measurements: &measurements,
+                faces: model.topology.face_count,
+                parameters: &model.parameters,
+                pmi: !model.pmi.is_empty(),
+                slices: sliced.as_ref().map(|(ax, s)| (*ax, s.as_slice())),
+                as_json: o.json,
+            });
             return Ok(());
         }
         if let Some(out) = output {

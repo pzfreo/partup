@@ -90,11 +90,29 @@ pub enum ClipAxis {
 }
 
 impl ClipAxis {
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        match spec.trim() {
+            "x" => Ok(Self::X),
+            "y" => Ok(Self::Y),
+            "z" => Ok(Self::Z),
+            _ => Err(format!("invalid axis '{spec}' (expected x, y, or z)")),
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::X => "x",
             Self::Y => "y",
             Self::Z => "z",
+        }
+    }
+
+    /// Labels of the two perpendicular axes in canonical order.
+    pub fn plane_axes(self) -> [&'static str; 2] {
+        match self {
+            Self::X => ["y", "z"],
+            Self::Y => ["x", "z"],
+            Self::Z => ["x", "y"],
         }
     }
 
@@ -105,6 +123,108 @@ impl ClipAxis {
             Self::Z => p.z,
         }
     }
+
+    fn cross_coords(self, p: Vec3) -> [f64; 2] {
+        match self {
+            Self::X => [p.y, p.z],
+            Self::Y => [p.x, p.z],
+            Self::Z => [p.x, p.y],
+        }
+    }
+}
+
+/// One cross-section measurement along a principal world axis.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CrossSection {
+    /// Coordinate in mm along the sliced axis.
+    pub station_mm: f64,
+    /// Cross-section area in mm².
+    pub area_mm2: f64,
+    /// 2D bounding-box extents in mm along the two perpendicular axes
+    /// (`[y, z]` for X, `[x, z]` for Y, `[x, y]` for Z).
+    pub extents_mm: [f64; 2],
+}
+
+/// Default number of stations for `--slices <axis>`.
+pub const DEFAULT_SLICE_COUNT: usize = 11;
+
+/// Parse `<axis>[:<count>]` for `partup info --slices`.
+pub fn parse_slice_spec(spec: &str) -> Result<(ClipAxis, usize), String> {
+    let s = spec.trim();
+    match s.split_once(':') {
+        Some((axis_str, count_str)) => {
+            let axis = ClipAxis::parse(axis_str)?;
+            let count = count_str
+                .parse::<usize>()
+                .ok()
+                .filter(|&n| (1..=512).contains(&n))
+                .ok_or_else(|| {
+                    format!("invalid slice count in '{spec}' (expected integer in 1..=512)")
+                })?;
+            Ok((axis, count))
+        }
+        None => Ok((ClipAxis::parse(s)?, DEFAULT_SLICE_COUNT)),
+    }
+}
+
+pub(crate) fn slice_profile(
+    body: &Brep,
+    axis: ClipAxis,
+    count: usize,
+) -> Result<Vec<CrossSection>, String> {
+    if !(1..=512).contains(&count) {
+        return Err("slice count must be in 1..=512".into());
+    }
+    let bb = springrep::measure::bbox(body);
+    let lo = axis.coord(bb.min);
+    let hi = axis.coord(bb.max);
+    let span = hi - lo;
+    if !(span.is_finite() && span > 0.) {
+        return Err("empty solid extent along slice axis".into());
+    }
+    let (vertices, triangles) = tessellate_body(body)?;
+    let eps = span * 1e-4;
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let station = if count == 1 {
+            (lo + hi) * 0.5
+        } else {
+            let t = i as f64 / (count - 1) as f64;
+            (lo + eps) + t * (span - 2. * eps)
+        };
+        let plane = ClipPlane {
+            axis,
+            offset: station,
+            keep_negative: true,
+        };
+        let (segments, points_3d) = slice_plane_segments(&vertices, &triangles, plane);
+        let signed_area: f64 = segments
+            .iter()
+            .map(|&(a, b)| a[0] * b[1] - a[1] * b[0])
+            .sum::<f64>()
+            * 0.5;
+        let area_mm2 = if signed_area > 0. { signed_area } else { 0. };
+        let extents_mm = if points_3d.is_empty() {
+            [0., 0.]
+        } else {
+            let mut min_uv = [f64::INFINITY; 2];
+            let mut max_uv = [f64::NEG_INFINITY; 2];
+            for &p in &points_3d {
+                let uv = axis.cross_coords(p);
+                for k in 0..2 {
+                    min_uv[k] = min_uv[k].min(uv[k]);
+                    max_uv[k] = max_uv[k].max(uv[k]);
+                }
+            }
+            [max_uv[0] - min_uv[0], max_uv[1] - min_uv[1]]
+        };
+        out.push(CrossSection {
+            station_mm: station,
+            area_mm2,
+            extents_mm,
+        });
+    }
+    Ok(out)
 }
 
 /// Half-space section clipping plane along a world axis.
