@@ -1,3 +1,4 @@
+mod common;
 use partup::{
     DocumentKind, LanguageVersion, check_preamble, compile_assembly, document_header, evaluate,
     evaluate_at, is_assembly, parse,
@@ -75,8 +76,7 @@ fn explicit_and_inferred_lengths_share_geometry_and_range_checks() {
 
 #[test]
 fn siblings_choose_their_own_versions() {
-    let dir = std::env::temp_dir().join(format!("partup-versions-{}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
+    let dir = common::TempDir::new("versions");
     let path = dir.join("holder.part");
     let child = dir.join("pad.part");
     let (block, root) = designs();
@@ -102,7 +102,6 @@ fn siblings_choose_their_own_versions() {
     );
     fs::write(&child, block.replace("partdown 3", "partdown 2")).unwrap();
     assert!(load().is_err());
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -131,8 +130,7 @@ fn inference_errors_point_at_the_default() {
 
 #[test]
 fn mixed_version_overrides_preserve_dimensions_and_late_parameters() {
-    let dir = std::env::temp_dir().join(format!("partup-typed-{}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
+    let dir = common::TempDir::new("typed");
     let path = dir.join("parent.part");
     let asm = dir.join("root.asm");
     let child = dir.join("pad.part");
@@ -218,7 +216,6 @@ fn mixed_version_overrides_preserve_dimensions_and_late_parameters() {
             .unwrap()
             .contains("expected Length")
     );
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

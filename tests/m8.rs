@@ -1,4 +1,5 @@
-use partup::{Model, evaluate, export_step, parse};
+mod common;
+use partup::{Model, evaluate, parse};
 use std::f64::consts::PI;
 fn model(body: &str) -> Result<Model, String> {
     evaluate(
@@ -7,19 +8,7 @@ fn model(body: &str) -> Result<Model, String> {
     )
 }
 fn verify(m: &Model, volume: f64) {
-    let near = |v: f64| assert!((v - volume).abs() < 1e-6, "{v} vs {volume}");
-    near(m.measurements().volume);
-    let data = export_step(m).unwrap();
-    assert!(data.contains("MANIFOLD_SOLID_BREP"));
-    #[cfg(feature = "ap242")]
-    {
-        let p = haecceity::step::read_step(data.as_bytes()).unwrap();
-        near(
-            (0..p.solids.len())
-                .map(|i| p.solid_inertia(i).unwrap().volume)
-                .sum(),
-        );
-    }
+    common::verify_step_volume(m, volume, 1e-6);
 }
 const BASE: &str = "sketch s on xy(2){p=rect(20,10)} plate=extrude(s,6)";
 #[test]

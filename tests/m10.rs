@@ -1,3 +1,4 @@
+mod common;
 use partup::{compile_assembly, evaluate, parse};
 const PAIR: &str = include_str!("../examples/pair.asm");
 fn assembly(s: &str) -> Result<partup::Assembly, String> {
@@ -21,13 +22,16 @@ fn placed_pair() {
     for (a, b) in m.dimensions.into_iter().zip([5., 5., 2.]) {
         close(a, b)
     }
-    assert_eq!(
-        pair.export_step()
-            .unwrap()
-            .matches("MANIFOLD_SOLID_BREP(")
-            .count(),
-        2
-    );
+    let step = pair.export_step().unwrap();
+    let read = springrep::step::read(step.as_bytes(), "pair").unwrap();
+    assert!(read.rejected.is_empty());
+    let solids: Vec<_> = read.brep.solid_ids().collect();
+    assert_eq!(solids.len(), 2);
+    for id in solids {
+        let single = springrep::boolean::solids_of(&read.brep, &[id]);
+        assert!(springrep::check::check(&single).is_empty());
+    }
+    close(springrep::measure::volume(&read.brep), 16.);
     let longer = assembly(&PAIR.replace(
         "arm = part(\"link.part\")",
         "arm = part(\"link.part\", span: 6)",
@@ -57,7 +61,9 @@ sketch b on xy(10) {p=rect(10,10)}
 stock=loft([a,b])
 open_box=shell(open:stock.start,wall:1)
 }"#;
-    close(model(src).unwrap().measurements().volume, 424.);
+    let m = model(src).unwrap();
+    let brep = common::verify_step_volume(&m, 424., 1e-6);
+    assert_eq!(brep.solid_ids().count(), 1);
     assert!(model(&src.replace("wall:1", "wall:10")).is_err());
 }
 #[test]
@@ -66,9 +72,10 @@ fn rectangular_islands() {
 sketch s on xy {a=rect(2,3) b=rect(2,3,center:[5,0])}
 t=extrude(s,2)
 }"#;
-    let m = model(src).unwrap().measurements();
-    close(m.volume, 24.);
-    assert_eq!(m.solids, 2);
+    let m = model(src).unwrap();
+    let brep = common::verify_step_volume(&m, 24., 1e-6);
+    assert_eq!(brep.solid_ids().count(), 2);
+    assert_eq!(m.measurements().solids, 2);
 }
 #[test]
 fn sampled_capsule() {

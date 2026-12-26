@@ -6,7 +6,7 @@ type Dimension = [i32; 2];
 const LENGTH: Dimension = [1, 0];
 const ANGLE: Dimension = [0, 1];
 const SCALAR: Dimension = [0, 0];
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Value {
     n: f64,
     dim: Option<Dimension>,
@@ -386,4 +386,71 @@ pub(super) fn length(e: &Expr, env: &Env) -> Result<f64, String> {
 }
 pub(super) fn scalar(e: &Expr, env: &Env) -> Result<f64, String> {
     typed(e, env, ParameterType::Ratio)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn expr(kind: ExprKind) -> Expr {
+        Expr { span: 0..1, kind }
+    }
+
+    #[test]
+    fn dimensional_arithmetic_and_pitch_ratio() {
+        let env = Env::new();
+        let len = expr(ExprKind::Quantity(10., Unit::Mm));
+        let cm = expr(ExprKind::Quantity(1.5, Unit::Cm));
+        let sum = expr(ExprKind::Binary(Box::new(len), Op::Add, Box::new(cm)));
+        assert_eq!(length(&sum, &env).unwrap(), 25.);
+
+        // Length divided by bare number acts as a pitch for Count bindings.
+        let pitch = expr(ExprKind::Binary(
+            Box::new(expr(ExprKind::Quantity(12., Unit::Mm))),
+            Op::Divide,
+            Box::new(expr(ExprKind::Number(3.))),
+        ));
+        assert_eq!(typed(&pitch, &env, ParameterType::Count).unwrap(), 4.);
+        assert_eq!(length(&pitch, &env).unwrap(), 4.);
+
+        // Incompatible dimensions fail.
+        let bad = expr(ExprKind::Binary(
+            Box::new(expr(ExprKind::Quantity(5., Unit::Mm))),
+            Op::Add,
+            Box::new(expr(ExprKind::Quantity(10., Unit::Degree))),
+        ));
+        assert!(eval(&bad, &env).unwrap_err().contains("incompatible"));
+    }
+
+    #[test]
+    fn builtins_reject_singular_and_midpoint_inputs() {
+        let env = Env::new();
+        let tan90 = expr(ExprKind::Call(
+            "tan".into(),
+            vec![expr(ExprKind::Quantity(90., Unit::Degree))],
+        ));
+        assert!(
+            eval(&tan90, &env)
+                .unwrap_err()
+                .contains("undefined tangent")
+        );
+
+        let atan0 = expr(ExprKind::Call(
+            "atan2".into(),
+            vec![expr(ExprKind::Number(0.)), expr(ExprKind::Number(0.))],
+        ));
+        assert!(eval(&atan0, &env).unwrap_err().contains("undefined atan2"));
+
+        let half = expr(ExprKind::Call(
+            "round".into(),
+            vec![expr(ExprKind::Number(2.5))],
+        ));
+        assert!(eval(&half, &env).unwrap_err().contains("midpoint"));
+
+        let sqrt_len = expr(ExprKind::Call(
+            "sqrt".into(),
+            vec![expr(ExprKind::Quantity(4., Unit::Mm))],
+        ));
+        assert!(eval(&sqrt_len, &env).is_err());
+    }
 }

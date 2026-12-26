@@ -124,7 +124,12 @@ mod enabled {
     }
     #[test]
     fn individual_requirements() {
-        for omitted in ["tolerance location", "tolerance seat", "tolerance", "datum"] {
+        for (omitted, expected) in [
+            ("tolerance location", (1, 1, 0)),
+            ("tolerance seat", (1, 0, 1)),
+            ("tolerance", (1, 0, 0)),
+            ("datum", (0, 1, 0)),
+        ] {
             let s = SOURCE
                 .lines()
                 .filter(|l| {
@@ -133,7 +138,20 @@ mod enabled {
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            export_step(&model(&s).unwrap()).unwrap();
+            let text = export_step(&model(&s).unwrap()).unwrap();
+            let defs = step::read_part_definitions(text.as_bytes()).unwrap();
+            let doc = Document::parse(text.into_bytes()).unwrap();
+            assert!(doc.file_schema().unwrap()[0].starts_with("AP242_"));
+            let violations = express::validate_document(&doc);
+            assert!(violations.is_empty(), "{omitted}: {violations:?}");
+            let read = read(&doc, &defs).unwrap();
+            assert!(read.findings.is_empty(), "{omitted}: {:?}", read.findings);
+            let p = &read.parts[0];
+            assert_eq!(
+                (p.datums.len(), p.dimensions.len(), p.tolerances.len()),
+                expected,
+                "{omitted}"
+            );
         }
     }
 }

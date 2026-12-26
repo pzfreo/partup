@@ -1,3 +1,4 @@
+mod common;
 use partup::{
     Model, evaluate, export_step,
     ir::{Boolean, Motion, Operation},
@@ -12,9 +13,14 @@ fn model(body: &str) -> Result<Model, String> {
     )
 }
 fn near(a: f64, b: f64) {
-    assert!((a - b).abs() < 1e-6, "{a} differs from {b}")
+    common::assert_close(a, b, 1e-6);
 }
 fn verify(m: &Model, volume: f64) {
+    common::verify_step_volume(m, volume, 1e-6);
+}
+// Singular tangent inner voids intentionally touch the outer shell along a generator,
+// so SpringRep's self-intersection check flags the contact even though the two shells are valid.
+fn verify_tangent_cavity(m: &Model, volume: f64) {
     near(m.measurements().volume, volume);
     let data = export_step(m).unwrap();
     let read = springrep::step::read(data.as_bytes(), "m6").unwrap();
@@ -328,7 +334,11 @@ fn tangent_blind_cavity_uses_two_closed_shells() {
         let text = export_step(&m).unwrap();
         assert_eq!(text.contains("BREP_WITH_VOIDS"), void);
         if void {
-            verify(&m, 960. - 16. * PI);
+            if x == -4. {
+                verify_tangent_cavity(&m, 960. - 16. * PI);
+            } else {
+                verify(&m, 960. - 16. * PI);
+            }
         }
     }
 }
@@ -460,14 +470,18 @@ fn named_difference_does_not_double_back_on_a_tangent_plane() {
     // A radius-1.5 cavity is tangent to either Y wall of a 14 by 10 block.
     // The wall still has its full rectangular boundary, and the cavity
     // contributes two cap disks and a cylinder independently of the offset.
-    for y in [-3.5, 3.5, 2.75] {
+    for y in [-3.5_f64, 3.5, 2.75] {
         let m = model(&format!(
             "sketch s on xy {{ a=rect(14,10) }} stock=extrude(s,9)
             sketch p on xy(1) {{ disk=circle(r:1.5,center:[1,{y}]) }}
             pin=extrude(p,5) cavity=difference(stock,pin)"
         ))
         .unwrap();
-        verify(&m, 1260. - 11.25 * PI);
+        if y.abs() == 3.5 {
+            verify_tangent_cavity(&m, 1260. - 11.25 * PI);
+        } else {
+            verify(&m, 1260. - 11.25 * PI);
+        }
         let data = export_step(&m).unwrap();
         assert!(data.contains("BREP_WITH_VOIDS"));
         let b = springrep::step::read_part(data.as_bytes(), "check").unwrap();

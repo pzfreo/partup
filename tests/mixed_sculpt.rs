@@ -1,4 +1,5 @@
-use partup::{Model, evaluate, parse};
+mod common;
+use partup::{Model, evaluate, export_step, parse};
 use std::f64::consts::PI;
 fn mixed(a: &str, b: &str, round: f64, detail: f64) -> Result<Model, String> {
     let src = format!(
@@ -52,10 +53,12 @@ fn sculpt(bindings: &str, items: &str, detail: f64) -> Result<Model, String> {
 fn symmetric_groups() {
     // Two radius-2 spheres separated by 2 overlap in two height-1 caps.
     let expected = 2. * (32. * PI / 3. - PI * (2. - 1. / 3.));
-    let explicit = spheres("", "ball([-1,0,0],d:4),ball([1,0,0],d:4)")
-        .unwrap()
-        .measurements();
+    let model = spheres("", "ball([-1,0,0],d:4),ball([1,0,0],d:4)").unwrap();
+    let explicit = model.measurements();
     assert!((explicit.volume / expected - 1.).abs() < 0.01);
+    let brep = common::read_valid_step(&export_step(&model).unwrap());
+    assert_eq!(brep.solid_ids().count(), 1);
+    common::assert_close(springrep::measure::volume(&brep), explicit.volume, 1e-6);
     for (defs, items) in [
         ("", "ball([1,0,0],d:diameter,pair:true)"),
         ("", "group([ball([1,0,0],d:4),ball([-1,0,0],d:4)],blend:0)"),

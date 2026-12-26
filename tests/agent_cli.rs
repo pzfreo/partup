@@ -1,18 +1,19 @@
+mod common;
+use common::TempDir;
 use serde_json::Value;
-use std::{fs, path::PathBuf, process::Command};
-struct Dir(PathBuf);
+use std::{fs, process::Command};
+
+struct Dir(TempDir);
 impl Dir {
     fn new(label: &str) -> Self {
-        let p = std::env::temp_dir().join(format!("partup-agent-{}-{label}", std::process::id()));
-        fs::create_dir(&p).unwrap();
-        Self(p)
+        Self(TempDir::new(&format!("agent-{label}")))
     }
     fn write(&self, path: &str, s: &str) {
-        fs::write(self.0.join(path), s).unwrap()
+        self.0.write(path, s);
     }
     fn run(&self, args: &[&str], status: i32) -> Value {
         let out = Command::new(env!("CARGO_BIN_EXE_partup"))
-            .current_dir(&self.0)
+            .current_dir(self.0.path())
             .args(args)
             .arg("--json")
             .output()
@@ -20,11 +21,6 @@ impl Dir {
         assert_eq!(out.status.code(), Some(status), "{out:?}");
         assert!(out.stderr.is_empty(), "{out:?}");
         serde_json::from_slice(&out.stdout).unwrap()
-    }
-}
-impl Drop for Dir {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap()
     }
 }
 const STOCK: &str = r#"partdown 2 part "Block" {
@@ -60,7 +56,7 @@ fn diagnostics_and_atomic_output() {
         "E_EXISTS"
     );
     assert_eq!(fs::read_to_string(d.0.join("a.step")).unwrap(), "keep");
-    assert_eq!(fs::read_dir(&d.0).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(d.0.path()).unwrap().count(), 2);
     assert_eq!(
         d.run(&["build", "a.part", "-o", "no/out.step"], 1)["errors"][0]["code"],
         "E_OUTPUT"
@@ -89,14 +85,54 @@ fn png_preview() {
     assert_eq!(d.run(&["render", "block.part"], 0)["ok"], true);
     let png = fs::read(d.0.join("block.png")).unwrap();
     assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
-    assert_eq!(&png[37..41], b"IDAT");
+    let mut cursor = 8;
+    let mut idat = Vec::new();
+    let mut saw_ihdr = false;
+    let mut saw_iend = false;
+    while cursor + 12 <= png.len() {
+        let len = u32::from_be_bytes(png[cursor..cursor + 4].try_into().unwrap()) as usize;
+        let kind = &png[cursor + 4..cursor + 8];
+        let payload_end = cursor
+            .checked_add(8)
+            .and_then(|s| s.checked_add(len))
+            .unwrap();
+        let chunk_end = payload_end.checked_add(4).unwrap();
+        assert!(chunk_end <= png.len());
+        let payload = &png[cursor + 8..payload_end];
+        let crc = u32::from_be_bytes(png[payload_end..chunk_end].try_into().unwrap());
+        assert_eq!(crc, crc32fast::hash(&png[cursor + 4..payload_end]));
+        match kind {
+            b"IHDR" => {
+                assert_eq!(cursor, 8);
+                assert!(!saw_ihdr);
+                assert_eq!(len, 13);
+                assert_eq!(u32::from_be_bytes(payload[0..4].try_into().unwrap()), 768);
+                assert_eq!(u32::from_be_bytes(payload[4..8].try_into().unwrap()), 768);
+                assert_eq!(&payload[8..13], &[8, 2, 0, 0, 0]);
+                saw_ihdr = true;
+            }
+            b"IDAT" => idat.extend_from_slice(payload),
+            b"IEND" => {
+                assert_eq!(len, 0);
+                saw_iend = true;
+                cursor = chunk_end;
+                break;
+            }
+            _ => {}
+        }
+        cursor = chunk_end;
+    }
+    assert!(saw_ihdr && saw_iend && cursor == png.len());
     let mut raw = vec![];
-    flate2::read::ZlibDecoder::new(&png[41..])
+    flate2::read::ZlibDecoder::new(idat.as_slice())
         .read_to_end(&mut raw)
         .unwrap();
     assert_eq!(raw.len(), 768 * (768 * 3 + 1));
     assert_ne!(raw[1], raw[384 * (768 * 3 + 1) + 384 * 3 + 1]);
-    d.run(&["render", "block.part"], 1);
+    assert_eq!(
+        d.run(&["render", "block.part"], 1)["errors"][0]["code"],
+        "E_EXISTS"
+    );
 }
 #[test]
 fn quoted_parts_and_step_attachment() {

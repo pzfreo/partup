@@ -680,3 +680,136 @@ impl Model {
     }
 }
 pub mod precise;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::{PI, TAU};
+
+    fn sweep(section: Section, plane: Plane, base: f64, height: f64) -> Model {
+        Model {
+            metadata: Metadata::default(),
+            frames: Default::default(),
+            frame_sets: Default::default(),
+            hole: None,
+            pmi: Requirements::default(),
+            name: "Test".into(),
+            parameters: vec![],
+            first: SweepFeature {
+                feature: "body".into(),
+                sketch: "s".into(),
+                profile: "p".into(),
+                section,
+                plane,
+                base,
+                height,
+                motion: Motion::Linear,
+                op: Boolean::Add,
+                support: None,
+            },
+            following: vec![],
+            topology: Topology::default(),
+            evaluated: None,
+        }
+    }
+
+    #[test]
+    fn plane_world_and_local_are_inverses() {
+        for plane in [Plane::Xy, Plane::Xz, Plane::Yz] {
+            let p = [3.5, -2.25, 7.75];
+            let local = plane.local(p);
+            assert_eq!(plane.world([local[0], local[1]], local[2]), p);
+        }
+    }
+
+    #[test]
+    fn topology_face_and_edge_lookup() {
+        let mut t = Topology::default();
+        t.faces.insert("a.top".into(), 1);
+        t.faces.insert("a.split".into(), 2);
+        assert!(t.face("a.top").is_ok());
+        assert!(t.face("missing").unwrap_err().contains("missing"));
+        assert!(t.face("a.split").unwrap_err().contains("ambiguous"));
+
+        let loc = EdgeLocation {
+            start: [0., 0., 0.],
+            end: [1., 0., 0.],
+        };
+        t.edges
+            .insert(("a.top".into(), "b.side".into()), vec![loc.clone()]);
+        assert_eq!(t.edge("a.top", "b.side").unwrap(), &loc);
+        assert_eq!(t.edge("b.side", "a.top").unwrap(), &loc);
+        assert!(t.edge("a.top", "missing").is_err());
+    }
+
+    #[test]
+    fn analytic_measurements_cover_primitives_holes_and_arcs() {
+        let mut plate = sweep(
+            Section::Rectangle {
+                width: 10.,
+                depth: 6.,
+                bore: None,
+            },
+            Plane::Xy,
+            1.,
+            4.,
+        );
+        plate.hole = Some(ThroughHole {
+            name: "h".into(),
+            center: [2., 0.],
+            diameter: 2.,
+        });
+        let m = plate.measurements();
+        let expected_area = 60. - PI;
+        assert!((m.volume - expected_area * 4.).abs() < 1e-10);
+        assert_eq!(m.dimensions, [10., 6., 4.]);
+        assert!((m.centroid[0] - (-2. * PI / expected_area)).abs() < 1e-10);
+        assert!((m.centroid[2] - 3.).abs() < 1e-10);
+        assert_eq!(m.diameters, vec![2.]);
+
+        // Semicircle in contours checks arc segment area and centroid moment.
+        let semi = sweep(
+            Section::Contours(vec![vec![vec![
+                Edge::Line([-2., 0.], [2., 0.]),
+                Edge::Arc {
+                    center: [0., 0.],
+                    radius: 2.,
+                    start: 0.,
+                    sweep: PI,
+                },
+            ]]]),
+            Plane::Xy,
+            0.,
+            3.,
+        );
+        let sm = semi.measurements();
+        assert!((sm.volume - 6. * PI).abs() < 1e-10);
+        assert!((sm.centroid[1] - 8. / (3. * PI)).abs() < 1e-10);
+        assert_eq!(sm.dimensions, [4., 2., 3.]);
+
+        // Clockwise full circular hole records diameter.
+        let ring = sweep(
+            Section::Contours(vec![vec![
+                vec![Edge::Arc {
+                    center: [0., 0.],
+                    radius: 4.,
+                    start: 0.,
+                    sweep: TAU,
+                }],
+                vec![Edge::Arc {
+                    center: [0., 0.],
+                    radius: 1.,
+                    start: 0.,
+                    sweep: -TAU,
+                }],
+            ]]),
+            Plane::Xz,
+            0.,
+            2.,
+        );
+        let rm = ring.measurements();
+        assert!((rm.volume - 30. * PI).abs() < 1e-10);
+        assert_eq!(rm.diameters, vec![2.]);
+        assert_eq!(rm.dimensions, [8., 2., 8.]);
+    }
+}

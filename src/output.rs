@@ -84,3 +84,73 @@ impl Drop for Pending<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct Dir(PathBuf);
+    impl Dir {
+        fn new() -> Self {
+            let base = std::env::temp_dir();
+            let pid = std::process::id();
+            for _ in 0..1024 {
+                let id = SEQ.fetch_add(1, Ordering::Relaxed);
+                let dir = base.join(format!("partup-out-test-{pid}-{id}"));
+                match fs::create_dir(&dir) {
+                    Ok(()) => return Self(dir),
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                    Err(e) => panic!("failed to create temp dir: {e}"),
+                }
+            }
+            panic!("could not allocate unique temp dir");
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn stages_new_and_forced_outputs_and_cleans_up_on_drop() {
+        let dir = Dir::new();
+        let input = dir.0.join("design.part");
+        let output = dir.0.join("design.step");
+        fs::write(&input, "part").unwrap();
+
+        // Dropping without publish cleans up the staged temporary file.
+        {
+            let _pending = Pending::new(&output, &input, false).unwrap();
+            assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+        }
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+
+        // Fresh publish creates the target file and cleans up the staging file.
+        Pending::new(&output, &input, false)
+            .unwrap()
+            .publish(b"v1")
+            .unwrap();
+        assert_eq!(fs::read(&output).unwrap(), b"v1");
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+
+        // Refuses overwrite without --force.
+        let err = Pending::new(&output, &input, false).err().unwrap();
+        assert_eq!(err[0]["code"], "E_EXISTS");
+
+        // Replaces atomically with --force and leaves no staging file behind.
+        Pending::new(&output, &input, true)
+            .unwrap()
+            .publish(b"v2")
+            .unwrap();
+        assert_eq!(fs::read(&output).unwrap(), b"v2");
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+
+        // Refuses to overwrite source input even with --force.
+        let err = Pending::new(&input, &input, true).err().unwrap();
+        assert_eq!(err[0]["code"], "E_OUTPUT");
+    }
+}

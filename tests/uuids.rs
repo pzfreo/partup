@@ -1,4 +1,5 @@
 #![cfg(feature = "ap242")]
+mod common;
 use haecceity::p21::{Attribute as A, Document, RawEntity};
 use partup::{UuidPolicy, evaluate, export_ap242_with_uuids, parse};
 use std::{collections::BTreeMap, fs, process::Command};
@@ -101,8 +102,7 @@ fn part_namespace_override() {
 
 #[test]
 fn cli_defaults_and_opt_out() {
-    let dir = std::env::temp_dir().join(format!("partup-uuid-{}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
+    let dir = common::TempDir::new("uuid");
     let output = dir.join("model.step");
     let build = |file: &str, flags: &[&str]| {
         let result = Command::new(env!("CARGO_BIN_EXE_partup"))
@@ -137,5 +137,5 @@ fn cli_defaults_and_opt_out() {
             .contains("invalid UUID")
     );
     assert!(build(blank, &["--no-uuids", "--uuid-namespace", NS]).is_err());
-    fs::remove_dir(dir).unwrap();
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
