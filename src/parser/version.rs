@@ -28,7 +28,7 @@ pub fn document_header(source: &str) -> Result<DocumentHeader, String> {
     document(source).map(|(header, _)| header)
 }
 
-pub(super) fn document(source: &str) -> Result<(DocumentHeader, Reader<'_>), String> {
+pub(crate) fn document(source: &str) -> Result<(DocumentHeader, Reader<'_>), String> {
     let mut r = Reader::new(source);
     r.expect("partdown")?;
     r.skip();

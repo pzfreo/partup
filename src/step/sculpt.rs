@@ -799,7 +799,6 @@ fn raster(facets: &[[P; 3]]) -> Result6<Grid> {
     Ok(g)
 }
 
-#[path = "simplify.rs"]
 mod simplify;
 impl Grid {
     // Resolve ambiguous checkerboard faces before making dual edges.

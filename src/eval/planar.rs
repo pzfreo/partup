@@ -1,6 +1,5 @@
 //! SpringRep planar adapter. Resolve in sketch coordinates, retaining lines,
 //! circular arcs and analytic ellipse parameters in the kernel-independent model.
-#[path = "lettering.rs"]
 mod lettering;
 use super::math::*;
 use crate::{

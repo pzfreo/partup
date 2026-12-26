@@ -2978,7 +2978,6 @@ fn wrapped(f: &SweepFeature, stock: &Brep, key: &str) -> Result6<Brep> {
     combine(&tools, &outer, Boolean::Intersect)
 }
 
-#[path = "sculpt.rs"]
 mod sculpt;
 
 // A mitred start bevel on a prismatic base can be built before attaching

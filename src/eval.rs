@@ -1,14 +1,19 @@
-#[path = "planar.rs"]
 mod planar;
 use crate::{ast::*, ir::*};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[path = "math.rs"]
 mod math;
 use math::*;
 pub(crate) use math::{Env, Overrides, numeric_overrides};
-pub(crate) fn check_bindings(items: &[Binding]) -> Result<(), String> {
-    bindings(items, &Default::default(), Env::new()).map(|_| ())
+/// Diagnostic only: validate declarations and binding defaults through the
+/// first sketch keyword or tube opening. No geometry or frame resolution is attempted.
+pub fn check_preamble(source: &str) -> Result<(), String> {
+    let preamble = crate::parser::preamble_declarations(source)?;
+    let (env, _, _) = bindings(&preamble.bindings, &Default::default(), Env::new())?;
+    if let Some(com) = &preamble.center_of_mass {
+        xyz(com, &env)?;
+    }
+    Ok(())
 }
 
 fn has_location_prefix(err: &str) -> bool {
@@ -2334,7 +2339,6 @@ pub fn compile(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<crate::
     }
     resolve(part, &numeric_overrides(overrides), Env::new(), None)
 }
-#[path = "imports.rs"]
 mod imports;
 pub(crate) use imports::compile_component;
 pub use imports::{compile_at, evaluate_at};
@@ -2529,6 +2533,9 @@ fn resolve(
         name: part.name.clone(),
         parameters,
     };
+    if let Some(com) = &part.center_of_mass {
+        model.metadata.center_of_mass_mm = Some(xyz(com, &env)?);
+    }
     for (&index, point) in &part.color_points {
         model
             .metadata
