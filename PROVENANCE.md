@@ -1042,3 +1042,7 @@ For a polyline turn through angle θ, the tangent setback is R sin θ / (1 + cos
 ### Straight seams in whole-feature finishes (2026-12-26)
 
 Rechecked the pinned MIT rear mount in the #49 entry above through line 24. The call selects the bevel as a whole. A shared straight line on a regular cone or cylinder lies along a generator, so its surface normal is constant there. Matching outward normals along that line imply a smooth join. This inference does not extend to arbitrary curves. A rounded rectangle integral checks both end rounds. A polygon with two square and two rounded corners checks the tangent lines of the two surviving bevel ridges. The public mount still requires a compound endpoint.
+
+### Circular sketch tracks (2026-12-26)
+
+The MIT [cam](https://github.com/letazancode/claude-3d-builds/blob/fa2d53449a3dfe7c8356695c60f2af1f716740a7/builds/kinetic-wave-sculpture/source/cam.part.txt#L30) listed under “Sculpt groups and colour points” uses `track(profile)` on an eccentric disk. The profile is the original sketch. The evaluated circle is retained in world coordinates. Neither a fixed reference point nor a motion constraint follows from the part alone. An independent XZ disk checks plane sign, sketch offset, parameter variation and volume.

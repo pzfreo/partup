@@ -690,3 +690,7 @@ The [wall-only form](guide/partdown-3/index.md#closed-shells) applies the existi
 ### Finished caps and tangent endpoints
 
 A shell point on the immediately preceding edge finish selects from its finished body, including inherited caps. Earlier feature references keep their provenance filter. Trims, holes and boundary checks still apply. A circular bend can consume an entire straight segment, including the last. The sweep omits a zero-length line and rejects negative remaining lengths. See [the independent controls](../tests/parallels.rs).
+
+### Circular tracks (#53)
+
+`frame rail = track(race)` stores the original principal-plane circle in `model.metadata.tracks["rail"]`. The entry records the sketch name, world centre in mm, plane normal and radius in mm. A later cut or chamfer does not redefine the track. A track has no fixed pose. Using it as a static sketch or joint frame fails. Noncircular profiles and moving follower constraints are outside this subset. STEP export omits the track.

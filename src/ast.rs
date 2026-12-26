@@ -431,6 +431,7 @@ pub struct FrameDecl {
 }
 #[derive(Debug, PartialEq)]
 pub enum Placement {
+    Track(String),
     Spin {
         seed: Box<Placement>,
         count: Expr,

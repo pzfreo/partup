@@ -8,6 +8,7 @@ entry = countersink_d: length | counterbore_d: length, counterbore_depth: length
 frame name = place(origin: triple, z: triple [, x: triple])
 frame name = place(face, at: pair|triple [, x: triple])
 frame name = axis(holeName, at: face)
+frame name = track(sketch)
 frame name = spin(place(...), count: integer, about: x|y|z)
 shell(open: opening [+ opening ...], wall: length)
 opening = feature.face | feature.near(triple)
@@ -218,3 +219,20 @@ part "Pilot pair" {
   through = hole(stock.top,at:[6,0],thread:"M5")
 }
 ```
+
+## Circular tracks
+
+A track names a circle in an earlier sketch on XY, XZ or YZ. Here the centre is (3, −2, −1) mm in world coordinates. The sketch lies at Y = −2 mm because the XZ normal points toward −Y.
+
+**`track.part`**
+
+```text
+partdown 2
+part "Eccentric disk" {
+  sketch race on xz(2) { rim = circle(r:4,center:[3,-1]) }
+  disk = extrude(race,6,both:true)
+  frame rail = track(race)
+}
+```
+
+The model retains the original circle in `metadata.tracks`. It supplies no fixed attachment pose or follower motion. STEP contains the disk alone.

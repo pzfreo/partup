@@ -485,7 +485,7 @@ fn history<'a>(
     parameters: &mut Vec<Parameter>,
     loader: Option<&mut imports::Loader<'_>>,
     reversed: &mut BTreeSet<String>,
-) -> Result<(SweepFeature, Vec<Operation>), String> {
+) -> Result<(SweepFeature, Vec<Operation>, crate::ir::Metadata), String> {
     let mut loader = loader;
     let root = loader.as_ref().map(|l| l.root);
     let defaults = BTreeMap::new();
@@ -2035,7 +2035,49 @@ fn history<'a>(
             }
         }
     }
-    Ok((first.ok_or("missing solid operation")?, following))
+    let mut metadata = part.metadata.clone();
+    for frame in &part.frames {
+        let Placement::Track(id) = &frame.definition else {
+            continue;
+        };
+        let (sketch, plane, offset, _, _, section) = sketches
+            .get(id)
+            .ok_or_else(|| format!("unknown track sketch {id}"))?;
+        if !matches!(sketch.support, Support::Plane(_)) {
+            return Err("track requires a principal-plane sketch".into());
+        }
+        let (center, radius) = match section {
+            Section::Circle { diameter } => ([0., 0.], diameter / 2.),
+            Section::Contours(islands) if islands.len() == 1 && islands[0].len() == 1 => {
+                let [
+                    Edge::Arc {
+                        center,
+                        radius,
+                        sweep,
+                        ..
+                    },
+                ] = islands[0][0].as_slice()
+                else {
+                    return Err("track requires one circle".into());
+                };
+                if sweep.abs() != std::f64::consts::TAU {
+                    return Err("track requires one circle".into());
+                }
+                (*center, *radius)
+            }
+            _ => return Err("track requires one circle".into()),
+        };
+        metadata.tracks.insert(
+            frame.name.clone(),
+            crate::ir::CircularTrack {
+                sketch: id.clone(),
+                center_mm: plane.world(center, *offset),
+                normal: plane.world([0., 0.], 1.),
+                radius_mm: radius,
+            },
+        );
+    }
+    Ok((first.ok_or("missing solid operation")?, following, metadata))
 }
 pub fn evaluate(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<Model, String> {
     if !part.imports.is_empty() {
@@ -2065,7 +2107,7 @@ fn resolve(
         .collect();
     let (mut env, mut parameters, special) = bindings(&part.bindings, &early, env)?;
     let mut reversed = BTreeSet::new();
-    let (first, mut following) = history(
+    let (first, mut following, metadata) = history(
         part,
         &mut env,
         special,
@@ -2234,7 +2276,7 @@ fn resolve(
         evaluated: None,
         frames: Default::default(),
         frame_sets: Default::default(),
-        metadata: part.metadata.clone(),
+        metadata,
         hole: through,
         pmi,
         name: part.name.clone(),
@@ -2419,8 +2461,9 @@ fn frames(
             .cloned()
             .ok_or_else(|| format!("not a planar cap: {key}"))
     };
+    let mut seen = BTreeSet::new();
     for decl in &part.frames {
-        if sets.contains_key(&decl.name) || out.contains_key(&decl.name) {
+        if !seen.insert(&decl.name) {
             return Err(format!("duplicate frame {}", decl.name));
         }
         if let Placement::Axis { hole, support } = &decl.definition
@@ -2499,6 +2542,7 @@ fn frames(
             continue;
         }
         let frame = match &decl.definition {
+            Placement::Track(_) => continue,
             Placement::Explicit { .. } => explicit_frame(&decl.definition, env)?,
             Placement::Spin { seed, count, axis } => {
                 sets.insert(decl.name.clone(), spin_frames(seed, count, *axis, env)?);

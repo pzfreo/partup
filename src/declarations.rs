@@ -297,7 +297,10 @@ impl Reader<'_> {
     pub(super) fn frame(&mut self) -> Result<FrameDecl, String> {
         let name = self.ident()?.into();
         self.expect("=")?;
-        let definition = if self.take("spin") {
+        let definition = if self.take("track") {
+            self.expect("(")?;
+            Placement::Track(self.ident()?.into())
+        } else if self.take("spin") {
             for t in ["(", "place", "(", "origin"] {
                 self.expect(t)?;
             }

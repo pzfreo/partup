@@ -8,8 +8,18 @@ pub enum ParameterType {
     Ratio,
 }
 
+/// A circular track in world coordinates, with no implied follower pose.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CircularTrack {
+    pub sketch: String,
+    pub center_mm: [f64; 3],
+    pub normal: [f64; 3],
+    pub radius_mm: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Metadata {
+    pub tracks: std::collections::BTreeMap<String, CircularTrack>,
     /// Direct text profiles indexed by sketch and profile, with their face and literal.
     pub lettering: std::collections::BTreeMap<String, (String, String)>,
     /// Declared internal thread by feature. The solid contains the pilot only.

@@ -570,3 +570,39 @@ fn principal_clips_keep_the_signed_normal_half() {
         }
     }
 }
+
+#[test]
+fn track_preserves_the_sketch_circle_without_inventing_a_pose() {
+    let src = r#"partdown 2 part "Race" {
+        param size: length = 4 mm
+        sketch race on xz(2) { rim=circle(r:size,center:[3,-1]) }
+        disk=extrude(race,6,both:true)
+        frame rail=track(race)
+    }"#;
+    let part = parse(src).unwrap();
+    for size in [4., 5.] {
+        let m = evaluate(&part, &BTreeMap::from([("size".into(), size)])).unwrap();
+        let t = &m.metadata.tracks["rail"];
+        assert_eq!(t.sketch, "race");
+        assert_eq!(t.center_mm, [3., -2., -1.]);
+        assert_eq!(t.normal, [0., -1., 0.]);
+        close(t.radius_mm, size);
+        assert!(!m.frames.contains_key("rail"));
+        assert!(!m.frame_sets.contains_key("rail"));
+        verify_step(&m, 1, 6. * PI * size * size);
+    }
+    for bad in [
+        src.replace("track(race)", "track(absent)"),
+        src.replace("circle(r:size,center:[3,-1])", "rect(6,4)"),
+        src.replace("track(race)", "track(race) frame rail=track(race)"),
+        src.replace(
+            "track(race)",
+            "track(race) sketch plane on rail { hole=circle(r:1) }",
+        ),
+    ] {
+        assert!(
+            evaluate(&parse(&bad).unwrap(), &Default::default()).is_err(),
+            "{bad}"
+        );
+    }
+}

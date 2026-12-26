@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Circular tracks (#53)
+
+The pinned MIT cam builds with a track on the original disk sketch. Track metadata stores a world circle. Do not treat the centre as a static frame or assume a follower location. See tests/public_forms.rs for an eccentric XZ disk and invalid frame controls.
+
 ## Straight tangent seams (#49)
 
 Whole-feature selectors skip smooth straight seams on planes, cylinders and cones. The rear mount prefix now reaches a multi-face rolling endpoint at line 24. Keep explicit point selections strict and see tests/finish_controls.rs for mixed sharp and tangent ridges.

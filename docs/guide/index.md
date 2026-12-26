@@ -4,7 +4,7 @@ PartUp turns a text description of a mechanical part or assembly into a STEP fil
 
 ## Partdown 2
 
-[Language reference](partdown-2/reference/index.md) · [Download 116 examples](partdown-2/reference/examples.zip)
+[Language reference](partdown-2/reference/index.md) · [Download 117 examples](partdown-2/reference/examples.zip)
 
 If your file starts with `partdown 2`, [build your first part](partdown-2/index.md) or [download the printable guide and reference](partdown-2/partdown-2.pdf).
 
