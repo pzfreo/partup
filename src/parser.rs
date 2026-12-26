@@ -11,6 +11,7 @@ mod sketch_parser;
 use crate::ast::*;
 use crate::ir::{Metadata, ParameterType};
 struct Reader<'a> {
+    version: LanguageVersion,
     nodes: usize,
     formulas: std::collections::BTreeMap<String, usize>,
     source: &'a str,
@@ -52,6 +53,7 @@ impl<'a> Reader<'a> {
         Self {
             source,
             rest: source,
+            version: LanguageVersion::V2,
             nodes: 0,
             formulas: Default::default(),
         }
@@ -770,7 +772,7 @@ impl<'a> Reader<'a> {
         }
         let (value, tail) = self.rest.split_at(n);
         if tail.starts_with(ident_char)
-            && !["deg", "rad", "mm", "cm", "m"].iter().any(|unit| {
+            && !["deg", "rad", "mm", "cm", "m", "inch"].iter().any(|unit| {
                 tail.strip_prefix(unit)
                     .is_some_and(|t| !t.starts_with(ident_char))
             })
@@ -839,9 +841,16 @@ impl<'a> Reader<'a> {
                 ))
             }
         } else if self.rest.starts_with(|c: char| c.is_ascii_digit()) {
-            let n = self.number()?;
+            let mut n = self.number()?;
             let rest = self.rest;
-            let unit = if self.take("mm") {
+            let unit = if self.version == LanguageVersion::V3 && self.take("inch") {
+                // Lower per file before dimension and parameter checks.
+                n *= 25.4;
+                if !n.is_finite() {
+                    return Err(self.error("inch length overflow"));
+                }
+                Some(Unit::Mm)
+            } else if self.take("mm") {
                 Some(Unit::Mm)
             } else if self.take("cm") {
                 Some(Unit::Cm)
@@ -978,7 +987,7 @@ fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> Result<Bind
             .ok_or_else(|| {
                 r.error_at(
                     value.span.start,
-                    "cannot infer parameter type: use an explicit type or a literal in mm",
+                    "cannot infer parameter type: use an explicit type or a literal in mm or inch",
                 )
             })?;
         let range = if r.take("in") {

@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Tapered walls and inch lengths (#108)
+
+Partdown 3 lowers inch literals to millimetres in the per-document reader. V2 still rejects them. The downward draft and open loft already matched the geometric evidence. See tests/grid_tubes.rs for the integrated areas, and tests/versions.rs for the dimension and range checks.
+
 ## Read-only evidence review
 
 See [the per-design register](PROVENANCE.md#public-evidence-recheck-2026-12-26). #45 now has a confirmed slot-first closure and a slot X direction. Finite travel and frame-to-feature association remain open. #44 has a two-component threaded fit, but the nominal tee nut still gives no pilot. #51 supplies a flag without an arc construction. #104 includes an empty sweep list in V3. Do not treat the unconfirmed licence status as a requirement to skip public files.

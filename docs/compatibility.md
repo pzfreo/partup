@@ -2,7 +2,7 @@
 
 `document_header` returns the file's language version and document kind before geometry evaluation. The CLI, part reader, assembly reader and sibling loaders use the same header grammar. An unsupported version fails at its token. The root language appears as a number in `partup info --json`. It does not identify the versions of dependencies.
 
-The [Partdown 3 preview](guide/partdown-3/index.md) uses the shared operations below. It additionally lowers an untyped parameter with a literal millimetre default to a length binding, including bounds and overrides. This is deliberately narrow. An untyped bare number could mean a count or ratio. PartUp refuses to guess. Version 2 still requires explicit types. Mixed-version imports and assemblies are a PartUp compatibility choice.
+The [Partdown 3 preview](guide/partdown-3/index.md) uses the shared operations below. It additionally lowers an untyped parameter with a literal millimetre or inch default to a length binding, including bounds and overrides. This is deliberately narrow. An untyped bare number could mean a count or ratio. PartUp refuses to guess. Version 2 still requires explicit types. Mixed-version imports and assemblies are a PartUp compatibility choice.
 
 Source arguments keep their dimensions through sibling imports, imported tools and nested assembly instances. PartUp checks compatibility at the receiving declaration. Bare numeric overrides retain their contextual units. In a supported sibling, a parameter may follow a sketch and refer to preceding bindings. Reading declarations does not build the sibling solid. For a body that cannot be parsed, only the existing limited declaration scan is available.
 

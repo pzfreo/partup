@@ -47,6 +47,7 @@ pub(super) fn document(source: &str) -> Result<(DocumentHeader, Reader<'_>), Str
             )));
         }
     };
+    r.version = version;
     r.rest = &r.rest[token.len()..];
     let kind = if r.take("assembly") {
         DocumentKind::Assembly

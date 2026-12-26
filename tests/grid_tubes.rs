@@ -199,3 +199,42 @@ fn v3_skin_keeps_samples_on_one_face_and_offsets_along_the_normal() {
         assert!(read(3, &src.replace("[12, 2, 16]", "[12, 2, 17]")).is_err());
     }
 }
+
+#[test]
+fn v3_open_tapers_keep_normal_thickness() {
+    // The straight spans between corner centres stay 16 and 8. At height
+    // z the section is a 16 by 8 core dilated by r = 4+z. Integrate
+    // 128 + 48r + πr². The inner section loses sqrt(2) horizontally.
+    let tray = read(
+        3,
+        "sketch s on xy(4) { a=rect(32,24,corner:8) }
+        box=extrude(s,4,down:true,draft:45 deg)
+        inset=shell(open:box.top,wall:1)",
+    )
+    .unwrap();
+    let f = |r: f64| 128. * r + 24. * r * r + PI * r.powi(3) / 3.;
+    let d = 2_f64.sqrt();
+    let volume = f(8.) - f(4.) - f(8. - d) + f(5. - d);
+    assert!((measure::volume(&tray) - volume).abs() < LINEAR);
+    for r in [6., 6. - d] {
+        surface(&tray, [8. + r, 0., 2.]);
+        surface(&tray, [8. + r / d, 4. + r / d, 2.]);
+    }
+    surface(&tray, [0., 0., 1.]);
+    // A 3:4 slope gives radial setback 5/4 of the wall length.
+    // Integrate the two frusta in inches, converting only at the end.
+    let pot = read(
+        3,
+        "sketch a on xy { disk=circle(d:1 inch) }
+        sketch b on xy(1 inch) { rim=circle(d:2.5 inch) }
+        pot=loft([a,b]) cup=shell(open:pot.top,wall:0.1 inch)",
+    )
+    .unwrap();
+    let frustum = |a: f64, b: f64, h: f64| PI * h * (a * a + a * b + b * b) / 3.;
+    let volume = (frustum(0.5, 1.25, 1.) - frustum(0.45, 1.125, 0.9)) * 25.4_f64.powi(3);
+    assert!((measure::volume(&pot) - volume).abs() < LINEAR);
+    for r in [0.875, 0.75] {
+        surface(&pot, [0., 25.4 * r, 12.7]);
+    }
+    surface(&pot, [0., 0., 2.54]);
+}

@@ -51,9 +51,25 @@ fn explicit_and_inferred_lengths_share_geometry_and_range_checks() {
         assert!((m.measurements().volume - 90.).abs() < 1e-9);
         assert!(evaluate(&part, &BTreeMap::from([("width".into(), 13.)])).is_err());
     }
-    for value in ["8", "4 + 4", "8 inch"] {
+    for value in ["8", "4 + 4", "8 inches", "8 in"] {
         assert!(parse(&block.replace("8 mm", value)).is_err());
     }
+    // 8 inches is legal syntax but outside the 4..12 mm range.
+    let large = parse(&block.replace("8 mm", "8 inch")).unwrap();
+    assert!(evaluate(&large, &Default::default()).is_err());
+    let imperial = block
+        .replace("8 mm", "0.25 inch")
+        .replace("4 mm", "0.125inch")
+        .replace("12 mm", "0.5 inch");
+    let panel = evaluate(&parse(&imperial).unwrap(), &Default::default()).unwrap();
+    assert!((panel.measurements().volume - 63.5).abs() < 1e-9);
+    assert!(
+        parse(
+            &old.replace("width =", "width: length =")
+                .replace("8 mm", "0.25 inch")
+        )
+        .is_err()
+    );
     assert!(check_preamble(&block.replace("12 mm", "12 deg")).is_err());
 }
 

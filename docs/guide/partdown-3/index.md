@@ -44,9 +44,9 @@ Try changing `width:10` to `width:1 cm` in the holder. Both set the pad width to
 
 PartUp shares its existing [part and assembly operations](../partdown-2/reference/index.md) across versions. The preview uses the same geometry rules where no separate version rule has been established. This is a compatibility choice. It does not establish that every shared form has identical meaning in both languages.
 
-- Omit the parameter type only for a literal in `mm`, including a signed literal. Use an explicit type for expressions, counts, angles and ratios.
+- Omit the parameter type only for a literal in `mm` or `inch`, including a signed literal. Use an explicit type for expressions, counts, angles and ratios.
 - Continue to write lengths with units. PartUp still accepts contextual bare numbers in shared syntax.
-- Scaled imports, variable-pitch helix lists, modelled threads and inch literals remain unsupported. The existing gear undercut check still applies.
+- Scaled imports, variable-pitch helix lists and modelled threads remain unsupported. The existing gear undercut check still applies.
 - Unknown versions fail at the header. PartUp never retries a failed document in another language version.
 
 See the [pinned public syntax observations](https://github.com/pzfreo/partup/blob/main/PROVENANCE.md#partdown-3-source-observations) for the evidence behind this preview.
@@ -160,3 +160,22 @@ The first direction advances by (3,0,4) and the second by (0,1,0) per unit. Thei
 ## Static checks with an empty sweep
 
 The preview accepts `check no_collisions(sweep: [])`. An empty list checks the active assembly pose, just like `check no_collisions()`. Shared material fails the check. Nonempty sweeps remain unsupported. See [static checks](../partdown-2/reference/assemblies.md#static-assembly-checks) for clearance and contact.
+
+## Inch lengths and tapered walls
+
+One `inch` is 25.4 mm. Use the singular suffix, with or without a space. The range keyword `in` retains its existing meaning. Numeric CLI overrides of a length parameter are in millimetres.
+
+```text
+partdown 3
+part "Tapered socket" {
+  param height = 1 inch in 0.75 inch..2 inch
+  sketch base on xy { disk = circle(d:1 inch) }
+  sketch opening on xy(height) { rim = circle(d:2.5 inch) }
+  socket = loft([base, opening])
+  cup = shell(open:socket.top, wall:0.1 inch)
+}
+```
+
+At the default height, the radius grows by 0.75 inch per inch of rise. The wall is 0.1 inch thick **perpendicular to the slope**. The radial gap at equal heights is 0.1 × √(1 + 0.75²) = 0.125 inch. The floor is 0.1 inch thick.
+
+A positive draft narrows a downward extrusion as it travels away from the sketch. At depth h each straight side moves inward by h tan(angle). Rounded corner radii decrease by the same amount while the corners survive. See [the measurements behind this rule](https://github.com/pzfreo/partup/blob/main/PROVENANCE.md#downward-draft-and-tapered-walls-2026-12-26).
