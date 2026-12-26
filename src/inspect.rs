@@ -76,6 +76,7 @@ pub struct LoadedStep {
     faces: usize,
     warnings: Vec<String>,
     solid: Brep,
+    raw_step: Vec<u8>,
 }
 
 impl std::fmt::Debug for LoadedStep {
@@ -116,6 +117,7 @@ pub fn load_step(bytes: &[u8], name: &str) -> Result<LoadedStep> {
         faces,
         warnings,
         solid: import.brep,
+        raw_step: bytes.to_vec(),
     })
 }
 
@@ -140,6 +142,18 @@ impl LoadedStep {
     /// preview owns its mesh and remains a snapshot if the design changes.
     pub fn prepare_preview(&self) -> Result<crate::Preview> {
         crate::render::tessellate_body_with_fallback(&self.solid)
+    }
+
+    /// Borrow the original STEP bytes (preserving AP242 semantic PMI and face numbering).
+    pub fn raw_step(&self) -> &[u8] {
+        &self.raw_step
+    }
+
+    /// Survey recognized manufacturing features, repeated patterns, and AP242 PMI
+    /// from the original STEP bytes.
+    #[cfg(feature = "survey")]
+    pub fn survey(&self) -> Result<crate::SurveyReport> {
+        crate::survey::survey_step_bytes(&self.raw_step, &self.name)
     }
 
     pub fn render_png_with(&self, options: &RenderOptions) -> Result<Vec<u8>> {

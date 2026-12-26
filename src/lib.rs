@@ -118,6 +118,14 @@ impl Compiled {
     pub fn inspect(&self, options: &InspectOptions) -> InspectReport {
         inspect::inspect_brep(&self.solid, options)
     }
+
+    /// Survey recognized manufacturing features, repeated patterns, and AP242 PMI
+    /// in plain engineering terms.
+    #[cfg(feature = "survey")]
+    pub fn survey(&self) -> Result<SurveyReport> {
+        let step_data = self.export_step()?;
+        survey::survey_step_bytes(step_data.as_bytes(), &self.model.name)
+    }
 }
 
 pub fn parse_blank(source: &str) -> Result<Blank> {
@@ -146,4 +154,12 @@ mod render;
 pub use render::{
     ClipAxis, ClipPlane, CrossSection, DEFAULT_SLICE_COUNT, Preview, RenderOptions, RenderOutput,
     RenderView, parse_slice_spec, render_png, render_png_with,
+};
+#[cfg(feature = "survey")]
+mod survey;
+#[cfg(feature = "survey")]
+pub use survey::{
+    PmiDiffItem, PmiDiffReport, PmiReviewItem, RankedDiffReport, RankedDifference, SurveyDatum,
+    SurveyFaceAccounting, SurveyFeature, SurveyPattern, SurveyPmiItem, SurveyPmiSummary,
+    SurveyReport, diff_step_bytes_ranked, survey_step_bytes, survey_step_bytes_part,
 };
