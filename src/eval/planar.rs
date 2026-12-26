@@ -1,5 +1,7 @@
 //! SpringRep planar adapter. Resolve in sketch coordinates, retaining lines,
 //! circular arcs and analytic ellipse parameters in the kernel-independent model.
+mod ellipse;
+mod gear;
 mod lettering;
 use super::math::*;
 use crate::{
@@ -7,6 +9,8 @@ use crate::{
     ast::*,
     ir::{Edge, ParameterType, Section},
 };
+use ellipse::{ellipse_instances, elliptic_section, has_ellipse};
+use gear::gear;
 use springrep::{
     math::Vec2 as V,
     profile::{
@@ -166,76 +170,6 @@ fn checked_outline(edges: Vec<Geom>, retrace: impl FnOnce() -> Option<V>) -> R<R
         return Err(error(e));
     }
     Ok(r)
-}
-// Conceptual full-depth external spur gear. Circular lands and roots,
-// chordal involute flanks and radial relief below the base circle.
-fn gear(n: usize, m: f64, backlash: f64, pressure: f64, phase: f64) -> R<Region> {
-    // Full-depth rack undercut limit. At 20 degrees the minimum remains 18.
-    if !(3..=128).contains(&n) || n as f64 * pressure.sin().powi(2) < 2. || backlash < 0. {
-        return Err(Error::model(
-            "expected teeth above the rack undercut limit, at most 128, and nonnegative backlash",
-        ));
-    }
-    if !(0. ..PI / 2.).contains(&pressure) || pressure == 0. {
-        return Err(Error::model("invalid pressure angle"));
-    }
-    let pitch = m * n as f64 / 2.;
-    let base = pitch * pressure.cos();
-    let tip = pitch + m;
-    let root = pitch - 1.25 * m;
-    let step = TAU / n as f64;
-    let half = step / 4. - backlash / (2. * pitch) + pressure.tan() - pressure;
-    let param = |r: f64| ((r / base).powi(2) - 1.).max(0.).sqrt();
-    let lo = param(root);
-    let hi = param(tip);
-    let angle = |t: f64| half - (t - t.atan());
-    if angle(hi) <= 0. || angle(lo) >= step / 2. {
-        return Err(Error::model("gear backlash leaves invalid teeth"));
-    }
-    let mut edges = vec![];
-    for i in 0..n {
-        let a = phase + i as f64 * step;
-        let flank = |sign: f64, t: f64| polar(a + sign * angle(t)) * (base * t.hypot(1.));
-        if root < base {
-            edges.push(Geom::Line {
-                a: polar(a - half) * root,
-                b: flank(-1., lo),
-            });
-        }
-        for j in 0..12 {
-            let t = |k: usize| lo + (hi - lo) * k as f64 / 12.;
-            edges.push(Geom::Line {
-                a: flank(-1., t(j)),
-                b: flank(-1., t(j + 1)),
-            });
-        }
-        edges.push(Geom::Arc {
-            c: V::ZERO,
-            r: tip,
-            a0: a - angle(hi),
-            sweep: 2. * angle(hi),
-        });
-        for j in (0..12).rev() {
-            let t = |k: usize| lo + (hi - lo) * k as f64 / 12.;
-            edges.push(Geom::Line {
-                a: flank(1., t(j + 1)),
-                b: flank(1., t(j)),
-            });
-        }
-        if root < base {
-            edges.push(Geom::Line {
-                a: flank(1., lo),
-                b: polar(a + half) * root,
-            });
-        }
-        edges.push(Geom::Arc {
-            c: V::ZERO,
-            r: root,
-            a0: a + angle(lo),
-            sweep: step - 2. * angle(lo),
-        });
-    }
-    outline(edges)
 }
 // Two equal rounds can consume their shared edge. Intersect the outer
 // supporting lines and round that corner only if the full tangent disk
@@ -1364,72 +1298,6 @@ fn touching_islands(points: &[V], radii: &[f64]) -> R<Option<Section>> {
     contours(Region { loops }).map(Some)
 }
 
-// Preserve exact conics through rigid transformations. Separate profiles
-// must be disjoint, so use a conservative bounding circle test.
-fn ellipse_instances(ctx: &SketchEval, p: &Profile) -> R<Option<Vec<(crate::ir::Oval, f64)>>> {
-    let Profile::Transform(child, t) = p else {
-        if let Profile::Ellipse(w, h, c) = p {
-            let center = array(c.as_ref().map(|p| ctx.p(p)).transpose()?.unwrap_or(V::ZERO));
-            return Ok(Some(vec![(
-                crate::ir::Oval {
-                    center,
-                    radii: [ctx.positive(w)? / 2., ctx.positive(h)? / 2.],
-                },
-                0.,
-            )]));
-        }
-        return Ok(None);
-    };
-    let Some(items) = ellipse_instances(ctx, child)? else {
-        return Ok(None);
-    };
-    let mut result = vec![];
-    let mut copy = |delta: V, a: f64| -> R<()> {
-        let x = polar(a);
-        for (oval, angle) in &items {
-            if result.len() >= 1024 {
-                return Err(Error::model("ellipse pattern limit"));
-            }
-            let mut o = oval.clone();
-            o.center = array(delta + x * oval.center[0] + x.perp() * oval.center[1]);
-            result.push((o, angle + a));
-        }
-        Ok(())
-    };
-    match t.as_ref() {
-        Transform::Move(p) => copy(ctx.p(p)?, 0.)?,
-        Transform::Turn(e) => copy(V::ZERO, ctx.radians(e)?)?,
-        Transform::Spin(n, step) => {
-            let n = ctx.count(n)?;
-            let step = step
-                .as_ref()
-                .map(|e| ctx.radians(e))
-                .transpose()?
-                .unwrap_or(TAU / n as f64);
-            for i in 0..n {
-                copy(V::ZERO, step * i as f64)?;
-            }
-        }
-        Transform::Mirror(_) => return Err(Error::model("unsupported ellipse reflection")),
-        other => {
-            for delta in ctx.positions(other)? {
-                copy(delta, 0.)?;
-            }
-        }
-    }
-    for (i, (o, _)) in result.iter().enumerate() {
-        for (other, _) in &result[..i] {
-            let d = (o.center[0] - other.center[0]).hypot(o.center[1] - other.center[1]);
-            if d <= o.radii[0].max(o.radii[1]) + other.radii[0].max(other.radii[1]) {
-                return Err(Error::model(
-                    "ellipse copies need separated bounding circles",
-                ));
-            }
-        }
-    }
-    Ok(Some(result))
-}
-
 pub(super) fn section(sketch: &Sketch, env: &Env, formulas: &super::Formulas) -> R<Section> {
     supported_section(sketch, env, formulas, None)
 }
@@ -1699,139 +1567,6 @@ pub(super) fn centers(t: &Transform, env: &Env) -> R<Vec<[f64; 2]>> {
     Ok(ctx.positions(t)?.into_iter().map(array).collect())
 }
 
-fn has_ellipse(p: &Profile) -> bool {
-    match p {
-        Profile::Ellipse(..) => true,
-        Profile::Combine(a, _, b) => has_ellipse(a) || has_ellipse(b),
-        _ => false,
-    }
-}
-
-// Keep conics out of the circular-arc region engine. Resolve aliases in
-// declaration order, with the same precedence as other profile expressions.
-fn elliptic_section(sketch: &Sketch, ctx: &SketchEval) -> R<Section> {
-    use crate::ir::{Oval, Point};
-    #[derive(Clone)]
-    enum Shape {
-        Inset(Oval, f64),
-        Band(Oval, Option<Oval>, Option<[Point; 2]>),
-        Rect([Point; 2]),
-        Notch([Point; 2], Oval),
-        Joined([Point; 2], Oval),
-    }
-    use Shape::*;
-    fn resolve(p: &Profile, ctx: &SketchEval, names: &BTreeMap<String, Shape>) -> R<Shape> {
-        let center = |c: &Option<Coord>| {
-            c.as_ref()
-                .map(|p| ctx.p(p))
-                .transpose()
-                .map(|v| v.unwrap_or(V::ZERO))
-        };
-        match p {
-            Profile::Reference(k) => names
-                .get(k)
-                .cloned()
-                .ok_or_else(|| Error::model(format!("unknown profile {k}"))),
-            Profile::Offset(p, d) => {
-                let Band(e, None, None) = resolve(p, ctx, names)? else {
-                    return Err(Error::model("expected single ellipse"));
-                };
-                Ok(Inset(e, -length(d, ctx.env)?))
-            }
-            Profile::Ellipse(w, h, c) => Ok(Band(
-                Oval {
-                    center: array(center(c)?),
-                    radii: [ctx.positive(w)? / 2., ctx.positive(h)? / 2.],
-                },
-                None,
-                None,
-            )),
-            Profile::Rect(w, h, o) if o.corners.is_empty() && o.turn.is_none() => {
-                let c = center(&o.center)?;
-                let half = V::new(ctx.positive(w)? / 2., ctx.positive(h)? / 2.);
-                Ok(Rect([array(c - half), array(c + half)]))
-            }
-            Profile::Polygon(pts, o)
-                if pts.len() == 4
-                    && o.corners.is_empty()
-                    && o.center.is_none()
-                    && o.turn.is_none() =>
-            {
-                let vertices = pts
-                    .iter()
-                    .map(|v| match v {
-                        Vertex::Direct(c) => ctx.p(c),
-                        _ => Err(Error::model("expected explicit rectangle corners")),
-                    })
-                    .collect::<R<Vec<_>>>()?;
-                let [a, b, c, d] = vertices[..] else {
-                    unreachable!()
-                };
-                // Require exact alternating horizontal/vertical edges and a
-                // nonzero diagonal. Never substitute a polygon's bounding box.
-                if a.x == c.x
-                    || a.y == c.y
-                    || !((a.x == b.x && b.y == c.y && c.x == d.x && d.y == a.y)
-                        || (a.y == b.y && b.x == c.x && c.y == d.y && d.x == a.x))
-                {
-                    return Err(Error::model("expected axis-aligned rectangle"));
-                }
-                Ok(Rect([
-                    [a.x.min(c.x), a.y.min(c.y)],
-                    [a.x.max(c.x), a.y.max(c.y)],
-                ]))
-            }
-            Profile::Combine(a, op, b) => {
-                match (resolve(a, ctx, names)?, op, resolve(b, ctx, names)?) {
-                    (Rect(r), Op::Add, Band(e, None, None))
-                    | (Band(e, None, None), Op::Add, Rect(r)) => Ok(Joined(r, e)),
-                    (Rect(r), Op::Subtract, Band(e, None, None)) => Ok(Notch(r, e)),
-                    (Band(a, None, None), Op::Subtract, Band(b, None, None)) => {
-                        // Bound the inner disk in outer unit-circle coordinates
-                        // by its centre displacement plus its largest semiaxis.
-                        let [x, y] = a.center;
-                        let [u, v] = a.radii;
-                        if ((b.center[0] - x) / u).hypot((b.center[1] - y) / v)
-                            + (b.radii[0] / u).max(b.radii[1] / v)
-                            >= 1.
-                        {
-                            return Err(Error::model(
-                                "ellipse subtraction requires a strictly nested opening",
-                            ));
-                        }
-                        Ok(Band(a, Some(b), None))
-                    }
-                    (Band(a, b, None), Op::Multiply, Rect(r))
-                    | (Rect(r), Op::Multiply, Band(a, b, None)) => Ok(Band(a, b, Some(r))),
-                    _ => Err(Error::model("unsupported ellipse combination")),
-                }
-            }
-            _ => Err(Error::model("expected ellipse or axis-aligned rectangle")),
-        }
-    }
-    let mut names = BTreeMap::new();
-    for (name, p) in &sketch.profiles {
-        let shape = resolve(p, ctx, &names)?;
-        if names.insert(name.clone(), shape).is_some() {
-            return Err(Error::model(format!("duplicate region {name}")));
-        }
-    }
-    let shape = names.remove(&sketch.profile_name);
-    if let Some(Joined(r, e)) = shape {
-        return Ok(Section::RectUnion(r, e));
-    }
-    if let Some(Notch(r, e)) = shape {
-        return Ok(Section::NotchedRect(r, e));
-    }
-    if let Some(Inset(e, d)) = shape {
-        return Ok(Section::InsetEllipse(e, d));
-    }
-    let Some(Band(outer, inner, clip)) = shape else {
-        return Err(Error::model("expected an elliptical result"));
-    };
-    Ok(Section::EllipticRegion { outer, inner, clip })
-}
-
 // outline_ccw can reverse an entire path. Resolve the original segment label
 // before converting the region to the normalized, positional IR.
 pub(super) fn side_index(
@@ -1944,67 +1679,6 @@ fn boundary_index(
         return Err(Error::model("ambiguous profile side"));
     }
     Ok(j)
-}
-
-#[cfg(test)]
-mod gear_tests {
-    use super::*;
-
-    #[test]
-    fn backlash_narrows_the_tip_without_changing_phase() {
-        // A tooth loses the backlash distance at the pitch circle.
-        // The same angular reduction applies at the outside circle.
-        let tips = |gap| {
-            let shape = gear(24, 1.5, gap, 20_f64.to_radians(), 0.1).unwrap();
-            shape.loops[0]
-                .segs
-                .iter()
-                .filter_map(|edge| match edge.geom {
-                    Geom::Arc { r, a0, sweep, .. } if r > 18. => Some((a0 + sweep / 2., sweep)),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        };
-        let (full, narrow) = (tips(0.), tips(0.06));
-        assert_eq!((full.len(), narrow.len()), (24, 24));
-        for ((a, w), (b, t)) in full.into_iter().zip(narrow) {
-            assert!((a - b).abs() < 1e-12);
-            assert!(((w - t) * 18. - 0.06).abs() < 1e-12);
-        }
-    }
-
-    #[test]
-    fn pitch_phase_and_undercut_boundary() {
-        let angle = 20_f64.to_radians();
-        let phase = 7_f64.to_radians();
-        for n in [12, 17] {
-            assert!(
-                gear(n, 2., 0., angle, phase)
-                    .unwrap_err()
-                    .message()
-                    .contains("undercut")
-            );
-        }
-        for n in [18, 32] {
-            let shape = gear(n, 2., 0., angle, phase).unwrap();
-            // With module 2 the pitch radius equals the tooth count.
-            // Each tip land is one module outside this circle.
-            let mut tips = vec![];
-            for edge in &shape.loops[0].segs {
-                if let Geom::Arc { r, a0, sweep, .. } = edge.geom
-                    && r > n as f64
-                {
-                    assert_eq!(r - 2., n as f64);
-                    tips.push(polar(a0 + sweep / 2.));
-                }
-            }
-            assert_eq!(tips.len(), n);
-            for i in 0..n {
-                let expected = polar(phase + TAU * i as f64 / n as f64);
-                assert!(tips.iter().any(|v| v.dist(expected) < 1e-12));
-            }
-        }
-    }
 }
 
 #[cfg(test)]

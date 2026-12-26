@@ -97,7 +97,7 @@ pub(super) fn write(m: &Model, result: &Brep) -> StepResult<Option<String>> {
         let Surface::Plane(p) = &face.surface else {
             return Ok(None);
         };
-        let n = if face.reversed { -p.frame.z } else { p.frame.z };
+        let n = util::plane_normal(face, p);
         let distance = |q: Vec3| (q - p.frame.origin).dot(n);
         let extent = cylinder.radius * n.cross(cylinder.frame.z).norm();
         if stock

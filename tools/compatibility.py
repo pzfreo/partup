@@ -1,4 +1,4 @@
-"""Run from the repository root after building probe and partup-verify."""
+"""Run the compatibility probe and independent verifier against the pinned manifest."""
 import argparse
 import concurrent.futures
 import hashlib
@@ -14,10 +14,12 @@ import time
 import urllib.error
 import urllib.request
 
+ROOT = Path(__file__).resolve().parents[1]
 STAGES = ["input", "preamble", "parsed", "evaluated", "exported", "verified"]
-PROBE = Path("target/release/examples/probe")
-VERIFY = Path("verify/target/release/partup-verify")
+PROBE = ROOT / "target/release/examples/probe"
+VERIFY = ROOT / "verify/target/release/partup-verify"
 MANIFEST = Path(__file__).with_name("designs.tsv")
+MAX_FETCH_BYTES = 5_242_880
 PIN = re.compile(
     r"https://github.com/([\w.-]+/[\w.-]+)/blob/([a-f0-9]{40}|[a-f0-9]{64})/([\w./-]+)"
 )
@@ -31,7 +33,10 @@ def fetch(url):
     for delay in (1, 2, 4, 8, 16, 32, None):
         try:
             with urllib.request.urlopen(raw, timeout=20) as response:
-                return response.read(5_242_881)
+                data = response.read(MAX_FETCH_BYTES + 1)
+                if len(data) > MAX_FETCH_BYTES:
+                    raise ValueError(f"{url}: response exceeds {MAX_FETCH_BYTES} byte limit")
+                return data
         except OSError as error:
             retry_after = ""
             if isinstance(error, urllib.error.HTTPError):
@@ -151,7 +156,7 @@ def main():
         root = Path(tmp)
         # Original controls include semantic PMI and both M7 controls.
         for name in ("blank", "coupon", "mount", "flange", "roller", "hub", "elbow", "bushing", "jig", "rail", "fin"):
-            if probe(Path("examples") / f"{name}.part", root / f"{name}.step")[0] != "verified":
+            if probe(ROOT / "examples" / f"{name}.part", root / f"{name}.step")[0] != "verified":
                 raise RuntimeError(f"failed positive control: {name}")
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             sources = list(pool.map(lambda item: stage_input(item, root, args.offline, args.cache), enumerate(all_rows)))

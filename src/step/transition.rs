@@ -2,7 +2,7 @@
 use super::*;
 use springrep::{
     geom::{Curve, NurbsSurface},
-    sew::{Piece, Span, sew},
+    sew::{Piece, Span},
     tol::{ANGULAR, LINEAR},
     topo::{EdgeId, FaceId},
 };
@@ -205,16 +205,8 @@ pub(super) fn chamfer(body: &Brep, selected: &[EdgeId], d: f64, name: &str) -> F
                 .collect::<Result<Vec<_>, _>>()?;
             pieces.push(Piece::planar(vec![spans], &key)?);
         }
-        let mut out = sew(&pieces, LINEAR, name)?;
-        if out.solid_ids().count() != 1 || !springrep::check::check(&out).is_empty() {
-            return Err("invalid chamfer".into());
-        }
-        out.rename_faces(|f| {
-            labels
-                .get(&f.face)
-                .cloned()
-                .unwrap_or_else(|| BTreeSet::from([f.clone()]))
-        });
+        let mut out = util::sew_valid_solid(&pieces, name, "invalid chamfer")?;
+        util::restore_face_names(&mut out, &labels);
         Ok(out)
     };
     Fallback::from_result(build())

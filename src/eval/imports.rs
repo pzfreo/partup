@@ -46,21 +46,43 @@ pub(crate) fn compile_component(
     };
     loader.compiled(part, overrides)
 }
-pub(super) fn sibling(root: &Path, file: &str) -> Result<std::path::PathBuf> {
-    if file.contains(['/', '\\', ':']) || !file.ends_with(".part") {
-        return Err(Error::io(format!("expected sibling .part file: {file}")));
-    }
+pub(crate) fn validate_sibling_name(file: &str, extensions: &[&str]) -> bool {
+    !file.contains(['/', '\\', ':']) && extensions.iter().any(|ext| file.ends_with(ext))
+}
+
+pub(crate) fn resolve_sibling_file(
+    root: &Path,
+    file: &str,
+    allow_txt_fallback: bool,
+    max_bytes: u64,
+    invalid_msg: &str,
+) -> Result<(std::path::PathBuf, bool)> {
     let mut path = root.join(file);
-    if !path.exists() {
+    let used_txt = allow_txt_fallback && !path.exists();
+    if used_txt {
         path = root.join(format!("{file}.txt"));
     }
-    let path = path
-        .canonicalize()
-        .map_err(|e| Error::io(format!("{file}: {e}")))?;
-    if path.parent() != Some(root) || !path.is_file() || path.metadata()?.len() > 1_048_576 {
-        return Err(Error::io(format!("invalid dependency {file}")));
+    let path = path.canonicalize()?;
+    if path.parent() != Some(root) || !path.is_file() || path.metadata()?.len() > max_bytes {
+        return Err(Error::io(invalid_msg));
     }
-    Ok(path)
+    Ok((path, used_txt))
+}
+
+pub(super) fn sibling(root: &Path, file: &str) -> Result<std::path::PathBuf> {
+    if !validate_sibling_name(file, &[".part"]) {
+        return Err(Error::io(format!("expected sibling .part file: {file}")));
+    }
+    let invalid = format!("invalid dependency {file}");
+    resolve_sibling_file(root, file, true, 1_048_576, &invalid)
+        .map(|(path, _)| path)
+        .map_err(|e| {
+            if e.message() == invalid {
+                e
+            } else {
+                e.context(file)
+            }
+        })
 }
 pub(super) struct Loader<'a> {
     pub(super) root: &'a Path,
@@ -152,18 +174,11 @@ impl Loader<'_> {
 
 pub(super) fn stl(root: &Path, file: &str) -> Result<Vec<[[f64; 3]; 3]>> {
     use base64::Engine;
-    if file.contains(['/', ':', '\\']) || !file.ends_with(".stl") {
+    if !validate_sibling_name(file, &[".stl"]) {
         return Err(Error::io("expected sibling STL file"));
     }
-    let mut p = root.join(file);
-    let encoded = !p.exists();
-    if encoded {
-        p = root.join(format!("{file}.txt"))
-    }
-    let path = p.canonicalize()?;
-    if path.parent() != Some(root) || !path.is_file() || path.metadata()?.len() > 16_777_216 {
-        return Err(Error::io("invalid mesh dependency"));
-    }
+    let (path, encoded) =
+        resolve_sibling_file(root, file, true, 16_777_216, "invalid mesh dependency")?;
     let mut data = fs::read(path)?;
     if encoded {
         data.retain(|b| !b.is_ascii_whitespace());
@@ -199,12 +214,9 @@ pub(super) fn stl(root: &Path, file: &str) -> Result<Vec<[[f64; 3]; 3]>> {
 }
 
 pub(super) fn step_file(root: &Path, file: &str) -> Result<std::sync::Arc<[u8]>> {
-    if file.contains(['/', ':', '\\']) || !(file.ends_with(".step") || file.ends_with(".stp")) {
+    if !validate_sibling_name(file, &[".step", ".stp"]) {
         return Err(Error::io("expected sibling STEP file"));
     }
-    let path = root.join(file).canonicalize()?;
-    if path.parent() != Some(root) || !path.is_file() || path.metadata()?.len() > 16_777_216 {
-        return Err(Error::io("invalid STEP dependency"));
-    }
+    let (path, _) = resolve_sibling_file(root, file, false, 16_777_216, "invalid STEP dependency")?;
     Ok(fs::read(path)?.into())
 }

@@ -1,0 +1,287 @@
+//! Sculpt, slab, and raised-brush grammar parsers.
+use super::Reader;
+use crate::{Result, ast::*};
+
+impl Reader<'_> {
+    pub(super) fn slab(&mut self, name: &str, placed: bool) -> Result<Slab> {
+        let shape = self.shape(0, 0)?;
+        self.expect(",")?;
+        let thickness = self.expr()?;
+        for k in [",", "on", ":"] {
+            self.expect(k)?;
+        }
+        let plane = match self.ident()? {
+            "xy" => crate::ir::Plane::Xy,
+            "yz" if !placed => crate::ir::Plane::Yz,
+            "xz" if !placed => crate::ir::Plane::Xz,
+            _ => return Err(self.error("unsupported slab plane")),
+        };
+        for k in [",", "round", ":"] {
+            self.expect(k)?;
+        }
+        let radius = self.expr()?;
+        let outline = Sketch {
+            name: name.to_owned(),
+            profile_name: name.to_owned(),
+            profiles: vec![(name.to_owned(), shape)],
+            support: Support::Plane(plane),
+            offset: None,
+        };
+        Ok(Slab {
+            outline,
+            thickness,
+            radius,
+        })
+    }
+    pub(super) fn placed_sculpt(&mut self, name: &str) -> Result<Sculpt> {
+        for k in ["group", "(", "[", "slab", "("] {
+            self.expect(k)?;
+        }
+        let Slab {
+            outline,
+            thickness,
+            radius,
+        } = self.slab(name, true)?;
+        for k in [")", "]", ",", "at", ":"] {
+            self.expect(k)?;
+        }
+        let origin = self.triple()?;
+        for k in [")", ",", "ball", "("] {
+            self.expect(k)?;
+        }
+        let center = self.triple()?;
+        for k in [",", "d", ":"] {
+            self.expect(k)?;
+        }
+        let diameters = self.triple()?;
+        let blend = if self.take(",") {
+            self.expect("blend")?;
+            self.expect(":")?;
+            Some(self.expr()?)
+        } else {
+            None
+        };
+        for k in [")", "]", ",", "blend", ":"] {
+            self.expect(k)?;
+        }
+        let default_blend = self.expr()?;
+        for k in [",", "detail", ":"] {
+            self.expect(k)?;
+        }
+        let detail = self.expr()?;
+        self.expect(")")?;
+        Ok(Sculpt {
+            outline,
+            thickness,
+            radius,
+            origin,
+            center,
+            diameters,
+            blend,
+            default_blend,
+            detail,
+        })
+    }
+    pub(super) fn sculpt_list(&mut self, depth: usize) -> Result<Vec<SculptItem>> {
+        if depth > 12 {
+            return Err(self.error("sculpt nesting limit"));
+        }
+        let mut items = vec![];
+        while !self.take("]") {
+            items.push(self.sculpt_item(depth)?);
+            if !self.take(",") {
+                self.expect("]")?;
+                break;
+            }
+        }
+        if items.is_empty() {
+            return Err(self.error("empty sculpt group"));
+        }
+        Ok(items)
+    }
+    fn sculpt_options(
+        &mut self,
+        mut origin: Option<&mut Option<Box<[Expr; 3]>>>,
+    ) -> Result<(bool, Option<Expr>)> {
+        let mut pair = None;
+        let mut blend = None;
+        while self.take(",") {
+            if self.take("pair") && pair.is_none() {
+                self.expect(":")?;
+                pair = Some(if self.take("true") {
+                    true
+                } else {
+                    self.expect("false")?;
+                    false
+                });
+            } else if self.take("blend") && blend.is_none() {
+                self.expect(":")?;
+                blend = Some(self.expr()?);
+            } else {
+                if let Some(slot) = origin.take()
+                    && self.take("at")
+                {
+                    self.expect(":")?;
+                    *slot = Some(self.triple()?);
+                } else {
+                    return Err(self.error("invalid or duplicate sculpt option"));
+                }
+            }
+        }
+        self.expect(")")?;
+        Ok((pair.unwrap_or(false), blend))
+    }
+    fn sculpt_cut(&mut self) -> Result<SculptItem> {
+        self.expect("(")?;
+        self.expect("[")?;
+        let mut tools = vec![];
+        loop {
+            for k in ["slab", "(", "rect", "("] {
+                self.expect(k)?;
+            }
+            let width = self.expr()?;
+            self.expect(",")?;
+            let depth = self.expr()?;
+            self.expect(")")?;
+            self.expect(",")?;
+            let height = self.expr()?;
+            for k in [",", "on", ":", "xy", ",", "turn", ":"] {
+                self.expect(k)?;
+            }
+            let turn = self.triple()?;
+            for k in [",", "at", ":"] {
+                self.expect(k)?;
+            }
+            let at = self.triple()?;
+            let (pair, blend) = self.sculpt_options(None)?;
+            if blend.is_some() {
+                return Err(self.error("set blend on the sculpt cut"));
+            }
+            tools.push(SlabTool {
+                size: [width, depth, height],
+                turn,
+                at,
+                pair,
+            });
+            if !self.take(",") {
+                break;
+            }
+        }
+        for k in ["]", ",", "blend", ":"] {
+            self.expect(k)?;
+        }
+        let blend = self.expr()?;
+        self.expect(")")?;
+        Ok(SculptItem::Cut(tools, blend))
+    }
+    pub(super) fn sculpt_item(&mut self, depth: usize) -> Result<SculptItem> {
+        if self.take("slab") {
+            self.expect("(")?;
+            let slab = self.slab("slab", false)?;
+            self.expect(")")?;
+            return Ok(SculptItem::Slab(Box::new(slab)));
+        }
+        if depth == 0 && self.take("cut") {
+            return self.sculpt_cut();
+        }
+        if self.take("group") {
+            self.expect("(")?;
+            self.expect("[")?;
+            let children = self.sculpt_list(depth + 1)?;
+            let mut origin = None;
+            let (pair, blend) = self.sculpt_options(Some(&mut origin))?;
+            return Ok(SculptItem::Group(children, pair, blend, origin));
+        }
+        let start = self.rest;
+        let key = self.ident()?;
+        if self.formulas.contains_key(key) && !matches!(key, "ball" | "limb" | "raise") {
+            self.expect("(")?;
+            let mut args = vec![];
+            for i in 0..self.formulas[key] {
+                if i != 0 {
+                    self.expect(",")?;
+                }
+                args.push(self.expr()?);
+            }
+            self.expect(")")?;
+            return Ok(SculptItem::Call(key.into(), args));
+        }
+        self.rest = start;
+        let r = self;
+        let raised = r.take("raise");
+        if raised {
+            r.expect("(")?;
+        }
+        let ball = r.take("ball");
+        if !ball {
+            r.expect("limb")?;
+        }
+        r.expect("(")?;
+        let mut centers = vec![];
+        let mut sizes = vec![];
+        if ball {
+            centers.push(*r.triple()?);
+        } else {
+            r.expect("[")?;
+            loop {
+                centers.push(*r.triple()?);
+                if !r.take(",") {
+                    break;
+                }
+            }
+            r.expect("]")?;
+        }
+        for k in [",", "d", ":"] {
+            r.expect(k)?;
+        }
+        if ball {
+            r.skip();
+            sizes.push(if r.rest.starts_with('[') {
+                Vec::from(*r.triple()?)
+            } else {
+                vec![r.expr()?]
+            });
+        } else {
+            r.expect("[")?;
+            loop {
+                r.skip();
+                sizes.push(if r.rest.starts_with('[') {
+                    Vec::from(*r.triple()?)
+                } else {
+                    vec![r.expr()?]
+                });
+                if !r.take(",") {
+                    break;
+                }
+            }
+            r.expect("]")?;
+        }
+        let turn = if ball && raised && r.take(",") {
+            r.expect("turn")?;
+            r.expect(":")?;
+            Some(r.triple()?)
+        } else {
+            None
+        };
+        let by = if raised {
+            for k in [")", ",", "by", ":"] {
+                r.expect(k)?;
+            }
+            Some(r.expr()?)
+        } else {
+            None
+        };
+        let (pair, blend) = r.sculpt_options(None)?;
+        if raised && (pair || depth > 0) {
+            return Err(r.error("raise requires the outer sculpt list"));
+        }
+        Ok(SculptItem::Shape(Box::new(Brush {
+            centers,
+            sizes,
+            turn,
+            by,
+            blend,
+            pair,
+        })))
+    }
+}

@@ -1,0 +1,714 @@
+//! Edge-finish fallback strategies (re-seaming, meridian retries, and base bevels).
+use super::*;
+
+/// Outcome of an edge-finish fallback strategy.
+///
+/// Distinguishes a pattern that does not match the current solid (`NotApplicable`,
+/// so the chain tries the next strategy) from a matched pattern rejected on
+/// geometric domain grounds (`Rejected`, which stops the chain and surfaces the
+/// specific diagnostic instead of discarding it).
+pub(super) enum Fallback {
+    NotApplicable,
+    Applied(Box<Brep>),
+    Rejected(StepError),
+}
+
+impl Fallback {
+    pub(super) fn applied(body: Brep) -> Self {
+        Self::Applied(Box::new(body))
+    }
+
+    pub(super) fn from_result(result: StepResult<Brep>) -> Self {
+        match result {
+            Ok(body) => Self::applied(body),
+            Err(err) => Self::Rejected(err),
+        }
+    }
+
+    pub(super) fn or_else(self, next: impl FnOnce() -> Self) -> Self {
+        match self {
+            Self::NotApplicable => next(),
+            other => other,
+        }
+    }
+
+    pub(super) fn finish(self, primary: impl Into<StepError>) -> StepResult<Brep> {
+        match self {
+            Self::Applied(body) => Ok(*body),
+            Self::Rejected(err) => Err(err),
+            Self::NotApplicable => Err(primary.into()),
+        }
+    }
+}
+
+pub(super) fn circle_section(s: &Section) -> Option<([f64; 2], f64)> {
+    match s {
+        Section::Circle { diameter } => Some(([0., 0.], diameter / 2.)),
+        Section::Contours(islands) => {
+            let [island] = islands.as_slice() else {
+                return None;
+            };
+            let [ring] = island.as_slice() else {
+                return None;
+            };
+            let [
+                crate::ir::Edge::Arc {
+                    center,
+                    radius,
+                    sweep,
+                    ..
+                },
+            ] = ring.as_slice()
+            else {
+                return None;
+            };
+            ((sweep.abs() - std::f64::consts::TAU).abs() < 1e-9).then_some((*center, *radius))
+        }
+        _ => None,
+    }
+}
+// A half turn around the revolution axis is a symmetry of a complete
+// sweep. Rebuild the union and resolve the witnesses afresh so no edge ID
+// from the failed trim or rolling construction crosses the seam change.
+pub(super) fn retry_meridians(m: &Model) -> Fallback {
+    let [
+        Operation::Sweep(second),
+        Operation::EdgeFinish {
+            along: None,
+            edges,
+            radius,
+            fillet,
+            name,
+            stop_at_ends: false,
+        },
+    ] = m.following.as_slice()
+    else {
+        return Fallback::NotApplicable;
+    };
+    if second.op != Boolean::Add
+        || m.hole.is_some()
+        || !edges
+            .iter()
+            .all(|s| matches!(s, crate::ir::EdgeSet::Near(_)))
+    {
+        return Fallback::NotApplicable;
+    }
+    fn opposite(s: &SweepFeature) -> StepResult<SweepFeature> {
+        let mut out = s.clone();
+        let Motion::Revolve {
+            origin,
+            direction,
+            radians,
+            placement,
+        } = &mut out.motion
+        else {
+            return Err("expected full revolution".into());
+        };
+        if radians.abs() != std::f64::consts::TAU {
+            return Err("expected full revolution".into());
+        }
+        let f = placement.get_or_insert_with(|| {
+            Box::new(crate::ir::Frame {
+                origin: [0.; 3],
+                x: s.plane.world([1., 0.], 0.),
+                z: s.plane.world([0., 0.], 1.),
+            })
+        });
+        let x = vector(f.x);
+        let z = vector(f.z);
+        let y = z.cross(x);
+        let axis = (x * direction[0] + y * direction[1])
+            .unit()
+            .ok_or("invalid rotation axis")?;
+        let half_turn = |v: Vec3| axis * (2. * v.dot(axis)) - v;
+        let offset = x * origin[0] + y * origin[1] + z * s.base;
+        f.origin = array(vector(f.origin) + offset - half_turn(offset));
+        f.x = array(half_turn(x));
+        f.z = array(-z);
+        Ok(out)
+    }
+    let (Ok(a), Ok(b)) = (opposite(&m.first), opposite(second)) else {
+        return Fallback::NotApplicable;
+    };
+    for (left, right) in [(&a, second.as_ref()), (&m.first, &b), (&a, &b)] {
+        let attempt = || -> StepResult<Brep> {
+            let stock = sweep(left, None, None)?;
+            let tool = sweep(right, None, Some(&stock))?;
+            let solid = combine(&stock, &tool, Boolean::Add)?;
+            let mut selected = Vec::new();
+            for set in edges {
+                for id in select::resolve(&solid, name, set)? {
+                    if !selected.contains(&id) {
+                        selected.push(id);
+                    }
+                }
+            }
+            let out = if *fillet {
+                springrep::blend::fillet_edges(&solid, &selected, *radius, name)?
+            } else {
+                springrep::blend::chamfer_edges(&solid, &selected, *radius, name)?
+            };
+            if !springrep::check::check(&out).is_empty() {
+                return Err("invalid finished revolution".into());
+            }
+            Ok(out)
+        };
+        if let Ok(out) = attempt() {
+            return Fallback::applied(out);
+        }
+    }
+    Fallback::NotApplicable
+}
+// A transverse drill's cylinder seam can split the bore rim inside the
+// rolling contact interval. Rotate only the parameter origin of a circular
+// two-point tool. Re-cut the original named stock and resolve witnesses anew.
+pub(super) fn reseamed_drill(
+    prior: &[Operation],
+    named: &BTreeMap<&String, Brep>,
+    edges: &[crate::ir::EdgeSet<[f64; 3]>],
+    radius: f64,
+    name: &str,
+) -> Fallback {
+    let [
+        ..,
+        Operation::Sweep(tool),
+        Operation::Combine {
+            op: Boolean::Cut,
+            left,
+            right,
+            ..
+        },
+    ] = prior
+    else {
+        return Fallback::NotApplicable;
+    };
+    let (
+        Motion::Tube {
+            points,
+            bore: None,
+            spline: false,
+            ..
+        },
+        Section::Circle { diameter },
+    ) = (&tool.motion, &tool.section)
+    else {
+        return Fallback::NotApplicable;
+    };
+    let [a, b] = points.as_slice() else {
+        return Fallback::NotApplicable;
+    };
+    if right != &tool.feature
+        || left == right
+        || !edges
+            .iter()
+            .all(|e| matches!(e, crate::ir::EdgeSet::Near(_)))
+    {
+        return Fallback::NotApplicable;
+    }
+    let attempt = || -> StepResult<Brep> {
+        let delta = vector(*b) - vector(*a);
+        let z = delta.unit().ok_or("short drill")?;
+        let frame = Frame::new(vector(*a), z, z.any_perpendicular().cross(z))?;
+        let cutter = extrude(
+            &Profile::circle(Vec2::ZERO, *diameter),
+            &frame,
+            delta.norm(),
+            right,
+        )?;
+        let stock = named.get(left).ok_or("missing drill stock")?;
+        let body = combine(stock, &cutter, Boolean::Cut)?;
+        witnessed_fillet(&body, edges, radius, name)
+    };
+    match attempt() {
+        Ok(body) => Fallback::applied(body),
+        Err(_) => Fallback::NotApplicable,
+    }
+}
+
+struct CylinderSpec<'a> {
+    origin: Vec3,
+    axis: Vec3,
+    default_x: Vec3,
+    height: f64,
+    diameter: f64,
+    feature: &'a str,
+}
+
+fn cylinder_spec(s: &SweepFeature) -> Option<CylinderSpec<'_>> {
+    let (center, radius) = circle_section(&s.section)?;
+    if !radius.is_finite() || radius <= 0. {
+        return None;
+    }
+    match &s.motion {
+        Motion::Tube {
+            points,
+            bore: None,
+            spline: false,
+            ..
+        } => {
+            let [a, b] = points.as_slice() else {
+                return None;
+            };
+            if center != [0., 0.] {
+                return None;
+            }
+            let delta = vector(*b) - vector(*a);
+            let axis = delta.unit()?;
+            let height = delta.norm();
+            if !height.is_finite() || height <= 0. {
+                return None;
+            }
+            Some(CylinderSpec {
+                origin: vector(*a),
+                axis,
+                default_x: axis.any_perpendicular(),
+                height,
+                diameter: 2. * radius,
+                feature: &s.feature,
+            })
+        }
+        Motion::Linear => {
+            if !s.height.is_finite() || s.height == 0. {
+                return None;
+            }
+            Some(CylinderSpec {
+                origin: vector(s.plane.world(center, s.base)),
+                axis: vector(s.plane.world([0., 0.], 1.)),
+                default_x: vector(s.plane.world([1., 0.], 0.)),
+                height: s.height,
+                diameter: 2. * radius,
+                feature: &s.feature,
+            })
+        }
+        Motion::Placed(frame) => {
+            if !s.height.is_finite() || s.height == 0. {
+                return None;
+            }
+            let base = Frame::new(
+                vector(frame.origin) + vector(frame.z) * s.base,
+                vector(frame.z),
+                vector(frame.x),
+            )
+            .ok()?;
+            Some(CylinderSpec {
+                origin: base.origin + base.x * center[0] + base.y * center[1],
+                axis: base.z,
+                default_x: base.x,
+                height: s.height,
+                diameter: 2. * radius,
+                feature: &s.feature,
+            })
+        }
+        _ => None,
+    }
+}
+
+// Rotating the angular seam of a circular cylinder operand in an additive union
+// is an exact geometric symmetry. When an exposed cylinder seam interferes with
+// a subsequent rolling-ball fillet or rebuild, retry with the seam aimed into
+// the mating solid (and orthogonal quadrants as backup) and replay the trailing
+// edge finishes with freshly resolved edge IDs.
+pub(super) fn reseamed_cylinder_union(
+    m: &Model,
+    op_index: usize,
+    named: &BTreeMap<&String, Brep>,
+) -> Fallback {
+    let mut union_idx = op_index;
+    while union_idx > 0
+        && matches!(
+            m.following[union_idx - 1],
+            Operation::EdgeFinish {
+                along: None,
+                stop_at_ends: false,
+                ..
+            }
+        )
+    {
+        union_idx -= 1;
+    }
+    if union_idx == 0 {
+        return Fallback::NotApplicable;
+    }
+    union_idx -= 1;
+    if !matches!(
+        m.following[op_index],
+        Operation::EdgeFinish {
+            along: None,
+            stop_at_ends: false,
+            ..
+        }
+    ) {
+        return Fallback::NotApplicable;
+    }
+
+    let mut owned_others: Vec<Brep> = Vec::new();
+    let mut attempts: Vec<(CylinderSpec<'_>, usize, bool)> = Vec::new();
+    let mut borrowed_others: Vec<&Brep> = Vec::new();
+    match &m.following[union_idx] {
+        Operation::Combine {
+            op: Boolean::Add,
+            left,
+            right,
+            ..
+        } if left != right => {
+            let (Some(a), Some(b)) = (named.get(left), named.get(right)) else {
+                return Fallback::NotApplicable;
+            };
+            let sweep_of = |id: &String| {
+                std::iter::once(&m.first)
+                    .chain(m.following[..union_idx].iter().filter_map(|op| match op {
+                        Operation::Sweep(s) => Some(s.as_ref()),
+                        _ => None,
+                    }))
+                    .find(|s| {
+                        &s.feature == id
+                            && s.support.is_none()
+                            && (s.feature != m.first.feature || m.hole.is_none())
+                    })
+            };
+            let is_plain_cyl = |body: &Brep| {
+                if body.solid_ids().count() != 1 || body.face_ids().count() != 3 {
+                    return false;
+                }
+                let mut cyls = 0;
+                let mut planes = 0;
+                for fid in body.face_ids() {
+                    match &body.face(fid).surface {
+                        Surface::Cylinder(_) => cyls += 1,
+                        Surface::Plane(_) => planes += 1,
+                        _ => return false,
+                    }
+                }
+                cyls == 1 && planes == 2
+            };
+            if is_plain_cyl(b)
+                && let Some(spec) = sweep_of(right).and_then(cylinder_spec)
+            {
+                let idx = borrowed_others.len();
+                borrowed_others.push(a);
+                attempts.push((spec, idx, false));
+            }
+            if is_plain_cyl(a)
+                && let Some(spec) = sweep_of(left).and_then(cylinder_spec)
+            {
+                let idx = borrowed_others.len();
+                borrowed_others.push(b);
+                attempts.push((spec, idx, true));
+            }
+        }
+        Operation::Sweep(f) if union_idx == 0 && f.op == Boolean::Add && f.support.is_none() => {
+            if let Some(spec) = cylinder_spec(f) {
+                if let Some(b) = named.get(&m.first.feature) {
+                    let idx = borrowed_others.len();
+                    borrowed_others.push(b);
+                    attempts.push((spec, idx, false));
+                } else if let Ok(b) = sweep(&m.first, m.hole.as_ref(), None) {
+                    let idx = usize::MAX - owned_others.len();
+                    owned_others.push(b);
+                    attempts.push((spec, idx, false));
+                }
+            }
+            if m.hole.is_none()
+                && let Some(spec) = cylinder_spec(&m.first)
+                && let Ok(b) = sweep(f, None, None)
+            {
+                let idx = usize::MAX - owned_others.len();
+                owned_others.push(b);
+                attempts.push((spec, idx, true));
+            }
+        }
+        _ => return Fallback::NotApplicable,
+    }
+    if attempts.is_empty() {
+        return Fallback::NotApplicable;
+    }
+
+    for (spec, other_idx, left_is_cyl) in attempts {
+        let other = if other_idx < borrowed_others.len() {
+            borrowed_others[other_idx]
+        } else {
+            &owned_others[usize::MAX - other_idx]
+        };
+        let bb = measure::bbox(other);
+        let other_center = (bb.min + bb.max) * 0.5;
+        let toward = other_center - spec.origin;
+        let proj = toward - spec.axis * toward.dot(spec.axis);
+        let def_x = (spec.default_x - spec.axis * spec.default_x.dot(spec.axis))
+            .unit()
+            .unwrap_or_else(|| spec.axis.any_perpendicular());
+        let def_y = spec.axis.cross(def_x);
+
+        let mut candidates = Vec::with_capacity(4);
+        if let Some(u) = proj.unit() {
+            candidates.push(u);
+        }
+        candidates.extend([def_y, -def_x, -def_y]);
+        let mut unique: Vec<Vec3> = Vec::new();
+        for x in candidates {
+            if x.dot(def_x) > 1. - springrep::tol::ANGULAR
+                || unique
+                    .iter()
+                    .any(|prev| prev.dot(x) > 1. - springrep::tol::ANGULAR)
+            {
+                continue;
+            }
+            unique.push(x);
+        }
+
+        for x in unique {
+            let attempt = || -> StepResult<Brep> {
+                let frame = Frame::new(spec.origin, spec.axis, x)?;
+                let cyl = extrude(
+                    &Profile::circle(Vec2::ZERO, spec.diameter),
+                    &frame,
+                    spec.height,
+                    spec.feature,
+                )?;
+                let mut body = if left_is_cyl {
+                    combine(&cyl, other, Boolean::Add)?
+                } else {
+                    combine(other, &cyl, Boolean::Add)?
+                };
+                for op in &m.following[union_idx + 1..=op_index] {
+                    let Operation::EdgeFinish {
+                        name,
+                        edges,
+                        radius,
+                        fillet,
+                        ..
+                    } = op
+                    else {
+                        return Err("expected edge finish".into());
+                    };
+                    let mut selected = Vec::new();
+                    for set in edges {
+                        for id in select::resolve(&body, name, set)? {
+                            if !selected.contains(&id) {
+                                selected.push(id);
+                            }
+                        }
+                    }
+                    body = if *fillet {
+                        springrep::blend::fillet_edges(&body, &selected, *radius, name)?
+                    } else {
+                        springrep::blend::chamfer_edges(&body, &selected, *radius, name)?
+                    };
+                }
+                if body.solid_ids().next().is_none() || !springrep::check::check(&body).is_empty() {
+                    return Err("invalid reseamed finish".into());
+                }
+                Ok(body)
+            };
+            if let Ok(body) = attempt() {
+                return Fallback::applied(body);
+            }
+        }
+    }
+    Fallback::NotApplicable
+}
+
+// A loft through full circles admits a common change of angular origin.
+// Rotate each section basis, counter-rotate its centre, and recompute the
+// cut and edge witnesses. Do not reuse edge IDs from a different seam.
+pub(super) fn reseamed_fillet(
+    m: &Model,
+    edges: &[crate::ir::EdgeSet<[f64; 3]>],
+    radius: f64,
+    name: &str,
+) -> Fallback {
+    let [Operation::Sweep(cut), Operation::EdgeFinish { .. }] = m.following.as_slice() else {
+        return Fallback::NotApplicable;
+    };
+    let Motion::Loft { sections } = &cut.motion else {
+        return Fallback::NotApplicable;
+    };
+    if cut.op != Boolean::Cut
+        || !edges
+            .iter()
+            .all(|e| matches!(e, crate::ir::EdgeSet::Near(_)))
+    {
+        return Fallback::NotApplicable;
+    }
+    let attempt = || -> StepResult<Brep> {
+        let mut levels = vec![];
+        for (h, s) in sections {
+            let ([x, y], r) = circle_section(s).ok_or("expected full circles")?;
+            let plane = Frame::new(
+                vector(cut.plane.world([0., 0.], *h)),
+                vector(cut.plane.world([0., 0.], 1.)),
+                vector(cut.plane.world([0., 1.], 0.)),
+            )?;
+            levels.push(springrep::loft::Section::new(
+                Profile::circle(Vec2::new(y, -x), 2. * r),
+                plane,
+            ));
+        }
+        let stock = sweep(&m.first, m.hole.as_ref(), None)?;
+        let tool = springrep::loft::loft(&levels, true, &cut.feature)?;
+        let body = combine(&stock, &tool, Boolean::Cut)?;
+        witnessed_fillet(&body, edges, radius, name)
+    };
+    match attempt() {
+        Ok(body) => Fallback::applied(body),
+        Err(_) => Fallback::NotApplicable,
+    }
+}
+fn witnessed_fillet(
+    body: &Brep,
+    edges: &[crate::ir::EdgeSet<[f64; 3]>],
+    radius: f64,
+    name: &str,
+) -> StepResult<Brep> {
+    let mut ids = vec![];
+    for set in edges {
+        for id in select::resolve(body, name, set)? {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    Ok(springrep::blend::fillet_edges(body, &ids, radius, name)?)
+}
+
+// A mitred start bevel on a prismatic base can be built before attaching
+// later features, even if the final solid no longer has sewable corners.
+pub(super) fn bevel_base(m: &Model, index: usize, radius: f64) -> StepResult<Brep> {
+    if m.first.motion != Motion::Linear
+        || radius >= m.first.height
+        || m.hole.is_some()
+        || index + 1 != m.following.len()
+    {
+        return Err("unsupported base bevel".into());
+    }
+    for op in &m.following[..index] {
+        match op {
+            Operation::Sweep(f)
+                if f.motion == Motion::Linear
+                    && f.plane == m.first.plane
+                    && f.base >= m.first.base + radius => {}
+            Operation::Finish { feature, .. } if feature != &m.first.feature => {}
+            _ => return Err("overlapping base bevel".into()),
+        }
+    }
+    let mut rest = m.clone();
+    rest.first.base += radius;
+    rest.first.height -= radius;
+    // For a union of cap selections, remove only the start rim replaced
+    // by the loft. Keep the remote end rims together on the shortened stock.
+    if let Some(Operation::EdgeFinish { edges, .. }) = rest.following.last_mut() {
+        let count = edges.len();
+        for set in edges.iter() {
+            let crate::ir::EdgeSet::Faces {
+                first,
+                second,
+                convex: None,
+            } = set
+            else {
+                return Err("expected unfiltered caps".into());
+            };
+            let [(id, role)] = first.0.as_slice() else {
+                return Err("expected one cap per selection".into());
+            };
+            let base = id == &m.first.feature && role == "start";
+            let remote = role == "end"
+                && m.sweeps()
+                    .any(|s| &s.feature == id && s.base + s.height > m.first.base + 2. * radius);
+            if !second.0.is_empty() || !(base || remote) {
+                return Err("expected separated caps".into());
+            }
+        }
+        edges.retain(
+            |set| matches!(set, crate::ir::EdgeSet::Faces { first, .. } if first.0[0].1 == "end"),
+        );
+        if edges.len() == count {
+            return Err("missing base start".into());
+        }
+        if edges.is_empty() {
+            rest.following.pop();
+        }
+    } else {
+        rest.following.pop();
+    }
+    let mut profiles = profiles_for(&m.first.section)?;
+    if profiles.len() != 1 {
+        return Err("bevel requires one island".into());
+    }
+    let outer = profiles.remove(0);
+    let mut inner = springrep::profile::region::Region::of(&outer)?
+        .offset(-radius)?
+        .profiles()?;
+    if inner.len() != 1 {
+        return Err("bevel splits profile".into());
+    }
+    let frame = |w| {
+        Frame::new(
+            vector(m.first.plane.world([0., 0.], w)),
+            vector(m.first.plane.world([0., 0.], 1.)),
+            vector(m.first.plane.world([1., 0.], 0.)),
+        )
+    };
+    let band = springrep::loft::loft(
+        &[
+            springrep::loft::Section::new(inner.remove(0), frame(m.first.base)?),
+            springrep::loft::Section::new(outer, frame(m.first.base + radius)?),
+        ],
+        true,
+        &m.first.feature,
+    )?;
+    combine(&build(&rest)?, &band, Boolean::Add)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn separated_cap_fallback_keeps_both_rims() {
+        // Force the fallback even on simple square stock so both setbacks
+        // can be measured independently of the general chamfer kernel.
+        for selection in [
+            "edges(foot.start)+edges(neck.end)",
+            "edges(neck.end)+edges(foot.start)",
+        ] {
+            let source = format!(
+                r#"partdown 2 part "Pedestal" {{
+            sketch a on xy {{ p=rect(20,20) }}
+            foot=extrude(a,5)
+            sketch b on xy(5) {{ q=rect(8,8) }}
+            neck=extrude(b,8)
+            finish=chamfer({selection},1)
+        }}"#
+            );
+            let m = crate::evaluate(&crate::parse(&source).unwrap(), &Default::default()).unwrap();
+            let body = bevel_base(&m, m.following.len() - 1, 1.).unwrap();
+            assert_eq!(body.solid_ids().count(), 1);
+            assert!(springrep::check::check(&body).is_empty());
+            // Four and seven straight millimetres plus two unit-height square frusta.
+            let expected = 400. * 4. + 64. * 7. + (400. + 360. + 324. + 64. + 48. + 36.) / 3.;
+            assert!((measure::volume(&body) - expected).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn finish_start_chamfer_preserves_kernel_error_when_fallback_declines() {
+        // A chamfer radius exceeding the half-width and height fails in chamfer_edges
+        // and is also rejected by bevel_base; the kernel error must be preserved.
+        let source = r#"partdown 2 part "TooDeep" {
+        sketch a on xy { p = rect(10, 10) }
+        foot = extrude(a, 2)
+        finish = chamfer(edges(foot.start, foot.sides), 6)
+    }"#;
+        let parsed = crate::parse(source).unwrap();
+        assert!(matches!(
+            parsed.history.last(),
+            Some(crate::ast::Statement::Finish { .. })
+        ));
+        let err = crate::evaluate(&parsed, &Default::default()).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Kernel);
+        assert!(
+            !err.message().contains("unsupported base bevel")
+                && !err.message().contains("overlapping base bevel"),
+            "expected original chamfer_edges error, got: {err}"
+        );
+    }
+}

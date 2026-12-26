@@ -4,7 +4,7 @@
 use super::*;
 use springrep::{
     geom::{Circle, Curve, Cylinder, Sphere},
-    sew::{Piece, Span, sew},
+    sew::{Piece, Span},
     tol::{ANGULAR, LINEAR},
     topo::{EdgeId, FaceId},
 };
@@ -30,7 +30,7 @@ pub(super) fn finish(body: &Brep, edges: &[EdgeId], r: f64, name: &str) -> Fallb
         let (Surface::Plane(p), [lp]) = (&face.surface, face.loops.as_slice()) else {
             return Fallback::NotApplicable;
         };
-        let n = if face.reversed { -p.frame.z } else { p.frame.z };
+        let n = util::plane_normal(face, p);
         if body
             .vertex_ids()
             .any(|v| (body.vertex(v).point - p.frame.origin).dot(n) > LINEAR)
@@ -190,19 +190,11 @@ pub(super) fn finish(body: &Brep, edges: &[EdgeId], r: f64, name: &str) -> Fallb
             labels.insert(label.clone(), f.names.clone());
             pieces.push(Piece::planar(vec![spans], &label)?);
         }
-        let mut out = sew(&pieces, LINEAR, name)?;
-        if out.solid_ids().count() != 1
-            || !springrep::check::check(&out).is_empty()
-            || measure::volume(&out) >= measure::volume(body)
-        {
+        let mut out = util::sew_valid_solid(&pieces, name, "invalid rolling fillet")?;
+        if measure::volume(&out) >= measure::volume(body) {
             return Err("invalid rolling fillet".into());
         }
-        out.rename_faces(|f| {
-            labels
-                .get(&f.face)
-                .cloned()
-                .unwrap_or_else(|| BTreeSet::from([f.clone()]))
-        });
+        util::restore_face_names(&mut out, &labels);
         Ok(out)
     };
     Fallback::from_result(build())

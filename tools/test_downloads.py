@@ -115,6 +115,34 @@ class ProbeAndStepPathTests(unittest.TestCase):
             self.assertEqual(stage, expected_stage)
             self.assertTrue(reason.startswith(prefix), reason)
 
+    @patch("compatibility.urllib.request.urlopen")
+    def test_fetch_rejects_payload_over_5_mib(self, urlopen):
+        class SizedResponse:
+            def __init__(self, size):
+                self.size = size
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def read(self, n):
+                return b"x" * min(n, self.size)
+
+        urlopen.return_value = SizedResponse(compatibility.MAX_FETCH_BYTES + 1)
+        with self.assertRaisesRegex(ValueError, "exceeds"):
+            compatibility.fetch(URL)
+        self.assertEqual(urlopen.call_count, 1)
+
+        urlopen.reset_mock()
+        urlopen.return_value = SizedResponse(compatibility.MAX_FETCH_BYTES)
+        self.assertEqual(len(compatibility.fetch(URL)), compatibility.MAX_FETCH_BYTES)
+        self.assertEqual(urlopen.call_count, 1)
+
+        self.assertTrue(compatibility.PROBE.is_absolute())
+        self.assertTrue(compatibility.VERIFY.is_absolute())
+
 
 if __name__ == "__main__":
     unittest.main()

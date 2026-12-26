@@ -77,11 +77,7 @@ pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> StepResu
             if group.0.is_empty() {
                 return true;
             }
-            let orientation = if let Surface::Plane(p) = &f.surface {
-                direction(array(if f.reversed { -p.frame.z } else { p.frame.z }))
-            } else {
-                None
-            };
+            let orientation = util::outward_plane_normal(f).and_then(|n| direction(array(n)));
             group.0.iter().any(|(feature, role)| {
                 f.names.iter().any(|n| {
                     if n.feature != *feature {

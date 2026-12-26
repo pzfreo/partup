@@ -5,7 +5,7 @@ use super::*;
 use crate::ir::Edge;
 use springrep::{
     geom::{Circle, Cone, Curve, Cylinder, Torus},
-    sew::{Piece, Span, sew},
+    sew::{Piece, Span},
     tol::{ANGULAR, LINEAR},
     topo::{EdgeId, FaceName},
 };
@@ -288,11 +288,8 @@ pub(super) fn finish(
                 label,
             )?);
         }
-        let mut out = sew(&pieces, LINEAR, name)?;
-        if out.solid_ids().count() != 1
-            || !springrep::check::check(&out).is_empty()
-            || measure::volume(&out) >= measure::volume(body)
-        {
+        let mut out = util::sew_valid_solid(&pieces, name, "invalid bevel round")?;
+        if measure::volume(&out) >= measure::volume(body) {
             return Err("invalid bevel round".into());
         }
         out.rename_faces(|f| {
