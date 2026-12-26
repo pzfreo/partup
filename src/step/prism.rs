@@ -108,16 +108,16 @@ pub(super) fn finish(
     r: f64,
     name: &str,
     fillet: bool,
-) -> Result6<Brep> {
+) -> Fallback {
     let [crate::ir::EdgeSet::Near(w)] = edges else {
-        return Err("expected one witness".into());
+        return Fallback::NotApplicable;
     };
     let bb = measure::bbox(b);
     let mut caps = vec![];
     for id in b.face_ids() {
         let f = b.face(id);
         if f.loops.len() != 1 {
-            return Err("perforated face".into());
+            return Fallback::NotApplicable;
         }
         match &f.surface {
             Surface::Plane(p) if flat(p.frame.z).norm() <= springrep::tol::ANGULAR => {
@@ -125,12 +125,12 @@ pub(super) fn finish(
             }
             Surface::Plane(p) if p.frame.z.z.abs() < 1e-12 => (),
             Surface::Nurbs(_) => (),
-            _ => return Err("not prismatic".into()),
+            _ => return Fallback::NotApplicable,
         }
     }
     caps.sort_by(|a, b| a.0.total_cmp(&b.0));
     let &[(lo, bottom), (hi, top)] = caps.as_slice() else {
-        return Err("expected two caps".into());
+        return Fallback::NotApplicable;
     };
     let mut cs = b.lp(b.face(top).loops[0]).coedges.clone();
     if b.solid_ids().count() != 1
@@ -139,13 +139,12 @@ pub(super) fn finish(
         || (bb.max.z - hi).abs() > LINEAR
         || (bb.min.z - lo).abs() > LINEAR
     {
-        return Err("not a prism".into());
+        return Fallback::NotApplicable;
     }
     let line = |c| matches!(b.edge(b.coedge(c).edge).curve, Some(Curve::Line(_)));
-    let i = cs
-        .iter()
-        .position(|&c| line(c))
-        .ok_or("missing straight wall")?;
+    let Some(i) = cs.iter().position(|&c| line(c)) else {
+        return Fallback::NotApplicable;
+    };
     cs.rotate_left(i);
     let mut segments = vec![];
     let mut labels = BTreeMap::new();
@@ -154,21 +153,30 @@ pub(super) fn finish(
     while i < cs.len() {
         let c = cs[i];
         let key = format!("wall{i}");
-        let mut roles = b.face(wall(b, c)?).names.clone();
+        let Ok(wall_id) = wall(b, c) else {
+            return Fallback::NotApplicable;
+        };
+        let mut roles = b.face(wall_id).names.clone();
         if line(c) {
-            if !matches!(b.face(wall(b, c)?).surface, Surface::Plane(_)) {
-                return Err("nonplanar side".into());
+            if !matches!(b.face(wall_id).surface, Surface::Plane(_)) {
+                return Fallback::NotApplicable;
             }
             let a = b.vertex(b.coedge_start(c)).point;
             let d = b.vertex(b.coedge_end(c)).point;
             segments.push(NamedSegment::line(uv(a), uv(d), &key));
         } else {
             if merged || i + 1 == cs.len() {
-                return Err("expected one pair".into());
+                return Fallback::NotApplicable;
             }
             let next = cs[i + 1];
-            let curve = merge(cubic(b, c)?, cubic(b, next)?)?;
-            roles.extend(b.face(wall(b, next)?).names.clone());
+            let (Ok(ca), Ok(cb), Ok(next_wall)) = (cubic(b, c), cubic(b, next), wall(b, next))
+            else {
+                return Fallback::NotApplicable;
+            };
+            let Ok(curve) = merge(ca, cb) else {
+                return Fallback::NotApplicable;
+            };
+            roles.extend(b.face(next_wall).names.clone());
             segments.push(NamedSegment::new(
                 Segment::Nurbs {
                     curve,
@@ -183,24 +191,30 @@ pub(super) fn finish(
         i += 1;
     }
     if !merged {
-        return Err("no spline pair".into());
+        return Fallback::NotApplicable;
     }
-    let frame = Frame::new(Vec3::Z * lo, Vec3::Z, Vec3::X)?;
-    let mut stock = extrude(
-        &Profile::outline(segments).normalized()?,
-        &frame,
-        hi - lo,
-        "prism",
-    )?;
-    labels.insert("start".into(), b.face(bottom).names.clone());
-    labels.insert("end".into(), b.face(top).names.clone());
-    stock.rename_faces(|f| labels.get(&f.face).cloned().unwrap_or_default());
-    let id = select::edge(&stock, name, *w)?;
-    Ok(if fillet {
-        springrep::blend::fillet_edges(&stock, &[id], r, name)?
-    } else {
-        springrep::blend::chamfer_edges(&stock, &[id], r, name)?
-    })
+    let build = || -> Result6<Brep> {
+        let frame = Frame::new(Vec3::Z * lo, Vec3::Z, Vec3::X)?;
+        let mut stock = extrude(
+            &Profile::outline(segments).normalized()?,
+            &frame,
+            hi - lo,
+            "prism",
+        )?;
+        labels.insert("start".into(), b.face(bottom).names.clone());
+        labels.insert("end".into(), b.face(top).names.clone());
+        stock.rename_faces(|f| labels.get(&f.face).cloned().unwrap_or_default());
+        let id = select::edge(&stock, name, *w)?;
+        Ok(if fillet {
+            springrep::blend::fillet_edges(&stock, &[id], r, name)?
+        } else {
+            springrep::blend::chamfer_edges(&stock, &[id], r, name)?
+        })
+    };
+    match build() {
+        Ok(out) => Fallback::applied(out),
+        Err(_) => Fallback::NotApplicable,
+    }
 }
 
 #[cfg(test)]
@@ -247,7 +261,10 @@ mod tests {
     }
     fn finished(left: f64, w: [f64; 3], fillet: bool) -> Brep {
         let b = split(left);
-        let out = finish(&b, &[crate::ir::EdgeSet::Near(w)], 0.2, "rim", fillet).unwrap();
+        let Fallback::Applied(out) = finish(&b, &[crate::ir::EdgeSet::Near(w)], 0.2, "rim", fillet)
+        else {
+            panic!("expected prism::finish to apply");
+        };
         let data = step::write(&out, "curve").unwrap();
         let read = step::read_part(data.as_bytes(), "verify").unwrap();
         assert_eq!(read.solid_ids().count(), 1);

@@ -120,7 +120,7 @@ pub(super) fn finish(
     selected: &[EdgeId],
     r: f64,
     name: &str,
-) -> Result6<Brep> {
+) -> Fallback {
     let [
         Operation::Finish {
             name: bevel,
@@ -131,28 +131,28 @@ pub(super) fn finish(
         },
     ] = &m.following[..index]
     else {
-        return Err("expected an initial rim bevel".into());
+        return Fallback::NotApplicable;
     };
     let [cap] = caps.as_slice() else {
-        return Err("expected one bevel".into());
+        return Fallback::NotApplicable;
     };
     if feature != &m.feature || m.motion != Motion::Linear || m.hole.is_some() {
-        return Err("expected an intact extrusion".into());
+        return Fallback::NotApplicable;
     }
     let Section::Contours(islands) = &m.section else {
-        return Err("expected a contour".into());
+        return Fallback::NotApplicable;
     };
     let [island] = islands.as_slice() else {
-        return Err("expected a single island".into());
+        return Fallback::NotApplicable;
     };
     let [boundary] = island.as_slice() else {
-        return Err("expected a solid profile".into());
+        return Fallback::NotApplicable;
     };
     let h = m.height;
     let (base, sign, other) = match cap.as_str() {
         "start" => (m.base + h, -1., "end"),
         "end" => (m.base, 1., "start"),
-        _ => return Err("invalid cap".into()),
+        _ => return Fallback::NotApplicable,
     };
     let world = |p| vector(m.plane.world(p, base));
     let z = vector(m.plane.world([0., 0.], 1.));
@@ -164,7 +164,9 @@ pub(super) fn finish(
     for e in boundary {
         let side = match *e {
             Edge::Line(a, b) => {
-                let n = (world(b) - world(a)).cross(z).unit().ok_or("short wall")?;
+                let Some(n) = (world(b) - world(a)).cross(z).unit() else {
+                    return Fallback::NotApplicable;
+                };
                 Side {
                     base: [world(a), world(b)],
                     normal: [n, n],
@@ -178,11 +180,8 @@ pub(super) fn finish(
                 start,
                 sweep,
             } => {
-                if sweep <= ANGULAR
-                    || sweep >= std::f64::consts::PI - ANGULAR
-                    || radius <= r.max(d + t) + LINEAR
-                {
-                    return Err("unsupported bend or radius".into());
+                if sweep <= ANGULAR || sweep >= std::f64::consts::PI - ANGULAR {
+                    return Fallback::NotApplicable;
                 }
                 turn += sweep;
                 let center = world(center);
@@ -199,7 +198,7 @@ pub(super) fn finish(
         sides.push(side);
     }
     if (turn - TAU).abs() > ANGULAR {
-        return Err("expected convex turns".into());
+        return Fallback::NotApplicable;
     }
     let bottom = Level { inset: 0., z: 0. };
     let shoulder = Level {
@@ -212,7 +211,7 @@ pub(super) fn finish(
     for (i, s) in sides.iter().enumerate() {
         let next = &sides[(i + 1) % sides.len()];
         if s.normal[1].dist(next.normal[0]) > ANGULAR {
-            return Err("sharp transition".into());
+            return Fallback::NotApplicable;
         }
         let edge = |level| -> Result6<EdgeId> {
             let span = s.rim(level)?;
@@ -222,81 +221,88 @@ pub(super) fn finish(
                 array(span.curve.eval((span.t0 + span.t1) * 0.5)),
             )
         };
-        walls.insert(edge(shoulder)?);
-        caps.insert(edge(lip)?);
+        let (Ok(w), Ok(c)) = (edge(shoulder), edge(lip)) else {
+            return Fallback::NotApplicable;
+        };
+        walls.insert(w);
+        caps.insert(c);
     }
     let chosen = selected.iter().copied().collect::<BTreeSet<_>>();
     let top = chosen == walls.union(&caps).copied().collect();
     if walls.len() != sides.len() || caps.len() != sides.len() || !(top || chosen == walls) {
-        return Err("expected complete bevel rims".into());
+        return Fallback::NotApplicable;
     }
-    if h - d - t <= LINEAR || d * SQRT_2 - t * (if top { 2. } else { 1. }) <= LINEAR {
-        return Err("overlapping tangencies".into());
-    }
-    // Keep all toroidal patches on ring tori with positive inner clearance.
-    let deepest_center = if top { r.max(d + t) } else { r };
-    if sides.iter().any(|s| {
-        s.bend
-            .is_some_and(|(_, radius, _)| radius - deepest_center <= r + LINEAR)
-    }) {
-        return Err("round requires a horn or spindle torus".into());
-    }
-    let lower = Round {
-        center: Level {
-            inset: r,
-            z: h - d - t,
-        },
-        radius: r,
-        angle: 0.,
-    };
-    let upper = Round {
-        center: Level {
-            inset: d + t,
-            z: h - r,
-        },
-        radius: r,
-        angle: FRAC_PI_4,
-    };
-    let end = if top { upper.at(FRAC_PI_2) } else { lip };
-    let mut pieces = vec![];
-    for (i, s) in sides.iter().enumerate() {
-        pieces.push(s.patch(bottom, lower.at(0.), None, &format!("edge_0_{i}"))?);
-        pieces.push(s.patch(lower.at(0.), lower.at(FRAC_PI_4), Some(lower), "round")?);
-        pieces.push(s.patch(
-            lower.at(FRAC_PI_4),
-            if top { upper.at(FRAC_PI_4) } else { lip },
-            None,
-            &format!("bevel_{i}"),
-        )?);
-        if top {
-            pieces.push(s.patch(upper.at(FRAC_PI_4), end, Some(upper), "round")?);
+
+    let build = || -> Result6<Brep> {
+        if h - d - t <= LINEAR || d * SQRT_2 - t * (if top { 2. } else { 1. }) <= LINEAR {
+            return Err("overlapping tangencies".into());
         }
-    }
-    for (level, label) in [(bottom, other), (end, cap.as_str())] {
-        pieces.push(Piece::planar(
-            vec![sides.iter().map(|s| s.rim(level)).collect::<Result6<_>>()?],
-            label,
-        )?);
-    }
-    let mut out = sew(&pieces, LINEAR, name)?;
-    if out.solid_ids().count() != 1
-        || !springrep::check::check(&out).is_empty()
-        || measure::volume(&out) >= measure::volume(body)
-    {
-        return Err("invalid bevel round".into());
-    }
-    out.rename_faces(|f| {
-        [FaceName {
-            feature: if f.face == "round" {
-                name
-            } else if f.face.starts_with("bevel_") {
-                bevel
-            } else {
-                feature
+        // Keep all toroidal patches on ring tori with positive inner clearance.
+        let deepest_center = if top { r.max(d + t) } else { r };
+        if sides.iter().any(|s| {
+            s.bend
+                .is_some_and(|(_, radius, _)| radius - deepest_center <= r + LINEAR)
+        }) {
+            return Err("round requires a horn or spindle torus".into());
+        }
+        let lower = Round {
+            center: Level {
+                inset: r,
+                z: h - d - t,
+            },
+            radius: r,
+            angle: 0.,
+        };
+        let upper = Round {
+            center: Level {
+                inset: d + t,
+                z: h - r,
+            },
+            radius: r,
+            angle: FRAC_PI_4,
+        };
+        let end = if top { upper.at(FRAC_PI_2) } else { lip };
+        let mut pieces = vec![];
+        for (i, s) in sides.iter().enumerate() {
+            pieces.push(s.patch(bottom, lower.at(0.), None, &format!("edge_0_{i}"))?);
+            pieces.push(s.patch(lower.at(0.), lower.at(FRAC_PI_4), Some(lower), "round")?);
+            pieces.push(s.patch(
+                lower.at(FRAC_PI_4),
+                if top { upper.at(FRAC_PI_4) } else { lip },
+                None,
+                &format!("bevel_{i}"),
+            )?);
+            if top {
+                pieces.push(s.patch(upper.at(FRAC_PI_4), end, Some(upper), "round")?);
             }
-            .into(),
-            face: f.face.clone(),
-        }]
-    });
-    Ok(out)
+        }
+        for (level, label) in [(bottom, other), (end, cap.as_str())] {
+            pieces.push(Piece::planar(
+                vec![sides.iter().map(|s| s.rim(level)).collect::<Result6<_>>()?],
+                label,
+            )?);
+        }
+        let mut out = sew(&pieces, LINEAR, name)?;
+        if out.solid_ids().count() != 1
+            || !springrep::check::check(&out).is_empty()
+            || measure::volume(&out) >= measure::volume(body)
+        {
+            return Err("invalid bevel round".into());
+        }
+        out.rename_faces(|f| {
+            [FaceName {
+                feature: if f.face == "round" {
+                    name
+                } else if f.face.starts_with("bevel_") {
+                    bevel
+                } else {
+                    feature
+                }
+                .into(),
+                face: f.face.clone(),
+            }]
+        });
+        Ok(out)
+    };
+    Fallback::from_result(build())
 }

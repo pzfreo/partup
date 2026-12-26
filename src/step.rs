@@ -807,6 +807,46 @@ fn scaled_boolean(a: &Brep, b: &Brep, op: Boolean) -> Option<Brep> {
     let volume = measure::volume(&out);
     (volume.is_finite() && volume > 0.).then_some(out)
 }
+/// Outcome of an edge-finish fallback strategy.
+///
+/// Distinguishes a pattern that does not match the current solid (`NotApplicable`,
+/// so the chain tries the next strategy) from a matched pattern rejected on
+/// geometric domain grounds (`Rejected`, which stops the chain and surfaces the
+/// specific diagnostic instead of discarding it).
+pub(super) enum Fallback {
+    NotApplicable,
+    Applied(Box<Brep>),
+    Rejected(Box<dyn std::error::Error>),
+}
+
+impl Fallback {
+    pub(super) fn applied(body: Brep) -> Self {
+        Self::Applied(Box::new(body))
+    }
+
+    pub(super) fn from_result(result: Result6<Brep>) -> Self {
+        match result {
+            Ok(body) => Self::applied(body),
+            Err(err) => Self::Rejected(err),
+        }
+    }
+
+    fn or_else(self, next: impl FnOnce() -> Self) -> Self {
+        match self {
+            Self::NotApplicable => next(),
+            other => other,
+        }
+    }
+
+    fn finish(self, primary: impl Into<Box<dyn std::error::Error>>) -> Result6<Brep> {
+        match self {
+            Self::Applied(body) => Ok(*body),
+            Self::Rejected(err) => Err(err),
+            Self::NotApplicable => Err(primary.into()),
+        }
+    }
+}
+
 fn circle_section(s: &Section) -> Option<([f64; 2], f64)> {
     match s {
         Section::Circle { diameter } => Some(([0., 0.], diameter / 2.)),
@@ -828,7 +868,7 @@ fn circle_section(s: &Section) -> Option<([f64; 2], f64)> {
             else {
                 return None;
             };
-            (sweep.abs() == std::f64::consts::TAU).then_some((*center, *radius))
+            ((sweep.abs() - std::f64::consts::TAU).abs() < 1e-9).then_some((*center, *radius))
         }
         _ => None,
     }
@@ -836,7 +876,7 @@ fn circle_section(s: &Section) -> Option<([f64; 2], f64)> {
 // A half turn around the revolution axis is a symmetry of a complete
 // sweep. Rebuild the union and resolve the witnesses afresh so no edge ID
 // from the failed trim or rolling construction crosses the seam change.
-fn retry_meridians(m: &Model) -> Result6<Brep> {
+fn retry_meridians(m: &Model) -> Fallback {
     let [
         Operation::Sweep(second),
         Operation::EdgeFinish {
@@ -849,7 +889,7 @@ fn retry_meridians(m: &Model) -> Result6<Brep> {
         },
     ] = m.following.as_slice()
     else {
-        return Err("expected a single union and finish".into());
+        return Fallback::NotApplicable;
     };
     if second.op != Boolean::Add
         || m.hole.is_some()
@@ -857,7 +897,7 @@ fn retry_meridians(m: &Model) -> Result6<Brep> {
             .iter()
             .all(|s| matches!(s, crate::ir::EdgeSet::Near(_)))
     {
-        return Err("expected witnessed union".into());
+        return Fallback::NotApplicable;
     }
     fn opposite(s: &SweepFeature) -> Result6<SweepFeature> {
         let mut out = s.clone();
@@ -893,9 +933,9 @@ fn retry_meridians(m: &Model) -> Result6<Brep> {
         f.z = array(-z);
         Ok(out)
     }
-    let a = opposite(&m.first)?;
-    let b = opposite(second)?;
-    let mut last = "no equivalent seam".to_owned();
+    let (Ok(a), Ok(b)) = (opposite(&m.first), opposite(second)) else {
+        return Fallback::NotApplicable;
+    };
     for (left, right) in [(&a, second.as_ref()), (&m.first, &b), (&a, &b)] {
         let attempt = || -> Result6<Brep> {
             let stock = sweep(left, None, None)?;
@@ -919,12 +959,11 @@ fn retry_meridians(m: &Model) -> Result6<Brep> {
             }
             Ok(out)
         };
-        match attempt() {
-            Ok(out) => return Ok(out),
-            Err(e) => last = e.to_string(),
+        if let Ok(out) = attempt() {
+            return Fallback::applied(out);
         }
     }
-    Err(last.into())
+    Fallback::NotApplicable
 }
 // A transverse drill's cylinder seam can split the bore rim inside the
 // rolling contact interval. Rotate only the parameter origin of a circular
@@ -935,7 +974,7 @@ fn reseamed_drill(
     edges: &[crate::ir::EdgeSet<[f64; 3]>],
     radius: f64,
     name: &str,
-) -> Result6<Brep> {
+) -> Fallback {
     let [
         ..,
         Operation::Sweep(tool),
@@ -947,7 +986,7 @@ fn reseamed_drill(
         },
     ] = prior
     else {
-        return Err("expected named drill subtraction".into());
+        return Fallback::NotApplicable;
     };
     let (
         Motion::Tube {
@@ -959,10 +998,10 @@ fn reseamed_drill(
         Section::Circle { diameter },
     ) = (&tool.motion, &tool.section)
     else {
-        return Err("expected solid round drill".into());
+        return Fallback::NotApplicable;
     };
     let [a, b] = points.as_slice() else {
-        return Err("expected straight drill".into());
+        return Fallback::NotApplicable;
     };
     if right != &tool.feature
         || left == right
@@ -970,20 +1009,308 @@ fn reseamed_drill(
             .iter()
             .all(|e| matches!(e, crate::ir::EdgeSet::Near(_)))
     {
-        return Err("expected witnessed drill finish".into());
+        return Fallback::NotApplicable;
     }
-    let delta = vector(*b) - vector(*a);
-    let z = delta.unit().ok_or("short drill")?;
-    let frame = Frame::new(vector(*a), z, z.any_perpendicular().cross(z))?;
-    let cutter = extrude(
-        &Profile::circle(Vec2::ZERO, *diameter),
-        &frame,
-        delta.norm(),
-        right,
-    )?;
-    let stock = named.get(left).ok_or("missing drill stock")?;
-    let body = combine(stock, &cutter, Boolean::Cut)?;
-    witnessed_fillet(&body, edges, radius, name)
+    let attempt = || -> Result6<Brep> {
+        let delta = vector(*b) - vector(*a);
+        let z = delta.unit().ok_or("short drill")?;
+        let frame = Frame::new(vector(*a), z, z.any_perpendicular().cross(z))?;
+        let cutter = extrude(
+            &Profile::circle(Vec2::ZERO, *diameter),
+            &frame,
+            delta.norm(),
+            right,
+        )?;
+        let stock = named.get(left).ok_or("missing drill stock")?;
+        let body = combine(stock, &cutter, Boolean::Cut)?;
+        witnessed_fillet(&body, edges, radius, name)
+    };
+    match attempt() {
+        Ok(body) => Fallback::applied(body),
+        Err(_) => Fallback::NotApplicable,
+    }
+}
+
+struct CylinderSpec<'a> {
+    origin: Vec3,
+    axis: Vec3,
+    default_x: Vec3,
+    height: f64,
+    diameter: f64,
+    feature: &'a str,
+}
+
+fn cylinder_spec(s: &SweepFeature) -> Option<CylinderSpec<'_>> {
+    let (center, radius) = circle_section(&s.section)?;
+    if !radius.is_finite() || radius <= 0. {
+        return None;
+    }
+    match &s.motion {
+        Motion::Tube {
+            points,
+            bore: None,
+            spline: false,
+            ..
+        } => {
+            let [a, b] = points.as_slice() else {
+                return None;
+            };
+            if center != [0., 0.] {
+                return None;
+            }
+            let delta = vector(*b) - vector(*a);
+            let axis = delta.unit()?;
+            let height = delta.norm();
+            if !height.is_finite() || height <= 0. {
+                return None;
+            }
+            Some(CylinderSpec {
+                origin: vector(*a),
+                axis,
+                default_x: axis.any_perpendicular(),
+                height,
+                diameter: 2. * radius,
+                feature: &s.feature,
+            })
+        }
+        Motion::Linear => {
+            if !s.height.is_finite() || s.height == 0. {
+                return None;
+            }
+            Some(CylinderSpec {
+                origin: vector(s.plane.world(center, s.base)),
+                axis: vector(s.plane.world([0., 0.], 1.)),
+                default_x: vector(s.plane.world([1., 0.], 0.)),
+                height: s.height,
+                diameter: 2. * radius,
+                feature: &s.feature,
+            })
+        }
+        Motion::Placed(frame) => {
+            if !s.height.is_finite() || s.height == 0. {
+                return None;
+            }
+            let base = Frame::new(
+                vector(frame.origin) + vector(frame.z) * s.base,
+                vector(frame.z),
+                vector(frame.x),
+            )
+            .ok()?;
+            Some(CylinderSpec {
+                origin: base.origin + base.x * center[0] + base.y * center[1],
+                axis: base.z,
+                default_x: base.x,
+                height: s.height,
+                diameter: 2. * radius,
+                feature: &s.feature,
+            })
+        }
+        _ => None,
+    }
+}
+
+// Rotating the angular seam of a circular cylinder operand in an additive union
+// is an exact geometric symmetry. When an exposed cylinder seam interferes with
+// a subsequent rolling-ball fillet or rebuild, retry with the seam aimed into
+// the mating solid (and orthogonal quadrants as backup) and replay the trailing
+// edge finishes with freshly resolved edge IDs.
+fn reseamed_cylinder_union(
+    m: &Model,
+    op_index: usize,
+    named: &BTreeMap<&String, Brep>,
+) -> Fallback {
+    let mut union_idx = op_index;
+    while union_idx > 0
+        && matches!(
+            m.following[union_idx - 1],
+            Operation::EdgeFinish {
+                along: None,
+                stop_at_ends: false,
+                ..
+            }
+        )
+    {
+        union_idx -= 1;
+    }
+    if union_idx == 0 {
+        return Fallback::NotApplicable;
+    }
+    union_idx -= 1;
+    if !matches!(
+        m.following[op_index],
+        Operation::EdgeFinish {
+            along: None,
+            stop_at_ends: false,
+            ..
+        }
+    ) {
+        return Fallback::NotApplicable;
+    }
+
+    let mut owned_others: Vec<Brep> = Vec::new();
+    let mut attempts: Vec<(CylinderSpec<'_>, usize, bool)> = Vec::new();
+    let mut borrowed_others: Vec<&Brep> = Vec::new();
+    match &m.following[union_idx] {
+        Operation::Combine {
+            op: Boolean::Add,
+            left,
+            right,
+            ..
+        } if left != right => {
+            let (Some(a), Some(b)) = (named.get(left), named.get(right)) else {
+                return Fallback::NotApplicable;
+            };
+            let sweep_of = |id: &String| {
+                std::iter::once(&m.first)
+                    .chain(m.following[..union_idx].iter().filter_map(|op| match op {
+                        Operation::Sweep(s) => Some(s.as_ref()),
+                        _ => None,
+                    }))
+                    .find(|s| {
+                        &s.feature == id
+                            && s.support.is_none()
+                            && (s.feature != m.first.feature || m.hole.is_none())
+                    })
+            };
+            let is_plain_cyl = |body: &Brep| {
+                if body.solid_ids().count() != 1 || body.face_ids().count() != 3 {
+                    return false;
+                }
+                let mut cyls = 0;
+                let mut planes = 0;
+                for fid in body.face_ids() {
+                    match &body.face(fid).surface {
+                        Surface::Cylinder(_) => cyls += 1,
+                        Surface::Plane(_) => planes += 1,
+                        _ => return false,
+                    }
+                }
+                cyls == 1 && planes == 2
+            };
+            if is_plain_cyl(b)
+                && let Some(spec) = sweep_of(right).and_then(cylinder_spec)
+            {
+                let idx = borrowed_others.len();
+                borrowed_others.push(a);
+                attempts.push((spec, idx, false));
+            }
+            if is_plain_cyl(a)
+                && let Some(spec) = sweep_of(left).and_then(cylinder_spec)
+            {
+                let idx = borrowed_others.len();
+                borrowed_others.push(b);
+                attempts.push((spec, idx, true));
+            }
+        }
+        Operation::Sweep(f) if union_idx == 0 && f.op == Boolean::Add && f.support.is_none() => {
+            if let Some(spec) = cylinder_spec(f) {
+                if let Some(b) = named.get(&m.first.feature) {
+                    let idx = borrowed_others.len();
+                    borrowed_others.push(b);
+                    attempts.push((spec, idx, false));
+                } else if let Ok(b) = sweep(&m.first, m.hole.as_ref(), None) {
+                    let idx = usize::MAX - owned_others.len();
+                    owned_others.push(b);
+                    attempts.push((spec, idx, false));
+                }
+            }
+            if m.hole.is_none()
+                && let Some(spec) = cylinder_spec(&m.first)
+                && let Ok(b) = sweep(f, None, None)
+            {
+                let idx = usize::MAX - owned_others.len();
+                owned_others.push(b);
+                attempts.push((spec, idx, true));
+            }
+        }
+        _ => return Fallback::NotApplicable,
+    }
+    if attempts.is_empty() {
+        return Fallback::NotApplicable;
+    }
+
+    for (spec, other_idx, left_is_cyl) in attempts {
+        let other = if other_idx < borrowed_others.len() {
+            borrowed_others[other_idx]
+        } else {
+            &owned_others[usize::MAX - other_idx]
+        };
+        let bb = measure::bbox(other);
+        let other_center = (bb.min + bb.max) * 0.5;
+        let toward = other_center - spec.origin;
+        let proj = toward - spec.axis * toward.dot(spec.axis);
+        let def_x = (spec.default_x - spec.axis * spec.default_x.dot(spec.axis))
+            .unit()
+            .unwrap_or_else(|| spec.axis.any_perpendicular());
+        let def_y = spec.axis.cross(def_x);
+
+        let mut candidates = Vec::with_capacity(4);
+        if let Some(u) = proj.unit() {
+            candidates.push(u);
+        }
+        candidates.extend([def_y, -def_x, -def_y]);
+        let mut unique: Vec<Vec3> = Vec::new();
+        for x in candidates {
+            if x.dot(def_x) > 1. - springrep::tol::ANGULAR
+                || unique
+                    .iter()
+                    .any(|prev| prev.dot(x) > 1. - springrep::tol::ANGULAR)
+            {
+                continue;
+            }
+            unique.push(x);
+        }
+
+        for x in unique {
+            let attempt = || -> Result6<Brep> {
+                let frame = Frame::new(spec.origin, spec.axis, x)?;
+                let cyl = extrude(
+                    &Profile::circle(Vec2::ZERO, spec.diameter),
+                    &frame,
+                    spec.height,
+                    spec.feature,
+                )?;
+                let mut body = if left_is_cyl {
+                    combine(&cyl, other, Boolean::Add)?
+                } else {
+                    combine(other, &cyl, Boolean::Add)?
+                };
+                for op in &m.following[union_idx + 1..=op_index] {
+                    let Operation::EdgeFinish {
+                        name,
+                        edges,
+                        radius,
+                        fillet,
+                        ..
+                    } = op
+                    else {
+                        return Err("expected edge finish".into());
+                    };
+                    let mut selected = Vec::new();
+                    for set in edges {
+                        for id in select::resolve(&body, name, set)? {
+                            if !selected.contains(&id) {
+                                selected.push(id);
+                            }
+                        }
+                    }
+                    body = if *fillet {
+                        springrep::blend::fillet_edges(&body, &selected, *radius, name)?
+                    } else {
+                        springrep::blend::chamfer_edges(&body, &selected, *radius, name)?
+                    };
+                }
+                if body.solid_ids().next().is_none() || !springrep::check::check(&body).is_empty() {
+                    return Err("invalid reseamed finish".into());
+                }
+                Ok(body)
+            };
+            if let Ok(body) = attempt() {
+                return Fallback::applied(body);
+            }
+        }
+    }
+    Fallback::NotApplicable
 }
 
 // A loft through full circles admits a common change of angular origin.
@@ -994,37 +1321,43 @@ fn reseamed_fillet(
     edges: &[crate::ir::EdgeSet<[f64; 3]>],
     radius: f64,
     name: &str,
-) -> Result6<Brep> {
+) -> Fallback {
     let [Operation::Sweep(cut), Operation::EdgeFinish { .. }] = m.following.as_slice() else {
-        return Err("expected a single cut before finish".into());
+        return Fallback::NotApplicable;
     };
     let Motion::Loft { sections } = &cut.motion else {
-        return Err("expected a loft".into());
+        return Fallback::NotApplicable;
     };
     if cut.op != Boolean::Cut
         || !edges
             .iter()
             .all(|e| matches!(e, crate::ir::EdgeSet::Near(_)))
     {
-        return Err("expected witnessed loft cut".into());
+        return Fallback::NotApplicable;
     }
-    let mut levels = vec![];
-    for (h, s) in sections {
-        let ([x, y], r) = circle_section(s).ok_or("expected full circles")?;
-        let plane = Frame::new(
-            vector(cut.plane.world([0., 0.], *h)),
-            vector(cut.plane.world([0., 0.], 1.)),
-            vector(cut.plane.world([0., 1.], 0.)),
-        )?;
-        levels.push(springrep::loft::Section::new(
-            Profile::circle(Vec2::new(y, -x), 2. * r),
-            plane,
-        ));
+    let attempt = || -> Result6<Brep> {
+        let mut levels = vec![];
+        for (h, s) in sections {
+            let ([x, y], r) = circle_section(s).ok_or("expected full circles")?;
+            let plane = Frame::new(
+                vector(cut.plane.world([0., 0.], *h)),
+                vector(cut.plane.world([0., 0.], 1.)),
+                vector(cut.plane.world([0., 1.], 0.)),
+            )?;
+            levels.push(springrep::loft::Section::new(
+                Profile::circle(Vec2::new(y, -x), 2. * r),
+                plane,
+            ));
+        }
+        let stock = sweep(&m.first, m.hole.as_ref(), None)?;
+        let tool = springrep::loft::loft(&levels, true, &cut.feature)?;
+        let body = combine(&stock, &tool, Boolean::Cut)?;
+        witnessed_fillet(&body, edges, radius, name)
+    };
+    match attempt() {
+        Ok(body) => Fallback::applied(body),
+        Err(_) => Fallback::NotApplicable,
     }
-    let stock = sweep(&m.first, m.hole.as_ref(), None)?;
-    let tool = springrep::loft::loft(&levels, true, &cut.feature)?;
-    let body = combine(&stock, &tool, Boolean::Cut)?;
-    witnessed_fillet(&body, edges, radius, name)
 }
 fn witnessed_fillet(
     body: &Brep,
@@ -1439,26 +1772,26 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                         ChamferSize::Two(*radius, *other),
                         &Default::default(),
                         name,
-                    )
+                    )?
                 } else if !*stop_at_ends
                     && let [crate::ir::EdgeSet::Near(w)] = edges.as_slice()
                     && let Ok(rebuilt) = parabola::finish(&solid, *w, *radius, name, *fillet)
                 {
-                    Ok(rebuilt)
+                    rebuilt
                 } else if *fillet {
                     springrep::blend::fillet_edges(&solid, &selected, *radius, name).or_else(
                         |err| {
                             rolling::finish(&solid, &selected, *radius, name)
-                                .or_else(|_| {
+                                .or_else(|| {
                                     bevel::finish(m, op_index, &solid, &selected, *radius, name)
                                 })
-                                .or_else(|_| {
+                                .or_else(|| {
                                     ridge::finish(m, op_index, &solid, &selected, *radius, name)
                                 })
-                                .or_else(|_| lens::finish(m, &solid, &selected, *radius, name))
-                                .or_else(|_| prism::finish(&solid, edges, *radius, name, true))
-                                .or_else(|_| reseamed_fillet(m, edges, *radius, name))
-                                .or_else(|_| {
+                                .or_else(|| lens::finish(m, &solid, &selected, *radius, name))
+                                .or_else(|| prism::finish(&solid, edges, *radius, name, true))
+                                .or_else(|| reseamed_fillet(m, edges, *radius, name))
+                                .or_else(|| {
                                     reseamed_drill(
                                         &m.following[..op_index],
                                         &named,
@@ -1467,21 +1800,26 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                                         name,
                                     )
                                 })
-                                .or_else(|_| retry_meridians(m))
-                                .map_err(|_| err)
+                                .or_else(|| reseamed_cylinder_union(m, op_index, &named))
+                                .or_else(|| retry_meridians(m))
+                                .finish(err)
                         },
-                    )
+                    )?
                 } else {
                     springrep::blend::chamfer_edges(&solid, &selected, *radius, name).or_else(
                         |err| {
                             transition::chamfer(&solid, &selected, *radius, name)
-                                .or_else(|_| prism::finish(&solid, edges, *radius, name, false))
-                                .or_else(|_| bevel_base(m, op_index, *radius))
-                                .or_else(|_| retry_meridians(m))
-                                .map_err(|_| err)
+                                .or_else(|| prism::finish(&solid, edges, *radius, name, false))
+                                .or_else(|| match bevel_base(m, op_index, *radius) {
+                                    Ok(body) => Fallback::applied(body),
+                                    Err(_) => Fallback::NotApplicable,
+                                })
+                                .or_else(|| reseamed_cylinder_union(m, op_index, &named))
+                                .or_else(|| retry_meridians(m))
+                                .finish(err)
                         },
-                    )
-                }?;
+                    )?
+                };
                 if needed.contains(name) {
                     named.insert(name, out.clone());
                 }
