@@ -792,3 +792,175 @@ part "Hollow" {
     assert!(asm_info["bbox_min_mm"].is_array());
     assert!(asm_info["bbox_max_mm"].is_array());
 }
+
+#[test]
+fn direct_step_inspect_diff_and_single_pass_build_render() {
+    let d = Dir::new("agent_steer");
+    d.write(
+        "base.part",
+        r#"partdown 2
+part "Base" {
+  sketch s0 on xy { r = rect(30, 20) }
+  base = extrude(s0, 10)
+  sketch s1 on base.top { b = circle(d: 8, center: [8, 0]) }
+  boss = extrude(s1, 6)
+  bore = hole(base.top, at: [-8, 0], d: 6, countersink_d: 10)
+  r1 = fillet(edges(boss.top), 1)
+}"#,
+    );
+    d.write(
+        "edited.part",
+        r#"partdown 2
+part "Edited" {
+  sketch s0 on xy { r = rect(30, 20) }
+  base = extrude(s0, 10)
+  sketch s1 on base.top { b = circle(d: 8, center: [8, 0]) }
+  boss = extrude(s1, 6)
+  bore = hole(base.top, at: [-8, 0], d: 6, countersink_d: 10)
+  extra = hole(base.top, at: [0, 5], d: 4)
+  r1 = fillet(edges(boss.top), 1)
+}"#,
+    );
+
+    // 1. Single-pass build --render writes both STEP and PNG, and includes full geometry fields.
+    let built = d.run(
+        &[
+            "build",
+            "base.part",
+            "-o",
+            "base.step",
+            "--render",
+            "base_sheet.png",
+            "--view",
+            "sheet",
+            "--clip",
+            "z=8",
+        ],
+        0,
+    );
+    assert_eq!(built["ok"], true);
+    assert_eq!(built["output"], "base.step");
+    assert_eq!(built["render_output"], "base_sheet.png");
+    assert_eq!(built["view"], "sheet");
+    assert_eq!(built["clips"], serde_json::json!(["z=8"]));
+    assert!(built["bbox_min_mm"].is_array());
+    assert!(built["bbox_max_mm"].is_array());
+    assert!(built["centroid_mm"].is_array());
+    assert!(built["faces"].as_u64().unwrap() >= 10);
+    assert!(d.0.join("base.step").is_file());
+    assert_eq!(
+        &fs::read(d.0.join("base_sheet.png")).unwrap()[..8],
+        b"\x89PNG\r\n\x1a\n"
+    );
+
+    // check --json also includes bbox_min_mm, bbox_max_mm, centroid_mm, and faces.
+    let checked = d.run(&["check", "base.part"], 0);
+    assert_eq!(checked["bbox_min_mm"], built["bbox_min_mm"]);
+    assert_eq!(checked["bbox_max_mm"], built["bbox_max_mm"]);
+    assert_eq!(checked["faces"], built["faces"]);
+
+    // --view / --clip on build without --render is E_USAGE.
+    let bad_build = d.run(&["build", "base.part", "--view", "top"], 2);
+    assert_eq!(bad_build["errors"][0]["code"], "E_USAGE");
+
+    // 2. Direct .step input works for info (including --slices), render, inspect, and diff.
+    let step_info = d.run(&["info", "base.step", "--slices", "z:4"], 0);
+    assert!(step_info["partdown_version"].is_null());
+    assert_eq!(step_info["slices"].as_array().unwrap().len(), 4);
+    assert!((step_info["bbox_max_mm"][2].as_f64().unwrap() - 16.0).abs() < 1e-5);
+
+    let step_render = d.run(
+        &[
+            "render",
+            "base.step",
+            "--view",
+            "bottom",
+            "--clip",
+            "z=8",
+            "-o",
+            "step_bottom.png",
+        ],
+        0,
+    );
+    assert_eq!(step_render["ok"], true);
+    assert_eq!(step_render["view"], "bottom");
+    assert_eq!(
+        &fs::read(d.0.join("step_bottom.png")).unwrap()[..8],
+        b"\x89PNG\r\n\x1a\n"
+    );
+
+    // Direct .step is rejected on check/build, and --set is rejected on .step.
+    let bad_step_check = d.run(&["check", "base.step"], 1);
+    assert_eq!(bad_step_check["errors"][0]["code"], "E_INPUT");
+    let bad_step_set = d.run(&["inspect", "base.step", "--set", "x=1"], 2);
+    assert_eq!(bad_step_set["errors"][0]["code"], "E_USAGE");
+
+    // 3. partup inspect on .step and .part with type filters and --near/--radius.
+    let inspected = d.run(&["inspect", "base.step"], 0);
+    assert_eq!(inspected["ok"], true);
+    assert!(inspected["planes"].as_array().unwrap().len() >= 6);
+    assert!(inspected["cylinders"].as_array().unwrap().len() >= 2);
+    assert!(!inspected["cones"].as_array().unwrap().is_empty());
+    assert!(!inspected["tori"].as_array().unwrap().is_empty());
+
+    let near_boss = d.run(
+        &[
+            "inspect",
+            "base.step",
+            "--cylinders",
+            "--near",
+            "8,0,13",
+            "--radius",
+            "5",
+        ],
+        0,
+    );
+    assert!(near_boss.get("planes").is_none());
+    let near_cyls = near_boss["cylinders"].as_array().unwrap();
+    assert!(
+        near_cyls.iter().any(
+            |c| (c["radius_mm"].as_f64().unwrap() - 4.0).abs() < 1e-4 && c["sense"] == "convex"
+        )
+    );
+    assert!(
+        !near_cyls
+            .iter()
+            .any(|c| (c["radius_mm"].as_f64().unwrap() - 3.0).abs() < 1e-4)
+    );
+
+    // --near without --radius (and vice versa) is E_USAGE.
+    assert_eq!(
+        d.run(&["inspect", "base.step", "--near", "0,0,0"], 2)["errors"][0]["code"],
+        "E_USAGE"
+    );
+    assert_eq!(
+        d.run(&["inspect", "base.step", "--radius", "5"], 2)["errors"][0]["code"],
+        "E_USAGE"
+    );
+
+    // 4. partup diff detects unchanged STEP vs STEP (and part vs part), and reports exact changes on edited.part.
+    d.run(&["build", "base.part", "-o", "base_copy.step"], 0);
+    let same_step = d.run(&["diff", "base.step", "base_copy.step"], 0);
+    assert_eq!(same_step["ok"], true);
+    assert_eq!(same_step["unchanged"], true);
+    assert!(same_step["changed_region_bbox_mm"].is_null());
+    assert!(same_step["added_surfaces"].as_array().unwrap().is_empty());
+    assert!(same_step["removed_surfaces"].as_array().unwrap().is_empty());
+
+    let same_part = d.run(&["diff", "base.part", "base.part"], 0);
+    assert_eq!(same_part["unchanged"], true);
+
+    let diffed = d.run(&["diff", "base.step", "edited.part"], 0);
+    assert_eq!(diffed["ok"], true);
+    assert_eq!(diffed["unchanged"], false);
+    let expected_dv = -std::f64::consts::PI * 4.0 * 10.0;
+    assert!((diffed["delta_volume_mm3"].as_f64().unwrap() - expected_dv).abs() < 1e-3);
+    assert!(diffed["changed_region_bbox_mm"].is_array());
+    assert!(
+        diffed["added_surfaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["kind"] == "cylinder" && s["sense"] == "concave")
+    );
+}

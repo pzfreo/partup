@@ -66,11 +66,19 @@ These commands require PartUp 0.2.5 or later. Check `partup build --help` for `-
 
 ```sh
 partup check jig.part --json
-partup build jig.part --json -o jig.step
-partup render jig.part --json -o jig.png --force
+partup info jig.part --slices z:11 --json
+partup inspect jig.step --planes --cylinders --near 0,0,3 --radius 15 --json
+partup diff before.step after.part --json
+partup build jig.part --json -o jig.step --render jig.png --view sheet
+partup render jig.step --view bottom --clip z=3 --json -o cut.png --force
 ```
 
-Read one JSON object from stdout. On success, `ok` is true, `errors` is empty and the result includes dimensions, volume, solid count, output path and warnings. On failure, read every entry in `errors`. Each has `file`, one-based `line` and `column`, `code` and `message`. Missing locations are null. Codes are `E_USAGE`, `E_INPUT`, `E_SYNTAX`, `E_MODEL`, `E_EXISTS`, `E_OUTPUT`, `E_EXPORT` and `E_RENDER`. Independent one-line syntax errors or unknown parameter names can yield up to 16 diagnostics. Evaluation stops at the first modelling failure. `info --json` retains its existing schema.
+Read one JSON object from stdout. On success, `ok` is true, `errors` is empty and the result includes `dimensions_mm`, `bbox_min_mm`, `bbox_max_mm`, `centroid_mm`, `volume_mm3`, `solids`, `faces`, output paths and warnings. On failure, read every entry in `errors`. Each has `file`, one-based `line` and `column` (including `E_MODEL` statement and kernel failures), `code` and `message`. Missing locations are null. Codes are `E_USAGE`, `E_INPUT`, `E_SYNTAX`, `E_MODEL`, `E_EXISTS`, `E_OUTPUT`, `E_EXPORT` and `E_RENDER`. Independent one-line syntax errors or unknown parameter names can yield up to 16 diagnostics. Evaluation stops at the first modelling failure.
+
+- **`info`** accepts `.part`, `.asm`, or direct `.step`/`.stp` inputs. It adds `bbox_min_mm` and `bbox_max_mm` to the existing JSON schema and supports optional `--slices AXIS[:COUNT]` cross-section area profiles along `x`, `y`, or `z`.
+- **`inspect`** summarizes analytic B-rep surfaces (`--planes`, `--cylinders`, `--cones`, `--tori`) with trimmed bounds, axial spans, and `convex`/`concave` sense, plus optional spatial filtering (`--near X,Y,Z --radius R`), for `.step`, `.part`, and `.asm` files.
+- **`diff`** compares any two `.step`, `.part`, or `.asm` files and reports `unchanged`, volume/bbox/face/solid deltas, `changed_region_bbox_mm`, and added/removed analytic surfaces.
+- **`render`** (and single-pass **`build --render PATH`**) supports camera presets (`--view iso|iso-back|iso-bottom|front|back|right|left|top|bottom|sheet`), repeatable half-space section clips (`--clip [+-]x|y|z[=<mm>]`), direct `.step` inputs, and automatic coarse/per-face tessellation fallback with warnings if a complex imported face fails fine triangulation.
 
 Build and render check the destination before compiling. They stage output in the destination directory. New files require hard-link support. With `--force`, a successful write replaces a regular file by rename. Source files and symbolic links are protected. Rendering uses a headless 768 × 768 orthographic camera and defaults to the input basename with a `.png` suffix.
 

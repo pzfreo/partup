@@ -330,6 +330,13 @@ pub struct RenderOptions {
     pub clips: Vec<ClipPlane>,
 }
 
+/// Result of rendering a preview image, including any non-fatal fallback warnings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderOutput {
+    pub png: Vec<u8>,
+    pub warnings: Vec<String>,
+}
+
 pub fn render_png(model: &crate::Model) -> Result<Vec<u8>, String> {
     render(&crate::step::build(model).map_err(|e| e.to_string())?)
 }
@@ -345,16 +352,436 @@ pub(crate) fn render(body: &Brep) -> Result<Vec<u8>, String> {
     render_with(body, &RenderOptions::default())
 }
 
+struct TessellatedMesh {
+    positions: Vec<Vec3>,
+    triangles: Vec<[u32; 3]>,
+    warnings: Vec<String>,
+}
+
 pub(crate) fn tessellate_body(body: &Brep) -> Result<(Vec<Vec3>, Vec<[u32; 3]>), String> {
+    let m = tessellate_body_with_fallback(body)?;
+    Ok((m.positions, m.triangles))
+}
+
+fn tessellate_body_with_fallback(body: &Brep) -> Result<TessellatedMesh, String> {
     let span = springrep::measure::bbox(body).diagonal();
-    let mesh = mesh::tessellate(body, &mesh::MeshOptions::new(span / 3000., 0.12))
-        .map_err(|e| e.to_string())?;
-    Ok((mesh.positions, mesh.triangles))
+    if !(span.is_finite() && span > 0.) {
+        return Err("empty solid".into());
+    }
+    let fine_err = match mesh::tessellate(body, &mesh::MeshOptions::new(span / 3000., 0.12)) {
+        Ok(m) => {
+            return Ok(TessellatedMesh {
+                positions: m.positions,
+                triangles: m.triangles,
+                warnings: Vec::new(),
+            });
+        }
+        Err(e) => e.to_string(),
+    };
+    for (div, ang) in [(800., 0.25), (200., 0.45)] {
+        if let Ok(m) = mesh::tessellate(body, &mesh::MeshOptions::new(span / div, ang))
+            && !m.triangles.is_empty()
+        {
+            return Ok(TessellatedMesh {
+                positions: m.positions,
+                triangles: m.triangles,
+                warnings: vec![format!(
+                    "preview fallback: used coarser tessellation after fine tessellation failed ({fine_err})"
+                )],
+            });
+        }
+    }
+    let (positions, triangles, skipped, total) = fallback_tessellate_faces(body, span);
+    if triangles.is_empty() {
+        return Err(fine_err);
+    }
+    let warning = if skipped.is_empty() {
+        format!(
+            "preview fallback: triangulated {total} face(s) individually after kernel tessellation failed ({fine_err})"
+        )
+    } else {
+        let preview_ids: Vec<String> = skipped.iter().take(8).map(|i| i.to_string()).collect();
+        let suffix = if skipped.len() > 8 { ", ..." } else { "" };
+        format!(
+            "preview fallback: triangulated {}/{total} faces individually after kernel tessellation failed (skipped {} face(s): {}{suffix}; {fine_err})",
+            total - skipped.len(),
+            skipped.len(),
+            preview_ids.join(", ")
+        )
+    };
+    Ok(TessellatedMesh {
+        positions,
+        triangles,
+        warnings: vec![warning],
+    })
 }
 
 pub(crate) fn render_with(body: &Brep, options: &RenderOptions) -> Result<Vec<u8>, String> {
-    let (vertices, triangles) = tessellate_body(body)?;
-    render_mesh(&vertices, &triangles, options)
+    Ok(render_report(body, options)?.png)
+}
+
+pub(crate) fn render_report(body: &Brep, options: &RenderOptions) -> Result<RenderOutput, String> {
+    let mesh = tessellate_body_with_fallback(body)?;
+    let png = render_mesh(&mesh.positions, &mesh.triangles, options)?;
+    Ok(RenderOutput {
+        png,
+        warnings: mesh.warnings,
+    })
+}
+
+fn unwrap_periodic(prev: f64, val: f64, period: Option<f64>) -> f64 {
+    let Some(p) = period.filter(|&p| p > 0.) else {
+        return val;
+    };
+    val - p * ((val - prev) / p).round()
+}
+
+fn signed_area_2d(poly: &[[f64; 2]]) -> f64 {
+    let n = poly.len();
+    if n < 3 {
+        return 0.;
+    }
+    let mut a = 0.;
+    for i in 0..n {
+        let p = poly[i];
+        let q = poly[(i + 1) % n];
+        a += p[0] * q[1] - q[0] * p[1];
+    }
+    0.5 * a
+}
+
+fn point_in_tri_2d(p: [f64; 2], a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> bool {
+    let cross = |o: [f64; 2], u: [f64; 2], v: [f64; 2]| {
+        (u[0] - o[0]) * (v[1] - o[1]) - (u[1] - o[1]) * (v[0] - o[0])
+    };
+    let c1 = cross(a, b, p);
+    let c2 = cross(b, c, p);
+    let c3 = cross(c, a, p);
+    c1 >= -1e-12 && c2 >= -1e-12 && c3 >= -1e-12
+}
+
+/// Bridge inner hole polygons into a CCW outer loop at each hole's rightmost vertex.
+fn bridge_holes_2d(mut outer: Vec<[f64; 2]>, mut holes: Vec<Vec<[f64; 2]>>) -> Vec<[f64; 2]> {
+    // Process holes from rightmost maximum-X to leftmost so bridges do not cross earlier holes.
+    holes.sort_by(|a, b| {
+        let ax = a.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max);
+        let bx = b.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max);
+        bx.total_cmp(&ax)
+    });
+    for hole in holes {
+        if hole.len() < 3 {
+            continue;
+        }
+        let Some((h_idx, &h_pt)) = hole
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a[0].total_cmp(&b[0]))
+        else {
+            continue;
+        };
+        // Find the closest outer vertex visible to the right (or nearest overall fallback).
+        let mut best_o = None;
+        let mut best_dist = f64::INFINITY;
+        for (oi, &op) in outer.iter().enumerate() {
+            if op[0] + 1e-12 >= h_pt[0] {
+                let d = (op[0] - h_pt[0]).hypot(op[1] - h_pt[1]);
+                if d < best_dist {
+                    best_dist = d;
+                    best_o = Some(oi);
+                }
+            }
+        }
+        let Some(o_idx) = best_o.or_else(|| {
+            outer
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| {
+                    (a[0] - h_pt[0])
+                        .hypot(a[1] - h_pt[1])
+                        .total_cmp(&(b[0] - h_pt[0]).hypot(b[1] - h_pt[1]))
+                })
+                .map(|(i, _)| i)
+        }) else {
+            continue;
+        };
+        let mut merged = Vec::with_capacity(outer.len() + hole.len() + 2);
+        merged.extend_from_slice(&outer[..=o_idx]);
+        for k in 0..hole.len() {
+            merged.push(hole[(h_idx + k) % hole.len()]);
+        }
+        merged.push(hole[h_idx]);
+        merged.push(outer[o_idx]);
+        merged.extend_from_slice(&outer[o_idx + 1..]);
+        outer = merged;
+    }
+    outer
+}
+
+/// Simple ear-clipping triangulation of a 2D CCW polygon; returns triangle index triples.
+fn ear_clip_2d(poly: &[[f64; 2]]) -> Option<Vec<[usize; 3]>> {
+    let n = poly.len();
+    if n < 3 {
+        return None;
+    }
+    let mut idx: Vec<usize> = (0..n).collect();
+    let mut tris = Vec::with_capacity(n - 2);
+    let mut guard = 0usize;
+    let max_steps = n.saturating_mul(n).saturating_add(16);
+    while idx.len() > 3 && guard < max_steps {
+        guard += 1;
+        let m = idx.len();
+        let mut clipped = false;
+        for i in 0..m {
+            let a_i = idx[(i + m - 1) % m];
+            let b_i = idx[i];
+            let c_i = idx[(i + 1) % m];
+            let (a, b, c) = (poly[a_i], poly[b_i], poly[c_i]);
+            let cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            if cross <= 1e-12 {
+                continue;
+            }
+            let contains_other = idx.iter().any(|&k| {
+                k != a_i
+                    && k != b_i
+                    && k != c_i
+                    && poly[k] != a
+                    && poly[k] != b
+                    && poly[k] != c
+                    && point_in_tri_2d(poly[k], a, b, c)
+            });
+            if !contains_other {
+                tris.push([a_i, b_i, c_i]);
+                idx.remove(i);
+                clipped = true;
+                break;
+            }
+        }
+        if !clipped {
+            // Try removing a collinear ear before giving up.
+            let pos = (0..m).find(|&i| {
+                let a = poly[idx[(i + m - 1) % m]];
+                let b = poly[idx[i]];
+                let c = poly[idx[(i + 1) % m]];
+                ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() <= 1e-12
+            })?;
+            idx.remove(pos);
+        }
+    }
+    if idx.len() == 3 {
+        tris.push([idx[0], idx[1], idx[2]]);
+        Some(tris)
+    } else {
+        None
+    }
+}
+
+fn sample_face_loop_uvs(
+    body: &Brep,
+    face: &springrep::topo::Face,
+    lp_id: springrep::topo::LoopId,
+    opts: &mesh::MeshOptions,
+) -> Option<Vec<[f64; 2]>> {
+    if body.is_vertex_loop(lp_id) {
+        return None;
+    }
+    let u_per = face.surface.u_period();
+    let v_per = face.surface.v_period();
+    let mut pts: Vec<[f64; 2]> = Vec::new();
+    for &co_id in &body.lp(lp_id).coedges {
+        let co = body.coedge(co_id);
+        let edge = body.edge(co.edge);
+        if edge.is_degenerate() {
+            continue;
+        }
+        let mut ts = if let Some(curve) = &edge.curve {
+            mesh::edge_params(curve, edge.range.0, edge.range.1, opts)
+        } else {
+            vec![edge.range.0, edge.range.1]
+        };
+        if co.reversed {
+            ts.reverse();
+        }
+        let uvs = body.coedge_uvs(co_id, &ts);
+        if uvs.is_empty() {
+            continue;
+        }
+        // Skip the last point of each coedge because the next coedge begins there.
+        let take = if uvs.len() > 1 { uvs.len() - 1 } else { 1 };
+        for uv in &uvs[..take] {
+            let mut p = [uv.x, uv.y];
+            if let Some(&prev) = pts.last() {
+                p[0] = unwrap_periodic(prev[0], p[0], u_per);
+                p[1] = unwrap_periodic(prev[1], p[1], v_per);
+                if (p[0] - prev[0]).hypot(p[1] - prev[1]) <= 1e-11 {
+                    continue;
+                }
+            }
+            pts.push(p);
+        }
+    }
+    while pts.len() >= 2
+        && (pts[0][0] - pts.last().unwrap()[0]).hypot(pts[0][1] - pts.last().unwrap()[1]) <= 1e-11
+    {
+        pts.pop();
+    }
+    (pts.len() >= 3).then_some(pts)
+}
+
+fn fallback_tessellate_faces(
+    body: &Brep,
+    span: f64,
+) -> (Vec<Vec3>, Vec<[u32; 3]>, Vec<usize>, usize) {
+    let opts = mesh::MeshOptions::new((span / 600.).max(1e-4), 0.25);
+    let mut positions = Vec::new();
+    let mut triangles = Vec::new();
+    let mut skipped = Vec::new();
+    let mut total = 0usize;
+
+    for (face_idx, face_id) in body.face_ids().enumerate() {
+        total += 1;
+        let face = body.face(face_id);
+        let mut loops: Vec<Vec<[f64; 2]>> = Vec::new();
+        let mut bad_loop = false;
+        for &lp_id in &face.loops {
+            if body.is_vertex_loop(lp_id) {
+                continue;
+            }
+            match sample_face_loop_uvs(body, face, lp_id, &opts) {
+                Some(poly) => loops.push(poly),
+                None => {
+                    bad_loop = true;
+                    break;
+                }
+            }
+        }
+        if bad_loop || loops.is_empty() {
+            skipped.push(face_idx);
+            continue;
+        }
+        // Seamless periodic faces (e.g., a full cylindrical bore with top and bottom rings)
+        // have two open loops spanning one full u-period; triangulate them as a quad strip.
+        if let Some(u_per) = face.surface.u_period()
+            && loops.len() == 2
+            && loops.iter().all(|lp| {
+                let du = (lp.last().unwrap()[0] - lp[0][0]).abs();
+                (du - u_per).abs() < 0.25 * u_per
+            })
+        {
+            let mut a = loops.remove(0);
+            let mut b = loops.remove(0);
+            if a.last().unwrap()[0] < a[0][0] {
+                a.reverse();
+            }
+            if b.last().unwrap()[0] < b[0][0] {
+                b.reverse();
+            }
+            let n = a.len().max(b.len()).max(16);
+            let sample_ring = |ring: &[[f64; 2]]| {
+                let u0 = ring[0][0];
+                let mut res = Vec::with_capacity(n);
+                for i in 0..n {
+                    let frac = i as f64 / n as f64;
+                    let u = u0 + frac * u_per;
+                    // Linearly interpolate v along the ring parameter.
+                    let idx_f = frac * (ring.len() - 1) as f64;
+                    let lo = (idx_f.floor() as usize).min(ring.len() - 1);
+                    let hi = (lo + 1).min(ring.len() - 1);
+                    let t = idx_f - lo as f64;
+                    let v = ring[lo][1] + (ring[hi][1] - ring[lo][1]) * t;
+                    res.push(face.surface.eval(u, v));
+                }
+                res
+            };
+            let pa = sample_ring(&a);
+            let pb = sample_ring(&b);
+            let base_a = positions.len() as u32;
+            positions.extend(pa);
+            let base_b = positions.len() as u32;
+            positions.extend(pb);
+            let a_higher_v = a[0][1] > b[0][1];
+            let flip = face.reversed ^ a_higher_v;
+            for i in 0..n {
+                let j = (i + 1) % n;
+                let (i0, i1, j0, j1) = (
+                    base_a + i as u32,
+                    base_a + j as u32,
+                    base_b + i as u32,
+                    base_b + j as u32,
+                );
+                if flip {
+                    triangles.push([i0, j0, i1]);
+                    triangles.push([i1, j0, j1]);
+                } else {
+                    triangles.push([i0, i1, j0]);
+                    triangles.push([i1, j1, j0]);
+                }
+            }
+            continue;
+        }
+        // Largest absolute-area loop is the outer boundary; remaining loops are holes.
+        let Some((outer_pos, _)) = loops
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| signed_area_2d(a).abs().total_cmp(&signed_area_2d(b).abs()))
+        else {
+            skipped.push(face_idx);
+            continue;
+        };
+        let mut outer = loops.remove(outer_pos);
+        let outer_area = signed_area_2d(&outer);
+        if outer_area.abs() <= 1e-12 {
+            skipped.push(face_idx);
+            continue;
+        }
+        if outer_area < 0. {
+            outer.reverse();
+        }
+        let mut holes = Vec::with_capacity(loops.len());
+        for mut h in loops {
+            let ha = signed_area_2d(&h);
+            if ha.abs() <= 1e-12 {
+                continue;
+            }
+            if ha > 0. {
+                h.reverse();
+            }
+            holes.push(h);
+        }
+        let combined = if holes.is_empty() {
+            outer
+        } else {
+            bridge_holes_2d(outer, holes)
+        };
+        let Some(local_tris) = ear_clip_2d(&combined) else {
+            skipped.push(face_idx);
+            continue;
+        };
+        let base = positions.len() as u32;
+        let mut valid_verts = true;
+        let mut face_pts = Vec::with_capacity(combined.len());
+        for &[u, v] in &combined {
+            let p = face.surface.eval(u, v);
+            if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+                valid_verts = false;
+                break;
+            }
+            face_pts.push(p);
+        }
+        if !valid_verts {
+            skipped.push(face_idx);
+            continue;
+        }
+        positions.extend(face_pts);
+        for [i, j, k] in local_tris {
+            let tri = if face.reversed {
+                [base + i as u32, base + k as u32, base + j as u32]
+            } else {
+                [base + i as u32, base + j as u32, base + k as u32]
+            };
+            triangles.push(tri);
+        }
+    }
+    (positions, triangles, skipped, total)
 }
 
 fn dedup_clips(clips: &[ClipPlane]) -> Result<Vec<ClipPlane>, String> {
@@ -1204,5 +1631,28 @@ part "Box" {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn per_face_fallback_triangulates_holed_and_filleted_solid() {
+        let src = r#"partdown 2
+part "HoledFillet" {
+  sketch s0 on xy { r = rect(20, 14) }
+  base = extrude(s0, 8)
+  sketch s1 on base.top { c = circle(d: 6) }
+  bore = cut(s1)
+  r1 = fillet(edges(base.top), 1)
+}"#;
+        let model = evaluate(&parse(src).unwrap(), &BTreeMap::new()).unwrap();
+        let brep = crate::step::build(&model).unwrap();
+        let span = springrep::measure::bbox(&brep).diagonal();
+        let (verts, tris, skipped, total) = super::fallback_tessellate_faces(&brep, span);
+        assert!(total >= 10);
+        assert!(skipped.is_empty(), "unexpected skipped faces: {skipped:?}");
+        assert!(!tris.is_empty());
+        let png = super::render_mesh(&verts, &tris, &RenderOptions::default()).unwrap();
+        let (w, h, pixels) = decode_rgb_png(&png);
+        assert_eq!((w, h), (SIZE, SIZE));
+        assert!(pixels.iter().any(|&p| p != super::BG));
     }
 }

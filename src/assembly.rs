@@ -73,12 +73,21 @@ impl Assembly {
     pub fn render_png_with(&self, options: &crate::RenderOptions) -> Result<Vec<u8>> {
         crate::render::render_with(&self.solid, options)
     }
+    pub fn render_png_report(&self, options: &crate::RenderOptions) -> Result<crate::RenderOutput> {
+        crate::render::render_report(&self.solid, options)
+    }
     pub fn slice_profile(
         &self,
         axis: crate::ClipAxis,
         count: usize,
     ) -> Result<Vec<crate::CrossSection>> {
         crate::render::slice_profile(&self.solid, axis, count)
+    }
+    pub fn inspect(&self, options: &crate::InspectOptions) -> crate::InspectReport {
+        crate::inspect::inspect_brep(&self.solid, options)
+    }
+    pub(crate) fn solid(&self) -> &Brep {
+        &self.solid
     }
     pub fn export_step(&self) -> Result<String> {
         crate::step::check_bounds(&self.solid).map_err(|e| e.to_string())?;
