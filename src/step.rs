@@ -805,6 +805,7 @@ fn retry_meridians(m: &Model) -> Result6<Brep> {
     let [
         Operation::Sweep(second),
         Operation::EdgeFinish {
+            along: None,
             edges,
             radius,
             fillet,
@@ -1225,6 +1226,7 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 out
             }
             Operation::EdgeFinish {
+                along,
                 stop_at_ends,
                 name,
                 edges,
@@ -1246,7 +1248,36 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                 }
                 // A planar cap can end on two trims of one ruled parabola.
                 // Keep the original selection checks and reselect on the joined wall.
-                let out = if !*stop_at_ends
+                let out = if let Some((other, owner, role)) = along {
+                    use springrep::blend::{ChamferSize, Edges, chamfer_with};
+                    let mut faces = solid.face_ids().filter(|&id| {
+                        solid
+                            .face(id)
+                            .names
+                            .iter()
+                            .any(|n| n.feature == *owner && n.face == *role)
+                    });
+                    let face = faces.next().ok_or("missing chamfer reference face")?;
+                    if faces.next().is_some()
+                        || selected.iter().any(|&edge| {
+                            !solid
+                                .edge_uses(edge)
+                                .iter()
+                                .any(|&c| solid.coedge_face(c) == face)
+                        })
+                    {
+                        return Err(
+                            "along must identify one face incident to every selected edge".into(),
+                        );
+                    }
+                    chamfer_with(
+                        &solid,
+                        Edges::OnFace(&selected, face),
+                        ChamferSize::Two(*radius, *other),
+                        &Default::default(),
+                        name,
+                    )
+                } else if !*stop_at_ends
                     && let [crate::ir::EdgeSet::Near(w)] = edges.as_slice()
                     && let Ok(rebuilt) = parabola::finish(&solid, *w, *radius, name, *fillet)
                 {
@@ -1566,6 +1597,28 @@ pub(crate) fn build(m: &Model) -> Result6<Brep> {
                     springrep::edit::Wall::Inward,
                     name,
                 )?;
+                if faces.is_empty() {
+                    // The kernel can return unchanged stock if a thick wall
+                    // consumes its cavity. Require a new closed inner boundary
+                    // on every body, including when stock already has voids.
+                    if result.solid_ids().count() != solid.solid_ids().count()
+                        || result.solid_ids().next().is_none()
+                        || result.solid_ids().any(|id| {
+                            let body = result.solid(id);
+                            !body.shells.iter().skip(body.outer).any(|&shell| {
+                                result.shell(shell).faces.iter().all(|&f| {
+                                    result
+                                        .face(f)
+                                        .names
+                                        .iter()
+                                        .any(|n| n.feature == *name && n.face == "inner")
+                                })
+                            })
+                        })
+                    {
+                        return Err("closed shell requires a surviving cavity in each solid".into());
+                    }
+                }
                 let mut changes = std::collections::HashMap::new();
                 for (id, (_, target)) in walls.into_iter().zip(except) {
                     if faces.contains(&id) {

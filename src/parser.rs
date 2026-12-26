@@ -1501,6 +1501,18 @@ pub fn parse(source: &str) -> Result<Part, String> {
                     });
                 }
                 "shell" => {
+                    if version == LanguageVersion::V3 && r.take("wall") {
+                        r.expect(":")?;
+                        let wall = r.expr()?;
+                        r.expect(")")?;
+                        history.push(Statement::Shell {
+                            name,
+                            open: Vec::new(),
+                            except: Vec::new(),
+                            wall,
+                        });
+                        continue;
+                    }
                     r.expect("open")?;
                     r.expect(":")?;
                     let mut open = vec![];
@@ -1872,6 +1884,37 @@ pub fn parse(source: &str) -> Result<Part, String> {
                             continue;
                         }
                     }
+                    // Cap pairs normally use the specialised equal-distance
+                    // construction. Keep the explicit face for a V3 pair.
+                    if version == LanguageVersion::V3 && op == "chamfer" {
+                        let mark = (r.rest, r.nodes);
+                        if let Ok(Some(set)) = r.edge_set(true, &feature)
+                            && r.take(")")
+                            && r.take(",")
+                            && let Ok(Expr {
+                                kind: ExprKind::Pair(pair),
+                                ..
+                            }) = r.expr()
+                            && r.take(",")
+                            && r.take("along")
+                        {
+                            let [radius, other] = *pair;
+                            r.expect(":")?;
+                            let owner = r.ident()?;
+                            let face = r.face_group(owner)?;
+                            r.expect(")")?;
+                            history.push(Statement::EdgeFinish {
+                                along: Some(Box::new((other, face))),
+                                stop_at_ends: false,
+                                name,
+                                edges: vec![set],
+                                radius,
+                                fillet: false,
+                            });
+                            continue;
+                        }
+                        (r.rest, r.nodes) = mark;
+                    }
                     if let Some(first) = r.edge_set(false, &feature)? {
                         let mut edges = vec![first];
                         r.expect(")")?;
@@ -1898,6 +1941,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
                         }
                         r.expect(")")?;
                         history.push(Statement::EdgeFinish {
+                            along: None,
                             stop_at_ends,
                             name,
                             edges,

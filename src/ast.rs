@@ -212,6 +212,7 @@ pub enum Statement {
     Skin(String, String, Expr),
     SurfaceCut(String, String, Box<[Expr; 3]>),
     EdgeFinish {
+        along: Option<Box<(Expr, crate::ir::FaceGroup)>>,
         stop_at_ends: bool,
         name: String,
         edges: Vec<crate::ir::EdgeSet<Box<[Expr; 3]>>>,

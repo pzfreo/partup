@@ -1,5 +1,13 @@
 # PartUp and partdown-conformance handover
 
+## Closed shells (#100)
+
+The preview accepts wall alone. The kernel may leave stock unchanged when a wall consumes the entire cavity. Require a new closed inner shell on each body. The tests in tests/versions.rs include a follow-on through cut and reject the same wall-only syntax in Partdown 2.
+
+## Two-distance chamfers (#99)
+
+The Partdown 3 preview uses the first setback on the explicit cap. No independent measurement establishes the language ordering. See tests/versions.rs for both permutations, edge locations, incidence failures and the version gate. Preserve the single-distance Partdown 2 parser.
+
 ## Masked polygon offsets (#53)
 
 The bow prefix through line 33 exports with both armour plates. See tests/named_sides.rs for signed offsets on a sloping loft and a positive pad next to a short step. The local construction needs a unique planar side, outward mask projection, one support per mask island and a fully buried base. Keep the kernel’s invalid-result and numerical errors.

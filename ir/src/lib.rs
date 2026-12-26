@@ -294,6 +294,7 @@ pub enum EdgeSet<P> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Operation {
     EdgeFinish {
+        along: Option<(f64, String, String)>,
         stop_at_ends: bool,
         name: String,
         edges: Vec<EdgeSet<[f64; 3]>>,

@@ -101,3 +101,33 @@ For the two external gears the reported stations fit a 20° involute. With pitch
 These measurements constrain vertices only. They do not establish the connecting curves, the meaning of `arcs`, or a safe low-tooth construction. PartUp retains its existing undercut check and flank subdivision. A 12-tooth gear at 20° still fails that check.
 
 The ring's 3.75° turn is half a tooth pitch. Reversing the involute term alone with the same backlash deduction leaves a reported 0.02073704375° discrepancy. PartUp does not apply an empirical correction or infer a general internal gear convention from this one observation.
+
+## Two-distance chamfers
+
+The PartUp preview measures the **first distance on the face named by `along`** and the second on the other face of each selected edge. [Issue #99](https://github.com/pzfreo/partup/issues/99) reports this syntax. The ordering is a PartUp interpretation pending independent dimensional evidence.
+
+```text
+partdown 3
+part "Cover" {
+  sketch p on xy { blank = rect(20 mm,14 mm) }
+  block = extrude(p,9 mm)
+  rim = chamfer(edges(block.top,block.sides),[1 mm,4 mm],along:block.top)
+}
+```
+
+The top shrinks to 18 × 12 mm. The walls stay vertical for the first 5 mm. To bevel just the right edge, use `edges(near:[10,0,9])` in the same call. Both distances must be positive lengths. Use a single selector and one unambiguous cap shared by all selected edges. The two-distance form is unavailable in Partdown 2.
+
+## Closed shells
+
+In the Partdown 3 preview, `shell(wall: thickness)` hollows the current solid **inward** without removing an outside face. This follows PartUp’s existing wall direction. [Issue #100](https://github.com/pzfreo/partup/issues/100) reports the syntax. The source alone does not establish the direction.
+
+```text
+partdown 3
+part "Sealed case" {
+  sketch plan on xy { outline = rect(12 mm,10 mm) }
+  stock = extrude(plan,8 mm)
+  case = shell(wall:1 mm)
+}
+```
+
+The 12 × 10 × 8 mm exterior encloses a 10 × 8 × 6 mm cavity. The material occupies 480 mm³. The kernel must construct an enclosed cavity in each solid. Use the open form with an explicit `open` face for a lidless box or to supply wall exceptions. Partdown 2 still requires an opening.

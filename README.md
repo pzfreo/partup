@@ -48,7 +48,7 @@ The pitch range is inclusive. Try `partup check jig.part --set pitch=32` to see 
 
 ## Agents and automation
 
-Use the [versioned language reference](https://pzfreo.github.io/partup/partdown-2/reference/) for syntax and the [Markdown source](docs/guide/partdown-2/reference/index.md) for local lookup. Partdown 2 is the established target. PartUp 0.2.4 adds a [Partdown 3 preview](docs/guide/partdown-3/index.md). Each part and assembly declares its own language version, including imported files. Preserve those headers. Imported parts and assemblies check the units and ranges of overrides against the receiving declaration, including parameters declared after a sketch. The CLI version is separate.
+Use the [versioned language reference](https://pzfreo.github.io/partup/partdown-2/reference/) for syntax and the [Markdown source](docs/guide/partdown-2/reference/index.md) for local lookup. Partdown 2 is the established target. PartUp 0.2.4 adds a [Partdown 3 preview](docs/guide/partdown-3/index.md). The current preview also supports [two-distance chamfers](docs/guide/partdown-3/index.md#two-distance-chamfers) with the first setback on the named cap and [closed inward shells](docs/guide/partdown-3/index.md#closed-shells). Each part and assembly declares its own language version, including imported files. Preserve those headers. Imported parts and assemblies check the units and ranges of overrides against the receiving declaration, including parameters declared after a sketch. The CLI version is separate.
 
 | Task | Command | Result |
 | --- | --- | --- |

@@ -1024,3 +1024,11 @@ The MIT solar cells source listed above under “Sculpt groups and colour points
 The MIT [bow source](https://github.com/makesgamessteve-hash/fukuruma/blob/efa033feb4ac78a6abd2fe620bc20836355c043b/tools/models/jump_ship/bow.part.txt#L33) listed under “Drafted cuts and floor groups” supplies the polygon side syntax on a loft and two mask islands. Only the prefix through line 33 was tested. The first section supplies the side label. Normal displacement, mask direction and the treatment of neighbouring material are PartUp interpretations. No external target volume or STEP was used.
 
 The original wedge in tests/named_sides.rs has side plane 4x + 3z = 40. A normal displacement of ±1 changes the plane constant by ±5 and the thickness at fixed z by ±5/4. A projected area of 8 therefore changes the volume by ±10. A separate stepped block tests overlap with an existing foot and rejection of an exposed pad base.
+
+### Partdown 3 two-distance bevels (2026-12-26)
+
+[PartUp #99](https://github.com/pzfreo/partup/issues/99) provides an independent plate and reports a two-length list with an `along` face. Used the issue text only. No external fixture or STEP was opened. The first length on the named face is an explicit PartUp preview convention. The reported syntax alone cannot settle the ordering. The independent block in tests/versions.rs checks both permutations by integrating rectangular slices and locating the top and side boundaries. One selected edge removes a triangular prism.
+
+### Closed Partdown 3 walls (2026-12-26)
+
+[PartUp #100](https://github.com/pzfreo/partup/issues/100) supplies the wall-only call and an original revolved sphere. Used only the issue report. The inward direction follows PartUp’s open shell convention. No external design or STEP was used. Independent tests subtract concentric ball volumes and nested box volumes, sum both surface areas and check both shells. A through bore in the box removes two short cylinders and connects the two boundaries.

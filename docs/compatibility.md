@@ -676,3 +676,11 @@ Simple turning rims and trihedral corners have independent tests in tests/finish
 ### Polygon spread (#53)
 
 The `center` form fixes the phase of a square lattice over a single polygon. Curved edges and holes are unsupported in this form. PartUp limits each axis to 1,024 candidate positions, the product of candidate count and edge count to 1,048,576 and the final pattern to 1,024 positions. The separate `stagger` form retains its centred rectangular layout.
+
+### Two-distance bevels (Partdown 3 preview)
+
+For `chamfer(edges(...),[a,b],along:block.top)`, PartUp sets back a on the named cap and b on the other incident face. This convention is provisional. The cap must identify exactly one current face shared by all selected edges. A single selector can pick a full rim or an individual edge. Missing, unrelated or ambiguous caps fail. The two-distance call has no equal-distance fallback. See the [example and limits](guide/partdown-3/index.md#two-distance-chamfers).
+
+### Closed shells (Partdown 3 preview)
+
+The [wall-only form](guide/partdown-3/index.md#closed-shells) applies the existing inward shell operation to current stock with no openings. The resulting body count must be unchanged, with a new closed cavity on each solid. An offset that consumes its cavity fails. The Partdown 2 opening requirement and wall exception syntax are unchanged.

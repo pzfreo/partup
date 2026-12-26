@@ -1370,12 +1370,17 @@ fn history<'a>(
                 wall,
                 except,
             } => {
-                let feature = open
-                    .first()
-                    .ok_or("missing shell opening")?
-                    .0
-                    .feature
-                    .clone();
+                // A closed shell acts on the current solid. No face lookup is
+                // needed, so the initial stock supplies the history owner.
+                let feature = if let Some((face, _)) = open.first() {
+                    face.feature.clone()
+                } else {
+                    first
+                        .as_ref()
+                        .ok_or("closed shell requires stock")?
+                        .feature
+                        .clone()
+                };
                 let mut caps = vec![];
                 let mut witnesses = vec![];
                 let role = |open: &FaceRef| -> Result<String, String> {
@@ -1637,6 +1642,7 @@ fn history<'a>(
                 });
             }
             Statement::EdgeFinish {
+                along,
                 stop_at_ends,
                 name,
                 edges,
@@ -1730,10 +1736,24 @@ fn history<'a>(
                         _ => return Err(format!("invalid edge selection for {name}")),
                     });
                 }
+                let along = if let Some(pair) = along {
+                    let other = length(&pair.0, env)?;
+                    let faces = resolve(&pair.1)?;
+                    let [(owner, role)] = faces.0.as_slice() else {
+                        return Err("along requires one face".into());
+                    };
+                    if other <= 0. || !matches!(role.as_str(), "start" | "end") {
+                        return Err("expected positive setback and a cap for along".into());
+                    }
+                    Some((other, owner.clone(), role.clone()))
+                } else {
+                    None
+                };
                 if radius <= 0. || !names.insert(name.clone()) {
                     return Err(format!("invalid edge finish {name}"));
                 }
                 following.push(Operation::EdgeFinish {
+                    along,
                     stop_at_ends: *stop_at_ends,
                     name: name.clone(),
                     edges: selected,

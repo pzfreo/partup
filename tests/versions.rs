@@ -204,3 +204,105 @@ fn mixed_version_overrides_preserve_dimensions_and_late_parameters() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn two_distance_bevel_uses_the_reference_cap() {
+    use springrep::{check, math::Vec3, measure, step, tol::LINEAR};
+    let guide = include_str!("../docs/guide/partdown-3/index.md");
+    let src = guide
+        .split("## Two-distance chamfers")
+        .nth(1)
+        .unwrap()
+        .split("```text")
+        .nth(1)
+        .unwrap()
+        .split("```")
+        .next()
+        .unwrap();
+    let run = |s: &str| evaluate(&parse(s)?, &Default::default());
+    for (a, b) in [(1., 4.), (4., 1.)] {
+        let input = src.replace("[1 mm,4 mm]", &format!("[{a} mm,{b} mm]"));
+        for (single, selector) in [(false, "block.sides,block.top"), (true, "near:[10,0,9]")] {
+            let m = run(&input.replace("block.top,block.sides", selector)).unwrap();
+            let body =
+                step::read_part(partup::export_step(&m).unwrap().as_bytes(), "cover").unwrap();
+            assert!(check::check(&body).is_empty());
+            assert_eq!(body.solid_ids().count(), 1);
+            // Integrate (20-2at)(14-2at) over the last b mm, or remove
+            // one triangular prism for the point-selected edge.
+            let removed = if single {
+                14. * a * b / 2.
+            } else {
+                b * (34. * a - 4. * a * a / 3.)
+            };
+            assert!((measure::volume(&body) - (20. * 14. * 9. - removed)).abs() < 1e-7);
+            for p in [Vec3::new(10. - a, 0., 9.), Vec3::new(10., 0., 9. - b)] {
+                assert!(measure::edge_at(&body, p).unwrap().1 < LINEAR);
+            }
+        }
+    }
+    for bad in [
+        src.replace("partdown 3", "partdown 2"),
+        src.replace("block.top)", "block.bottom)"),
+        src.replace("4 mm]", "0 mm]"),
+        src.replace("4 mm]", "4 deg]"),
+        src.replace("along:block.top", "along:block.sides"),
+        src.replace("chamfer", "fillet"),
+    ] {
+        assert!(run(&bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn wall_only_shell_keeps_both_closed_boundaries() {
+    use springrep::{check, measure, step};
+    use std::f64::consts::PI;
+    let guide = include_str!("../docs/guide/partdown-3/index.md");
+    let case = guide
+        .split("## Closed shells")
+        .nth(1)
+        .unwrap()
+        .split("```text")
+        .nth(1)
+        .unwrap()
+        .split("```")
+        .next()
+        .unwrap();
+    let sphere = r#"partdown 3 part "Float" {
+        sketch s on xy { half=path([0,-6],arc([0,6],through:[6,0])) }
+        ball=revolve(s,axis:y)
+        skin=shell(wall:2 mm)
+    }"#;
+    let run = |s: &str| evaluate(&parse(s)?, &Default::default());
+    for (src, volume, area) in [
+        (case, 960. - 480., 2. * (120. + 96. + 80. + 80. + 60. + 48.)),
+        (sphere, 4. * PI * (216. - 64.) / 3., 4. * PI * (36. + 16.)),
+    ] {
+        let m = run(src).unwrap();
+        let b = step::read_part(partup::export_step(&m).unwrap().as_bytes(), "closed").unwrap();
+        assert!(check::check(&b).is_empty());
+        assert_eq!(b.solid_ids().count(), 1);
+        assert_eq!(b.solid(b.solid_ids().next().unwrap()).shells.len(), 2);
+        assert!((measure::volume(&b) - volume).abs() < 1e-7);
+        assert!((measure::area(&b) - area).abs() < 1e-7);
+        assert!(run(&src.replace("partdown 3", "partdown 2")).is_err());
+    }
+    let vented = case.replace(
+        "case = shell(wall:1 mm)",
+        "case = shell(wall:1 mm)
+        sketch vent on xy { disk=circle(r:1 mm) }
+        bore=cut(vent)",
+    );
+    let vent = run(&vented).unwrap();
+    let b = step::read_part(partup::export_step(&vent).unwrap().as_bytes(), "vent").unwrap();
+    assert!(check::check(&b).is_empty());
+    assert_eq!(b.solid_ids().count(), 1);
+    assert_eq!(b.solid(b.solid_ids().next().unwrap()).shells.len(), 1);
+    assert!((measure::volume(&b) - (480. - 2. * PI)).abs() < 1e-7);
+    for bad in ["0 mm", "-1 mm", "6 mm", "7 mm", "1 deg"] {
+        assert!(
+            run(&sphere.replace("wall:2 mm", &format!("wall:{bad}"))).is_err(),
+            "{bad}"
+        );
+    }
+}
