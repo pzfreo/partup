@@ -1,7 +1,7 @@
 mod common;
 use partup::{Model, evaluate, export_step, parse};
 use std::f64::consts::PI;
-fn mixed(a: &str, b: &str, round: f64, detail: f64) -> Result<Model, String> {
+fn mixed(a: &str, b: &str, round: f64, detail: f64) -> partup::Result<Model> {
     let src = format!(
         "partdown 2 part \"Twin posts\" {{body=sculpt([slab(rect(10,6),2,on:xy,round:{round}),{a},{b}],blend:0,detail:{detail})}}"
     );
@@ -38,11 +38,11 @@ fn twin_posts() {
     assert!(mixed(a, b, 0., 0.0001).is_err());
 }
 
-fn spheres(bindings: &str, items: &str) -> Result<Model, String> {
+fn spheres(bindings: &str, items: &str) -> partup::Result<Model> {
     sculpt(bindings, items, 0.16)
 }
 
-fn sculpt(bindings: &str, items: &str, detail: f64) -> Result<Model, String> {
+fn sculpt(bindings: &str, items: &str, detail: f64) -> partup::Result<Model> {
     let src = format!(
         "partdown 2 part \"Mirror\" {{ param diameter:length=4 {bindings} body=sculpt([{items}],blend:0,detail:{detail}) }}"
     );
@@ -183,7 +183,7 @@ fn added_extrusion_expands_the_sculpt_grid() {
         0.25,
     )
     .unwrap_err();
-    assert!(error.contains("maximum 2.5 mm"));
+    assert!(error.to_string().contains("maximum 2.5 mm"));
 }
 
 #[test]
@@ -242,6 +242,7 @@ fn paired_placed_slabs() {
         sculpt("", tiny, 0.2)
             .err()
             .unwrap()
+            .to_string()
             .contains("no slab interior")
     );
 }

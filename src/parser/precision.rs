@@ -1,7 +1,7 @@
 //! Literal control geometry. Bounded lists and fixed grammar nesting.
 use super::Reader;
+use crate::Result as R;
 use crate::ir::precise::*;
-type R<T> = Result<T, String>;
 impl Reader<'_> {
     pub(super) fn literal(&mut self) -> R<f64> {
         let sign = if self.take("-") { -1. } else { 1. };

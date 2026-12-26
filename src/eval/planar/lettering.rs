@@ -11,7 +11,11 @@ fn face(font: &str) -> R<&'static Face> {
     let (cell, data) = match font {
         "bold" => (&BOLD, include_str!("../../../fonts/bold.json")),
         "serif" => (&SERIF, include_str!("../../../fonts/serif.json")),
-        _ => return Err(format!("unavailable text font {font} (use bold or serif)")),
+        _ => {
+            return Err(Error::model(format!(
+                "unavailable text font {font} (use bold or serif)"
+            )));
+        }
     };
     Ok(cell.get_or_init(|| serde_json::from_str(data).expect("invalid embedded font")))
 }
@@ -19,14 +23,16 @@ fn face(font: &str) -> R<&'static Face> {
 pub(super) fn region(text: &str, font: &str, height: f64, at: V) -> R<Region> {
     let (cap, glyphs) = face(font)?;
     if text.trim().is_empty() || text.chars().count() > 64 {
-        return Err("text requires 1 to 64 characters and visible lettering".into());
+        return Err(Error::model(
+            "text requires 1 to 64 characters and visible lettering",
+        ));
     }
     let line = text
         .chars()
         .map(|ch| {
             glyphs
                 .get(&ch)
-                .ok_or_else(|| format!("unsupported text character {ch:?}"))
+                .ok_or_else(|| Error::model(format!("unsupported text character {ch:?}")))
         })
         .collect::<R<Vec<_>>>()?;
     let scale = height / cap;
@@ -37,7 +43,7 @@ pub(super) fn region(text: &str, font: &str, height: f64, at: V) -> R<Region> {
         for path in paths {
             count += path.len();
             if count > 4096 {
-                return Err("text outline segment limit".into());
+                return Err(Error::model("text outline segment limit"));
             }
             let point = |[x, y]: [f64; 2]| at + V::new(x + pen, y) * scale;
             let segs = path

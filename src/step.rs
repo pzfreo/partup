@@ -72,9 +72,57 @@ pub(crate) fn profile(island: &crate::ir::Island) -> Profile {
 }
 
 use crate::ir::{Boolean, Measurements, Motion, Operation, SweepFeature, Topology};
+use crate::{Error, ErrorKind};
 use springrep::{boolean, geom::Surface, measure, topo::Brep};
 use std::collections::{BTreeMap, BTreeSet};
-type Result6<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// Internal error wrapper inside `src/step/` so `?` converts `springrep` and
+/// message diagnostics into `crate::Error` without leaking `springrep` into
+/// the public `Error` trait surface.
+#[derive(Debug)]
+struct StepError(Error);
+
+impl StepError {
+    fn into_error(self) -> Error {
+        self.0
+    }
+
+    fn context(self, prefix: impl std::fmt::Display) -> Self {
+        Self(self.0.context(prefix))
+    }
+}
+
+impl std::fmt::Display for StepError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl From<Error> for StepError {
+    fn from(err: Error) -> Self {
+        Self(err)
+    }
+}
+
+impl From<&str> for StepError {
+    fn from(msg: &str) -> Self {
+        Self(Error::kernel(msg))
+    }
+}
+
+impl From<String> for StepError {
+    fn from(msg: String) -> Self {
+        Self(Error::kernel(msg))
+    }
+}
+
+impl From<springrep::Error> for StepError {
+    fn from(err: springrep::Error) -> Self {
+        Self(Error::kernel(err.to_string()))
+    }
+}
+
+type StepResult<T> = std::result::Result<T, StepError>;
 
 fn vector([x, y, z]: [f64; 3]) -> Vec3 {
     Vec3::new(x, y, z)
@@ -128,7 +176,7 @@ fn along_path(
     profile: &Profile,
     name: &str,
     section: Option<&crate::ir::Frame>,
-) -> Result6<Brep> {
+) -> StepResult<Brep> {
     use springrep::sweep::{Leg, along};
     let rail = if bend.is_none() && section.is_some() {
         regular_rail(points)
@@ -211,7 +259,7 @@ fn along_path(
         // Subtracting decimal stations and computing a half-angle can
         // put exact tangency a few ulps on either side of zero. Bound
         // cancellation locally, never using a modelling tolerance as slack.
-        let residual = |run: f64, station: usize| -> Result6<f64> {
+        let residual = |run: f64, station: usize| -> StepResult<f64> {
             let gap = run - trim;
             if trim > 0. {
                 let scale = points[station]
@@ -250,7 +298,7 @@ fn along_path(
     }
     Ok(along(&profile, &base, &legs, name)?)
 }
-fn ellipse_profile([x, y]: [f64; 2], [a, b]: [f64; 2], angle: f64) -> Result6<Profile> {
+fn ellipse_profile([x, y]: [f64; 2], [a, b]: [f64; 2], angle: f64) -> StepResult<Profile> {
     let (sin, cos) = angle.sin_cos();
     let point = |u: f64, v: f64| Vec3::new(x + u * cos - v * sin, y + u * sin + v * cos, 0.);
     // Exact rational quadratic quarters. The middle pole is the
@@ -276,14 +324,14 @@ fn ellipse_profile([x, y]: [f64; 2], [a, b]: [f64; 2], angle: f64) -> Result6<Pr
     }
     Ok(Profile::outline(edges).normalized()?)
 }
-fn profiles_for(section: &Section) -> Result6<Vec<Profile>> {
+fn profiles_for(section: &Section) -> StepResult<Vec<Profile>> {
     let mut profiles = match section {
         Section::InsetEllipse(e, d) => vec![ellipse::parallel(e, *d)?],
         Section::Ellipse { center, radii } => vec![ellipse_profile(*center, *radii, 0.)?],
         Section::OrientedEllipses(items) => items
             .iter()
             .map(|(o, a)| ellipse_profile(o.center, o.radii, *a))
-            .collect::<Result6<Vec<_>>>()?,
+            .collect::<StepResult<Vec<_>>>()?,
         Section::RectUnion(r, e) => ellipse::union(e, *r)?,
         Section::NotchedRect(r, e) => ellipse::profiles(None, Some(e), Some(*r))?,
         Section::EllipticRegion { outer, inner, clip } => {
@@ -345,7 +393,7 @@ fn profiles_for(section: &Section) -> Result6<Vec<Profile>> {
 }
 // Keep the face roles, but scope them to the importing feature. Internal
 // names of the sibling can collide with unrelated features in this part.
-fn imported(model: &Model, feature: &str) -> Result6<Brep> {
+fn imported(model: &Model, feature: &str) -> StepResult<Brep> {
     let mut solid = build(model)?;
     solid.rename_faces(|n| {
         let mut face = n.clone();
@@ -354,7 +402,7 @@ fn imported(model: &Model, feature: &str) -> Result6<Brep> {
     });
     Ok(solid)
 }
-fn attach(solid: &mut Brep, f: &crate::ir::Frame) -> Result6<()> {
+fn attach(solid: &mut Brep, f: &crate::ir::Frame) -> StepResult<()> {
     // Express imported geometry relative to its source attachment frame.
     let x = vector(f.x);
     let z = vector(f.z);
@@ -370,10 +418,10 @@ fn sweep(
     model: &SweepFeature,
     hole: Option<&crate::ir::ThroughHole>,
     target: Option<&Brep>,
-) -> Result6<Brep> {
+) -> StepResult<Brep> {
     #[cfg(not(feature = "experimental"))]
     if matches!(model.motion, Motion::StepFile(..) | Motion::Precision(..)) {
-        return Err(crate::EXPERIMENTAL_DISABLED.into());
+        return Err(Error::feature_disabled(crate::EXPERIMENTAL_DISABLED).into());
     }
     #[cfg(feature = "experimental")]
     if let Motion::StepFile(data, sew) = &model.motion {
@@ -663,7 +711,7 @@ fn retry_revolution_cut(m: &Model, stock: &Brep, tool: &Brep, op: Boolean) -> Op
     combine(&rotated, tool, op).ok()
 }
 
-fn combine(a: &Brep, b: &Brep, op: Boolean) -> Result6<Brep> {
+fn combine(a: &Brep, b: &Brep, op: Boolean) -> StepResult<Brep> {
     let result = boolean_result(a, b, op)?;
     if result.solid_ids().next().is_none() {
         return Err("boolean removed all material".into());
@@ -672,7 +720,7 @@ fn combine(a: &Brep, b: &Brep, op: Boolean) -> Result6<Brep> {
 }
 
 // Empty is a valid intermediate set for independent sweep operations.
-fn boolean_result(a: &Brep, b: &Brep, op: Boolean) -> Result6<Brep> {
+fn boolean_result(a: &Brep, b: &Brep, op: Boolean) -> StepResult<Brep> {
     if a.solid_ids().next().is_none() {
         return Ok(match op {
             Boolean::Add => b.clone(),
@@ -815,18 +863,18 @@ fn scaled_boolean(a: &Brep, b: &Brep, op: Boolean) -> Option<Brep> {
 /// so the chain tries the next strategy) from a matched pattern rejected on
 /// geometric domain grounds (`Rejected`, which stops the chain and surfaces the
 /// specific diagnostic instead of discarding it).
-pub(super) enum Fallback {
+enum Fallback {
     NotApplicable,
     Applied(Box<Brep>),
-    Rejected(Box<dyn std::error::Error>),
+    Rejected(StepError),
 }
 
 impl Fallback {
-    pub(super) fn applied(body: Brep) -> Self {
+    fn applied(body: Brep) -> Self {
         Self::Applied(Box::new(body))
     }
 
-    pub(super) fn from_result(result: Result6<Brep>) -> Self {
+    fn from_result(result: StepResult<Brep>) -> Self {
         match result {
             Ok(body) => Self::applied(body),
             Err(err) => Self::Rejected(err),
@@ -840,7 +888,7 @@ impl Fallback {
         }
     }
 
-    fn finish(self, primary: impl Into<Box<dyn std::error::Error>>) -> Result6<Brep> {
+    fn finish(self, primary: impl Into<StepError>) -> StepResult<Brep> {
         match self {
             Self::Applied(body) => Ok(*body),
             Self::Rejected(err) => Err(err),
@@ -901,7 +949,7 @@ fn retry_meridians(m: &Model) -> Fallback {
     {
         return Fallback::NotApplicable;
     }
-    fn opposite(s: &SweepFeature) -> Result6<SweepFeature> {
+    fn opposite(s: &SweepFeature) -> StepResult<SweepFeature> {
         let mut out = s.clone();
         let Motion::Revolve {
             origin,
@@ -939,7 +987,7 @@ fn retry_meridians(m: &Model) -> Fallback {
         return Fallback::NotApplicable;
     };
     for (left, right) in [(&a, second.as_ref()), (&m.first, &b), (&a, &b)] {
-        let attempt = || -> Result6<Brep> {
+        let attempt = || -> StepResult<Brep> {
             let stock = sweep(left, None, None)?;
             let tool = sweep(right, None, Some(&stock))?;
             let solid = combine(&stock, &tool, Boolean::Add)?;
@@ -1013,7 +1061,7 @@ fn reseamed_drill(
     {
         return Fallback::NotApplicable;
     }
-    let attempt = || -> Result6<Brep> {
+    let attempt = || -> StepResult<Brep> {
         let delta = vector(*b) - vector(*a);
         let z = delta.unit().ok_or("short drill")?;
         let frame = Frame::new(vector(*a), z, z.any_perpendicular().cross(z))?;
@@ -1264,7 +1312,7 @@ fn reseamed_cylinder_union(
         }
 
         for x in unique {
-            let attempt = || -> Result6<Brep> {
+            let attempt = || -> StepResult<Brep> {
                 let frame = Frame::new(spec.origin, spec.axis, x)?;
                 let cyl = extrude(
                     &Profile::circle(Vec2::ZERO, spec.diameter),
@@ -1337,7 +1385,7 @@ fn reseamed_fillet(
     {
         return Fallback::NotApplicable;
     }
-    let attempt = || -> Result6<Brep> {
+    let attempt = || -> StepResult<Brep> {
         let mut levels = vec![];
         for (h, s) in sections {
             let ([x, y], r) = circle_section(s).ok_or("expected full circles")?;
@@ -1366,7 +1414,7 @@ fn witnessed_fillet(
     edges: &[crate::ir::EdgeSet<[f64; 3]>],
     radius: f64,
     name: &str,
-) -> Result6<Brep> {
+) -> StepResult<Brep> {
     let mut ids = vec![];
     for set in edges {
         for id in select::resolve(body, name, set)? {
@@ -1380,7 +1428,13 @@ fn witnessed_fillet(
 
 // Section-normal wall thickness for ruled lofts. Trim the inset loft
 // axially to leave the closed end at the requested thickness.
-fn loft_shell(stock: &Brep, f: &SweepFeature, cap: &str, wall: f64, name: &str) -> Result6<Brep> {
+fn loft_shell(
+    stock: &Brep,
+    f: &SweepFeature,
+    cap: &str,
+    wall: f64,
+    name: &str,
+) -> StepResult<Brep> {
     let Motion::Loft { sections } = &f.motion else {
         return Err("expected loft".into());
     };
@@ -1454,7 +1508,7 @@ fn bounded_pad(
     by: f64,
     feature: &str,
     side: &str,
-) -> Result6<Brep> {
+) -> StepResult<Brep> {
     let face = solid.face(id);
     let Surface::Plane(p) = &face.surface else {
         return Err("expected a planar pad".into());
@@ -1481,7 +1535,7 @@ fn bounded_pad(
         return Err("ambiguous planar pad support".into());
     }
     let prism = offset_prism(solid, mask, down, by / cosine)?;
-    let check = |tool: &Brep| -> Result6<()> {
+    let check = |tool: &Brep| -> StepResult<()> {
         let trimmed = combine(solid, tool, Boolean::Intersect)?;
         if selected(&trimmed) != 1 {
             return Err("expected one selected face per pad".into());
@@ -1524,7 +1578,7 @@ fn bounded_pad(
     Ok(result)
 }
 
-fn offset_prism(body: &Brep, mask: &SweepFeature, down: bool, extra: f64) -> Result6<Brep> {
+fn offset_prism(body: &Brep, mask: &SweepFeature, down: bool, extra: f64) -> StepResult<Brep> {
     let bb = measure::bbox(body);
     let mut tool = mask.clone();
     let axis = vector(tool.plane.world([0., 0.], 1.));
@@ -1542,17 +1596,17 @@ fn offset_prism(body: &Brep, mask: &SweepFeature, down: bool, extra: f64) -> Res
 #[derive(Debug)]
 pub(crate) struct BuildError {
     pub(crate) op_index: Option<usize>,
-    pub(crate) message: String,
+    pub(crate) error: Error,
 }
 
-pub(crate) fn build(m: &Model) -> Result6<Brep> {
-    build_located(m).map_err(|e| e.message.into())
+pub(crate) fn build(m: &Model) -> crate::Result<Brep> {
+    build_located(m).map_err(|e| e.error)
 }
 
 pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
-    let first_err = |e: Box<dyn std::error::Error>| BuildError {
+    let first_err = |e: StepError| BuildError {
         op_index: None,
-        message: e.to_string(),
+        error: e.into_error(),
     };
     if matches!(m.first.motion, Motion::Limbs(..))
         || (matches!(m.first.motion, Motion::Mesh(_)) && sweep(&m.first, None, None).is_err())
@@ -1597,7 +1651,7 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
             }
             _ => false,
         };
-        solid = (|| -> Result6<Brep> {
+        solid = (|| -> StepResult<Brep> {
             let next = match op {
             Operation::DraftCaps {
                 name,
@@ -1681,7 +1735,7 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
             }
             #[cfg(not(feature = "experimental"))]
             Operation::DirectEdit { .. } | Operation::PointFinish { .. } => {
-                return Err(crate::EXPERIMENTAL_DISABLED.into());
+                return Err(Error::feature_disabled(crate::EXPERIMENTAL_DISABLED).into());
             }
             #[cfg(feature = "experimental")]
             Operation::DirectEdit {
@@ -2336,8 +2390,7 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                         t.face(key)?;
                     }
                 }
-                let tool =
-                    sweep(f, None, Some(&solid)).map_err(|e| format!("{}: {e}", f.feature))?;
+                let tool = sweep(f, None, Some(&solid)).map_err(|e| e.context(&f.feature))?;
                 let result = boolean_result(&solid, &tool, f.op)
                     .or_else(|err| {
                         if op_index == 0 {
@@ -2350,7 +2403,7 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
                             Err(err)
                         }
                     })
-                    .map_err(|e| format!("{}: {e}", f.feature))?;
+                    .map_err(|e| e.context(&f.feature))?;
                 if result.solid_ids().next().is_none()
                     && (!can_continue_empty || f.op == Boolean::Add)
                 {
@@ -2369,7 +2422,7 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
             } => {
                 let a = named.get(left).ok_or("missing left operand")?;
                 let b = named.get(right).ok_or("missing right operand")?;
-                let result = boolean_result(a, b, *op).map_err(|e| format!("{name}: {e}"))?;
+                let result = boolean_result(a, b, *op).map_err(|e| e.context(name))?;
                 if result.solid_ids().next().is_none() && !can_continue_empty {
                     return Err(format!("{name}: boolean removed all material").into());
                 }
@@ -2384,7 +2437,7 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
         })()
         .map_err(|e| BuildError {
             op_index: Some(op_index),
-            message: e.to_string(),
+            error: e.into_error(),
         })?;
     }
     Ok(solid)
@@ -2492,11 +2545,11 @@ impl SupportCache {
         &mut self,
         first: &SweepFeature,
         following: &[Operation],
-    ) -> Result<&Brep, String> {
+    ) -> crate::Result<&Brep> {
         let len = following.len();
         if self.cached.as_ref().is_none_or(|(n, _, _)| *n != len) {
             let m = support_model(first, following);
-            let solid = build(&m).map_err(|e| e.to_string())?;
+            let solid = build(&m)?;
             self.cached = Some((len, solid, None));
             #[cfg(test)]
             {
@@ -2510,7 +2563,7 @@ impl SupportCache {
         &mut self,
         first: &SweepFeature,
         following: &[Operation],
-    ) -> Result<(&Brep, &Topology), String> {
+    ) -> crate::Result<(&Brep, &Topology)> {
         self.ensure_solid(first, following)?;
         let (_, solid, topo) = self.cached.as_mut().unwrap();
         if topo.is_none() {
@@ -2532,7 +2585,7 @@ impl SupportCache {
         mid: f64,
         width: f64,
         ends: [crate::ir::Point; 2],
-    ) -> Result<Section, String> {
+    ) -> crate::Result<Section> {
         let solid = self.ensure_solid(first, following)?;
         rib::section(solid, plane, mid, width, ends)
     }
@@ -2543,7 +2596,7 @@ impl SupportCache {
         following: &[Operation],
         key: &str,
         drills: Option<&[[f64; 2]]>,
-    ) -> Result<crate::ir::Frame, String> {
+    ) -> crate::Result<crate::ir::Frame> {
         let (solid, t) = self.ensure_with_topology(first, following)?;
         if let Some(points) = drills
             && let Some(&count) = t.faces.get(key)
@@ -2552,11 +2605,11 @@ impl SupportCache {
         {
             return Ok(frame);
         }
-        t.face(key)?;
+        t.face(key).map_err(Error::model)?;
         t.planes
             .get(key)
             .cloned()
-            .ok_or_else(|| format!("expected planar face {key}"))
+            .ok_or_else(|| Error::model(format!("expected planar face {key}")))
     }
 }
 
@@ -2572,7 +2625,7 @@ fn direction([x, y, _]: [f64; 3]) -> Option<&'static str> {
 }
 /// Resolve the whole pattern on the pre-drill solid. A preceding hole in
 /// this same pattern must not change the face selected for later centres.
-fn verify_drill_cap(b: &Brep, drill: &crate::ir::DrillPattern, point: [f64; 3]) -> Result6<()> {
+fn verify_drill_cap(b: &Brep, drill: &crate::ir::DrillPattern, point: [f64; 3]) -> StepResult<()> {
     use springrep::tol::LINEAR;
     let interior = |p: Vec3| {
         let (id, d) = measure::face_at(b, p)?;
@@ -2774,8 +2827,10 @@ pub(crate) fn inspect(m: &mut Model, cache: SupportCache) -> Result<Brep, BuildE
     }
     Ok(b)
 }
-fn spring_step_from(m: &Model, body: &Brep) -> Result6<String> {
-    if let Some(text) = cavity::write(m, body)? {
+fn spring_step_from(m: &Model, body: &Brep) -> crate::Result<String> {
+    if let Some(text) =
+        cavity::write(m, body).map_err(|e| e.into_error().with_kind(ErrorKind::Export))?
+    {
         return Ok(text);
     }
     check_bounds(body)?;
@@ -2786,19 +2841,16 @@ fn spring_step_from(m: &Model, body: &Brep) -> Result6<String> {
     {
         return Ok(text);
     }
-    Ok(step::write(body, &m.name)?)
+    step::write(body, &m.name).map_err(|e| Error::export(e.to_string()))
 }
-pub(crate) fn export_step_from(
-    model: &Model,
-    body: &Brep,
-) -> Result<String, Box<dyn std::error::Error>> {
+pub(crate) fn export_step_from(model: &Model, body: &Brep) -> crate::Result<String> {
     if model.pmi.is_empty() {
         spring_step_from(model, body)
     } else {
         export_ap242_from(model, body, &UuidPolicy::default())
     }
 }
-pub fn export_step(model: &Model) -> Result<String, Box<dyn std::error::Error>> {
+pub fn export_step(model: &Model) -> crate::Result<String> {
     if model.pmi.is_empty() {
         let body = build(model)?;
         spring_step_from(model, &body)
@@ -2822,7 +2874,7 @@ pub(crate) fn export_ap242_from(
     model: &Model,
     body: &Brep,
     policy: &UuidPolicy,
-) -> Result<String, Box<dyn std::error::Error>> {
+) -> crate::Result<String> {
     #[cfg(feature = "ap242")]
     {
         crate::ap242::convert(model, spring_step_from(model, body)?, policy)
@@ -2830,18 +2882,17 @@ pub(crate) fn export_ap242_from(
     #[cfg(not(feature = "ap242"))]
     {
         let _ = (model, body, policy);
-        Err("rebuild with the ap242 feature to export semantic PMI".into())
+        Err(Error::feature_disabled(
+            "rebuild with the ap242 feature to export semantic PMI",
+        ))
     }
 }
 
-pub fn export_ap242(model: &Model) -> Result<String, Box<dyn std::error::Error>> {
+pub fn export_ap242(model: &Model) -> crate::Result<String> {
     export_ap242_with_uuids(model, &UuidPolicy::default())
 }
 
-pub fn export_ap242_with_uuids(
-    model: &Model,
-    policy: &UuidPolicy,
-) -> Result<String, Box<dyn std::error::Error>> {
+pub fn export_ap242_with_uuids(model: &Model, policy: &UuidPolicy) -> crate::Result<String> {
     #[cfg(feature = "ap242")]
     {
         let body = build(model)?;
@@ -2850,13 +2901,15 @@ pub fn export_ap242_with_uuids(
     #[cfg(not(feature = "ap242"))]
     {
         let _ = (model, policy);
-        Err("rebuild with the ap242 feature to export semantic PMI".into())
+        Err(Error::feature_disabled(
+            "rebuild with the ap242 feature to export semantic PMI",
+        ))
     }
 }
 
 // The same uniform parameter grid on each interpolant makes adjacent
 // ruled strips share the entire rail, including its knot vector.
-fn sewn_tool(rails: &[Vec<[f64; 3]>], name: &str) -> Result6<Brep> {
+fn sewn_tool(rails: &[Vec<[f64; 3]>], name: &str) -> StepResult<Brep> {
     use springrep::{
         geom::{BSpline, NurbsSurface},
         sew::{Piece, Span, sew},
@@ -2906,7 +2959,7 @@ fn sewn_tool(rails: &[Vec<[f64; 3]>], name: &str) -> Result6<Brep> {
 // Exponential map from the planar sketch onto a spherical support.
 // Radial planes join mapped vertices. Clip the resulting frusta at
 // the outer radius so each raised polygon retains a spherical cap.
-fn wrapped(f: &SweepFeature, stock: &Brep, key: &str) -> Result6<Brep> {
+fn wrapped(f: &SweepFeature, stock: &Brep, key: &str) -> StepResult<Brep> {
     let sphere = stock
         .face_ids()
         .find_map(|i| {
@@ -2982,7 +3035,7 @@ mod sculpt;
 
 // A mitred start bevel on a prismatic base can be built before attaching
 // later features, even if the final solid no longer has sewable corners.
-fn bevel_base(m: &Model, index: usize, radius: f64) -> Result6<Brep> {
+fn bevel_base(m: &Model, index: usize, radius: f64) -> StepResult<Brep> {
     if m.first.motion != Motion::Linear
         || radius >= m.first.height
         || m.hole.is_some()
@@ -3130,8 +3183,10 @@ fn finish_start_chamfer_preserves_kernel_error_when_fallback_declines() {
         Some(crate::ast::Statement::Finish { .. })
     ));
     let err = crate::evaluate(&parsed, &Default::default()).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Kernel);
     assert!(
-        !err.contains("unsupported base bevel") && !err.contains("overlapping base bevel"),
+        !err.message().contains("unsupported base bevel")
+            && !err.message().contains("overlapping base bevel"),
         "expected original chamfer_edges error, got: {err}"
     );
 }

@@ -1,7 +1,7 @@
 use partup::{evaluate, export_step, parse};
 use springrep::{check, math::Vec3, measure, step, tol::LINEAR, topo::Brep};
 use std::f64::consts::PI;
-fn solid(version: u8, body: &str) -> Result<Brep, String> {
+fn solid(version: u8, body: &str) -> partup::Result<Brep> {
     let src = format!("partdown {version} part \"Control\" {{ {body} }}");
     let model = evaluate(&parse(&src)?, &Default::default())?;
     let b = step::read_part(export_step(&model).unwrap().as_bytes(), "control").unwrap();
@@ -35,11 +35,12 @@ fn crossing_or_touch() {
     // Diagonals of a 6 by 4 rectangle cross at their common midpoint.
     assert!(
         make("line([0,4]),line([6,4])")
+            .to_string()
             .contains("invalid input: the region crosses itself near (3.000000, 2.000000)")
     );
     for y in ["0", "0.00000001"] {
         let e = make(&format!("line([6,4]),line([3,{y}]),line([0,4])"));
-        assert!(e.contains("unsupported:"), "{e}");
+        assert!(e.to_string().contains("unsupported:"), "{e}");
     }
     let b = solid(
         2,
@@ -158,7 +159,8 @@ fn circular_crossings_and_retraces() {
     ] {
         let e = test(path).err().unwrap();
         assert!(
-            e.contains("invalid input:") && e.contains("4.000000, 3.000000"),
+            e.to_string().contains("invalid input:")
+                && e.to_string().contains("4.000000, 3.000000"),
             "{e}"
         );
     }
@@ -168,20 +170,20 @@ fn circular_crossings_and_retraces() {
         ))
         .err()
         .unwrap();
-        assert!(e.contains("unsupported:"), "{e}");
+        assert!(e.to_string().contains("unsupported:"), "{e}");
     }
     // Close carriers that share endpoints need not overlap.
     let near = test("[2,-7],arc([2,5],through:[8,-1]),arc([2,-7],through:[8.00000001,-1]),arc([2,5],through:[7.99999999,-1])")
         .err()
         .unwrap();
-    assert!(near.contains("unsupported:"), "{near}");
+    assert!(near.to_string().contains("unsupported:"), "{near}");
     // Three traversals of the right semicircle straddle the angle seam.
     let e = test(
         "[2,-7],arc([2,5],through:[8,-1]),arc([2,-7],through:[8,-1]),arc([2,5],through:[8,-1])",
     )
     .err()
     .unwrap();
-    assert!(e.contains("invalid input:"), "{e}");
+    assert!(e.to_string().contains("invalid input:"), "{e}");
     volume(
         &test("[2,-7],arc([2,5],through:[8,-1]),arc([2,-7],through:[-4,-1])").unwrap(),
         72. * PI,
@@ -209,6 +211,7 @@ fn decimal_tangent_endpoint() {
             rail("1.0000000001")
                 .err()
                 .unwrap()
+                .to_string()
                 .contains("exceeds straight run")
         );
         let r = 0.99;
@@ -226,7 +229,8 @@ fn crossing_distinct_circles() {
     for sign in [-1, 1] {
         let e=solid(2,&format!("sketch s on xy {{p=path([4,0],arc([-3,{}],through:[0,{}]),arc([-3,{}],through:[-3.5,0]),arc([4,0],through:[0,{}]))}} block=extrude(s,3)",-sign,8*sign,sign,-8*sign)).err().unwrap();
         assert!(
-            e.contains("invalid input: the region crosses itself near (-4.000000,"),
+            e.to_string()
+                .contains("invalid input: the region crosses itself near (-4.000000,"),
             "{e}"
         );
     }
@@ -248,12 +252,15 @@ fn shallow_arcs_must_change_sides() {
     let a = (100. - y * y) / (2. * (10. + 2. * y));
     let e = classify(y);
     assert!(
-        e.contains(&format!(
+        e.to_string().contains(&format!(
             "invalid input: the region crosses itself near ({:.6},",
             2. * a - 10.
         )),
         "{e}"
     );
     let unresolved = classify(9.999999999);
-    assert!(unresolved.contains("unsupported:"), "{unresolved}");
+    assert!(
+        unresolved.to_string().contains("unsupported:"),
+        "{unresolved}"
+    );
 }

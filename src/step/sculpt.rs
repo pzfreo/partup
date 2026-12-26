@@ -3,7 +3,7 @@
 use super::*;
 use crate::ir::{BoxTool, Plane, SculptOp};
 use springrep::profile::region::Region;
-fn regions(s: &Section) -> Result6<Vec<Region>> {
+fn regions(s: &Section) -> StepResult<Vec<Region>> {
     profiles_for(s)?
         .iter()
         .map(|p| Ok(Region::of(p)?))
@@ -36,7 +36,7 @@ fn distance(shapes: &[Region], p: Vec2) -> f64 {
 fn box_distance(a: f64, b: f64) -> f64 {
     a.max(0.).hypot(b.max(0.)) + a.max(b).min(0.)
 }
-pub(super) fn build(m: &Model) -> Result6<Brep> {
+pub(super) fn build(m: &Model) -> StepResult<Brep> {
     let Motion::Sculpt {
         origin,
         radius,
@@ -133,7 +133,7 @@ pub(super) fn build(m: &Model) -> Result6<Brep> {
         field,
     )
 }
-fn nets(lo: [f64; 3], hi: [f64; 3], h: f64, field: impl Fn([f64; 3]) -> f64) -> Result6<Brep> {
+fn nets(lo: [f64; 3], hi: [f64; 3], h: f64, field: impl Fn([f64; 3]) -> f64) -> StepResult<Brep> {
     let [nx, ny, nz] = std::array::from_fn(|i| ((hi[i] - lo[i]) / h).ceil() as usize);
     let n = nx.saturating_mul(ny).saturating_mul(nz);
     if n > 4_000_000 || nx < 3 || ny < 3 || nz < 3 {
@@ -155,7 +155,7 @@ fn surface(
     h: f64,
     values: Vec<f64>,
     reduce: bool,
-) -> Result6<Brep> {
+) -> StepResult<Brep> {
     let n = values.len();
     let strides = [1, nx, nx * ny];
     let pos = |i: usize| {
@@ -245,7 +245,7 @@ struct Prepared<'a> {
     children: Vec<Prepared<'a>>,
 }
 impl<'a> Prepared<'a> {
-    fn new(source: &'a crate::ir::Brush) -> Result6<Self> {
+    fn new(source: &'a crate::ir::Brush) -> StepResult<Self> {
         let slab = source
             .slab
             .as_ref()
@@ -255,7 +255,7 @@ impl<'a> Prepared<'a> {
             .children
             .iter()
             .map(Self::new)
-            .collect::<Result6<_>>()?;
+            .collect::<StepResult<_>>()?;
         Ok(Self {
             source,
             slab,
@@ -383,7 +383,13 @@ struct SlabField {
     blend: f64,
 }
 impl SlabField {
-    fn new(section: &Section, plane: Plane, height: f64, radius: f64, blend: f64) -> Result6<Self> {
+    fn new(
+        section: &Section,
+        plane: Plane,
+        height: f64,
+        radius: f64,
+        blend: f64,
+    ) -> StepResult<Self> {
         // Centred slabs are invariant under reversal of their plane normal.
         let axes = match plane {
             Plane::Xy => [0, 1, 2],
@@ -410,7 +416,7 @@ impl SlabField {
         a[w] = a[w].min(self.middle - self.half - self.blend);
         c[w] = c[w].max(self.middle + self.half + self.blend);
     }
-    fn paint(&self, grid: &mut Grid) -> Result6<()> {
+    fn paint(&self, grid: &mut Grid) -> StepResult<()> {
         let mut sampled = false;
         let [u, v, w] = self.axes;
         let [nx, ny, _] = grid.size;
@@ -445,7 +451,7 @@ struct Grid {
     v: Vec<f64>,
 }
 impl Grid {
-    fn new(low: P, high: P, h: f64) -> Result6<Self> {
+    fn new(low: P, high: P, h: f64) -> StepResult<Self> {
         // Bound peak voxel memory tightly on 32-bit WASM targets.
         const MAX_VOXELS: usize = if cfg!(target_arch = "wasm32") {
             4_000_000
@@ -469,7 +475,7 @@ impl Grid {
         (((a - self.lo[k]) / self.h) as usize)
             ..(((b - self.lo[k]) / self.h + 2.) as usize).min(self.size[k])
     }
-    fn paint(&mut self, node: &Prepared) -> Result6<()> {
+    fn paint(&mut self, node: &Prepared) -> StepResult<()> {
         let b = node.source;
         let (a, c) = bounds(node);
         let [nx, ny, _] = self.size;
@@ -524,7 +530,7 @@ impl Grid {
             }
         }
     }
-    fn cut(&mut self, op: &Operation) -> Result6<()> {
+    fn cut(&mut self, op: &Operation) -> StepResult<()> {
         let [nx, ny, _] = self.size;
         let mut changed = false;
         let tool = match op {
@@ -600,7 +606,7 @@ impl Grid {
         Ok(())
     }
 }
-pub(super) fn sample(m: &Model) -> Result6<Brep> {
+pub(super) fn sample(m: &Model) -> StepResult<Brep> {
     if m.hole.is_some() {
         return Err("unsupported sampled hole".into());
     }
@@ -720,7 +726,7 @@ fn contains_xz(p: [f64; 2], a: [f64; 2], b: [f64; 2], c: [f64; 2], det: f64) -> 
 }
 
 // Scan Y crossings of the projected triangles using nonzero winding.
-fn raster(facets: &[[P; 3]]) -> Result6<Grid> {
+fn raster(facets: &[[P; 3]]) -> StepResult<Grid> {
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
     for p in facets.iter().flatten() {

@@ -3,7 +3,7 @@ use std::f64::consts::PI;
 
 const BAND: &str = "ellipse(14,10) - ellipse(10,6)";
 
-fn model(expr: &str) -> Result<Model, String> {
+fn model(expr: &str) -> partup::Result<Model> {
     let program = parse(&format!(
         r#"partdown 2 part "Band" {{
         sketch s on xy {{ region = {expr} }}

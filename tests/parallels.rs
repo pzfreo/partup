@@ -1,7 +1,7 @@
 use partup::{Model, evaluate, export_step, parse};
 use std::f64::consts::PI;
 
-fn model(body: &str) -> Result<Model, String> {
+fn model(body: &str) -> partup::Result<Model> {
     evaluate(
         &parse(&format!(r#"partdown 2 part "Fixture" {{ {body} }}"#))?,
         &Default::default(),
@@ -164,6 +164,7 @@ fn shell_witness_on_curved_trims() {
     assert!(
         model(&disk.replace("r=circle(r:5)", "r=circle(r:5)-circle(r:2)"))
             .unwrap_err()
+            .to_string()
             .contains("missing planar shell opening")
     );
 }

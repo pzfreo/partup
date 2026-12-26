@@ -275,7 +275,11 @@ fn add_uuids(
     Ok(())
 }
 
-pub(crate) fn convert(m: &Model, source: String, policy: &UuidPolicy) -> Result<String> {
+pub(crate) fn convert(m: &Model, source: String, policy: &UuidPolicy) -> crate::Result<String> {
+    convert_inner(m, source, policy).map_err(|e| crate::Error::export(e.to_string()))
+}
+
+fn convert_inner(m: &Model, source: String, policy: &UuidPolicy) -> Result<String> {
     let namespace = match policy {
         UuidPolicy::PartName => Some(Uuid::new_v5(&PARTUP, m.name.as_bytes())),
         UuidPolicy::Namespace(value) => {

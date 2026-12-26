@@ -33,6 +33,7 @@ fn version_tokens_and_body_kind_are_independent() {
     assert!(
         document_header("// title\npartdown 42 part")
             .unwrap_err()
+            .to_string()
             .contains("2:10: unsupported Partdown version")
     );
 }
@@ -97,7 +98,8 @@ fn siblings_choose_their_own_versions() {
     fs::write(&child, block.replace("partdown 3", "partdown 9")).unwrap();
     let error = load().unwrap_err();
     assert!(
-        error.contains("pad.part") && error.contains("unsupported Partdown version"),
+        error.to_string().contains("pad.part")
+            && error.to_string().contains("unsupported Partdown version"),
         "{error}"
     );
     fs::write(&child, block.replace("partdown 3", "partdown 2")).unwrap();
@@ -122,7 +124,9 @@ fn inference_errors_point_at_the_default() {
     let text = "partdown 3 part \"Pad\" {\n  param width = 8 // mm missing\n  sketch s on xy { p=rect(width,2) } a=extrude(s,1) }";
     for error in [parse(text).unwrap_err(), check_preamble(text).unwrap_err()] {
         assert!(
-            error.starts_with("2:17: cannot infer parameter type"),
+            error
+                .to_string()
+                .starts_with("2:17: cannot infer parameter type"),
             "{error}"
         );
     }
@@ -175,14 +179,26 @@ fn mixed_version_overrides_preserve_dimensions_and_late_parameters() {
     for value in ["10 deg", "1 rad", "5 deg + 5 deg", "10 mm / 1 mm"] {
         for error in [load(value).unwrap_err(), assembly(value).err().unwrap()] {
             assert!(
-                error.matches("pad.part").count() == 1
-                    && error.contains("override depth: expected Length"),
+                error.to_string().matches("pad.part").count() == 1
+                    && error
+                        .to_string()
+                        .contains("override depth: expected Length"),
                 "{error}"
             );
         }
     }
-    assert!(load("1 mm").unwrap_err().contains("outside range"));
-    assert!(load("61 mm").unwrap_err().contains("outside range"));
+    assert!(
+        load("1 mm")
+            .unwrap_err()
+            .to_string()
+            .contains("outside range")
+    );
+    assert!(
+        load("61 mm")
+            .unwrap_err()
+            .to_string()
+            .contains("outside range")
+    );
     fs::write(
         dir.join("module.asm"),
         r#"partdown 3 assembly "Module" {
@@ -198,6 +214,7 @@ fn mixed_version_overrides_preserve_dimensions_and_late_parameters() {
         compile_assembly(&nested.replace("1 cm", "1 rad"), &asm)
             .err()
             .unwrap()
+            .to_string()
             .contains("override size: expected Length")
     );
     // The same check applies to the older explicit syntax and to parameters
@@ -209,11 +226,17 @@ fn mixed_version_overrides_preserve_dimensions_and_late_parameters() {
         .replace("rect(width,", "rect(depth,");
     fs::write(&child, early).unwrap();
     assert_eq!(load("1 cm").unwrap().dimensions(), [10., 5., 2.]);
-    assert!(load("10 deg").unwrap_err().contains("expected Length"));
+    assert!(
+        load("10 deg")
+            .unwrap_err()
+            .to_string()
+            .contains("expected Length")
+    );
     assert!(
         assembly("10 deg")
             .err()
             .unwrap()
+            .to_string()
             .contains("expected Length")
     );
 }

@@ -71,7 +71,7 @@ fn convex_cubic(c: &Curve) -> Option<ConvexCubic> {
     })
 }
 
-fn rail(c: &ConvexCubic, r: f64) -> Result6<Rail> {
+fn rail(c: &ConvexCubic, r: f64) -> StepResult<Rail> {
     let ConvexCubic {
         h,
         p,
@@ -143,7 +143,7 @@ fn patch(
     rows: impl Iterator<Item = (Vec3, Vec3, f64)>,
     r: f64,
     name: &str,
-) -> Result6<Piece> {
+) -> StepResult<Piece> {
     let mut net = vec![];
     let mut weights = vec![];
     for (p, q, w) in rows {
@@ -213,7 +213,7 @@ pub(super) fn finish(m: &Model, b: &Brep, ids: &[EdgeId], r: f64, name: &str) ->
         }
     }
 
-    let build = || -> Result6<Brep> {
+    let build = || -> StepResult<Brep> {
         if f.base + r >= top {
             return Err("fillet radius exceeds blind pocket depth".into());
         }

@@ -91,7 +91,7 @@ fn static_pin_in_finite_slot() {
         ("\"pin.part\"", "\"pin.part\",radius:2.1", "width"),
     ] {
         let err = run(&src.replace(from, to)).err().expect(why);
-        assert!(err.contains(why), "{err}");
+        assert!(err.to_string().contains(why), "{err}");
     }
     let flipped = src
         .replace("5.5,0,0", "0,0,3")
@@ -102,14 +102,20 @@ fn static_pin_in_finite_slot() {
         .filter(|line| !line.contains("joint drive"))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(run(&disconnected).err().unwrap().contains("disconnected"));
+    assert!(
+        run(&disconnected)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("disconnected")
+    );
     let plate = fs::read_to_string(d.join("plate.part")).unwrap();
     fs::write(
         d.join("plate.part"),
         plate.replace("x:[1,0,0]", "x:[0,1,0]"),
     )
     .unwrap();
-    assert!(run(src).err().unwrap().contains("through slot"));
+    assert!(run(src).err().unwrap().to_string().contains("through slot"));
 }
 
 #[test]

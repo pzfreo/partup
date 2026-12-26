@@ -1,6 +1,7 @@
 //! Deterministic, headless orthographic preview with multi-view presets and
 //! optional half-space section clipping. All distances are in model units until
 //! the projection is fitted to the image.
+use crate::{Error, Result};
 use flate2::{Compression, write::ZlibEncoder};
 use springrep::{math::Vec3, mesh, topo::Brep};
 use std::io::Write;
@@ -32,7 +33,7 @@ pub enum RenderView {
 }
 
 impl RenderView {
-    pub fn parse(spec: &str) -> Result<Self, String> {
+    pub fn parse(spec: &str) -> Result<Self> {
         match spec.trim() {
             "iso" => Ok(Self::Iso),
             "iso-back" => Ok(Self::IsoBack),
@@ -44,9 +45,9 @@ impl RenderView {
             "top" => Ok(Self::Top),
             "bottom" => Ok(Self::Bottom),
             "sheet" => Ok(Self::Sheet),
-            _ => Err(format!(
+            _ => Err(Error::usage(format!(
                 "unknown view '{spec}' (expected iso, iso-back, iso-bottom, front, back, right, left, top, bottom, or sheet)"
-            )),
+            ))),
         }
     }
 
@@ -90,12 +91,14 @@ pub enum ClipAxis {
 }
 
 impl ClipAxis {
-    pub fn parse(spec: &str) -> Result<Self, String> {
+    pub fn parse(spec: &str) -> Result<Self> {
         match spec.trim() {
             "x" => Ok(Self::X),
             "y" => Ok(Self::Y),
             "z" => Ok(Self::Z),
-            _ => Err(format!("invalid axis '{spec}' (expected x, y, or z)")),
+            _ => Err(Error::usage(format!(
+                "invalid axis '{spec}' (expected x, y, or z)"
+            ))),
         }
     }
 
@@ -149,7 +152,7 @@ pub struct CrossSection {
 pub const DEFAULT_SLICE_COUNT: usize = 11;
 
 /// Parse `<axis>[:<count>]` for `partup info --slices`.
-pub fn parse_slice_spec(spec: &str) -> Result<(ClipAxis, usize), String> {
+pub fn parse_slice_spec(spec: &str) -> Result<(ClipAxis, usize)> {
     let s = spec.trim();
     match s.split_once(':') {
         Some((axis_str, count_str)) => {
@@ -159,7 +162,9 @@ pub fn parse_slice_spec(spec: &str) -> Result<(ClipAxis, usize), String> {
                 .ok()
                 .filter(|&n| (1..=512).contains(&n))
                 .ok_or_else(|| {
-                    format!("invalid slice count in '{spec}' (expected integer in 1..=512)")
+                    Error::usage(format!(
+                        "invalid slice count in '{spec}' (expected integer in 1..=512)"
+                    ))
                 })?;
             Ok((axis, count))
         }
@@ -171,7 +176,7 @@ pub(crate) fn slice_profile(
     body: &Brep,
     axis: ClipAxis,
     count: usize,
-) -> Result<Vec<CrossSection>, String> {
+) -> Result<Vec<CrossSection>> {
     Ok(slice_profile_report(body, axis, count)?.0)
 }
 
@@ -179,16 +184,16 @@ pub(crate) fn slice_profile_report(
     body: &Brep,
     axis: ClipAxis,
     count: usize,
-) -> Result<(Vec<CrossSection>, Vec<String>), String> {
+) -> Result<(Vec<CrossSection>, Vec<String>)> {
     if !(1..=512).contains(&count) {
-        return Err("slice count must be in 1..=512".into());
+        return Err(Error::usage("slice count must be in 1..=512"));
     }
     let bb = springrep::measure::bbox(body);
     let lo = axis.coord(bb.min);
     let hi = axis.coord(bb.max);
     let span = hi - lo;
     if !(span.is_finite() && span > 0.) {
-        return Err("empty solid extent along slice axis".into());
+        return Err(Error::render("empty solid extent along slice axis"));
     }
     let mesh = tessellate_body_with_fallback(body)?;
     let (vertices, triangles, mut warnings) = (mesh.positions, mesh.triangles, mesh.warnings);
@@ -254,7 +259,7 @@ pub struct ClipPlane {
 }
 
 impl ClipPlane {
-    pub fn parse(spec: &str) -> Result<Self, String> {
+    pub fn parse(spec: &str) -> Result<Self> {
         let s = spec.trim();
         let (keep_negative, rest) = if let Some(r) = s.strip_prefix('-') {
             (false, r)
@@ -269,7 +274,7 @@ impl ClipPlane {
                     .parse::<f64>()
                     .ok()
                     .filter(|n| n.is_finite())
-                    .ok_or_else(|| format!("invalid clip offset in '{spec}'"))?;
+                    .ok_or_else(|| Error::usage(format!("invalid clip offset in '{spec}'")))?;
                 (a, if n == 0.0 { 0.0 } else { n })
             }
             None => (rest, 0.0),
@@ -279,9 +284,9 @@ impl ClipPlane {
             "y" => ClipAxis::Y,
             "z" => ClipAxis::Z,
             _ => {
-                return Err(format!(
+                return Err(Error::usage(format!(
                     "invalid clip spec '{spec}' (expected [+-]x|y|z[=<mm>])"
-                ));
+                )));
             }
         };
         Ok(Self {
@@ -351,18 +356,15 @@ pub struct RenderOutput {
     pub warnings: Vec<String>,
 }
 
-pub fn render_png(model: &crate::Model) -> Result<Vec<u8>, String> {
-    render(&crate::step::build(model).map_err(|e| e.to_string())?)
+pub fn render_png(model: &crate::Model) -> Result<Vec<u8>> {
+    render(&crate::step::build(model)?)
 }
 
-pub fn render_png_with(model: &crate::Model, options: &RenderOptions) -> Result<Vec<u8>, String> {
-    render_with(
-        &crate::step::build(model).map_err(|e| e.to_string())?,
-        options,
-    )
+pub fn render_png_with(model: &crate::Model, options: &RenderOptions) -> Result<Vec<u8>> {
+    render_with(&crate::step::build(model)?, options)
 }
 
-pub(crate) fn render(body: &Brep) -> Result<Vec<u8>, String> {
+pub(crate) fn render(body: &Brep) -> Result<Vec<u8>> {
     render_with(body, &RenderOptions::default())
 }
 
@@ -372,10 +374,10 @@ struct TessellatedMesh {
     warnings: Vec<String>,
 }
 
-fn tessellate_body_with_fallback(body: &Brep) -> Result<TessellatedMesh, String> {
+fn tessellate_body_with_fallback(body: &Brep) -> Result<TessellatedMesh> {
     let span = springrep::measure::bbox(body).diagonal();
     if !(span.is_finite() && span > 0.) {
-        return Err("empty solid".into());
+        return Err(Error::render("empty solid"));
     }
     let fine_err = match mesh::tessellate(body, &mesh::MeshOptions::new(span / 3000., 0.12)) {
         Ok(m) => {
@@ -402,7 +404,7 @@ fn tessellate_body_with_fallback(body: &Brep) -> Result<TessellatedMesh, String>
     }
     let (positions, triangles, skipped, total) = fallback_tessellate_faces(body, span);
     if triangles.is_empty() {
-        return Err(fine_err);
+        return Err(Error::render(fine_err));
     }
     let warning = if skipped.is_empty() {
         format!(
@@ -425,11 +427,11 @@ fn tessellate_body_with_fallback(body: &Brep) -> Result<TessellatedMesh, String>
     })
 }
 
-pub(crate) fn render_with(body: &Brep, options: &RenderOptions) -> Result<Vec<u8>, String> {
+pub(crate) fn render_with(body: &Brep, options: &RenderOptions) -> Result<Vec<u8>> {
     Ok(render_report(body, options)?.png)
 }
 
-pub(crate) fn render_report(body: &Brep, options: &RenderOptions) -> Result<RenderOutput, String> {
+pub(crate) fn render_report(body: &Brep, options: &RenderOptions) -> Result<RenderOutput> {
     let mesh = tessellate_body_with_fallback(body)?;
     let png = render_mesh(&mesh.positions, &mesh.triangles, options)?;
     Ok(RenderOutput {
@@ -874,11 +876,11 @@ fn fallback_tessellate_faces(
     (positions, triangles, skipped, total)
 }
 
-fn dedup_clips(clips: &[ClipPlane]) -> Result<Vec<ClipPlane>, String> {
+fn dedup_clips(clips: &[ClipPlane]) -> Result<Vec<ClipPlane>> {
     let mut unique = Vec::with_capacity(clips.len());
     for &c in clips {
         if !c.offset.is_finite() {
-            return Err("invalid non-finite clip offset".into());
+            return Err(Error::usage("invalid non-finite clip offset"));
         }
         let norm = ClipPlane {
             offset: if c.offset == 0.0 { 0.0 } else { c.offset },
@@ -895,10 +897,10 @@ fn render_mesh(
     vertices: &[Vec3],
     triangles: &[[u32; 3]],
     options: &RenderOptions,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>> {
     for &tri in triangles {
         if tri.iter().any(|&i| i as usize >= vertices.len()) {
-            return Err("invalid mesh index".into());
+            return Err(Error::render("invalid mesh index"));
         }
     }
     let clips = dedup_clips(&options.clips)?;
@@ -910,13 +912,13 @@ fn render_mesh(
         (&clipped_storage.0, &clipped_storage.1, clipped_storage.2)
     };
     if tris.is_empty() {
-        return Err("no visible faces".into());
+        return Err(Error::render("no visible faces"));
     }
     if options.view == RenderView::Sheet {
         render_sheet(verts, tris, &cut_caps, &clips)
     } else {
         let pixels = rasterize_panel(verts, tris, &cut_caps, &clips, options.view, SIZE)?;
-        encode_rgb(SIZE, SIZE, &pixels).map_err(|e| e.to_string())
+        encode_rgb(SIZE, SIZE, &pixels).map_err(|e| Error::render(e.to_string()))
     }
 }
 
@@ -1157,7 +1159,7 @@ fn rasterize_panel(
     clips: &[ClipPlane],
     preset: RenderView,
     panel_size: usize,
-) -> Result<Vec<[u8; 3]>, String> {
+) -> Result<Vec<[u8; 3]>> {
     let n = 2 * panel_size;
     let (view, right) = preset.camera();
     let up = view.cross(right);
@@ -1183,7 +1185,7 @@ fn rasterize_panel(
     let (cy, h) = bounds(|p| p.y);
     let scale = n as f64 * 0.88 / w.max(h);
     if !(scale.is_finite() && scale > 0.) {
-        return Err("empty preview".into());
+        return Err(Error::render("empty preview"));
     }
     let half = panel_size as f64;
     for p in &mut points {
@@ -1300,7 +1302,7 @@ fn rasterize_panel(
     }
 
     if !depth.iter().any(|d| d.is_finite()) {
-        return Err("no visible faces".into());
+        return Err(Error::render("no visible faces"));
     }
 
     let outline_gap = 6. * (panel_size as f64 / SIZE as f64);
@@ -1332,7 +1334,7 @@ fn render_sheet(
     triangles: &[[u32; 3]],
     cut_caps: &[CutCap],
     clips: &[ClipPlane],
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>> {
     let panels = [
         (RenderView::Iso, "ISO", 0, 0),
         (RenderView::Front, "FRONT", PANEL_SIZE, 0),
@@ -1354,7 +1356,7 @@ fn render_sheet(
         canvas[PANEL_SIZE * SIZE + i] = BORDER_RGB;
         canvas[i * SIZE + PANEL_SIZE] = BORDER_RGB;
     }
-    encode_rgb(SIZE, SIZE, &canvas).map_err(|e| e.to_string())
+    encode_rgb(SIZE, SIZE, &canvas).map_err(|e| Error::render(e.to_string()))
 }
 
 fn glyph(ch: char) -> [u8; 7] {

@@ -40,7 +40,7 @@ impl Side {
     fn point(&self, i: usize, l: Level) -> Vec3 {
         self.base[i] - self.normal[i] * l.inset + self.axis * l.z
     }
-    fn rim(&self, l: Level) -> Result6<Span> {
+    fn rim(&self, l: Level) -> StepResult<Span> {
         if let Some((center, r, sweep)) = self.bend {
             let n = self.normal[0];
             let frame = Frame::new(center + self.axis * l.z, n.cross(self.normal[1]), n)?;
@@ -56,8 +56,8 @@ impl Side {
             Ok(Span::line(self.point(0, l), self.point(1, l))?)
         }
     }
-    fn patch(&self, a: Level, b: Level, round: Option<Round>, label: &str) -> Result6<Piece> {
-        let meridian = |i: usize| -> Result6<Span> {
+    fn patch(&self, a: Level, b: Level, round: Option<Round>, label: &str) -> StepResult<Piece> {
+        let meridian = |i: usize| -> StepResult<Span> {
             if let Some(r) = round {
                 let n = self.normal[i];
                 let frame = Frame::new(self.point(i, r.center), n.cross(self.axis), n)?;
@@ -214,7 +214,7 @@ pub(super) fn finish(
         if s.normal[1].dist(next.normal[0]) > ANGULAR {
             return Fallback::NotApplicable;
         }
-        let edge = |level| -> Result6<EdgeId> {
+        let edge = |level| -> StepResult<EdgeId> {
             let span = s.rim(level)?;
             select::edge(
                 body,
@@ -234,7 +234,7 @@ pub(super) fn finish(
         return Fallback::NotApplicable;
     }
 
-    let build = || -> Result6<Brep> {
+    let build = || -> StepResult<Brep> {
         if h - d - t <= LINEAR || d * SQRT_2 - t * (if top { 2. } else { 1. }) <= LINEAR {
             return Err("overlapping tangencies".into());
         }
@@ -279,7 +279,12 @@ pub(super) fn finish(
         }
         for (level, label) in [(bottom, other), (end, cap.as_str())] {
             pieces.push(Piece::planar(
-                vec![sides.iter().map(|s| s.rim(level)).collect::<Result6<_>>()?],
+                vec![
+                    sides
+                        .iter()
+                        .map(|s| s.rim(level))
+                        .collect::<StepResult<_>>()?,
+                ],
                 label,
             )?);
         }

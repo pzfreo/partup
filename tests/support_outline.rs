@@ -1,7 +1,7 @@
 use partup::{evaluate, export_step, parse};
 use springrep::{check, measure, step};
 
-fn build(text: &str) -> Result<partup::Model, String> {
+fn build(text: &str) -> partup::Result<partup::Model> {
     evaluate(&parse(text)?, &Default::default())
 }
 
@@ -66,7 +66,7 @@ fn ambiguous_outline_is_not_guessed() {
             )
             .replace("base.front", "base.top"),
     ] {
-        assert!(build(&src).err().unwrap().contains("outline()"));
+        assert!(build(&src).err().unwrap().to_string().contains("outline()"));
     }
 }
 

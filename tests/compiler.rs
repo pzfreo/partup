@@ -175,11 +175,13 @@ part "Body" {
     assert!(
         compile(&ast, &BTreeMap::new())
             .unwrap_err()
+            .to_string()
             .contains("compile_at")
     );
     assert!(
         evaluate(&ast, &BTreeMap::new())
             .unwrap_err()
+            .to_string()
             .contains("evaluate_at")
     );
     let compiled = compile_at(&ast, &BTreeMap::new(), &main).unwrap();
@@ -200,4 +202,74 @@ fn assembly_compile_uses_cached_solid() {
     let read = springrep::step::read(step.as_bytes(), "pair").unwrap();
     assert!(read.rejected.is_empty());
     assert_eq!(read.brep.solid_ids().count(), 2);
+}
+
+#[test]
+fn structured_errors_report_kind_and_location_across_stages() {
+    use partup::{ClipPlane, ErrorKind, RenderOptions, RenderView, load_step};
+
+    // 1. Syntax error carries ErrorKind::Syntax + 1-based line/col + byte offset.
+    let syntax_src = "partdown 2\npart \"Bad\" {\n  bad = wobble(1)\n}";
+    let err = parse(syntax_src).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Syntax);
+    assert_eq!(err.line(), Some(3));
+    assert!(err.column().is_some());
+    assert!(err.byte_offset().is_some());
+
+    // 2. Evaluation error carries ErrorKind::Model + byte offset resolving to line/col.
+    let model_src =
+        "partdown 2\npart \"M\" {\n  sketch s on xy { r = rect(10, 10) }\n  b = extrude(s, -2)\n}";
+    let ast = parse(model_src).unwrap();
+    let err = evaluate(&ast, &BTreeMap::new()).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Model);
+    assert_eq!(err.location().resolve_line_col(model_src), Some((4, 18)));
+
+    // 3. Kernel error carries ErrorKind::Kernel + byte offset without fake "kernel:" message prefix.
+    let kernel_src = "partdown 2\npart \"K\" {\n  sketch s on xy { r = rect(10, 10) }\n  b = extrude(s, 5)\n  f = fillet(edges(b.top, b.bottom), 1)\n}";
+    let ast = parse(kernel_src).unwrap();
+    let err = evaluate(&ast, &BTreeMap::new()).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Kernel);
+    assert_eq!(err.location().resolve_line_col(kernel_src), Some((5, 3)));
+    assert!(!err.message().starts_with("kernel:"));
+    assert!(err.message().contains("no matching edges"));
+
+    // 4. Sibling import failure carries sibling filename + resolved child line/col.
+    let dir = common::TempDir::new("structured_sibling_err");
+    dir.write(
+        "bad_child.part",
+        "partdown 2\npart \"Child\" {\n  param w: length = 10 deg\n  sketch s on xy { r = rect(10, 10) }\n  b = extrude(s, 5)\n}",
+    );
+    let root_src = "partdown 2\npart \"Root\" {\n  use c = part(\"bad_child.part\")\n  sketch s on xy { r = rect(10, 10) }\n  b = extrude(s, 5)\n}";
+    let root = dir.write("root.part", root_src);
+    let ast = parse(root_src).unwrap();
+    let err = compile_at(&ast, &BTreeMap::new(), &root).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Model);
+    assert_eq!(err.file(), Some("bad_child.part"));
+    assert_eq!(err.line(), Some(3));
+
+    // 5. Usage, Render, and Io error kinds.
+    assert_eq!(
+        RenderView::parse("bogus").unwrap_err().kind(),
+        ErrorKind::Usage
+    );
+    assert_eq!(
+        ClipPlane::parse("q=1").unwrap_err().kind(),
+        ErrorKind::Usage
+    );
+    assert_eq!(
+        load_step(b"not a step file", "bad").unwrap_err().kind(),
+        ErrorKind::Io
+    );
+
+    let ok_src =
+        "partdown 2\npart \"Box\" {\n  sketch s on xy { r = rect(10, 10) }\n  b = extrude(s, 5)\n}";
+    let compiled = compile(&parse(ok_src).unwrap(), &BTreeMap::new()).unwrap();
+    let clipped_away = RenderOptions {
+        view: RenderView::Iso,
+        clips: vec![ClipPlane::parse("z=-100").unwrap()],
+    };
+    assert_eq!(
+        compiled.render_png_with(&clipped_away).unwrap_err().kind(),
+        ErrorKind::Render
+    );
 }

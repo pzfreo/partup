@@ -8,7 +8,7 @@ use springrep::{
     tol::{ANGULAR, LINEAR},
 };
 
-fn span(s: &NurbsSurface, ends: [Vec3; 2], axis: Vec3, width: f64) -> Result6<[Vec3; 2]> {
+fn span(s: &NurbsSurface, ends: [Vec3; 2], axis: Vec3, width: f64) -> StepResult<[Vec3; 2]> {
     if s.degrees() != (3, 1) || s.weights().is_some() || s.knots().1.len() != 4 {
         return Err("not a ruled cubic".into());
     }
@@ -66,7 +66,7 @@ fn span(s: &NurbsSurface, ends: [Vec3; 2], axis: Vec3, width: f64) -> Result6<[V
     Err("no single parabolic span covering the trim".into())
 }
 
-fn stock(b: &Brep) -> Result6<Brep> {
+fn stock(b: &Brep) -> StepResult<Brep> {
     if b.face_ids().count() != 7 || b.solid_ids().count() != 1 {
         return Err("expected one split wall".into());
     }
@@ -153,7 +153,7 @@ fn stock(b: &Brep) -> Result6<Brep> {
     }
     let (right, left) = span(a, ends, x, w)
         .and_then(|r| Ok((r, span(d, ends, -x, w)?)))
-        .or_else(|_: Box<dyn std::error::Error>| -> Result6<_> {
+        .or_else(|_: StepError| -> StepResult<_> {
             Ok((span(d, ends, x, w)?, span(a, ends, -x, w)?))
         })?;
     let k = left[0].dot(-x) / right[0].dot(x);
@@ -252,7 +252,7 @@ fn flat_normal(n: Vec3) -> bool {
     n.x.hypot(n.y) <= ANGULAR
 }
 
-pub(super) fn finish(b: &Brep, w: [f64; 3], r: f64, name: &str, fillet: bool) -> Result6<Brep> {
+pub(super) fn finish(b: &Brep, w: [f64; 3], r: f64, name: &str, fillet: bool) -> StepResult<Brep> {
     let merged = stock(b)?;
     let id = select::edge(&merged, name, w)?;
     let uses = merged.edge_uses(id);

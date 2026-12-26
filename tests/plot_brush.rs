@@ -1,6 +1,6 @@
 mod common;
 use partup::{Model, evaluate, parse};
-fn compile(body: &str) -> Result<Model, String> {
+fn compile(body: &str) -> partup::Result<Model> {
     let p = parse(&format!("partdown 2 part \"Grid\" {{ {body} }}"))?;
     evaluate(&p, &Default::default())
 }

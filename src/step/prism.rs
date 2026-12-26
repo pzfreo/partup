@@ -13,10 +13,10 @@ fn uv(p: Vec3) -> Vec2 {
     Vec2::new(p.x, p.y)
 }
 type Cubic = [Vec3; 4];
-fn wall(b: &Brep, c: CoedgeId) -> Result6<springrep::topo::FaceId> {
+fn wall(b: &Brep, c: CoedgeId) -> StepResult<springrep::topo::FaceId> {
     Ok(b.coedge_face(b.partner(c).ok_or("unpaired edge")?))
 }
-fn cubic(b: &Brep, c: CoedgeId) -> Result6<Cubic> {
+fn cubic(b: &Brep, c: CoedgeId) -> StepResult<Cubic> {
     let Surface::Nurbs(s) = &b.face(wall(b, c)?).surface else {
         return Err("not ruled".into());
     };
@@ -68,7 +68,7 @@ fn bezier([a, b, c, d]: Cubic, t: f64) -> Vec3 {
     let s = 1. - t;
     a * s.powi(3) + b * (3. * s * s * t) + c * (3. * s * t * t) + d * t.powi(3)
 }
-fn merge(a: Cubic, b: Cubic) -> Result6<NurbsCurve> {
+fn merge(a: Cubic, b: Cubic) -> StepResult<NurbsCurve> {
     let u = (a[3] - a[2]).norm();
     let v = (b[1] - b[0]).norm();
     if u <= LINEAR || v <= LINEAR {
@@ -193,7 +193,7 @@ pub(super) fn finish(
     if !merged {
         return Fallback::NotApplicable;
     }
-    let build = || -> Result6<Brep> {
+    let build = || -> StepResult<Brep> {
         let frame = Frame::new(Vec3::Z * lo, Vec3::Z, Vec3::X)?;
         let mut stock = extrude(
             &Profile::outline(segments).normalized()?,

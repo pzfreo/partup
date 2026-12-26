@@ -1,5 +1,6 @@
 //! Verify a closure only after the joint tree independently positions both parts.
 use super::{Brep, Frames, Result, Surface, v};
+use crate::Error;
 use springrep::{
     geom::Curve,
     math::Vec3,
@@ -100,9 +101,9 @@ fn pin_extent(b: &Brep, origin: Vec3, z: Vec3) -> Result<(f64, [f64; 2])> {
     });
     let pin = matches
         .next()
-        .ok_or("no full cylindrical pin on frame axis")?;
+        .ok_or_else(|| Error::model("no full cylindrical pin on frame axis"))?;
     if matches.next().is_some() {
-        return Err("ambiguous pin axis".into());
+        return Err(Error::model("ambiguous pin axis"));
     }
     Ok(pin)
 }
@@ -115,29 +116,31 @@ pub(super) fn verify(
     same_way: bool,
 ) -> Result<()> {
     let endpoint = |id: &str| {
-        let (part, _) = id.split_once('.').ok_or("expected component.frame")?;
-        Ok::<_, String>((
+        let (part, _) = id
+            .split_once('.')
+            .ok_or_else(|| Error::model("expected component.frame"))?;
+        Ok::<_, Error>((
             placed
                 .get(part)
-                .ok_or_else(|| format!("missing component {part}"))?,
+                .ok_or_else(|| Error::model(format!("missing component {part}")))?,
             frames
                 .get(id)
-                .ok_or_else(|| format!("missing frame {id}"))?,
+                .ok_or_else(|| Error::model(format!("missing frame {id}")))?,
         ))
     };
     let (plate, a) = endpoint(slot)?;
     let (peg, b) = endpoint(pin)?;
     if std::ptr::eq(plate, peg) {
-        return Err("expected separate components".into());
+        return Err(Error::model("expected separate components"));
     }
     let (o, x, z) = (v(a.origin), v(a.x), v(a.z));
     let p = v(b.origin);
     if (v(b.z) - if same_way { z } else { -z }).norm() > ANGULAR {
-        return Err("axis direction disagrees with same_way".into());
+        return Err(Error::model("axis direction disagrees with same_way"));
     }
     let delta = p - o;
     if delta.dot(z.cross(x)).abs() > LINEAR {
-        return Err("pin is off the slot centreline".into());
+        return Err(Error::model("pin is off the slot centreline"));
     }
     let mut openings = vec![];
     for i in plate.face_ids() {
@@ -152,21 +155,21 @@ pub(super) fn verify(
         }
     }
     let [low, high] = openings.as_slice() else {
-        return Err("expected one through slot on the frame axis".into());
+        return Err(Error::model("expected one through slot on the frame axis"));
     };
     if !low.walls.iter().all(|w| high.walls.contains(w)) {
-        return Err("unmatched slot walls".into());
+        return Err(Error::model("unmatched slot walls"));
     }
     let (radius, [start, end]) = pin_extent(peg, p, z)?;
     let offset = delta.dot(z);
     if end + offset <= low.height.min(high.height) + LINEAR
         || start + offset >= low.height.max(high.height) - LINEAR
     {
-        return Err("no axial engagement".into());
+        return Err(Error::model("no axial engagement"));
     }
     let travel = delta.dot(x);
     if (travel - travel.clamp(low.ends[0], low.ends[1])).abs() + radius > low.radius + LINEAR {
-        return Err("pin exceeds slot width or travel".into());
+        return Err(Error::model("pin exceeds slot width or travel"));
     }
     Ok(())
 }

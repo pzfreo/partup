@@ -5,7 +5,7 @@ const BRACKET: &str = r#"partdown 2 part "Bracket" {
     angle=extrude(s,10)
     gusset=rib([[1,6],[7,-2]],on:yz(2),thickness:2)
 }"#;
-fn build(src: &str) -> Result<partup::Model, String> {
+fn build(src: &str) -> partup::Result<partup::Model> {
     evaluate(&parse(src)?, &Default::default())
 }
 #[test]

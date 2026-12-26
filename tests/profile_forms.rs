@@ -1,7 +1,7 @@
 use partup::{Model, evaluate, export_step, parse};
 use std::f64::consts::PI;
 
-fn model(body: &str) -> Result<Model, String> {
+fn model(body: &str) -> partup::Result<Model> {
     let p = parse(&format!("partdown 2 part \"Profile\" {{ {body} }}"))?;
     evaluate(&p, &Default::default())
 }
@@ -168,12 +168,14 @@ fn helix_input_and_work_limits() {
         assert!(
             model(&coil.replace("turns:101", &format!("turns:{bad}")))
                 .unwrap_err()
+                .to_string()
                 .contains("finite and positive")
         );
     }
     assert!(
         model(&coil.replace("pitch:2", "pitch:0"))
             .unwrap_err()
+            .to_string()
             .contains("pitch must be positive")
     );
     for over in [
@@ -181,11 +183,17 @@ fn helix_input_and_work_limits() {
         coil.replace("circle(d:1", "rect(1,1")
             .replace("turns:101", "turns:257"),
     ] {
-        assert!(model(&over).unwrap_err().contains("resource budget"));
+        assert!(
+            model(&over)
+                .unwrap_err()
+                .to_string()
+                .contains("resource budget")
+        );
     }
     assert!(
         model(&coil.replace("pitch:2", "pitch:1e307"))
             .unwrap_err()
+            .to_string()
             .contains("travel overflow")
     );
 }
@@ -199,7 +207,8 @@ fn coincident_spline_endpoints_do_not_request_periodic_interpolation() {
     };
     let err = panel("spline([[0,2],[-3,0],[0,-2],[3,0]])").unwrap_err();
     assert!(
-        err.contains("periodic curve") && err.contains("open interpolation"),
+        err.to_string().contains("periodic curve")
+            && err.to_string().contains("open interpolation"),
         "{err}"
     );
     // Equal chords give y = ±2(1 - x²/9) over [-3,3], enclosing area 16.

@@ -1,7 +1,7 @@
 use super::*;
 use crate::ir::EdgeSet;
 use springrep::topo::EdgeId;
-pub(super) fn edge(b: &Brep, name: &str, point: [f64; 3]) -> Result6<EdgeId> {
+pub(super) fn edge(b: &Brep, name: &str, point: [f64; 3]) -> StepResult<EdgeId> {
     let p = vector(point);
     let mut matches = b.edge_ids().filter(|&id| {
         let edge = b.edge(id);
@@ -28,7 +28,7 @@ pub(super) fn edge(b: &Brep, name: &str, point: [f64; 3]) -> Result6<EdgeId> {
     Ok(id)
 }
 
-pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> Result6<Vec<EdgeId>> {
+pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> StepResult<Vec<EdgeId>> {
     use springrep::pick;
     let filter = match set {
         EdgeSet::Near(p) => return Ok(vec![edge(b, name, *p)?]),
@@ -175,7 +175,7 @@ pub(super) fn shell_face(
     b: &Brep,
     feature: Option<&str>,
     p: Vec3,
-) -> Result6<springrep::topo::FaceId> {
+) -> StepResult<springrep::topo::FaceId> {
     let mut selected = None;
     'face: for id in b.face_ids() {
         let face = b.face(id);
@@ -241,7 +241,7 @@ pub(super) fn shell_face(
 
 // The native finish can extend along a tangent or shallow turn. Only pass
 // run_on:false to it when no unselected edge can continue the selected set.
-pub(super) fn require_stops(b: &Brep, selected: &BTreeSet<EdgeId>, fillet: bool) -> Result6<()> {
+pub(super) fn require_stops(b: &Brep, selected: &BTreeSet<EdgeId>, fillet: bool) -> StepResult<()> {
     let limit = if fillet {
         springrep::blend::FilletOptions::default().chain_angle
     } else {

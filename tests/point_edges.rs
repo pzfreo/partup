@@ -3,7 +3,7 @@
 mod common;
 use partup::{Model, evaluate, parse};
 
-fn make(action: &str) -> Result<Model, String> {
+fn make(action: &str) -> partup::Result<Model> {
     let source = format!(
         r#"partdown 2 part "Edge picks" {{
    let half = 5 mm
@@ -47,7 +47,7 @@ fn reject_missing_or_ambiguous_edges() {
         ("[5,6,1],[5,6.01,1]", "no edge"),
     ] {
         let err = make(&format!("round = fillet(edges(at:[{points}]),1)")).unwrap_err();
-        assert!(err.contains(msg), "{err}");
+        assert!(err.to_string().contains(msg), "{err}");
     }
     for invalid in ["[]", "[[1,2]]", "[[1,2,3,4]]", "[[5,6,45 deg]]"] {
         assert!(make(&format!("edge = chamfer(edges(at:{invalid}),1)")).is_err());

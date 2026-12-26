@@ -7,6 +7,7 @@ mod precision;
 mod sketch;
 use crate::ast::*;
 use crate::ir::{Metadata, ParameterType};
+use crate::{Error, Result};
 pub(crate) struct Reader<'a> {
     version: LanguageVersion,
     nodes: usize,
@@ -34,10 +35,7 @@ impl<'a> Reader<'a> {
         self.nodes = snap.nodes;
     }
 
-    pub(super) fn try_parse<T>(
-        &mut self,
-        f: impl FnOnce(&mut Self) -> Result<T, String>,
-    ) -> Option<T> {
+    pub(super) fn try_parse<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Option<T> {
         let snap = self.snapshot();
         match f(self) {
             Ok(value) => Some(value),
@@ -48,7 +46,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn slab(&mut self, name: &str, placed: bool) -> Result<Slab, String> {
+    fn slab(&mut self, name: &str, placed: bool) -> Result<Slab> {
         let shape = self.shape(0, 0)?;
         self.expect(",")?;
         let thickness = self.expr()?;
@@ -96,7 +94,7 @@ impl<'a> Reader<'a> {
         self.rest.is_empty()
     }
 
-    fn face_group(&mut self, id: &str) -> Result<crate::ir::FaceGroup, String> {
+    fn face_group(&mut self, id: &str) -> Result<crate::ir::FaceGroup> {
         let mut id = id.to_owned();
         let mut group = vec![];
         loop {
@@ -152,7 +150,7 @@ impl<'a> Reader<'a> {
         &mut self,
         combined: bool,
         id: &str,
-    ) -> Result<Option<crate::ir::EdgeSet<Box<[Expr; 3]>>>, String> {
+    ) -> Result<Option<crate::ir::EdgeSet<Box<[Expr; 3]>>>> {
         let a = self.face_group(id)?;
         let mut b = crate::ir::FaceGroup(vec![]);
         let mut convex = None;
@@ -221,7 +219,7 @@ impl<'a> Reader<'a> {
         &mut self,
         combined: bool,
         feature: &str,
-    ) -> Result<Option<crate::ir::EdgeSet<Box<[Expr; 3]>>>, String> {
+    ) -> Result<Option<crate::ir::EdgeSet<Box<[Expr; 3]>>>> {
         use crate::ir::EdgeSet;
         self.skip();
         if self.rest.starts_with(')') {
@@ -260,7 +258,7 @@ impl<'a> Reader<'a> {
             convex: self.edge_filter()?,
         }))
     }
-    fn edge_filter(&mut self) -> Result<Option<bool>, String> {
+    fn edge_filter(&mut self) -> Result<Option<bool>> {
         if !self.take(",") {
             return Ok(None);
         }
@@ -270,7 +268,7 @@ impl<'a> Reader<'a> {
             _ => Err(self.error("expected convex or concave")),
         }
     }
-    fn plot_range(&mut self) -> Result<(String, [Expr; 3]), String> {
+    fn plot_range(&mut self) -> Result<(String, [Expr; 3])> {
         self.expect("(")?;
         let var = self.ident()?.to_string();
         let mut values = vec![];
@@ -284,7 +282,7 @@ impl<'a> Reader<'a> {
         }
         Ok((var, values.try_into().unwrap()))
     }
-    fn binding_value(&mut self, name: &str) -> Result<Expr, String> {
+    fn binding_value(&mut self, name: &str) -> Result<Expr> {
         let start = self.offset();
         let mark = self.snapshot();
         if self.take("[") && self.take("[") {
@@ -469,7 +467,7 @@ impl<'a> Reader<'a> {
             kind: ExprKind::Formula(args, Box::new(body)),
         })
     }
-    fn placed_sculpt(&mut self, name: &str) -> Result<Sculpt, String> {
+    fn placed_sculpt(&mut self, name: &str) -> Result<Sculpt> {
         for k in ["group", "(", "[", "slab", "("] {
             self.expect(k)?;
         }
@@ -518,7 +516,7 @@ impl<'a> Reader<'a> {
             detail,
         })
     }
-    fn sculpt_list(&mut self, depth: usize) -> Result<Vec<SculptItem>, String> {
+    fn sculpt_list(&mut self, depth: usize) -> Result<Vec<SculptItem>> {
         if depth > 12 {
             return Err(self.error("sculpt nesting limit"));
         }
@@ -538,7 +536,7 @@ impl<'a> Reader<'a> {
     fn sculpt_options(
         &mut self,
         mut origin: Option<&mut Option<Box<[Expr; 3]>>>,
-    ) -> Result<(bool, Option<Expr>), String> {
+    ) -> Result<(bool, Option<Expr>)> {
         let mut pair = None;
         let mut blend = None;
         while self.take(",") {
@@ -567,7 +565,7 @@ impl<'a> Reader<'a> {
         self.expect(")")?;
         Ok((pair.unwrap_or(false), blend))
     }
-    fn sculpt_cut(&mut self) -> Result<SculptItem, String> {
+    fn sculpt_cut(&mut self) -> Result<SculptItem> {
         self.expect("(")?;
         self.expect("[")?;
         let mut tools = vec![];
@@ -610,7 +608,7 @@ impl<'a> Reader<'a> {
         self.expect(")")?;
         Ok(SculptItem::Cut(tools, blend))
     }
-    fn sculpt_item(&mut self, depth: usize) -> Result<SculptItem, String> {
+    fn sculpt_item(&mut self, depth: usize) -> Result<SculptItem> {
         if self.take("slab") {
             self.expect("(")?;
             let slab = self.slab("slab", false)?;
@@ -720,7 +718,7 @@ impl<'a> Reader<'a> {
             pair,
         })))
     }
-    fn face_ref(&mut self) -> Result<FaceRef, String> {
+    fn face_ref(&mut self) -> Result<FaceRef> {
         let feature = self.ident()?.into();
         self.expect(".")?;
         Ok(FaceRef {
@@ -728,7 +726,7 @@ impl<'a> Reader<'a> {
             role: self.ident()?.into(),
         })
     }
-    fn requirement(&mut self, datum: bool) -> Result<Requirement, String> {
+    fn requirement(&mut self, datum: bool) -> Result<Requirement> {
         let name = self.ident()?.into();
         self.expect("=")?;
         let op = self.ident()?;
@@ -769,21 +767,19 @@ impl<'a> Reader<'a> {
         }
     }
 
-    pub(crate) fn error(&self, message: &str) -> String {
+    pub(crate) fn error(&self, message: &str) -> Error {
         self.error_at(self.offset(), message)
     }
-    fn error_at(&self, offset: usize, message: &str) -> String {
-        let prefix = &self.source[..offset];
-        let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
-        let column = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
-        format!("{line}:{column}: {message}")
+    fn error_at(&self, offset: usize, message: &str) -> Error {
+        Error::syntax(message).at_offset(self.source, offset)
     }
 
-    fn require_experimental(&self) -> Result<(), String> {
+    fn require_experimental(&self) -> Result<()> {
         if cfg!(feature = "experimental") {
             Ok(())
         } else {
-            Err(self.error(crate::EXPERIMENTAL_DISABLED))
+            Err(Error::feature_disabled(crate::EXPERIMENTAL_DISABLED)
+                .at_offset(self.source, self.offset()))
         }
     }
 
@@ -798,12 +794,12 @@ impl<'a> Reader<'a> {
         self.rest = tail;
         true
     }
-    pub(crate) fn expect(&mut self, token: &str) -> Result<(), String> {
+    pub(crate) fn expect(&mut self, token: &str) -> Result<()> {
         self.take(token)
             .then_some(())
             .ok_or_else(|| self.error(&format!("expected {token:?}")))
     }
-    pub(crate) fn ident(&mut self) -> Result<&'a str, String> {
+    pub(crate) fn ident(&mut self) -> Result<&'a str> {
         self.skip();
         if !self
             .rest
@@ -819,7 +815,7 @@ impl<'a> Reader<'a> {
         self.rest = tail;
         Ok(word)
     }
-    fn part_ref(&mut self) -> Result<PartRef, String> {
+    fn part_ref(&mut self) -> Result<PartRef> {
         self.skip();
         if self.rest.starts_with('"') {
             self.string().map(PartRef::File)
@@ -827,7 +823,7 @@ impl<'a> Reader<'a> {
             Ok(PartRef::Alias(self.ident()?.to_owned()))
         }
     }
-    pub(crate) fn string(&mut self) -> Result<String, String> {
+    pub(crate) fn string(&mut self) -> Result<String> {
         self.expect("\"")?;
         let mut text = String::new();
         loop {
@@ -848,7 +844,7 @@ impl<'a> Reader<'a> {
             text.push('"');
         }
     }
-    pub(crate) fn number(&mut self) -> Result<f64, String> {
+    pub(crate) fn number(&mut self) -> Result<f64> {
         self.skip();
         let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
         let mut n = digits(self.rest);
@@ -893,10 +889,10 @@ impl<'a> Reader<'a> {
     fn offset(&self) -> usize {
         self.source.len() - self.rest.len()
     }
-    pub(crate) fn expr(&mut self) -> Result<Expr, String> {
+    pub(crate) fn expr(&mut self) -> Result<Expr> {
         self.binary(0, 0)
     }
-    fn binary(&mut self, min: u8, depth: usize) -> Result<Expr, String> {
+    fn binary(&mut self, min: u8, depth: usize) -> Result<Expr> {
         if depth == 0 {
             self.nodes = 0;
         }
@@ -1066,11 +1062,7 @@ struct Header {
     frames: Vec<FrameDecl>,
     frame_spans: Vec<usize>,
 }
-pub(crate) fn binding(
-    r: &mut Reader,
-    version: LanguageVersion,
-    param: bool,
-) -> Result<Binding, String> {
+pub(crate) fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> Result<Binding> {
     let id = r.ident()?.to_owned();
     r.skip();
     let ty = if param && (version.requires_parameter_type() || !r.rest.starts_with('=')) {
@@ -1123,7 +1115,7 @@ pub(crate) fn binding(
         kind,
     })
 }
-fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>), String> {
+fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>)> {
     let (doc, mut r) = version::document(source)?;
     if doc.kind != DocumentKind::Part {
         return Err(r.error("expected part, found assembly"));
@@ -1214,14 +1206,14 @@ pub(crate) struct Preamble {
     pub bindings: Vec<Binding>,
     pub center_of_mass: Option<Box<[Expr; 3]>>,
 }
-pub(crate) fn preamble_declarations(source: &str) -> Result<Preamble, String> {
+pub(crate) fn preamble_declarations(source: &str) -> Result<Preamble> {
     let (head, _) = header(source, false)?;
     Ok(Preamble {
         bindings: head.bindings,
         center_of_mass: head.center_of_mass,
     })
 }
-pub fn parse(source: &str) -> Result<Part, String> {
+pub fn parse(source: &str) -> Result<Part> {
     let (
         Header {
             version,
@@ -1799,7 +1791,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
                                     name,
                                     inputs,
                                     count,
-                                    axis: axis.ok_or("missing spin axis")?,
+                                    axis: axis.ok_or_else(|| r.error("missing spin axis"))?,
                                     step,
                                 });
                             }
@@ -1954,7 +1946,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
                     }
                     #[cfg(not(feature = "experimental"))]
                     "readStep" | "precisionSweep" | "directEdit" => {
-                        return Err(r.error(crate::EXPERIMENTAL_DISABLED));
+                        r.require_experimental()?;
                     }
                     #[cfg(feature = "experimental")]
                     "readStep" => {
@@ -2416,7 +2408,7 @@ pub fn parse(source: &str) -> Result<Part, String> {
     })
 }
 
-fn sketch(r: &mut Reader) -> Result<Sketch, String> {
+fn sketch(r: &mut Reader) -> Result<Sketch> {
     let id = r.ident()?.into();
     r.expect("on")?;
     use crate::ir::Plane;
@@ -2473,7 +2465,7 @@ fn sketch(r: &mut Reader) -> Result<Sketch, String> {
 
 use crate::ir::Boolean;
 
-fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl, String> {
+fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl> {
     let sketch = r.ident()?.to_owned();
     let mut result = SweepDecl {
         draft: None,
@@ -2613,7 +2605,7 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl, String> 
 }
 
 type Declarations = (Vec<Import>, Vec<Binding>);
-pub(crate) fn declarations_of(source: &str) -> Result<Declarations, String> {
+pub(crate) fn declarations_of(source: &str) -> Result<Declarations> {
     let (h, mut r) = header(source, true)?;
     let opening = r.rest;
     if !r.take("sketch") && !r.take("}") {
@@ -2623,7 +2615,7 @@ pub(crate) fn declarations_of(source: &str) -> Result<Declarations, String> {
         r.expect("(")?;
     }
     if opening.trim().is_empty() {
-        return Err("missing imported declarations".into());
+        return Err(Error::syntax("missing imported declarations"));
     }
     // Late parameters may depend on earlier lets. Read actual statements
     // in order, without building any child geometry. Keep declaration-only
@@ -2702,7 +2694,7 @@ mod tests {
         }"#;
         let err = super::parse(src).unwrap_err();
         assert!(
-            !err.contains("expected indexed points"),
+            !err.message().contains("expected indexed points"),
             "stroke width syntax error should not backtrack into coord: {err}"
         );
     }

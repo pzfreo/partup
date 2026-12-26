@@ -1,5 +1,5 @@
 //! Analytic B-rep inspection, direct STEP loading, and geometric diffing.
-use crate::{ClipAxis, CrossSection, Model, RenderOptions, RenderOutput};
+use crate::{ClipAxis, CrossSection, Error, Model, RenderOptions, RenderOutput, Result};
 use springrep::{
     geom::Surface,
     math::{Aabb, Vec3},
@@ -44,7 +44,7 @@ fn aabb_distance_to_point(bb: &Aabb, p: Vec3) -> f64 {
     dx.hypot(dy).hypot(dz)
 }
 
-fn brep_measurements(solid: &Brep) -> Result<crate::ir::Measurements, String> {
+fn brep_measurements(solid: &Brep) -> Result<crate::ir::Measurements> {
     let bb = measure::bbox(solid);
     let mass = measure::mass_properties(solid);
     let bmin = arr(bb.min);
@@ -55,7 +55,7 @@ fn brep_measurements(solid: &Brep) -> Result<crate::ir::Measurements, String> {
         || !bmax.iter().all(|v| v.is_finite())
         || !centroid.iter().all(|v| v.is_finite())
     {
-        return Err("invalid or non-closed B-rep geometry".into());
+        return Err(Error::model("invalid or non-closed B-rep geometry"));
     }
     Ok(crate::ir::Measurements {
         dimensions: arr(bb.max - bb.min),
@@ -89,10 +89,10 @@ impl std::fmt::Debug for LoadedStep {
 }
 
 /// Load a STEP file directly for `info`, `render`, `inspect`, and `diff`.
-pub fn load_step(bytes: &[u8], name: &str) -> Result<LoadedStep, String> {
-    let import = step::read(bytes, name).map_err(|e| e.to_string())?;
+pub fn load_step(bytes: &[u8], name: &str) -> Result<LoadedStep> {
+    let import = step::read(bytes, name).map_err(|e| Error::io(e.to_string()))?;
     if import.brep.face_count() == 0 {
-        return Err("STEP file contains no readable faces".into());
+        return Err(Error::model("STEP file contains no readable faces"));
     }
     let measurements = brep_measurements(&import.brep)?;
     let faces = import.brep.face_count();
@@ -136,15 +136,15 @@ impl LoadedStep {
         &self.warnings
     }
 
-    pub fn render_png_with(&self, options: &RenderOptions) -> Result<Vec<u8>, String> {
+    pub fn render_png_with(&self, options: &RenderOptions) -> Result<Vec<u8>> {
         crate::render::render_with(&self.solid, options)
     }
 
-    pub fn render_png_report(&self, options: &RenderOptions) -> Result<RenderOutput, String> {
+    pub fn render_png_report(&self, options: &RenderOptions) -> Result<RenderOutput> {
         crate::render::render_report(&self.solid, options)
     }
 
-    pub fn slice_profile(&self, axis: ClipAxis, count: usize) -> Result<Vec<CrossSection>, String> {
+    pub fn slice_profile(&self, axis: ClipAxis, count: usize) -> Result<Vec<CrossSection>> {
         crate::render::slice_profile(&self.solid, axis, count)
     }
 
@@ -152,7 +152,7 @@ impl LoadedStep {
         &self,
         axis: ClipAxis,
         count: usize,
-    ) -> Result<(Vec<CrossSection>, Vec<String>), String> {
+    ) -> Result<(Vec<CrossSection>, Vec<String>)> {
         crate::render::slice_profile_report(&self.solid, axis, count)
     }
 
@@ -770,11 +770,11 @@ impl<'a> SolidRef<'a> {
 }
 
 /// Compute a geometric and analytic-surface diff between two solids.
-pub fn diff_solids(a: SolidRef<'_>, b: SolidRef<'_>) -> Result<DiffReport, String> {
+pub fn diff_solids(a: SolidRef<'_>, b: SolidRef<'_>) -> Result<DiffReport> {
     diff_breps(a.brep(), b.brep())
 }
 
-pub(crate) fn diff_breps(a: &Brep, b: &Brep) -> Result<DiffReport, String> {
+pub(crate) fn diff_breps(a: &Brep, b: &Brep) -> Result<DiffReport> {
     let ma = brep_measurements(a)?;
     let mb = brep_measurements(b)?;
     let delta_volume_mm3 = clean_zero(mb.volume - ma.volume);
@@ -835,11 +835,8 @@ pub(crate) fn diff_breps(a: &Brep, b: &Brep) -> Result<DiffReport, String> {
 
 /// Helper to build a `Compiled` from a `Model` in tests or callers that only have `Model`.
 #[allow(dead_code)]
-pub(crate) fn inspect_model(
-    model: &Model,
-    options: &InspectOptions,
-) -> Result<InspectReport, String> {
-    let solid = crate::step::build(model).map_err(|e| e.to_string())?;
+pub(crate) fn inspect_model(model: &Model, options: &InspectOptions) -> Result<InspectReport> {
+    let solid = crate::step::build(model)?;
     Ok(inspect_brep(&solid, options))
 }
 

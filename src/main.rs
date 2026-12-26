@@ -198,12 +198,12 @@ fn options() -> Result<Option<Options>, String> {
             "--view" if matches!(o.cmd.as_str(), "render" | "build") && o.view.is_none() => {
                 let value = args.next().ok_or("expected view preset after --view")?;
                 let spec = value.to_str().ok_or("invalid view preset")?;
-                o.view = Some(partup::RenderView::parse(spec)?);
+                o.view = Some(partup::RenderView::parse(spec).map_err(|e| e.to_string())?);
             }
             "--clip" if matches!(o.cmd.as_str(), "render" | "build") => {
                 let value = args.next().ok_or("expected clip spec after --clip")?;
                 let spec = value.to_str().ok_or("invalid clip spec")?;
-                let clip = partup::ClipPlane::parse(spec)?;
+                let clip = partup::ClipPlane::parse(spec).map_err(|e| e.to_string())?;
                 if !o.clips.contains(&clip) {
                     o.clips.push(clip);
                 }
@@ -211,7 +211,7 @@ fn options() -> Result<Option<Options>, String> {
             "--slices" if o.cmd == "info" && o.slices.is_none() => {
                 let value = args.next().ok_or("expected AXIS[:COUNT] after --slices")?;
                 let spec = value.to_str().ok_or("invalid slices spec")?;
-                o.slices = Some(partup::parse_slice_spec(spec)?);
+                o.slices = Some(partup::parse_slice_spec(spec).map_err(|e| e.to_string())?);
             }
             "--planes" if o.cmd == "inspect" && !o.inspect.planes => o.inspect.planes = true,
             "--cylinders" if o.cmd == "inspect" && !o.inspect.cylinders => {
@@ -759,14 +759,14 @@ fn load_any(
     }
     let source = fs::read_to_string(path).map_err(|e| diagnostic(path, "E_INPUT", e))?;
     let doc = partup::document_header(&source)
-        .map_err(|e| diagnostics::syntax(path, &source, e, false))?;
-    let geometry = |e: String| diagnostics::model(path, &source, e);
+        .map_err(|e| diagnostics::syntax(path, &source, &e, false))?;
+    let geometry = |e: partup::Error| diagnostics::model(path, &source, &e);
     if doc.kind == partup::DocumentKind::Assembly {
         let a = partup::compile_assembly_with(&source, path, overrides).map_err(geometry)?;
         Ok(LoadedInput::Assembly(Box::new(a)))
     } else {
         let part =
-            partup::parse(&source).map_err(|e| diagnostics::syntax(path, &source, e, true))?;
+            partup::parse(&source).map_err(|e| diagnostics::syntax(path, &source, &e, true))?;
         if !overrides.is_empty() {
             diagnostics::check_names_for(&part, path, overrides)?;
         }
@@ -826,7 +826,7 @@ fn run(o: &Options) -> Result<(), Failure> {
         }
         warnings.push(s.to_owned());
     };
-    let render_err = |e: String| diagnostic(&o.input, "E_RENDER", e);
+    let render_err = |e: partup::Error| diagnostic(&o.input, "E_RENDER", e);
     let ro = partup::RenderOptions {
         view: o.view.unwrap_or_default(),
         clips: o.clips.clone(),
@@ -912,15 +912,17 @@ fn run(o: &Options) -> Result<(), Failure> {
     let source = fs::read_to_string(&o.input).map_err(|e| diagnostic(&o.input, "E_INPUT", e))?;
     let ap242 = o.ap242 || matches!(o.uuids, partup::UuidPolicy::Namespace(_));
     let doc = partup::document_header(&source)
-        .map_err(|e| diagnostics::syntax(&o.input, &source, e, false))?;
+        .map_err(|e| diagnostics::syntax(&o.input, &source, &e, false))?;
     let facets = "faceted geometry. Sculpts and reconstructed STL surfaces are approximate. Check fits and small features before manufacture.";
-    let geometry = |e: String| diagnostics::model(&o.input, &source, e);
-    let export = |e: String| diagnostic(&o.input, "E_EXPORT", e);
+    let geometry = |e: partup::Error| diagnostics::model(&o.input, &source, &e);
+    let export = |e: partup::Error| diagnostic(&o.input, "E_EXPORT", e);
 
     let (name, g, faces, version) = if doc.kind == partup::DocumentKind::Assembly {
         if ap242 {
-            return Err(export(
-                "assembly export supports the declared pose and AP214 only".into(),
+            return Err(diagnostic(
+                &o.input,
+                "E_EXPORT",
+                "assembly export supports the declared pose and AP214 only",
             ));
         }
         let a = partup::compile_assembly_with(&source, &o.input, &o.overrides).map_err(geometry)?;
@@ -986,7 +988,7 @@ fn run(o: &Options) -> Result<(), Failure> {
         (a.name, a.measurements, a.faces, a.version)
     } else {
         let part =
-            partup::parse(&source).map_err(|e| diagnostics::syntax(&o.input, &source, e, true))?;
+            partup::parse(&source).map_err(|e| diagnostics::syntax(&o.input, &source, &e, true))?;
         if o.cmd != "info" && !o.overrides.is_empty() {
             diagnostics::check_names(&part, o)?;
         }
@@ -1042,7 +1044,7 @@ fn run(o: &Options) -> Result<(), Failure> {
                 } else {
                     compiled.export_step()
                 }
-                .map_err(|e| export(e.to_string()))?;
+                .map_err(export)?;
                 let png_data = if render_pending.is_some() {
                     let rendered = compiled.render_png_report(&ro).map_err(render_err)?;
                     for w in &rendered.warnings {
