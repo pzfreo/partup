@@ -1,5 +1,13 @@
 # PartUp releases
 
+## 0.2.11
+
+- Added smooth multi-section circular lofts (`C²` degree-`(2, 3)` rational not-a-knot B-spline walls with exact circular cross-sections, zero-twist parallel transport, planar caps, and station-interval waist/shell guards) and lowered coaxial two-section circular lofts to exact analytic cylinders and cones with constant-normal-thickness `shell` walls ([#114](https://github.com/pzfreo/partup/issues/114), [#188](https://github.com/pzfreo/partup/pull/188)).
+- Added flat butt-capped, miter-joined multi-segment `stroke` polylines (preserving round caps for 2-point slots and arc strokes), tangent-join skipping in `round(...)`, Partdown 3 `skin(..., side: inside)` and `cut(skin: ..., thick: ..., side: inside)` on planar parallelogram grids, and explicit unsupported-PMI diagnostics for `size(..., plus:, minus:)` tolerances ([#188](https://github.com/pzfreo/partup/pull/188)).
+- Localized multi-solid Booleans to touched solids, batched pairwise-apart drills, patterns, mirrors, and consecutive independent pure-Add/pure-Cut sweeps, and used `springrep::check::check_each` and cached soundness checks to eliminate redundant per-solid cloning in `src/step.rs` and `partup audit` ([#187](https://github.com/pzfreo/partup/pull/187)).
+
+The default CLI includes AP242 and `survey` (`quiddity` `0.7.4`) and keeps experimental features off.
+
 ## 0.2.10
 
 - Preserved clean non-overlapping closed shells across exterior-contact multi-solid STEP imports (`import("pair.step")`) and exported multi-wall enclosed tangent cylindrical cavities as `BREP_WITH_VOIDS` with strict cap-enclosure and volume/area conservation ([#113](https://github.com/pzfreo/partup/issues/113), [#186](https://github.com/pzfreo/partup/pull/186)).

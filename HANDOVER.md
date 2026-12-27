@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.11
+
+Patch release from main through a0d85bd. See CHANGELOG.md for smooth multi-section circular lofts and analytic conical shells (`#114`, `#188`), butt-mitered stroked polylines, tangent-skipping `round(...)`, Partdown 3 `skin(..., side: inside)` / `cut(skin: ...)`, `size(..., plus:, minus:)` diagnostics, and localized/batched Booleans with cached soundness checks (`#187`). The 0.3.0 milestone remains separate.
+
 ## Smooth circular lofts, Partdown 3 sheet/shell profiles, and adapter syntax evidence (#114, post-0.2.10)
 
 - **Smooth multi-section circular lofts & analytic 2-section cones (`src/step/circular_loft.rs`, `src/step.rs`, `src/eval.rs`, `#114`)**: Added `circular_loft::try_build` so coaxial linear-radius circular lofts lower directly to exact analytic `primitive::cylinder` / `primitive::cone` (letting `Operation::Shell` use `springrep::edit::shell` for exact constant-normal-thickness conical walls) while additive `n >= 3` circular lofts construct three 120° degree-`(2, (n-1).min(3))` rational NURBS patches (`w = [1, 0.5, 1]`, `C²` clamped not-a-knot cubic interpolation, normalized axial plane-offset parameterization on parallel planes, rotation-minimizing zero-twist frame transport, exact planar caps, collapsed-waist rejection, and chord-length tilted circular sections as an unconfirmed engineering extension). Subtractive `cut(loft: [...])` and polygonal lofts remain distinct. See `tests/circular_lofts.rs`.
