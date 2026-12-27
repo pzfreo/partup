@@ -887,7 +887,9 @@ fn boolean_result(a: &Brep, b: &Brep, op: Boolean) -> StepResult<Brep> {
             {
                 return Ok(recovered);
             }
-            separated::recover(a, b, op).ok_or(err)
+            separated::recover(a, b, op)
+                .or_else(|| separated::recover_bounded_boolean(a, b, op))
+                .ok_or(err)
         }
     }
 }

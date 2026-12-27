@@ -920,3 +920,93 @@ fn slightly_rotated_spline_wedges_preserve_transverse_corner() {
         "unexpected diff vol {v_diff} vs stock {v_stock}"
     );
 }
+
+#[test]
+fn overlapping_skew_spline_prisms_with_disjoint_walls() {
+    // Original minimal overlapping skew wedges whose cubic walls are separated along
+    // n = unit(z0 x z1) while their triangular interiors overlap strictly.
+    let left = r#"
+        sketch leftPlan on place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0]) {
+            leftEdge = path([-2, 2], spline([[-0.7, 2.6], [0.7, 2.6], [2, 2]]), line([0, -2]))
+        }
+        stock = extrude(leftPlan, 10)
+    "#;
+    let right = r#"
+        sketch rightPlan on place(origin: [-4, -1, 5], z: [0.8, 0.6, 0], x: [0, 0, 1]) {
+            rightEdge = path([-2, -2], spline([[-0.7, -2.6], [0.7, -2.6], [2, -2]]), line([0, 2.2]))
+        }
+        tool = extrude(rightPlan, 12)
+    "#;
+    let pair = format!("{left}\n{right}");
+    let v_stock = model(left).unwrap().measurements().volume;
+    let v_tool = model(right).unwrap().measurements().volume;
+
+    let m_union = model(&pair).unwrap();
+    let m_diff = model(&format!("{pair}\nresult = difference(stock, tool)")).unwrap();
+    let m_inter = model(&format!("{pair}\ncommon = intersection(stock, tool)")).unwrap();
+
+    let b_u = common::verify_step_volume(&m_union, m_union.measurements().volume, 1e-5);
+    let b_d = common::verify_step_volume(&m_diff, m_diff.measurements().volume, 1e-5);
+    let b_i = common::verify_step_volume(&m_inter, m_inter.measurements().volume, 1e-5);
+    assert_eq!(b_u.solid_ids().count(), 1);
+    assert_eq!(b_d.solid_ids().count(), 1);
+    assert_eq!(b_i.solid_ids().count(), 1);
+
+    let (vu, vd, vi) = (
+        springrep::measure::volume(&b_u),
+        springrep::measure::volume(&b_d),
+        springrep::measure::volume(&b_i),
+    );
+    assert!(vi > 0.5 && vd > 0.5 && vd < v_stock);
+    assert!(((vd + vi) - v_stock).abs() < 1e-5, "vd+vi={}", vd + vi);
+    assert!(
+        ((vu + vi) - (v_stock + v_tool)).abs() < 1e-5,
+        "vu+vi={}",
+        vu + vi
+    );
+}
+
+#[test]
+fn transversely_crossing_skew_spline_prisms() {
+    // Original minimal skew prisms whose cubic spline walls cross transversely in 3D.
+    let first = r#"
+        sketch firstPlan on place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0]) {
+            wall0 = path([-3, 1], spline([[-1, 1.8], [1, 1.8], [3, 1]]), line([0, -2]))
+        }
+        a = extrude(firstPlan, 10)
+    "#;
+    let second = r#"
+        sketch secondPlan on place(origin: [-6, 0.5, 5], z: [0.96, 0.28, 0], x: [0, 0, 1]) {
+            wall1 = path([-2.5, 0.6], spline([[-0.8, 1.4], [0.8, 1.4], [2.5, 0.6]]), line([0, -2]))
+        }
+        b = extrude(secondPlan, 12)
+    "#;
+    let pair = format!("{first}\n{second}");
+    let v0 = model(first).unwrap().measurements().volume;
+    let v1 = model(second).unwrap().measurements().volume;
+
+    let m_union = model(&pair).unwrap();
+    let m_inter = model(&format!("{pair}\ncommon = intersection(a, b)")).unwrap();
+    let m_diff = model(&format!("{pair}\nrem = difference(a, b)")).unwrap();
+
+    let b_u = common::verify_step_volume(&m_union, m_union.measurements().volume, 1e-5);
+    let b_i = common::verify_step_volume(&m_inter, m_inter.measurements().volume, 1e-5);
+    let b_d = common::verify_step_volume(&m_diff, m_diff.measurements().volume, 1e-5);
+    assert_eq!(b_u.solid_ids().count(), 1);
+    assert_eq!(b_i.solid_ids().count(), 1);
+    assert_eq!(b_d.solid_ids().count(), 1);
+
+    let (vu, vi, vd) = (
+        springrep::measure::volume(&b_u),
+        springrep::measure::volume(&b_i),
+        springrep::measure::volume(&b_d),
+    );
+    assert!(vi > 0.5 && vi < v1);
+    assert!(((vd + vi) - v0).abs() < 1e-5, "vd+vi={}", vd + vi);
+    assert!(((vu + vi) - (v0 + v1)).abs() < 1e-5, "vu+vi={}", vu + vi);
+
+    // Face names survive bounded NURBS conversion across the Boolean.
+    let step_text = export_step(&m_inter).unwrap();
+    assert!(step_text.contains("a."));
+    assert!(step_text.contains("b."));
+}

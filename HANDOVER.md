@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Bounded NURBS recovery for skew spline-prism Booleans (#174, #178)
+
+- **Bounded spline-extrusion Boolean recovery (`#174`, `#178`)**: Added `bound_spline_extrusions` and `recover_bounded_boolean` in `src/step/separated.rs` (wired after `separated::recover` in `src/step.rs::boolean_result`) to replace unbounded `Surface::Extrusion(BSpline | Nurbs)` faces with mathematically identical bounded degree-`(deg, 1)` `Surface::Nurbs` patches over each face's trimmed axial range, preserving face names, multi-solid layout, and strict `springrep::check::check` + volume parity. Resolves SpringRep SSI failures on both overlapping skew prisms with disjoint cubic walls (`#178`) and transversely crossing cubic prism walls (`#174`) across `union`, `difference`, and `intersection`. See `tests/m6.rs` and `src/step/separated.rs`.
+
 ## Mitered pocket-rim fillet on convex cubic walls (#171)
 
 - **Mitered pocket-rim fillet (`#171`)**: Added `src/step/miter.rs` wired after `lens::finish` in `src/step.rs` to build sharp 3D miter creases when a simultaneous `fillet(...)` selects both rim edges of a blind or through pocket bounded by two smooth convex C² cubic walls meeting at sharp tips on any planar face (covering `difference`, `intersection`-constructed pockets, multi-span cubic splines, through pockets, and non-XY orientations while preserving `lens::finish` toroidal corner smoothing for `tests/smooth_rims.rs::convex_pocket_normal_sections`). Solves exact outward offset continuation at both tips, fits clamped bicubic NURBS rounds with local endpoint/interior-knot refinement verified to `< LINEAR / 2` perpendicular rolling-ball error, checks outer-loop and sibling-hole clearance, and sews trimmed walls and caps with preserved face names. See `tests/smooth_rims.rs`.
