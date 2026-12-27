@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Mitered pocket-rim fillet on convex cubic walls (#171)
+
+- **Mitered pocket-rim fillet (`#171`)**: Added `src/step/miter.rs` wired after `lens::finish` in `src/step.rs` to build sharp 3D miter creases when a simultaneous `fillet(...)` selects both rim edges of a blind or through pocket bounded by two smooth convex C² cubic walls meeting at sharp tips on any planar face (covering `difference`, `intersection`-constructed pockets, multi-span cubic splines, through pockets, and non-XY orientations while preserving `lens::finish` toroidal corner smoothing for `tests/smooth_rims.rs::convex_pocket_normal_sections`). Solves exact outward offset continuation at both tips, fits clamped bicubic NURBS rounds with local endpoint/interior-knot refinement verified to `< LINEAR / 2` perpendicular rolling-ball error, checks outer-loop and sibling-hole clearance, and sews trimmed walls and caps with preserved face names. See `tests/smooth_rims.rs`.
+
 ## Parallel-axis spline prism differences and gear option diagnostics (#168, #169, #51)
 
 - **Parallel-axis spline prism difference recovery (`#168`, `#169`)**: Added `src/step/prisms.rs` wired into `boolean_result(..., Boolean::Cut)` (`src/step.rs`) to recover both rejected transverse corners (`#169`) and silently dropped thin overlap-band regions (`#168`, via `dropped_parallel_difference`). Uses exact Boehm cubic B-spline trimming, recursive Bézier subdivision + damped 2D Newton intersection, ray-cast loop classification, exact Green's-theorem 2D area conservation, and conformal B-rep wall/cap sewing with preserved face names and 3D volume validation. See `tests/m6.rs`.

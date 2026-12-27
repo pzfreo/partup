@@ -7,6 +7,7 @@ mod ellipse;
 mod finish;
 mod horn;
 mod lens;
+mod miter;
 mod parabola;
 mod partition;
 #[cfg(feature = "experimental")]
@@ -1578,6 +1579,13 @@ pub(crate) fn build_located_with_cache(
                                     let fb = lens::finish(m, &solid, &selected, *radius, name);
                                     if matches!(fb, Fallback::Applied(_)) {
                                         scope = CheckpointScope::TerminalOnly;
+                                    }
+                                    fb
+                                })
+                                .or_else(|| {
+                                    let fb = miter::finish(&solid, &selected, *radius, name);
+                                    if is_non_terminal && matches!(fb, Fallback::Applied(_)) {
+                                        scope = CheckpointScope::NonTerminalOnly;
                                     }
                                     fb
                                 })
