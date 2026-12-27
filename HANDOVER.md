@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.15
+
+Patch release from main through 7eec0f5. See CHANGELOG.md for analytic elliptic-wall-to-plane rolling-ball fillets (`#198`), empty sibling solid preservation (`#199`), and coaxial full-turn revolution Boolean handling and seam-collision recovery (`#200`, `#204`). The 0.3.0 milestone remains separate.
+
 ## Elliptic rolling-ball fillets, empty sibling preservation & coaxial revolution Booleans (#198, #199, #200, post-0.2.14)
 
 - **Analytic elliptic-wall-to-plane rolling-ball fillets (`src/step/ellipse.rs`, `src/step.rs`, `#198`)**: Added `ellipse::finish` as a fallback after `springrep::blend::fillet_edges` in `Operation::EdgeFinish` and `Operation::Finish` for closed loops where an extruded elliptic wall (`Surface::Extrusion(Curve::Ellipse)`) meets a perpendicular planar face (covering boss foot, through-hole rim, boss top rim, blind pocket floor, simultaneous multi-loop / opposing-end fillets, non-XY / placed rotated frames, and both periodic and seam-split walls). Constructs exact degree-`(5, 2)` rational NURBS rolling-ball patches (quintic Hermite contact/offset curves + exact rational quadratic 90° circular sections with weights `[1, 1/sqrt(2), 1]`, verified against exact analytic contact curves and rolling-ball radius within `< LINEAR * 0.1`), preserves the analytic `Surface::Extrusion(Curve::Ellipse)` wall and planar caps, and enforces strict wall-height, inward minimum-curvature-radius (`r < b^2 / a`), and adaptive 2D supporting-face/sibling-hole clearance checks. Verified with exact Steiner volume formulas, rolling-ball section probes, STEP round-trips, and strict audit in `tests/ellipse_band.rs`.

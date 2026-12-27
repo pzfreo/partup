@@ -1,5 +1,13 @@
 # PartUp releases
 
+## 0.2.15
+
+- Added analytic degree-`(5, 2)` rational NURBS rolling-ball fillets on extruded elliptic-wall-to-plane loops (boss foot, through-hole rim, boss top rim, blind pocket floor, simultaneous multi-loop and opposing-end blends, non-XY/placed frames, and periodic or seam-split walls) preserving analytic elliptic extrusion walls and enforcing strict wall-height, inward minimum-curvature-radius, and adaptive 2D clearance checks ([#198](https://github.com/pzfreo/partup/issues/198), [#204](https://github.com/pzfreo/partup/pull/204)).
+- Preserved empty sibling solids across `Loader::geometry` and `step::imported` so parent additive `import(...)` and subtractive `cut(import: ...)` operations (including scaled, posed, nested, patterned, and mirrored siblings) retain parent stock, while standalone builds, assembly components, and parent-terminal empty intersections fail explicitly in the offending file ([#199](https://github.com/pzfreo/partup/issues/199), [#204](https://github.com/pzfreo/partup/pull/204)).
+- Resolved congruent coaxial full-turn axisymmetric revolution Booleans analytically without coincident-seam SSI corruption (preserving merged face names across union and intersection in either operand order) and added non-coincident seam-rotation recovery with validity and volume guards for failed or invalid revolution Booleans ([#200](https://github.com/pzfreo/partup/issues/200), [#204](https://github.com/pzfreo/partup/pull/204)).
+
+The default CLI includes AP242 and `survey` (`quiddity` `0.7.4`) and keeps experimental features off.
+
 ## 0.2.14
 
 - Gated non-standard PartUp extensions — explicit binary Booleans (`union(a, b)`, `difference(a, b)`, `intersection(a, b)`, `R076`) and `*` between sketch shapes (`R054`; standard Partdown uses `&`) — behind `--features experimental` in both parser and backend IR execution, rejecting them with `ErrorKind::FeatureDisabled` in default builds ([#196](https://github.com/pzfreo/partup/pull/196)).
