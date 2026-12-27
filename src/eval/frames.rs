@@ -222,7 +222,7 @@ pub(super) fn frames(
                     return Ok(());
                 }
                 Placement::Face { support, at, x } => {
-                    let (mut f, top) = if support.role == "floor" {
+                    let mut f = if support.role == "floor" {
                         let Some(Operation::Split {
                             plane: Plane::Xy,
                             at,
@@ -234,26 +234,22 @@ pub(super) fn frames(
                         else {
                             return Err(Error::model("missing planar split"));
                         };
-                        (
-                            Frame {
-                                origin: [0., 0., *at],
-                                x: [1., 0., 0.],
-                                z: [0., 0., if *positive { -1. } else { 1. }],
-                            },
-                            !*positive,
-                        )
+                        Frame {
+                            origin: [0., 0., *at],
+                            x: [1., 0., 0.],
+                            z: [0., 0., if *positive { -1. } else { 1. }],
+                        }
                     } else {
-                        let (key, top) = if transverse(support) {
-                            (format!("{}.{}", support.feature, support.role), true)
+                        let key = if transverse(support) {
+                            format!("{}.{}", support.feature, support.role)
                         } else {
-                            cap_key(support, reversed)?
+                            cap_key(support, reversed)?.0
                         };
-                        let f = if let Some(end) = model.topology.extremities.get(&key) {
+                        if let Some(end) = model.topology.extremities.get(&key) {
                             end.clone()
                         } else {
                             cap(support)?
-                        };
-                        (f, top)
+                        }
                     };
                     if !(2..=3).contains(&at.len()) {
                         return Err(Error::model("expected 2 or 3 coordinates"));
@@ -271,7 +267,13 @@ pub(super) fn frames(
                         point[k] = f.origin[k];
                         f.origin = point;
                     } else {
-                        let b = if top { b } else { -b };
+                        let plane = [Plane::Yz, Plane::Xz, Plane::Xy][k];
+                        let lower = plane.local(f.z)[2] < 0.;
+                        let (a, b) = if lower {
+                            if k == 2 { (a, -b) } else { (-a, b) }
+                        } else {
+                            (a, b)
+                        };
                         f.origin = match k {
                             0 => [f.origin[0], a, b],
                             1 => [a, f.origin[1], b],

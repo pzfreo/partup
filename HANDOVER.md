@@ -1,5 +1,11 @@
 # PartUp and partdown-conformance handover
 
+## Rounded edge witnesses, transverse start-cap holes, and countersink angles (#201, #202, #203, post-0.2.15)
+
+- **`edges(near: [x, y, z])` rounded witness tolerance (`src/step/select.rs`, `#201`)**: Replaced the strict `<= tol::LINEAR` filter in `select::edge` with unambiguous nearest-edge matching within `NEAR_EDGE_TOL = 1e-3 mm`, rejecting ties and near-vertex witnesses whenever `second <= d * 10. + tol::LINEAR` and rejecting points `> 1e-3 mm` with `no edge`. Verified in `tests/edge_sets.rs` and `tests/point_edges.rs`.
+- **Transverse start-cap drilling orientation (`src/eval.rs`, `#202`)**: Replaced `usize::from(!transverse(support))` with `usize::from(plane == Plane::Xy)` in `Statement::Drill` so lower-cap local coordinate negation matches the resolved plane (`u` on `xz`/`yz`, `v` on `xy`) across `start`, reversed `end`, `back`, `left`, `bottom`, and `floor`. Verified in `tests/support_outline.rs`.
+- **Optional `countersink_angle:` on `hole(...)` (`src/ast.rs`, `src/parser.rs`, `ir/src/lib.rs`, `src/eval.rs`, `src/step.rs`, `#203`)**: Added optional `countersink_angle: <angle>` (strictly `(0, 180)` deg, defaulting to `90 deg`, requiring `countersink_d:`, mutually exclusive with counterbores) with exact cone depth `(countersink_d - d) / (2 * tan(angle / 2))` and blind depth validation. Verified in `tests/spread.rs`.
+
 ## PartUp 0.2.15
 
 Patch release from main through 7eec0f5. See CHANGELOG.md for analytic elliptic-wall-to-plane rolling-ball fillets (`#198`), empty sibling solid preservation (`#199`), and coaxial full-turn revolution Boolean handling and seam-collision recovery (`#200`, `#204`). The 0.3.0 milestone remains separate.

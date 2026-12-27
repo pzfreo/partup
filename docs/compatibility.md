@@ -8,6 +8,12 @@ Source arguments keep their dimensions through sibling imports, imported tools a
 
 Rust callers can read `ast::Part::version` and `Assembly::version`. Code constructing a `Part` using a struct literal must now provide its language version.
 
+## Edge witnesses, transverse start-cap drilling, and countersink angles (#201, #202, #203)
+
+- **`edges(near: [x, y, z])` precision (`#201`)**: Witness points rounded to 3–6 decimal places within `1e-3 mm` of a single physical edge resolve to that edge when no second edge lies within `10 × d + tol::LINEAR`, while points near vertices, equidistant between edges, or farther than `1e-3 mm` continue to fail explicitly (`ambiguous edge` / `no edge`).
+- **Transverse start-cap drilling (`#202`)**: Lower-cap local coordinate negation in `hole(...)` follows the resolved support plane (`plane == Plane::Xy` negates local `v`, whereas `Plane::Xz` and `Plane::Yz` negate local `u`), so `hole(body.start, ...)` and reversed `hole(body.end, ...)` on `xz`/`yz` extrusions agree with `body.back` and `body.left`.
+- **Optional `countersink_angle:` (`#203`)**: `hole(..., countersink_d: D, countersink_angle: A)` accepts any included angle strictly between `0 deg` and `180 deg` (defaulting to `90 deg` when omitted, with cone depth `(D - d) / (2 * tan(A / 2))`), requiring `countersink_d:` and validating blind hole depth against the cone depth.
+
 ## Elliptic-wall rolling-ball fillets, empty sibling solids, and coaxial revolution Booleans (#198, #199, #200)
 
 - **Elliptic rolling-ball fillets (`#198`)**: When `springrep::blend::fillet_edges` rejects an eccentric extruded elliptic wall meeting a perpendicular planar face, PartUp constructs exact degree-`(5, 2)` rational NURBS rolling-ball patches (preserving exact circular cross-sections of radius $r$, analytic `SURFACE_OF_LINEAR_EXTRUSION(ELLIPSE)` walls, and planar caps) across boss feet, through-hole rims, boss top rims, blind pocket floors, simultaneous opposing ends, and non-XY/placed frames. Radii exceeding wall height, supporting-face clearance, adjacent features, or the inward minimum curvature radius $\min(a,b)^2 / \max(a,b)$ fail explicitly with `E_MODEL`.
@@ -83,7 +89,7 @@ binding = "let" id "=" (expr | "formula" "(" { id "," } "is" ":" (profile | expr
 sketch = "sketch" id "on" (("xy" | "xz" | "yz") [ "(" expr ")" ] | id "." id | placement) "{" id "=" profile { id "=" profile } "}" ;
 profile = primitive | id | id "(" [expr {"," expr}] ")" | transform | "(" profile ")" | profile ("+" | "-" | "&") profile ;
 solid  = id "=" ( "extrude" "(" id "," expr options ")" | ("revolve" | "cut") "(" id options ")" | drill | spin | repeat | finish | tube | loft | mirror | shell | pathcut | helical | skin | import ) ;
-drill = "hole" "(" (cap | id | ("xy" | "yz" | "xz") "(" expr ")") "," "at" ":" pattern "," "d" ":" expr { "," ("depth" | "countersink_d" | "counterbore_d" | "counterbore_depth") ":" expr } ")" ;
+drill = "hole" "(" (cap | id | ("xy" | "yz" | "xz") "(" expr ")") "," "at" ":" pattern "," "d" ":" expr { "," ("depth" | "countersink_d" | "countersink_angle" | "counterbore_d" | "counterbore_depth") ":" expr } ")" ;
 spin = "spin" "(" id { "+" id } "," "count" ":" expr "," [ "step" ":" expr "," ] "about" ":" ("x" | "y" | "z") [ "," "step" ":" expr ] ")" ;
 repeat = "repeat" "(" id { "+" id } "," "count" ":" expr "," "by" ":" triple ")" ;
 sizecheck = "check" ( "size" "." ("x" | "y" | "z") "<=" expr | "min_wall" ">=" expr ) ;

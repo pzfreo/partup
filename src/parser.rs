@@ -840,6 +840,7 @@ pub fn parse(source: &str) -> Result<Part> {
                     diameter: pending.diameter,
                     depth: None,
                     sink: None,
+                    sink_angle: None,
                     bore: None,
                 });
                 history_spans.push(pending_span);
@@ -2151,7 +2152,7 @@ pub fn parse(source: &str) -> Result<Part> {
                             r.expect(":")?;
                             r.expr()?
                         };
-                        let (mut depth, mut sink) = (None, None);
+                        let (mut depth, mut sink, mut sink_angle) = (None, None, None);
                         let (mut cb, mut cb_depth) = (None, None);
                         while r.take(",") {
                             let key = r.ident()?;
@@ -2159,6 +2160,9 @@ pub fn parse(source: &str) -> Result<Part> {
                             match key {
                                 "depth" if depth.is_none() => depth = Some(r.expr()?),
                                 "countersink_d" if sink.is_none() => sink = Some(r.expr()?),
+                                "countersink_angle" if sink_angle.is_none() => {
+                                    sink_angle = Some(r.expr()?)
+                                }
                                 "counterbore_d" if cb.is_none() => cb = Some(r.expr()?),
                                 "counterbore_depth" if cb_depth.is_none() => {
                                     cb_depth = Some(r.expr()?)
@@ -2167,6 +2171,9 @@ pub fn parse(source: &str) -> Result<Part> {
                             }
                         }
                         r.expect(")")?;
+                        if sink_angle.is_some() && sink.is_none() {
+                            return Err(r.error("countersink_angle requires countersink_d"));
+                        }
                         let bore = match (cb, cb_depth) {
                             (None, None) => None,
                             (Some(d), Some(h)) if sink.is_none() => Some(Box::new([d, h])),
@@ -2199,6 +2206,7 @@ pub fn parse(source: &str) -> Result<Part> {
                                 diameter,
                                 depth,
                                 sink,
+                                sink_angle,
                                 bore,
                             });
                         }

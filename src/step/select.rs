@@ -100,28 +100,51 @@ pub(super) fn resolve_unique_faces(
     }
     Ok(ids)
 }
+/// Maximum witness-point rounding offset accepted by `edges(near: ...)` / `edges(at: ...)`
+/// when a single physical edge is unambiguously nearest (#201).
+const NEAR_EDGE_TOL: f64 = 1e-3;
+
 pub(super) fn edge(b: &Brep, name: &str, point: [f64; 3]) -> StepResult<EdgeId> {
     let p = vector(point);
-    let mut matches = b.edge_ids().filter(|&id| {
+    let mut best: Option<(EdgeId, f64)> = None;
+    let mut second = f64::INFINITY;
+    for id in b.edge_ids() {
         let edge = b.edge(id);
         let Some(curve) = &edge.curve else {
-            return false;
+            continue;
         };
         let uses = b.edge_uses(id);
         if edge.is_degenerate()
             || uses.len() != 2
             || b.coedge_face(uses[0]) == b.coedge_face(uses[1])
         {
-            return false;
+            continue;
         }
-        let (a, b) = edge.range;
-        let t = curve.project(p, a.min(b), a.max(b));
-        curve.eval(t).dist(p) <= springrep::tol::LINEAR
-    });
-    let id = matches
-        .next()
-        .ok_or_else(|| format!("{name}: no edge at {point:?}"))?;
-    if matches.next().is_some() {
+        let (a, b_end) = edge.range;
+        let t = curve.project(p, a.min(b_end), a.max(b_end));
+        let d = curve.eval(t).dist(p);
+        if !d.is_finite() {
+            continue;
+        }
+        match best {
+            None => best = Some((id, d)),
+            Some((_, bd)) if d < bd => {
+                second = bd;
+                best = Some((id, d));
+            }
+            Some(_) if d < second => {
+                second = d;
+            }
+            _ => {}
+        }
+    }
+    let Some((id, d)) = best else {
+        return Err(format!("{name}: no edge at {point:?}").into());
+    };
+    if !d.is_finite() || d > NEAR_EDGE_TOL {
+        return Err(format!("{name}: no edge at {point:?}").into());
+    }
+    if second <= d * 10. + springrep::tol::LINEAR {
         return Err(format!("{name}: ambiguous edge at {point:?}").into());
     }
     Ok(id)
