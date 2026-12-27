@@ -277,8 +277,12 @@ fn two_distance_bevel_uses_the_reference_cap() {
             }
         }
     }
+    // Also supported in Partdown 2 per approved threedbuilds.py syntax evidence.
+    let v2_m = run(&src.replace("partdown 3", "partdown 2")).unwrap();
+    let v2_body = step::read_part(partup::export_step(&v2_m).unwrap().as_bytes(), "cover").unwrap();
+    assert!(check::check(&v2_body).is_empty());
+    assert!((measure::volume(&v2_body) - (20. * 14. * 9. - 4. * (34. - 4. / 3.))).abs() < 1e-7);
     for bad in [
-        src.replace("partdown 3", "partdown 2"),
         src.replace("block.top)", "block.bottom)"),
         src.replace("4 mm]", "0 mm]"),
         src.replace("4 mm]", "4 deg]"),
@@ -321,7 +325,13 @@ fn wall_only_shell_keeps_both_closed_boundaries() {
         assert_eq!(b.solid(b.solid_ids().next().unwrap()).shells.len(), 2);
         assert!((measure::volume(&b) - volume).abs() < 1e-7);
         assert!((measure::area(&b) - area).abs() < 1e-7);
-        assert!(run(&src.replace("partdown 3", "partdown 2")).is_err());
+        // Also supported in Partdown 2 per approved threedbuilds.py syntax evidence.
+        let m2 = run(&src.replace("partdown 3", "partdown 2")).unwrap();
+        let b2 = step::read_part(partup::export_step(&m2).unwrap().as_bytes(), "closed").unwrap();
+        assert!(check::check(&b2).is_empty());
+        assert_eq!(b2.solid(b2.solid_ids().next().unwrap()).shells.len(), 2);
+        assert!((measure::volume(&b2) - volume).abs() < 1e-7);
+        assert!((measure::area(&b2) - area).abs() < 1e-7);
     }
     let vented = case.replace(
         "case = shell(wall:1 mm)",

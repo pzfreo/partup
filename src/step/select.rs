@@ -1,6 +1,105 @@
 use super::*;
-use crate::ir::EdgeSet;
-use springrep::topo::EdgeId;
+use crate::ir::{EdgeSet, FaceTarget};
+use springrep::topo::{EdgeId, FaceId};
+
+pub(super) fn resolve_face(
+    b: &Brep,
+    name: &str,
+    target: &FaceTarget,
+    current_body: &str,
+) -> StepResult<FaceId> {
+    match target {
+        FaceTarget::Near { feature, point } => {
+            let p = vector(*point);
+            let (id, dist) = measure::face_at(b, p)
+                .ok_or_else(|| format!("{name}: no trimmed face at {point:?}"))?;
+            if dist > springrep::tol::LINEAR {
+                return Err(format!("{name}: no trimmed face at {point:?}").into());
+            }
+            let on_boundary_edge = b.edge_ids().any(|eid| {
+                let edge = b.edge(eid);
+                let Some(curve) = &edge.curve else {
+                    return false;
+                };
+                if edge.is_degenerate() {
+                    return false;
+                }
+                let uses = b.edge_uses(eid);
+                let mut first_face = None;
+                let separates_faces = uses.iter().any(|&co| {
+                    let f = b.coedge_face(co);
+                    match first_face {
+                        None => {
+                            first_face = Some(f);
+                            false
+                        }
+                        Some(prev) => prev != f,
+                    }
+                });
+                if !separates_faces {
+                    return false;
+                }
+                let (a, b_end) = edge.range;
+                let t = curve.project(p, a.min(b_end), a.max(b_end));
+                curve.eval(t).dist(p) <= springrep::tol::LINEAR
+            });
+            if on_boundary_edge {
+                return Err(
+                    format!("{name}: ambiguous face selection on edge at {point:?}").into(),
+                );
+            }
+            if feature != current_body && !b.face(id).names.iter().any(|n| n.feature == *feature) {
+                return Err(
+                    format!("{name}: face at {point:?} does not belong to {feature}").into(),
+                );
+            }
+            Ok(id)
+        }
+        FaceTarget::Named { feature, role } => {
+            let mut matching = b.face_ids().filter(|&f| {
+                let face = b.face(f);
+                let orientation =
+                    util::outward_plane_normal(face).and_then(|n| direction(array(n)));
+                face.names.iter().any(|n| {
+                    if n.feature != *feature {
+                        return false;
+                    }
+                    match role.as_str() {
+                        "start" | "end" => n.face == *role,
+                        "sides" | "walls" => !matches!(n.face.as_str(), "start" | "end"),
+                        r => orientation == Some(r) || n.face == r,
+                    }
+                })
+            });
+            let id = matching
+                .next()
+                .ok_or_else(|| format!("{name}: missing face {feature}.{role}"))?;
+            if matching.next().is_some() {
+                return Err(format!("{name}: ambiguous face {feature}.{role}").into());
+            }
+            Ok(id)
+        }
+        _ => Err(format!("{name}: unsupported face target").into()),
+    }
+}
+
+pub(super) fn resolve_unique_faces(
+    b: &Brep,
+    name: &str,
+    targets: &[FaceTarget],
+    current_body: &str,
+) -> StepResult<Vec<FaceId>> {
+    let mut ids = Vec::with_capacity(targets.len());
+    let mut seen = BTreeSet::new();
+    for target in targets {
+        let id = resolve_face(b, name, target, current_body)?;
+        if !seen.insert(id) {
+            return Err(format!("{name}: duplicate face selection").into());
+        }
+        ids.push(id);
+    }
+    Ok(ids)
+}
 pub(super) fn edge(b: &Brep, name: &str, point: [f64; 3]) -> StepResult<EdgeId> {
     let p = vector(point);
     let mut matches = b.edge_ids().filter(|&id| {

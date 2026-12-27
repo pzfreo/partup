@@ -1,5 +1,15 @@
 # PartUp and partdown-conformance handover
 
+## Direct face editing, advanced blends, frame drafts, and scaled imports (post-0.2.11)
+
+- Implemented the approved Partdown 2/3 syntax evidenced by `theironchef/cads-last-stand` (`adapters/threedbuilds.py`, commit `2c47b14d`, Apache-2.0) with independently derived geometric semantics across `ir/src/lib.rs`, `src/ast.rs`, `src/parser.rs`, `src/parser/selectors.rs`, `src/eval.rs`, `src/eval/imports.rs`, `src/cache.rs`, `src/step/select.rs`, and `src/step.rs`:
+  - **Direct face edits**: `offset(faces, by: d)`, `move(faces, by: [dx,dy,dz])`, `delete(faces)` with `<feature>.near([x, y, z])` and named face selectors (`select::resolve_face`, `springrep::edit::{offset_faces, move_faces_by, delete_faces}`).
+  - **Fillets & edge sets**: `let g = edges(...) + ...` reusable edge bindings, variable-radius `fillet(edges(...), [r0, r1], at: [p0, p1])` (`fillet_variable_section` with `fillet_variable` fallback / `Radius::Piecewise` for `>= 3` stations), and full-round `fillet(between: [f1, f2], full: f_mid)` (`springrep::blend::full_round`).
+  - **Chamfers**: two-distance `chamfer(<edges>, [d1, d2], along: <face>)` and distance-angle `chamfer(<edges>, d, angle: <expr>, along: <face>)` in both Partdown 2 and Partdown 3 (`springrep::blend::chamfer_with`).
+  - **Drafts & closed shells**: `draft(faces, angle: <expr>, from: <frame|xy(z)>)` and `shell(wall: <expr>)` in both Partdown 2 and Partdown 3 (`springrep::edit::draft`, `springrep::edit::shell`).
+  - **Scaled imports**: `import(..., origin: [x,y,z]|place(...), scale: [sx,sy,sz])` on both `.part`/alias and `.step`/`.stp` imports (`springrep::edit::affine`).
+- Verified by original analytic tests in `tests/threedbuilds_syntax.rs` (plus updated cross-version assertions in `tests/versions.rs` and `tests/grid_tubes.rs`).
+
 ## PartUp 0.2.11
 
 Patch release from main through a0d85bd. See CHANGELOG.md for smooth multi-section circular lofts and analytic conical shells (`#114`, `#188`), butt-mitered stroked polylines, tangent-skipping `round(...)`, Partdown 3 `skin(..., side: inside)` / `cut(skin: ...)`, `size(..., plus:, minus:)` diagnostics, and localized/batched Booleans with cached soundness checks (`#187`). The 0.3.0 milestone remains separate.

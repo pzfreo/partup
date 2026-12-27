@@ -847,11 +847,26 @@ fn finish_feature_names(model: &Model) -> Vec<String> {
             Operation::Finish { name, .. }
             | Operation::EdgeFinish { name, .. }
             | Operation::WallFinish { name, .. }
-            | Operation::PointFinish { name, .. } => {
+            | Operation::PointFinish { name, .. }
+            | Operation::VariableFillet { name, .. }
+            | Operation::FullRound { name, .. }
+            | Operation::ChamferAlong { name, .. } => {
                 // Split multi-cap finishes emit synthetic `name#i` operations; track the base name.
                 let base = name.split('#').next().unwrap_or(name).to_owned();
                 if !out.contains(&base) {
                     out.push(base);
+                }
+            }
+            Operation::DeleteFaces { faces, .. } => {
+                for target in faces {
+                    let feat = match target {
+                        crate::ir::FaceTarget::Named { feature, .. }
+                        | crate::ir::FaceTarget::Near { feature, .. } => Some(feature.as_str()),
+                        _ => None,
+                    };
+                    if let Some(feat) = feat {
+                        out.retain(|f| f != feat);
+                    }
                 }
             }
             _ => {}

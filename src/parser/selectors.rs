@@ -185,6 +185,69 @@ impl Reader<'_> {
             role: self.ident()?.into(),
         })
     }
+    pub(super) fn face_target(&mut self) -> Result<FaceTargetExpr> {
+        let face = self.face_ref()?;
+        if face.role == "near" {
+            self.expect("(")?;
+            let point = self.triple()?;
+            self.expect(")")?;
+            Ok(FaceTargetExpr::Near {
+                feature: face.feature,
+                point,
+            })
+        } else {
+            Ok(FaceTargetExpr::Named(face))
+        }
+    }
+    pub(super) fn face_targets(&mut self) -> Result<Vec<FaceTargetExpr>> {
+        let mut out = vec![self.face_target()?];
+        while self.take("+") {
+            if out.len() >= 256 {
+                return Err(self.error("face selector limit"));
+            }
+            out.push(self.face_target()?);
+        }
+        Ok(out)
+    }
+    pub(super) fn edge_terms(
+        &mut self,
+        combined: bool,
+        edge_lets: &std::collections::BTreeSet<String>,
+    ) -> Result<Option<Vec<EdgeTerm>>> {
+        let parse_one = |r: &mut Reader<'_>, comb: bool| -> Result<Option<EdgeTerm>> {
+            if r.take("edges") {
+                r.expect("(")?;
+                let key = r.ident()?.to_owned();
+                let Some(set) = r.edge_set(comb, &key)? else {
+                    return Ok(None);
+                };
+                r.expect(")")?;
+                Ok(Some(EdgeTerm::Set(set)))
+            } else {
+                let mark = r.snapshot();
+                if let Ok(id) = r.ident()
+                    && edge_lets.contains(id)
+                {
+                    return Ok(Some(EdgeTerm::Alias(id.to_owned())));
+                }
+                r.restore(mark);
+                Ok(None)
+            }
+        };
+        let Some(first) = parse_one(self, combined)? else {
+            return Ok(None);
+        };
+        let mut terms = vec![first];
+        while self.take("+") {
+            if terms.len() >= 256 {
+                return Err(self.error("edge selector limit"));
+            }
+            let term = parse_one(self, true)?
+                .ok_or_else(|| self.error("unsupported combined edge selector"))?;
+            terms.push(term);
+        }
+        Ok(Some(terms))
+    }
     pub(super) fn requirement(&mut self, datum: bool) -> Result<Requirement> {
         let name = self.ident()?.into();
         self.expect("=")?;
