@@ -91,6 +91,35 @@ fn support_model(first: &SweepFeature, following: &[Operation]) -> Model {
         checks: Vec::new(),
     }
 }
+/// Per-compilation cache of already-built sibling `.part` solids so `step::imported`
+/// reuses the `Brep` constructed by `Loader::geometry` instead of rebuilding it twice (#206).
+#[derive(Default)]
+pub(crate) struct SiblingSolids {
+    entries: Vec<(u64, Model, Brep)>,
+}
+
+impl SiblingSolids {
+    pub(crate) fn insert(&mut self, model: &Model, solid: Brep) {
+        let hash = crate::cache::model_ir_hash(model);
+        if self
+            .entries
+            .iter()
+            .any(|(h, m, _)| *h == hash && m == model)
+        {
+            return;
+        }
+        self.entries.push((hash, model.clone(), solid));
+    }
+
+    pub(crate) fn get(&self, model: &Model) -> Option<&Brep> {
+        let hash = crate::cache::model_ir_hash(model);
+        self.entries
+            .iter()
+            .find(|(h, m, _)| *h == hash && m == model)
+            .map(|(_, _, b)| b)
+    }
+}
+
 /// Caches the intermediate B-rep (and lazily its topology) at a given
 /// `following.len()` so consecutive support queries (transverse sketches,
 /// drills, ribs) and the final inspection avoid rebuilding the same prefix
@@ -100,6 +129,7 @@ pub(crate) struct SupportCache<'a> {
     cached: Option<(usize, Brep, Option<Topology>, crate::cache::CheckpointScope)>,
     version: crate::LanguageVersion,
     incremental: Option<&'a mut crate::cache::IncrementalCache>,
+    pub(crate) siblings: SiblingSolids,
     #[cfg(test)]
     builds: usize,
     #[cfg(test)]
@@ -112,6 +142,7 @@ impl Default for SupportCache<'_> {
             cached: None,
             version: crate::LanguageVersion::V2,
             incremental: None,
+            siblings: SiblingSolids::default(),
             #[cfg(test)]
             builds: 0,
             #[cfg(test)]
@@ -129,11 +160,16 @@ impl<'a> SupportCache<'a> {
             cached: None,
             version,
             incremental,
+            siblings: SiblingSolids::default(),
             #[cfg(test)]
             builds: 0,
             #[cfg(test)]
             topo_builds: 0,
         }
+    }
+
+    pub(crate) fn insert_sibling(&mut self, model: &Model, solid: Brep) {
+        self.siblings.insert(model, solid);
     }
 
     fn ensure_solid(
@@ -145,9 +181,14 @@ impl<'a> SupportCache<'a> {
         if self.cached.as_ref().is_none_or(|(n, _, _, _)| *n != len) {
             let m = support_model(first, following);
             let total = 1 + len;
-            let (solid, cached_topo, reused, scope) =
-                build_located_with_cache(&m, self.version, self.incremental.as_deref_mut())
-                    .map_err(|e| e.error)?;
+            let (solid, cached_topo, reused, scope) = build_located_with_cache_opt(
+                &m,
+                self.version,
+                self.incremental.as_deref_mut(),
+                false,
+                Some(&self.siblings),
+            )
+            .map_err(|e| e.error)?;
             if let Some(inc) = self.incremental.as_deref_mut() {
                 inc.record_support_query(reused == total);
             }
@@ -484,6 +525,7 @@ pub(crate) fn inspect_with(
                 cache.version,
                 cache.incremental.as_deref_mut(),
                 allow_empty,
+                Some(&cache.siblings),
             );
             let (b, cached_topo, _reused, scope) = match res {
                 Ok(ok) => ok,

@@ -861,6 +861,25 @@ impl SketchEval<'_> {
             };
             return Err(Error::model(msg));
         }
+        let (c, r) = if delta > 0. {
+            let chord = b - a;
+            let chord_len = chord.norm();
+            if chord_len > 1e-7 {
+                let mid = (a + b) * 0.5;
+                let dir = chord * (1. / chord_len);
+                let proj = (c - mid).dot(dir);
+                if proj.abs() <= 1e-6 {
+                    let c_adj = c - dir * proj;
+                    (c_adj, a.dist(c_adj))
+                } else {
+                    (c, r)
+                }
+            } else {
+                (c, r)
+            }
+        } else {
+            (c, r)
+        };
         let a0 = angle(a - c);
         let delta = angle(b - c) - a0;
         let sweep = if cw {
@@ -877,8 +896,9 @@ impl SketchEval<'_> {
         if steps.is_empty() || steps.len() > 1024 {
             return Err(Error::model("invalid path length"));
         }
+        let mut last_target = None;
         for step in steps {
-            let edge = match step {
+            let (edge, target) = match step {
                 Step::Spline(list, false, false) => {
                     // With chord parametrization, collinear samples advancing
                     // strictly along the chord interpolate the exact line.
@@ -900,18 +920,22 @@ impl SketchEval<'_> {
                         }
                         last = q;
                     }
-                    Geom::Line { a: p, b: end }
+                    (Geom::Line { a: p, b: end }, Some(end))
                 }
                 Step::Spline(..) => {
                     return Err(Error::model("smooth splines need a standalone outline"));
                 }
-                Step::Line(to) => Geom::Line {
-                    a: p,
-                    b: self.p(to)?,
-                },
-                Step::Arc(to, spec) => self.arc(p, self.p(to)?, spec)?,
+                Step::Line(to) => {
+                    let end = self.p(to)?;
+                    (Geom::Line { a: p, b: end }, Some(end))
+                }
+                Step::Arc(to, spec) => {
+                    let end = self.p(to)?;
+                    (self.arc(p, end, spec)?, Some(end))
+                }
             };
             p = edge.end();
+            last_target = target;
             edges.push(edge);
         }
         if let Some(w) = width {
@@ -926,7 +950,8 @@ impl SketchEval<'_> {
             }
             return union(edges.into_iter().map(|g| stroke(g, w)).collect::<R<_>>()?);
         }
-        if p.dist(first) > 1e-8 {
+        let explicitly_closed = last_target.is_some_and(|t| t.dist(first) <= 1e-8);
+        if p.dist(first) > if explicitly_closed { 1e-7 } else { 1e-8 } {
             edges.push(Geom::Line { a: p, b: first });
         }
         checked_outline(edges, || {

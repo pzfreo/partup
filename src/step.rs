@@ -6,6 +6,7 @@ mod circular_loft;
 mod edit;
 mod ellipse;
 mod finish;
+mod helix;
 mod horn;
 mod lens;
 mod miter;
@@ -384,7 +385,19 @@ fn profiles_for(section: &Section) -> StepResult<Vec<Profile>> {
 // Keep the face roles, but scope them to the importing feature. Internal
 // names of the sibling can collide with unrelated features in this part.
 fn imported(model: &Model, feature: &str) -> StepResult<Brep> {
-    let mut solid = build_allowing_empty(model)?;
+    imported_with(model, feature, None)
+}
+
+fn imported_with(
+    model: &Model,
+    feature: &str,
+    siblings: Option<&support::SiblingSolids>,
+) -> StepResult<Brep> {
+    let mut solid = if let Some(cached) = siblings.and_then(|s| s.get(model)) {
+        cached.clone()
+    } else {
+        build_allowing_empty(model)?
+    };
     if solid.solid_ids().next().is_none() {
         return Ok(solid);
     }
@@ -564,6 +577,15 @@ fn sweep(
     hole: Option<&crate::ir::ThroughHole>,
     target: Option<&Brep>,
 ) -> StepResult<Brep> {
+    sweep_with(model, hole, target, None)
+}
+
+fn sweep_with(
+    model: &SweepFeature,
+    hole: Option<&crate::ir::ThroughHole>,
+    target: Option<&Brep>,
+    siblings: Option<&support::SiblingSolids>,
+) -> StepResult<Brep> {
     #[cfg(not(feature = "experimental"))]
     if matches!(model.motion, Motion::StepFile(..) | Motion::Precision(..)) {
         return Err(Error::feature_disabled(crate::EXPERIMENTAL_DISABLED).into());
@@ -611,7 +633,7 @@ fn sweep(
         return Ok(springrep::mesh::solid(&points, &triangles)?);
     }
     if let Motion::Imported(m) = &model.motion {
-        return imported(m, &model.feature);
+        return imported_with(m, &model.feature, siblings);
     }
     if let Motion::ImportedScaled {
         model: sub,
@@ -619,7 +641,7 @@ fn sweep(
         scale,
     } = &model.motion
     {
-        let stock = imported(sub, &model.feature)?;
+        let stock = imported_with(sub, &model.feature, siblings)?;
         return apply_origin_scale(stock, origin.as_deref(), *scale);
     }
     let frame = |w: f64| {
@@ -799,18 +821,19 @@ fn sweep(
             left,
             turns,
             ..
-        } => springrep::sweep::helix(
-            p,
-            &base,
-            &springrep::sweep::Helix {
+        } => {
+            let h = springrep::sweep::Helix {
                 origin: vector(origin),
                 axis: vector(axis),
                 rise: pitch / std::f64::consts::TAU,
                 sign: if left { -1. } else { 1. },
-            },
-            turns * std::f64::consts::TAU,
-            &model.feature,
-        ),
+            };
+            if let Some(compact) = helix::try_circle_helix(p, &base, &h, turns, &model.feature) {
+                Ok(compact)
+            } else {
+                springrep::sweep::helix(p, &base, &h, turns * std::f64::consts::TAU, &model.feature)
+            }
+        }
         Motion::Revolve {
             origin,
             direction,
@@ -1581,7 +1604,7 @@ pub(crate) fn build(m: &Model) -> crate::Result<Brep> {
 }
 
 pub(crate) fn build_allowing_empty(m: &Model) -> crate::Result<Brep> {
-    build_located_with_cache_opt(m, crate::LanguageVersion::V2, None, true)
+    build_located_with_cache_opt(m, crate::LanguageVersion::V2, None, true, None)
         .map(|(b, _, _, _)| b)
         .map_err(|e| e.error)
 }
@@ -1595,7 +1618,7 @@ pub(crate) fn build_located_with_cache(
     version: crate::LanguageVersion,
     incremental: Option<&mut crate::cache::IncrementalCache>,
 ) -> Result<(Brep, Option<Topology>, usize, crate::cache::CheckpointScope), BuildError> {
-    build_located_with_cache_opt(m, version, incremental, false)
+    build_located_with_cache_opt(m, version, incremental, false, None)
 }
 
 fn can_continue_empty_after(next: Option<&Operation>, allow_empty: bool) -> bool {
@@ -1621,6 +1644,7 @@ pub(crate) fn build_located_with_cache_opt(
     version: crate::LanguageVersion,
     mut incremental: Option<&mut crate::cache::IncrementalCache>,
     allow_empty: bool,
+    siblings: Option<&support::SiblingSolids>,
 ) -> Result<(Brep, Option<Topology>, usize, crate::cache::CheckpointScope), BuildError> {
     use crate::cache::CheckpointScope;
     let first_err = |e: StepError| BuildError {
@@ -1628,7 +1652,8 @@ pub(crate) fn build_located_with_cache_opt(
         error: e.into_error(),
     };
     if matches!(m.first.motion, Motion::Limbs(..))
-        || (matches!(m.first.motion, Motion::Mesh(_)) && sweep(&m.first, None, None).is_err())
+        || (matches!(m.first.motion, Motion::Mesh(_))
+            && sweep_with(&m.first, None, None, siblings).is_err())
     {
         if let Some(inc) = incremental.as_deref_mut() {
             inc.record_fallback_fresh();
@@ -1704,7 +1729,7 @@ pub(crate) fn build_located_with_cache_opt(
         if let Some(inc) = incremental.as_deref_mut() {
             inc.record_executed(1);
         }
-        let solid = sweep(&m.first, m.hole.as_ref(), None).map_err(first_err)?;
+        let solid = sweep_with(&m.first, m.hole.as_ref(), None, siblings).map_err(first_err)?;
         if solid.solid_ids().next().is_none()
             && !can_continue_empty_after(m.following.first(), allow_empty)
         {
@@ -1777,7 +1802,7 @@ pub(crate) fn build_located_with_cache_opt(
                     let Operation::Sweep(f) = op else {
                         unreachable!()
                     };
-                    let Ok(tool) = sweep(f, None, Some(&solid)) else {
+                    let Ok(tool) = sweep_with(f, None, Some(&solid), siblings) else {
                         break;
                     };
                     if tool.solid_ids().next().is_none()
@@ -1885,7 +1910,7 @@ pub(crate) fn build_located_with_cache_opt(
                     else {
                         unreachable!()
                     };
-                    let Ok(mut built) = imported(tool, name) else {
+                    let Ok(mut built) = imported_with(tool, name, siblings) else {
                         break;
                     };
                     if let Some(f) = pose
@@ -2535,7 +2560,7 @@ pub(crate) fn build_located_with_cache_opt(
                 pose,
                 op,
             } => {
-                let mut tool = imported(tool, name)?;
+                let mut tool = imported_with(tool, name, siblings)?;
                 if let Some(f) = pose {
                     attach(&mut tool, f)?;
                 }
@@ -3240,7 +3265,8 @@ pub(crate) fn build_located_with_cache_opt(
                         t.face(key)?;
                     }
                 }
-                let tool = sweep(f, None, Some(&solid)).map_err(|e| e.context(&f.feature))?;
+                let tool =
+                    sweep_with(f, None, Some(&solid), siblings).map_err(|e| e.context(&f.feature))?;
                 let result = if op_index == 0 && ellipse::is_near_parallel_recess(m, f) {
                     ellipse::recess(m, f)
                         .or_else(|_| boolean_result(&solid, &tool, f.op))

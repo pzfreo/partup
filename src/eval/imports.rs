@@ -259,12 +259,14 @@ impl Loader<'_> {
         )
     }
 
-    pub(super) fn geometry(&mut self, file: &str, overrides: &Overrides) -> Result<Model> {
+    pub(super) fn geometry(
+        &mut self,
+        file: &str,
+        overrides: &Overrides,
+    ) -> Result<crate::Compiled> {
         let (path, text) = self.open(file)?;
         let part = crate::parse(&text).map_err(|e| e.in_file(file, &text))?;
-        let result = self
-            .compiled_inner(&part, overrides, true, None, true)
-            .map(crate::Compiled::into_model);
+        let result = self.compiled_inner(&part, overrides, true, None, true);
         self.stack.remove(&path);
         result.map_err(|e| e.in_file(file, &text))
     }

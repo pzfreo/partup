@@ -8,6 +8,11 @@ Source arguments keep their dimensions through sibling imports, imported tools a
 
 Rust callers can read `ast::Part::version` and `Assembly::version`. Code constructing a `Part` using a struct literal must now provide its language version.
 
+## Closing path arcs and compact multi-turn helical sweeps (#205, #206)
+
+- **Closing `path(...)` arcs (`#205`)**: When `arc(end, center: ...)` has a start/end radius mismatch within the accepted `1e-7 mm` tolerance (`0 < |r_start - r_end| <= 1e-7`), PartUp projects the center onto the chord's perpendicular bisector (when the center shift stays within `1e-6 mm`) so the arc hits its endpoint to machine precision, and avoids appending a degenerate closing line when the final step explicitly closes onto the start point within `1e-7 mm`.
+- **Compact multi-turn circular helical sweeps and sibling `Brep` reuse (`#206`)**: Multi-turn (`turns >= 2`) circular helical sweeps construct three 120° degree-`(7, 2)` clamped simple-knot rational NURBS patches fitted via banded Greville collocation to `< tol::LINEAR * 0.1` (~12× fewer control points and ~12× smaller STEP exports on long coils), and per-compilation sibling `Brep` caching avoids rebuilding imported `.part` files twice during `compile_at`.
+
 ## Edge witnesses, transverse start-cap drilling, and countersink angles (#201, #202, #203)
 
 - **`edges(near: [x, y, z])` precision (`#201`)**: Witness points rounded to 3–6 decimal places within `1e-3 mm` of a single physical edge resolve to that edge when no second edge lies within `10 × d + tol::LINEAR`, while points near vertices, equidistant between edges, or farther than `1e-3 mm` continue to fail explicitly (`ambiguous edge` / `no edge`).

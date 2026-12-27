@@ -833,3 +833,292 @@ part "Three V3" {
     let m_three = evaluate(&parse(v3_three).unwrap(), &Default::default()).unwrap();
     assert!(m_three.measurements().volume > 0.);
 }
+
+#[test]
+fn closed_path_ending_with_arc_tolerates_sub_linear_radius_delta() {
+    // Issue #205: closing a path with `arc(first, center: ...)` when `1e-8 < |r_start - r_end| <= 1e-7`
+    // must match rotating the loop so it closes on a line, without inserting a sliver closing edge.
+    let expected = 5. * (PI * 10.00000002_f64.powi(2) / 4.);
+
+    let arc_end = model(
+        "sketch s on xy(0) {
+          outline = path(
+            [10.00000004, 0],
+            line([0, 0]),
+            line([0, 10]),
+            arc([10.00000004, 0], center: [0, 0], way: cw)
+          )
+        }
+        body = extrude(s, 5)",
+    )
+    .unwrap();
+    let line_end = model(
+        "sketch s on xy(0) {
+          outline = path(
+            [0, 0],
+            line([0, 10]),
+            arc([10.00000004, 0], center: [0, 0], way: cw),
+            line([0, 0])
+          )
+        }
+        body = extrude(s, 5)",
+    )
+    .unwrap();
+    near(arc_end.measurements().volume, expected);
+    near(line_end.measurements().volume, expected);
+    assert!((arc_end.measurements().volume - line_end.measurements().volume).abs() < 1e-6);
+
+    // CCW closing arc with `delta = 6e-8` also closes cleanly.
+    let expected_ccw = 5. * (PI * 10.00000003_f64.powi(2) / 4.);
+    let ccw_end = model(
+        "sketch s on xy(0) {
+          outline = path(
+            [0, 10.00000006],
+            line([0, 0]),
+            line([10, 0]),
+            arc([0, 10.00000006], center: [0, 0], way: ccw)
+          )
+        }
+        body = extrude(s, 5)",
+    )
+    .unwrap();
+    near(ccw_end.measurements().volume, expected_ccw);
+
+    // Nearly-360° closing arc where `proj.abs() > 1e-6` skips bisector projection in `arc()`,
+    // exercising `path()`'s `explicitly_closed` guard against a 5e-8 mm closing sliver.
+    let almost_full = model(
+        "sketch s on xy(0) {
+          outline = path(
+            [10, 0],
+            line([10, 0.001]),
+            arc([10, 0], center: [0, 0], way: ccw)
+          )
+        }
+        body = extrude(s, 5)",
+    )
+    .unwrap();
+    let r_sq = 10.0_f64.powi(2) + 0.001_f64.powi(2);
+    near(almost_full.measurements().volume, 5. * PI * r_sq);
+
+    // Radius discrepancy strictly above 1e-7 mm still fails with `unequal arc radii`.
+    let err = model(
+        "sketch s on xy(0) {
+          outline = path(
+            [10.0000002, 0],
+            line([0, 0]),
+            line([0, 10]),
+            arc([10.0000002, 0], center: [0, 0], way: cw)
+          )
+        }
+        body = extrude(s, 5)",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("unequal arc radii"),
+        "expected unequal arc radii error, got: {err}"
+    );
+}
+
+#[test]
+fn compact_multiturn_helical_sibling_cut_is_exact_and_compact() {
+    use std::collections::BTreeMap;
+    // Issue #206: a 128-turn helical cavity imported via sibling cut must produce exact
+    // Cavalieri volume, valid closed topology with 1 void, and a compact STEP export (< 3 MiB).
+    let dir = std::env::temp_dir().join(format!("partup_issue_206_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let tool_src = r#"partdown 2
+part "HelixTool" {
+  frame spindle = place(origin: [4, 4, 2], z: [0, 0, 1], x: [1, 0, 0])
+  sketch s on place(origin: [4, 4, 2], z: [0, 0, 1], x: [1, 0, 0]) {
+    c = circle(r: 0.5, center: [1.5, 0])
+  }
+  h = sweep(s, along: helix(pitch: 0.078125, turns: 128, about: spindle))
+}
+"#;
+    let main_src = r#"partdown 2
+part "HelixCut" {
+  sketch s on xy { r = rect(8, 8, center: [4, 4]) }
+  block = extrude(s, 14)
+  cavity = cut(import: "b.part")
+}
+"#;
+    std::fs::write(dir.join("b.part"), tool_src).unwrap();
+    let main_path = dir.join("input.part");
+    std::fs::write(&main_path, main_src).unwrap();
+
+    let compiled =
+        partup::compile_at(&parse(main_src).unwrap(), &BTreeMap::new(), &main_path).unwrap();
+    let expected = 8. * 8. * 14. - PI * 0.5 * 0.5 * (128. * 0.078125);
+    let m = compiled.model().measurements();
+    assert_eq!(m.solids, 1);
+    assert!(
+        (m.volume - expected).abs() < 1e-4,
+        "expected {expected:.6}, got {:.6}",
+        m.volume
+    );
+    let step = compiled.export_step().unwrap();
+    assert!(
+        step.len() < 3_000_000,
+        "expected compact STEP < 3 MB, got {} bytes",
+        step.len()
+    );
+    let reread = springrep::step::read_part(step.as_bytes(), "helix_cut").unwrap();
+    assert_eq!(reread.solid_ids().count(), 1);
+    assert!((springrep::measure::volume(&reread) - expected).abs() < 1e-4);
+
+    // Oblique / tilted frame multi-turn helix also conserves Cavalieri volume cleanly.
+    let oblique_src = r#"partdown 2
+part "ObliqueHelix" {
+  frame ax = place(origin: [1, -2, 3], z: [0, 0.6, 0.8], x: [1, 0, 0])
+  sketch s on place(origin: [1, -2, 3], z: [0, 0.6, 0.8], x: [1, 0, 0]) {
+    c = circle(r: 0.4, center: [1.2, 0])
+  }
+  h = sweep(s, along: helix(pitch: 0.5, turns: 16, about: ax))
+}
+"#;
+    let obl = partup::compile(&parse(oblique_src).unwrap(), &BTreeMap::new()).unwrap();
+    let expected_obl = PI * 0.4 * 0.4 * (16. * 0.5);
+    assert!((obl.model().measurements().volume - expected_obl).abs() < 1e-4);
+    let obl_step = obl.export_step().unwrap();
+    let obl_read = springrep::step::read_part(obl_step.as_bytes(), "oblique_helix").unwrap();
+    assert!(springrep::check::check(&obl_read).is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn compact_helix_coil_spring_rejection_cap_frames_and_sibling_cache() {
+    use std::collections::BTreeMap;
+
+    // 1. Self-intersecting multi-turn coil spring (`pitch < 2 * r` on meridian plane) must fail.
+    let self_hit = r#"partdown 2
+part "BadCoil" {
+  frame ax = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+  sketch s on xz { c = circle(r: 1, center: [4, 0]) }
+  h = sweep(s, along: helix(pitch: 1, turns: 3, about: ax))
+}
+"#;
+    assert!(
+        partup::compile(&parse(self_hit).unwrap(), &BTreeMap::new()).is_err(),
+        "self-intersecting coil spring must be rejected"
+    );
+
+    // 2. Valid meridian-plane coil spring (right-handed and left-handed, fractional turns):
+    //    exact Pappus volume `2 * pi^2 * R * r^2 * turns`, valid B-rep, compact STEP.
+    for hand in ["", ", hand: left"] {
+        let coil_src = format!(
+            r#"partdown 2
+part "Coil" {{
+  frame ax = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+  sketch s on xz {{ c = circle(r: 0.5, center: [4, 0]) }}
+  h = sweep(s, along: helix(pitch: 2, turns: 5.25, about: ax{hand}))
+}}
+"#
+        );
+        let compiled = partup::compile(&parse(&coil_src).unwrap(), &BTreeMap::new()).unwrap();
+        let expected = 2. * PI * PI * 4. * 0.25 * 5.25;
+        let vol = compiled.model().measurements().volume;
+        assert!(
+            (vol - expected).abs() < 1e-3,
+            "coil ({hand}) volume {vol} != {expected}"
+        );
+        let step = compiled.export_step().unwrap();
+        assert!(
+            step.len() < 200_000,
+            "expected compact coil STEP, got {} bytes",
+            step.len()
+        );
+        let read = springrep::step::read_part(step.as_bytes(), "coil").unwrap();
+        assert!(springrep::check::check(&read).is_empty());
+    }
+
+    // 3. Cap frame `x`-axis parity on compact helices: integer turns keep `[1, 0, 0]`,
+    //    quarter turns rotate `end.x` by ±90° according to handedness.
+    for (turns, hand, exp_x) in [
+        ("3", "", [1., 0., 0.]),
+        ("2.25", "", [0., 1., 0.]),
+        ("2.25", ", hand: left", [0., -1., 0.]),
+    ] {
+        let src = format!(
+            r#"partdown 2
+part "CapParity" {{
+  frame ax = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+  sketch s on xy {{ c = circle(r: 0.5, center: [1.5, 0]) }}
+  h = sweep(s, along: helix(pitch: 1, turns: {turns}, about: ax{hand}))
+  frame fs = place(h.start, at: [0, 0])
+  frame fe = place(h.end, at: [0, 0])
+}}
+"#
+        );
+        let compiled = partup::compile(&parse(&src).unwrap(), &BTreeMap::new()).unwrap();
+        let fs = &compiled.model().frames["fs"];
+        let fe = &compiled.model().frames["fe"];
+        for i in 0..3 {
+            assert!(
+                (fs.x[i] - [1., 0., 0.][i]).abs() < 1e-9,
+                "start.x mismatch: {:?}",
+                fs.x
+            );
+            assert!(
+                (fe.x[i] - exp_x[i]).abs() < 1e-9,
+                "end.x mismatch for turns={turns}{hand}: {:?} vs {exp_x:?}",
+                fe.x
+            );
+        }
+    }
+
+    // 4. SiblingSolids cache: same `.part` imported twice with different parameter overrides
+    //    plus a 3-level nested import chain must never alias distinct parameterisations.
+    let dir = std::env::temp_dir().join(format!("partup_sibling_cache_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    std::fs::write(
+        dir.join("leaf.part"),
+        r#"partdown 2
+part "Leaf" {
+  param r: length = 1 mm
+  param dx: length = 0 mm
+  sketch s on xy { c = circle(r: r, center: [dx, 0]) }
+  pin = extrude(s, 10)
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("mid.part"),
+        r#"partdown 2
+part "Mid" {
+  param r: length = 1 mm
+  param dx: length = 0 mm
+  use leaf = part("leaf.part", r: r, dx: dx)
+  body = import(leaf)
+}
+"#,
+    )
+    .unwrap();
+    let root_src = r#"partdown 2
+part "Root" {
+  sketch s on xy { b = rect(10, 10) }
+  plate = extrude(s, 10)
+  use small = part("mid.part", r: 1 mm, dx: -2.5 mm)
+  use large = part("mid.part", r: 2 mm, dx: 2.5 mm)
+  c1 = cut(import: small)
+  c2 = cut(import: large)
+}
+"#;
+    let root_path = dir.join("root.part");
+    std::fs::write(&root_path, root_src).unwrap();
+    let compiled =
+        partup::compile_at(&parse(root_src).unwrap(), &BTreeMap::new(), &root_path).unwrap();
+    let expected_root = 10. * 10. * 10. - PI * (1. + 4.) * 10.;
+    let vol = compiled.model().measurements().volume;
+    assert!(
+        (vol - expected_root).abs() < 1e-4,
+        "sibling cache multi-override/3-level volume {vol} != {expected_root}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
