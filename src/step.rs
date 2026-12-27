@@ -859,14 +859,158 @@ fn combine(a: &Brep, b: &Brep, op: Boolean) -> StepResult<Brep> {
 }
 
 fn each_solid_valid(body: &Brep) -> bool {
-    let mut count = 0;
-    for id in body.solid_ids() {
-        count += 1;
-        if !springrep::check::check(&boolean::solids_of(body, &[id])).is_empty() {
-            return false;
+    body.solid_ids().next().is_some() && springrep::check::check_each(body).is_empty()
+}
+
+fn solid_bbox(b: &Brep, sid: springrep::topo::SolidId) -> springrep::math::Aabb {
+    let mut bb = springrep::math::Aabb::EMPTY;
+    for fid in b.solid_faces(sid) {
+        bb.union(&measure::face_bbox(b, fid));
+    }
+    bb
+}
+
+fn aabb_intersects(a: &springrep::math::Aabb, b: &springrep::math::Aabb, eps: f64) -> bool {
+    !a.is_empty()
+        && !b.is_empty()
+        && a.min.x <= b.max.x + eps
+        && b.min.x <= a.max.x + eps
+        && a.min.y <= b.max.y + eps
+        && b.min.y <= a.max.y + eps
+        && a.min.z <= b.max.z + eps
+        && b.min.z <= a.max.z + eps
+}
+
+fn max_entity_tol(b: &Brep) -> f64 {
+    let (vs, es) = b.tolerant();
+    vs.iter()
+        .map(|&(_, t)| t)
+        .chain(es.iter().map(|&(_, t)| t))
+        .fold(springrep::tol::LINEAR, f64::max)
+}
+
+fn has_spline_wall(body: &Brep) -> bool {
+    use springrep::geom::Curve;
+    body.face_ids().any(|id| match &body.face(id).surface {
+        Surface::Nurbs(_) => true,
+        Surface::Extrusion(e) => matches!(e.curve, Curve::BSpline(_) | Curve::Nurbs(_)),
+        _ => false,
+    })
+}
+
+/// Group `parts` into subsets whose members are strictly AABB-apart beyond both
+/// `springrep::boolean::snap` grazing reach (`1e-4` mm) and local vertex/edge tolerances.
+fn apart_groups_safe(parts: &[&Brep]) -> Vec<Vec<usize>> {
+    let info: Vec<(springrep::math::Aabb, f64)> = parts
+        .iter()
+        .map(|p| (measure::bbox(p), max_entity_tol(p)))
+        .collect();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for (i, (bb, tol)) in info.iter().enumerate() {
+        if bb.is_empty() {
+            continue;
+        }
+        let target = groups.iter_mut().find(|g| {
+            g.iter().all(|&j| {
+                let (other_bb, other_tol) = &info[j];
+                let margin = 2.0 * (tol + other_tol) + 1e-3;
+                !aabb_intersects(bb, other_bb, margin)
+            })
+        });
+        match target {
+            Some(g) => g.push(i),
+            None => groups.push(vec![i]),
         }
     }
-    count > 0
+    groups
+}
+
+fn gather_parts(parts: &[&Brep], indices: &[usize]) -> Brep {
+    let mut out = Brep::new();
+    for &i in indices {
+        out.append(parts[i]);
+    }
+    out
+}
+
+fn try_union_all(parts: &[&Brep]) -> Option<Brep> {
+    if parts.len() < 2 {
+        return None;
+    }
+    let groups = apart_groups_safe(parts);
+    let mut iter = groups.into_iter();
+    let first = iter.next()?;
+    let mut out = gather_parts(parts, &first);
+    for g in iter {
+        let batch = gather_parts(parts, &g);
+        out = boolean_result(&out, &batch, Boolean::Add).ok()?;
+    }
+    if out.solid_ids().next().is_none() || cavity::has_slit(&out) {
+        return None;
+    }
+    Some(out)
+}
+
+fn try_difference_all(target: &Brep, tools: &[&Brep]) -> Option<Brep> {
+    if tools.len() < 2 || has_spline_wall(target) || tools.iter().any(|t| has_spline_wall(t)) {
+        return None;
+    }
+    let solid_ids: Vec<_> = target.solid_ids().collect();
+    if solid_ids.len() > 1 {
+        let target_tol = max_entity_tol(target);
+        let tool_boxes: Vec<(springrep::math::Aabb, f64)> = tools
+            .iter()
+            .map(|t| (measure::bbox(t), max_entity_tol(t)))
+            .collect();
+        let mut touched = Vec::new();
+        let mut untouched = Vec::new();
+        for sid in solid_ids {
+            let sbb = solid_bbox(target, sid);
+            let hits = tool_boxes.iter().any(|(tbb, ttol)| {
+                let margin = 2.0 * (target_tol + *ttol) + 1e-3;
+                aabb_intersects(&sbb, tbb, margin)
+            });
+            if hits {
+                touched.push(sid);
+            } else {
+                untouched.push(sid);
+            }
+        }
+        if !untouched.is_empty() {
+            if touched.is_empty() {
+                return (!cavity::has_slit(target)).then(|| target.clone());
+            }
+            let sub = boolean::solids_of(target, &touched);
+            let mut out = boolean::difference_all(&sub, tools).ok()?;
+            // If `sub` emptied, fall back to sequential so `scaled_boolean` sliver
+            // recovery still runs when applicable.
+            out.solid_ids().next()?;
+            out.append(&boolean::solids_of(target, &untouched));
+            if cavity::has_slit(&out) {
+                return None;
+            }
+            return Some(out);
+        }
+    }
+    let out = boolean::difference_all(target, tools).ok()?;
+    if out.solid_ids().next().is_none() || cavity::has_slit(&out) {
+        return None;
+    }
+    Some(out)
+}
+
+fn is_batchable_sweep(f: &SweepFeature, batch_op: Boolean, needed: &BTreeSet<&str>) -> bool {
+    if f.op != batch_op || f.support.is_some() || needed.contains(f.feature.as_str()) {
+        return false;
+    }
+    match batch_op {
+        Boolean::Cut => !matches!(f.motion, Motion::Wrap(_)),
+        Boolean::Add => !matches!(
+            f.motion,
+            Motion::Wrap(_) | Motion::Through | Motion::PlacedThrough(_) | Motion::PlacedBore(_)
+        ),
+        Boolean::Intersect => false,
+    }
 }
 
 /// Read a STEP file via `springrep::step::read_part`, falling back to `springrep::step::read`
@@ -900,35 +1044,35 @@ fn read_step_part(data: &[u8], name: &str) -> StepResult<Brep> {
             // positive-area face-to-face contact); only recover strictly apart solids.
             Err(_) => false,
         };
-        let solids: Vec<Brep> = raw
-            .brep
-            .solid_ids()
-            .map(|id| boolean::solids_of(&raw.brep, &[id]))
-            .collect();
-        if solids.iter().all(|s| springrep::check::check(s).is_empty()) {
-            let bboxes: Vec<_> = solids.iter().map(measure::bbox).collect();
-            let aabb_apart = |i: usize, j: usize| {
-                let (a, b) = (&bboxes[i], &bboxes[j]);
-                let eps = springrep::tol::LINEAR;
-                a.max.x + eps < b.min.x
-                    || b.max.x + eps < a.min.x
-                    || a.max.y + eps < b.min.y
-                    || b.max.y + eps < a.min.y
-                    || a.max.z + eps < b.min.z
-                    || b.max.z + eps < a.min.z
-            };
-            let pairs_ok = (0..solids.len()).all(|i| {
-                ((i + 1)..solids.len()).all(|j| {
-                    if aabb_apart(i, j) {
-                        return true;
+        let solid_ids: Vec<_> = raw.brep.solid_ids().collect();
+        if springrep::check::check_each(&raw.brep).is_empty() {
+            let bboxes: Vec<_> = solid_ids
+                .iter()
+                .map(|&id| solid_bbox(&raw.brep, id))
+                .collect();
+            let mut extracted: Vec<Option<Brep>> = vec![None; solid_ids.len()];
+            let mut pairs_ok = true;
+            'pairs: for i in 0..solid_ids.len() {
+                for j in (i + 1)..solid_ids.len() {
+                    if !aabb_intersects(&bboxes[i], &bboxes[j], springrep::tol::LINEAR) {
+                        continue;
                     }
-                    match springrep::overlap::between(&solids[i], &solids[j]) {
+                    let (left, right) = extracted.split_at_mut(j);
+                    let si = left[i]
+                        .get_or_insert_with(|| boolean::solids_of(&raw.brep, &[solid_ids[i]]));
+                    let sj = right[0]
+                        .get_or_insert_with(|| boolean::solids_of(&raw.brep, &[solid_ids[j]]));
+                    let ok = match springrep::overlap::between(si, sj) {
                         Ok(springrep::overlap::Meeting::Apart(_)) => true,
                         Ok(springrep::overlap::Meeting::Touching) => allow_touching,
                         _ => false,
+                    };
+                    if !ok {
+                        pairs_ok = false;
+                        break 'pairs;
                     }
-                })
-            });
+                }
+            }
             if pairs_ok {
                 return Ok(raw.brep);
             }
@@ -939,6 +1083,45 @@ fn read_step_part(data: &[u8], name: &str) -> StepResult<Brep> {
 
 // Empty is a valid intermediate set for independent sweep operations.
 fn boolean_result(a: &Brep, b: &Brep, op: Boolean) -> StepResult<Brep> {
+    let solid_ids: Vec<_> = a.solid_ids().collect();
+    if solid_ids.len() > 1 && b.solid_ids().next().is_some() {
+        let bb_b = measure::bbox(b);
+        // Exceed springrep's grazing snap reach (1e-4 mm) and local vertex/edge tolerances
+        // so only strictly disjoint solids bypass the boolean kernel.
+        let margin = 2.0 * (max_entity_tol(a) + max_entity_tol(b)) + 1e-3;
+        let mut touched = Vec::new();
+        let mut untouched = Vec::new();
+        for sid in solid_ids {
+            if aabb_intersects(&solid_bbox(a, sid), &bb_b, margin) {
+                touched.push(sid);
+            } else {
+                untouched.push(sid);
+            }
+        }
+        if !untouched.is_empty() {
+            if touched.is_empty() {
+                return Ok(match op {
+                    Boolean::Cut => a.clone(),
+                    Boolean::Intersect => Brep::new(),
+                    Boolean::Add => {
+                        let mut out = a.clone();
+                        out.append(b);
+                        out
+                    }
+                });
+            }
+            let sub_a = boolean::solids_of(a, &touched);
+            let mut out = boolean_result_inner(&sub_a, b, op)?;
+            if op != Boolean::Intersect {
+                out.append(&boolean::solids_of(a, &untouched));
+            }
+            return Ok(out);
+        }
+    }
+    boolean_result_inner(a, b, op)
+}
+
+fn boolean_result_inner(a: &Brep, b: &Brep, op: Boolean) -> StepResult<Brep> {
     match try_boolean(a, b, op) {
         Ok(out) => {
             if op == Boolean::Cut
@@ -1430,7 +1613,94 @@ pub(crate) fn build_located_with_cache(
         )
     };
 
-    for (op_index, op) in m.following.iter().enumerate().skip(start_index) {
+    let mut op_index = start_index;
+    while op_index < m.following.len() {
+        // When not populating per-op incremental checkpoints, batch consecutive
+        // independent pairwise-apart pure-Cut or pure-Add sweeps into one boolean.
+        if incremental.is_none()
+            && solid.solid_ids().next().is_some()
+            && let Operation::Sweep(first_sweep) = &m.following[op_index]
+            && matches!(first_sweep.op, Boolean::Cut | Boolean::Add)
+            && is_batchable_sweep(first_sweep, first_sweep.op, &needed)
+            && !(first_sweep.op == Boolean::Cut && has_spline_wall(&solid))
+        {
+            let batch_op = first_sweep.op;
+            let mut run_end = op_index + 1;
+            while run_end < m.following.len() {
+                if let Operation::Sweep(next_sweep) = &m.following[run_end]
+                    && is_batchable_sweep(next_sweep, batch_op, &needed)
+                {
+                    run_end += 1;
+                } else {
+                    break;
+                }
+            }
+            if run_end - op_index >= 2 {
+                // Greedily collect the longest prefix of pairwise-apart tools so
+                // operation order and face-name ownership remain invariant.
+                let mut tools: Vec<Brep> = Vec::with_capacity(run_end - op_index);
+                let mut tool_boxes: Vec<springrep::math::Aabb> =
+                    Vec::with_capacity(run_end - op_index);
+                let mut tool_tols: Vec<f64> = Vec::with_capacity(run_end - op_index);
+                for op in &m.following[op_index..run_end] {
+                    let Operation::Sweep(f) = op else {
+                        unreachable!()
+                    };
+                    let Ok(tool) = sweep(f, None, Some(&solid)) else {
+                        break;
+                    };
+                    if batch_op == Boolean::Cut && has_spline_wall(&tool) {
+                        break;
+                    }
+                    let bb = measure::bbox(&tool);
+                    let tol = max_entity_tol(&tool);
+                    let overlaps_prev =
+                        tool_boxes
+                            .iter()
+                            .zip(&tool_tols)
+                            .any(|(prev_bb, &prev_tol)| {
+                                let margin = 2.0 * (tol + prev_tol) + 1e-3;
+                                aabb_intersects(prev_bb, &bb, margin)
+                            });
+                    if overlaps_prev {
+                        break;
+                    }
+                    tools.push(tool);
+                    tool_boxes.push(bb);
+                    tool_tols.push(tol);
+                }
+                if tools.len() >= 2 {
+                    let batched_result = match batch_op {
+                        Boolean::Cut => {
+                            let refs: Vec<&Brep> = tools.iter().collect();
+                            try_difference_all(&solid, &refs)
+                        }
+                        Boolean::Add => {
+                            // `tools` are already verified pairwise apart beyond snap reach;
+                            // gather them once and unite with `solid` via `boolean_result` so
+                            // `snap::snapped` and touching-union recovery still apply to `solid`.
+                            let mut gathered = Brep::new();
+                            for tool in &tools {
+                                gathered.append(tool);
+                            }
+                            boolean_result(&solid, &gathered, Boolean::Add)
+                                .ok()
+                                .filter(|out| {
+                                    out.solid_ids().next().is_some() && !cavity::has_slit(out)
+                                })
+                        }
+                        Boolean::Intersect => None,
+                    };
+                    if let Some(next) = batched_result {
+                        solid = next;
+                        last_scope = CheckpointScope::Any;
+                        op_index += tools.len();
+                        continue;
+                    }
+                }
+            }
+        }
+        let op = &m.following[op_index];
         if let Some(inc) = incremental.as_deref_mut() {
             inc.record_executed(1);
         }
@@ -1812,8 +2082,8 @@ pub(crate) fn build_located_with_cache(
                 count,
                 increment,
             } => {
-                let mut group = None;
                 let mut kind = None;
+                let mut input_tools = Vec::with_capacity(inputs.len());
                 for input in inputs {
                     let action = m.sweeps().find(|s| s.feature == *input).map_or_else(
                         || feature_kinds.get(input).copied().unwrap_or(Boolean::Add),
@@ -1824,18 +2094,23 @@ pub(crate) fn build_located_with_cache(
                     {
                         return Err("pattern requires like additive or subtractive features".into());
                     }
-                    let tool = named.get(input).ok_or("missing pattern input")?;
-                    group = Some(if let Some(prev) = group {
-                        combine(&prev, tool, Boolean::Add)?
-                    } else {
-                        tool.clone()
-                    });
+                    input_tools.push(named.get(input).ok_or("missing pattern input")?);
                 }
-                let seed = group.ok_or("empty pattern")?;
                 let action = kind.ok_or("empty pattern")?;
+                let seed = if let [only] = input_tools.as_slice() {
+                    (*only).clone()
+                } else if let Some(merged) = try_union_all(&input_tools) {
+                    merged
+                } else {
+                    let mut iter = input_tools.into_iter();
+                    let mut group = iter.next().ok_or("empty pattern")?.clone();
+                    for tool in iter {
+                        group = combine(&group, tool, Boolean::Add)?;
+                    }
+                    group
+                };
                 feature_kinds.insert(name.clone(), action);
-                let mut result = solid;
-                let mut pattern = seed.clone();
+                let mut copies = Vec::with_capacity(count.saturating_sub(1));
                 for i in 1..*count {
                     use crate::ir::PatternStep;
                     use springrep::math::Transform;
@@ -1859,12 +2134,72 @@ pub(crate) fn build_located_with_cache(
                         k.feature = name.clone();
                         [k]
                     });
-                    result = combine(&result, &copy, action)?;
-                    if needed.contains(name.as_str()) {
-                        pattern = combine(&pattern, &copy, Boolean::Add)?;
-                    }
+                    copies.push(copy);
                 }
+                let batched = if copies.len() >= 2 {
+                    match action {
+                        Boolean::Cut => {
+                            let refs: Vec<&Brep> = copies.iter().collect();
+                            if apart_groups_safe(&refs).len() == 1 {
+                                try_difference_all(&solid, &refs)
+                            } else {
+                                None
+                            }
+                        }
+                        Boolean::Add => {
+                            let refs: Vec<&Brep> = copies.iter().collect();
+                            if apart_groups_safe(&refs).len() == 1 {
+                                let mut gathered = Brep::new();
+                                for copy in &copies {
+                                    gathered.append(copy);
+                                }
+                                boolean_result(&solid, &gathered, Boolean::Add)
+                                    .ok()
+                                    .filter(|out| {
+                                        out.solid_ids().next().is_some() && !cavity::has_slit(out)
+                                    })
+                            } else {
+                                let mut parts: Vec<&Brep> = Vec::with_capacity(copies.len() + 1);
+                                parts.push(&solid);
+                                parts.extend(copies.iter());
+                                try_union_all(&parts)
+                            }
+                        }
+                        Boolean::Intersect => None,
+                    }
+                } else {
+                    None
+                };
+                let result = if let Some(next) = batched {
+                    next
+                } else {
+                    let mut acc = solid;
+                    for copy in &copies {
+                        acc = combine(&acc, copy, action)?;
+                    }
+                    acc
+                };
                 if needed.contains(name.as_str()) {
+                    let pattern = if copies.len() >= 2 {
+                        let mut parts: Vec<&Brep> = Vec::with_capacity(copies.len() + 1);
+                        parts.push(&seed);
+                        parts.extend(copies.iter());
+                        if let Some(merged) = try_union_all(&parts) {
+                            merged
+                        } else {
+                            let mut acc = seed;
+                            for copy in &copies {
+                                acc = combine(&acc, copy, Boolean::Add)?;
+                            }
+                            acc
+                        }
+                    } else {
+                        let mut acc = seed;
+                        for copy in &copies {
+                            acc = combine(&acc, copy, Boolean::Add)?;
+                        }
+                        acc
+                    };
                     named.insert(name.clone(), pattern);
                 }
                 result
@@ -1882,52 +2217,150 @@ pub(crate) fn build_located_with_cache(
                 let sign = if p.top { -1. } else { 1. };
                 let bb = measure::bbox(&result);
                 let diagonal = (bb.max - bb.min).norm();
+                let can_template =
+                    p.centers.len() >= 2 && (p.depth.is_some() || p.placement.is_none());
+                let mut template: Option<(Vec3, Brep)> = None;
+                let mut built_tools = Vec::with_capacity(p.centers.len());
                 for &center in &p.centers {
-                    let (entry, through) = if let Some(f) = &p.placement {
+                    let (origin, entry, through) = if let Some(f) = &p.placement {
                         let x = vector(f.x);
                         let z = vector(f.z);
                         let origin = vector(f.origin) + x * center[0] + z.cross(x) * center[1];
                         // A frame origin can be outside the stock.
                         let reach = (origin - bb.min).norm() + diagonal + 1.;
-                        (Frame::new(origin, -z, x)?, reach)
+                        (origin, Frame::new(origin, -z, x)?, reach)
                     } else {
+                        let origin = vector(p.plane.world(center, p.start));
                         (
+                            origin,
                             Frame::new(
-                                vector(p.plane.world(center, p.start)),
+                                origin,
                                 vector(p.plane.world([0., 0.], sign)),
                                 vector(p.plane.world([1., 0.], 0.)),
                             )?,
                             diagonal + 1.,
                         )
                     };
-                    let radius = p.diameter / 2.;
-                    let mut tool = springrep::primitive::cylinder(
-                        &entry,
-                        radius,
-                        p.depth.unwrap_or(through),
-                        &p.name,
-                    )?;
-                    if let Some([d, h]) = p.counterbore {
-                        let head = springrep::primitive::cylinder(&entry, d / 2., h, &p.name)?;
-                        tool = combine(&tool, &head, Boolean::Add)?;
-                    }
-                    if let Some(d) = p.countersink {
-                        let cone = springrep::primitive::cone(
+                    let tool = if let Some((base_origin, base_tool)) = &template {
+                        let mut copy = base_tool.clone();
+                        copy.transform(&springrep::math::Transform::translation(
+                            origin - *base_origin,
+                        ));
+                        copy
+                    } else {
+                        let radius = p.diameter / 2.;
+                        let mut tool = springrep::primitive::cylinder(
                             &entry,
-                            d / 2.,
                             radius,
-                            d / 2. - radius,
+                            p.depth.unwrap_or(through),
                             &p.name,
                         )?;
-                        tool = combine(&tool, &cone, Boolean::Add)?;
+                        if let Some([d, h]) = p.counterbore {
+                            let head =
+                                springrep::primitive::cylinder(&entry, d / 2., h, &p.name)?;
+                            tool = combine(&tool, &head, Boolean::Add)?;
+                        }
+                        if let Some(d) = p.countersink {
+                            let cone = springrep::primitive::cone(
+                                &entry,
+                                d / 2.,
+                                radius,
+                                d / 2. - radius,
+                                &p.name,
+                            )?;
+                            tool = combine(&tool, &cone, Boolean::Add)?;
+                        }
+                        if can_template {
+                            template = Some((origin, tool.clone()));
+                        }
+                        tool
+                    };
+                    built_tools.push(tool);
+                }
+                let mut batched = false;
+                if built_tools.len() >= 2 && !has_spline_wall(&result) {
+                    let tool_refs: Vec<&Brep> = built_tools.iter().collect();
+                    if apart_groups_safe(&tool_refs).len() == 1 {
+                        let mut probe_prefix = "__partup_drill_".to_string();
+                        while result.face_ids().any(|id| {
+                            result
+                                .face(id)
+                                .names
+                                .iter()
+                                .any(|n| n.feature.starts_with(&probe_prefix))
+                        }) {
+                            probe_prefix.push('_');
+                        }
+                        let probes: Vec<Brep> = built_tools
+                            .iter()
+                            .enumerate()
+                            .map(|(i, t)| {
+                                let mut probe = t.clone();
+                                let tag = format!("{probe_prefix}{i}");
+                                probe.rename_faces(|n| {
+                                    let mut k = n.clone();
+                                    k.feature = tag.clone();
+                                    [k]
+                                });
+                                probe
+                            })
+                            .collect();
+                        let probe_refs: Vec<&Brep> = probes.iter().collect();
+                        if let Some(mut next) = try_difference_all(&result, &probe_refs) {
+                            let mut hit = BTreeSet::new();
+                            for fid in next.face_ids() {
+                                for n in &next.face(fid).names {
+                                    if let Some(idx) = n
+                                        .feature
+                                        .strip_prefix(&probe_prefix)
+                                        .and_then(|s| s.parse::<usize>().ok())
+                                    {
+                                        hit.insert(idx);
+                                    }
+                                }
+                            }
+                            let mut all_hit = true;
+                            for (i, tool) in built_tools.iter().enumerate() {
+                                if !hit.contains(&i)
+                                    && !matches!(
+                                        springrep::overlap::between(&result, tool),
+                                        Ok(springrep::overlap::Meeting::Shared(_))
+                                    )
+                                {
+                                    all_hit = false;
+                                    break;
+                                }
+                            }
+                            if !all_hit || measure::volume(&next) >= measure::volume(&result) {
+                                return Err(format!("{}: hole misses stock", p.name).into());
+                            }
+                            next.rename_faces(|n| {
+                                let mut k = n.clone();
+                                if k.feature.starts_with(&probe_prefix) {
+                                    k.feature = p.name.clone();
+                                }
+                                [k]
+                            });
+                            result = next;
+                            if needed.contains(p.name.as_str()) {
+                                for tool in &built_tools {
+                                    tools.append(tool);
+                                }
+                            }
+                            batched = true;
+                        }
                     }
-                    let next = combine(&result, &tool, Boolean::Cut)?;
-                    if measure::volume(&next) >= measure::volume(&result) {
-                        return Err(format!("{}: hole misses stock", p.name).into());
-                    }
-                    result = next;
-                    if needed.contains(p.name.as_str()) {
-                        tools.append(&tool);
+                }
+                if !batched {
+                    for tool in built_tools {
+                        let next = combine(&result, &tool, Boolean::Cut)?;
+                        if measure::volume(&next) >= measure::volume(&result) {
+                            return Err(format!("{}: hole misses stock", p.name).into());
+                        }
+                        result = next;
+                        if needed.contains(p.name.as_str()) {
+                            tools.append(&tool);
+                        }
                     }
                 }
                 if needed.contains(p.name.as_str()) {
@@ -2134,8 +2567,9 @@ pub(crate) fn build_located_with_cache(
                 inputs,
                 plane,
             } => {
-                let mut combined = None;
                 let mut kind = None;
+                let mut mirrored = Vec::with_capacity(inputs.len());
+                let [x, y, z] = plane.world([0., 0.], 1.).map(|v| 1. - 2. * v.abs());
                 for input in inputs {
                     let mut tool = named.get(input).ok_or("missing mirror operand")?.clone();
                     let op = m.sweeps().find(|s| s.feature == *input).map_or_else(
@@ -2145,21 +2579,33 @@ pub(crate) fn build_located_with_cache(
                     if kind.replace(op).is_some_and(|k| k != op) || op == Boolean::Intersect {
                         return Err("mirror requires like additive or subtractive features".into());
                     }
-                    let [x, y, z] = plane.world([0., 0.], 1.).map(|v| 1. - 2. * v.abs());
                     tool.transform_similar([[x, 0., 0.], [0., y, 0.], [0., 0., z]], Vec3::ZERO)?;
                     tool.rename_faces(|n| {
                         let mut label = n.clone();
                         label.feature = name.clone();
                         [label]
                     });
-                    combined = Some(if let Some(prev) = combined {
-                        combine(&prev, &tool, Boolean::Add)?
-                    } else {
-                        tool
-                    });
+                    mirrored.push(tool);
                 }
-                let tool = combined.ok_or("empty mirror")?;
+                if mirrored.is_empty() {
+                    return Err("empty mirror".into());
+                }
                 let op = kind.ok_or("missing mirror kind")?;
+                let tool = if mirrored.len() == 1 {
+                    mirrored.pop().ok_or("empty mirror")?
+                } else {
+                    let refs: Vec<&Brep> = mirrored.iter().collect();
+                    if let Some(merged) = try_union_all(&refs) {
+                        merged
+                    } else {
+                        let mut iter = mirrored.into_iter();
+                        let mut acc = iter.next().ok_or("empty mirror")?;
+                        for item in iter {
+                            acc = combine(&acc, &item, Boolean::Add)?;
+                        }
+                        acc
+                    }
+                };
                 feature_kinds.insert(name.clone(), op);
                 let result = combine(&solid, &tool, op)?;
                 if needed.contains(name.as_str()) {
@@ -2339,6 +2785,7 @@ pub(crate) fn build_located_with_cache(
                 scope,
             );
         }
+        op_index += 1;
     }
     Ok((solid, cached_topo, reused_steps, last_scope))
 }
