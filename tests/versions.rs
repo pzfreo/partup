@@ -352,3 +352,81 @@ fn wall_only_shell_keeps_both_closed_boundaries() {
         );
     }
 }
+
+#[test]
+fn partdown_3_outer_rim_chamfers_after_downward_xz_pocket() {
+    use springrep::{check, math::Vec3, measure, step, tol::LINEAR};
+    use std::f64::consts::PI;
+
+    let guide = include_str!("../docs/guide/partdown-3/index.md");
+    let src = guide
+        .split("## Named outer rims after a pocket cut")
+        .nth(1)
+        .unwrap()
+        .split("```text")
+        .nth(1)
+        .unwrap()
+        .split("```")
+        .next()
+        .unwrap();
+
+    let part = parse(src).unwrap();
+    assert_eq!(part.version, LanguageVersion::V3);
+    let m = evaluate(&part, &Default::default()).unwrap();
+    let step_data = partup::export_step(&m).unwrap();
+    let body = step::read_part(step_data.as_bytes(), "pocketed_frame").unwrap();
+    assert!(check::check(&body).is_empty());
+    assert_eq!(body.solid_ids().count(), 1);
+
+    // Analytic volume:
+    //   outer rounded rect (40 x 24, r = 4): area = 896 + 16*pi, extruded 6 along +Y
+    //   pocket rounded rect (32 x 16, r = 2): area = 496 + 4*pi, depth 0.8 from y = 0
+    //   straight perimeter = 2 * ((40 - 8) + (24 - 8)) = 96 mm
+    //   outer-rim equal chamfer of setback c removes 0.5 * L_s * c^2 + pi * c^2 * (R - c / 3).
+    let chamfer_vol = |c: f64| 0.5 * 96.0 * c * c + PI * c * c * (4.0 - c / 3.0);
+    let expected =
+        6.0 * (896.0 + 16.0 * PI) - 0.8 * (496.0 + 4.0 * PI) - chamfer_vol(0.4) - chamfer_vol(0.3);
+    assert!(
+        (measure::volume(&body) - expected).abs() < 1e-6,
+        "volume {} vs expected {expected}",
+        measure::volume(&body)
+    );
+
+    let bb = measure::bbox(&body);
+    assert!((bb.min.x - (-20.0)).abs() < LINEAR);
+    assert!((bb.max.x - 20.0).abs() < LINEAR);
+    assert!((bb.min.y - 0.0).abs() < LINEAR);
+    assert!((bb.max.y - 6.0).abs() < LINEAR);
+    assert!((bb.min.z - (-12.0)).abs() < LINEAR);
+    assert!((bb.max.z - 12.0).abs() < LINEAR);
+
+    // Independent boundary checks:
+    // - start outer rim (y = 0) takes 0.4 mm setback,
+    // - end outer rim (y = 6) takes 0.3 mm setback,
+    // - pocket opening (x = ±16, z = ±8, y = 0..0.8) retains sharp unchamfered edges.
+    for p in [
+        Vec3::new(-20.0, 0.4, 0.0),
+        Vec3::new(-19.6, 0.0, 0.0),
+        Vec3::new(0.0, 0.4, 12.0),
+        Vec3::new(0.0, 0.0, 11.6),
+        Vec3::new(-20.0, 5.7, 0.0),
+        Vec3::new(-19.7, 6.0, 0.0),
+        Vec3::new(0.0, 5.7, 12.0),
+        Vec3::new(0.0, 6.0, 11.7),
+        Vec3::new(-16.0, 0.0, 0.0),
+        Vec3::new(-16.0, 0.8, 0.0),
+        Vec3::new(0.0, 0.0, 8.0),
+        Vec3::new(0.0, 0.8, 8.0),
+    ] {
+        let (_, dist) = measure::edge_at(&body, p).unwrap();
+        assert!(dist < LINEAR, "expected edge at {p:?}, gap {dist}");
+    }
+
+    #[cfg(feature = "ap242")]
+    {
+        let hpart = haecceity::step::read_step(step_data.as_bytes()).unwrap();
+        assert_eq!(hpart.solids.len(), 1);
+        let hv = hpart.solid_inertia(0).unwrap().volume;
+        assert!((hv - expected).abs() < 1e-5, "haecceity {hv} vs {expected}");
+    }
+}

@@ -55,7 +55,8 @@ fn exact_elliptical_extrusion() {
     let oval = "sketch s on xy(0) {p=ellipse(12,8,center:[2,1])} body=extrude(s,3)";
     let m = model(oval).unwrap();
     let step = check(&m, 72. * PI, [2., 1., 1.5]);
-    assert!(step.contains("RATIONAL_B_SPLINE_CURVE"));
+    assert!(step.contains("ELLIPSE("));
+    assert!(step.contains("SURFACE_OF_LINEAR_EXTRUSION("));
     let read = springrep::step::read(step.as_bytes(), "oval").unwrap();
     assert!(read.rejected.is_empty());
     let bounds = springrep::measure::bbox(&read.brep);

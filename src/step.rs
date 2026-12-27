@@ -311,31 +311,12 @@ fn along_path(
     }
     Ok(along(&profile, &base, &legs, name)?)
 }
-fn ellipse_profile([x, y]: [f64; 2], [a, b]: [f64; 2], angle: f64) -> StepResult<Profile> {
-    let (sin, cos) = angle.sin_cos();
-    let point = |u: f64, v: f64| Vec3::new(x + u * cos - v * sin, y + u * sin + v * cos, 0.);
-    // Exact rational quadratic quarters. The middle pole is the
-    // intersection of the two endpoint tangents.
-    let mut edges = Vec::new();
-    let offsets = [(a, 0.), (0., b), (-a, 0.), (0., -b), (a, 0.)];
-    for (i, pair) in offsets.windows(2).enumerate() {
-        let (u, v) = pair[0];
-        let (s, t) = pair[1];
-        let curve = springrep::geom::NurbsCurve::new(
-            2,
-            vec![0., 0., 0., 1., 1., 1.],
-            vec![point(u, v), point(u + s, v + t), point(s, t)],
-            Some(vec![1., std::f64::consts::FRAC_1_SQRT_2, 1.]),
-        )?;
-        edges.push(NamedSegment::new(
-            springrep::profile::Segment::Nurbs {
-                curve,
-                reversed: false,
-            },
-            format!("quarter_{i}"),
-        ));
-    }
-    Ok(Profile::outline(edges).normalized()?)
+fn ellipse_profile(center: [f64; 2], radii: [f64; 2], angle: f64) -> StepResult<Profile> {
+    let seg = NamedSegment::new(
+        ellipse::segment(center, radii, angle, 0., std::f64::consts::TAU),
+        "outer",
+    );
+    Ok(Profile::outline(vec![seg]).normalized()?)
 }
 fn profiles_for(section: &Section) -> StepResult<Vec<Profile>> {
     let mut profiles = match section {
@@ -1696,6 +1677,7 @@ pub(crate) fn build_located_with_cache(
             && let Operation::Sweep(first_sweep) = &m.following[op_index]
             && matches!(first_sweep.op, Boolean::Cut | Boolean::Add)
             && is_batchable_sweep(first_sweep, first_sweep.op, &needed)
+            && !(op_index == 0 && ellipse::is_near_parallel_recess(m, first_sweep))
             && !(first_sweep.op == Boolean::Cut && has_spline_wall(&solid))
         {
             let batch_op = first_sweep.op;
@@ -3032,19 +3014,25 @@ pub(crate) fn build_located_with_cache(
                     }
                 }
                 let tool = sweep(f, None, Some(&solid)).map_err(|e| e.context(&f.feature))?;
-                let result = boolean_result(&solid, &tool, f.op)
-                    .or_else(|err| {
-                        if op_index == 0 {
-                            ellipse::recess(m, f)
-                                .ok()
-                                .or_else(|| horn::sector(m, &solid, &tool, f))
-                                .or_else(|| retry_revolution_cut(m, &solid, &tool, f.op))
-                                .ok_or(err)
-                        } else {
-                            Err(err)
-                        }
-                    })
-                    .map_err(|e| e.context(&f.feature))?;
+                let result = if op_index == 0 && ellipse::is_near_parallel_recess(m, f) {
+                    ellipse::recess(m, f)
+                        .or_else(|_| boolean_result(&solid, &tool, f.op))
+                        .map_err(|e| e.context(&f.feature))?
+                } else {
+                    boolean_result(&solid, &tool, f.op)
+                        .or_else(|err| {
+                            if op_index == 0 {
+                                ellipse::recess(m, f)
+                                    .ok()
+                                    .or_else(|| horn::sector(m, &solid, &tool, f))
+                                    .or_else(|| retry_revolution_cut(m, &solid, &tool, f.op))
+                                    .ok_or(err)
+                            } else {
+                                Err(err)
+                            }
+                        })
+                        .map_err(|e| e.context(&f.feature))?
+                };
                 if result.solid_ids().next().is_none()
                     && (!can_continue_empty || f.op == Boolean::Add)
                 {

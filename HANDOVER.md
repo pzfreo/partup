@@ -1,5 +1,11 @@
 # PartUp and partdown-conformance handover
 
+## Analytic ellipse preservation & Partdown 3 rim selector docs (#190, #180, post-0.2.12)
+
+- **Analytic ellipse profiles (`src/step/ellipse.rs`, `src/step.rs`, `#190`)**: Replaced manual open rational-quadratic `Segment::Nurbs` pieces for standalone, rotated, unioned, notched, and clipped ellipses with exact analytic `springrep::profile::Segment::Ellipse` (normalized to `major >= minor` for ISO 10303-42 `ELLIPSE` and skipping phantom infinite-line crossings outside rectangle bounds). Extrusions now retain closed periodic `Surface::Extrusion(Curve::Ellipse)` walls so `delete(...)` restores planar-trimmed elliptic cylinders cleanly (`90π mm³`, 3 faces, exact STEP `ELLIPSE` + `SURFACE_OF_LINEAR_EXTRUSION` round-trip). Near-parallel concentric rotated ellipse recesses (`0 < |sin(angle)| <= 1e-2`) continue to route through `ellipse::recess` before general SSI so micron-wide slivers are preserved. Verified in `tests/threedbuilds_syntax.rs`, `tests/ellipse_band.rs`, `tests/profile_forms.rs`, and `tests/smooth_rims.rs`.
+- **Partdown 3 outer-rim selectors after a pocket cut (`PROVENANCE.md`, `docs/guide/partdown-3/index.md`, `docs/compatibility.md`, `tests/versions.rs`, `#180`)**: Logged the review-cleared CERN-OHL-P-2.0 `2zwegi/thinnest-phone@22332336` citation, documented `edges(body.start, body.sides)` / `edges(body.end, body.sides)` behavior on downward `xz` extrusions after a blind pocket cut (and its limits), and added an original analytic regression test (`partdown_3_outer_rim_chamfers_after_downward_xz_pocket`) verifying volume, setbacks, sharp pocket opening, and STEP round-trip.
+- **Closed resolved `#164`**: Closed issue #164 (16 MiB STEP import cap already removed in PR #179 / v0.2.9).
+
 ## PartUp 0.2.12
 
 Patch release from main through f09399c. See CHANGELOG.md for Partdown 2/3 direct face editing (`offset`, `move`, `delete` with `.near(...)`), reusable `let` edge-set bindings, variable-radius and full-round fillets, two-distance and distance-angle chamfers, `draft(..., from: <frame|xy(z)>)`, closed `shell(wall: ...)`, and `import(..., origin:, scale:)` (`#189`). The 0.3.0 milestone remains separate.
