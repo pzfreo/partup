@@ -48,7 +48,7 @@ pub(super) fn apply(
                 below
             }
         }
-        ("exchange", [], []) => step::read_part(step::write(b, name)?.as_bytes(), name)?,
+        ("exchange", [], []) => super::read_step_part(step::write(b, name)?.as_bytes(), name)?,
         ("offset", [], &[d]) => edit::offset(b, d, name)?,
         ("shell", _, &[d]) => edit::shell(b, &faces()?, d, edit::Wall::Inward, name)?,
         ("thicken", [_, ..], &[d]) => edit::thicken(b, &faces()?, d)?,

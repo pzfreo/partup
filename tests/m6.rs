@@ -548,16 +548,29 @@ fn multiple_tangent_generators() {
             ))
             .unwrap()
         };
-        // Two or four lines of contact have zero volume. The resulting
-        // singularity cannot be exported as a retraced planar wire.
+        // Two or four lines of contact have zero volume. Export as a clean
+        // BREP_WITH_VOIDS without retracing any planar inner wire, matching
+        // exact volume, area, centroid, and STEP readback.
         let tangent = cavity(4.);
-        near(tangent.measurements().volume, stock - 64. * PI);
-        assert!(
-            export_step(&tangent)
-                .unwrap_err()
-                .to_string()
-                .contains("retraced planar inner wire")
-        );
+        let expected_vol = stock - 64. * PI;
+        let expected_area = 2. * (width * 8. + (width + 8.) * 10.) + 2. * PI * 4. * (4. + 4.);
+        verify_tangent_cavity(&tangent, expected_vol);
+        let tangent_step = export_step(&tangent).unwrap();
+        assert!(tangent_step.contains("BREP_WITH_VOIDS"));
+        let tangent_read = springrep::step::read(tangent_step.as_bytes(), "tangent").unwrap();
+        assert_eq!(tangent_read.brep.solid_ids().count(), 1);
+        assert_eq!(tangent_read.brep.shell_ids().count(), 2);
+        near(springrep::measure::area(&tangent_read.brep), expected_area);
+        let t_centre = springrep::measure::mass_properties(&tangent_read.brep).centre;
+        near(t_centre.x, 0.);
+        near(t_centre.y, 0.);
+        near(t_centre.z, (stock * 5. - 64. * PI * 4.) / expected_vol);
+        for fid in tangent_read.brep.face_ids() {
+            let f = tangent_read.brep.face(fid);
+            if matches!(f.surface, springrep::geom::Surface::Plane(_)) {
+                assert_eq!(f.loops.len(), 1);
+            }
+        }
         let r = 3.99;
         let clear = cavity(r);
         let removed = 4. * PI * r * r;
@@ -1009,4 +1022,196 @@ fn transversely_crossing_skew_spline_prisms() {
     let step_text = export_step(&m_inter).unwrap();
     assert!(step_text.contains("a."));
     assert!(step_text.contains("b."));
+}
+
+#[test]
+fn exterior_contact_and_enclosed_tangent_cavity_step_roundtrip() {
+    let tmp = common::TempDir::new("m6-contact");
+    let dir = tmp.path();
+
+    // 1. Export an exterior line-contact union (2 MANIFOLD_SOLID_BREP shells), re-import it,
+    //    and apply a follow-on pocket cut on one shell.
+    let contact = model(
+        "sketch p on xy { border = rect(8, 6) }
+         plate = extrude(p, 2)
+         rod = tube(along: [[-2, 0, 3], [2, 0, 3]], d: 2)
+         pair = union(plate, rod)",
+    )
+    .unwrap();
+    let pair_step = export_step(&contact).unwrap();
+    std::fs::write(dir.join("pair.step"), &pair_step).unwrap();
+
+    let reimport_src = r#"partdown 2 part "Read" { stock = import("pair.step") }"#;
+    let read_part = dir.join("read.part");
+    std::fs::write(&read_part, reimport_src).unwrap();
+    let reimported = partup::evaluate_at(
+        &parse(reimport_src).unwrap(),
+        &Default::default(),
+        &read_part,
+    )
+    .unwrap();
+    let expected_pair_vol = 96. + 4. * PI;
+    near(reimported.measurements().volume, expected_pair_vol);
+    let again_step = export_step(&reimported).unwrap();
+    let again_read = springrep::step::read(again_step.as_bytes(), "again").unwrap();
+    assert!(again_read.rejected.is_empty());
+    assert_eq!(again_read.brep.solid_ids().count(), 2);
+    near(
+        springrep::measure::volume(&again_read.brep),
+        expected_pair_vol,
+    );
+    for id in again_read.brep.face_ids() {
+        let f = again_read.brep.face(id);
+        if matches!(f.surface, springrep::geom::Surface::Plane(_)) {
+            assert_eq!(f.loops.len(), 1);
+        }
+    }
+
+    let cut_reimport_src = r#"partdown 2 part "ReadCut" {
+        stock = import("pair.step")
+        sketch s on xy(1) { q = rect(2, 2, center: [3, 0]) }
+        notch = cut(s, depth: 1)
+    }"#;
+    let cut_part = dir.join("read_cut.part");
+    std::fs::write(&cut_part, cut_reimport_src).unwrap();
+    let reimported_cut = partup::evaluate_at(
+        &parse(cut_reimport_src).unwrap(),
+        &Default::default(),
+        &cut_part,
+    )
+    .unwrap();
+    near(reimported_cut.measurements().volume, expected_pair_vol - 4.);
+    let cut_read =
+        springrep::step::read(export_step(&reimported_cut).unwrap().as_bytes(), "cut").unwrap();
+    assert!(cut_read.rejected.is_empty());
+    assert_eq!(cut_read.brep.solid_ids().count(), 2);
+
+    // 2. Negative controls for `read_step_part`: genuinely overlapping and face-to-face
+    //    multi-solid STEPs must still merge into 1 solid rather than staying unmerged.
+    let write_two_solid_step = |path: &std::path::Path, shift: [f64; 3]| {
+        let a = partup::compile(
+            &parse(
+                r#"partdown 2 part "A" { sketch s on xy { p = rect(4, 4) } a = extrude(s, 4) }"#,
+            )
+            .unwrap(),
+            &Default::default(),
+        )
+        .unwrap();
+        let b = partup::compile(
+            &parse(&format!(
+                r#"partdown 2 part "B" {{ sketch s on xy({}) {{ p = rect(4, 4, center: [{}, {}]) }} b = extrude(s, 4) }}"#,
+                shift[2], shift[0], shift[1]
+            ))
+            .unwrap(),
+            &Default::default(),
+        )
+        .unwrap();
+        let mut both =
+            springrep::step::read_part(a.export_step().unwrap().as_bytes(), "a").unwrap();
+        both.append(&springrep::step::read_part(b.export_step().unwrap().as_bytes(), "b").unwrap());
+        std::fs::write(path, springrep::step::write(&both, "two").unwrap()).unwrap();
+    };
+    write_two_solid_step(&dir.join("overlap.step"), [2., 0., 0.]);
+    let ov_src = r#"partdown 2 part "Ov" { stock = import("overlap.step") }"#;
+    let ov_part = dir.join("ov.part");
+    std::fs::write(&ov_part, ov_src).unwrap();
+    let ov_m = partup::evaluate_at(&parse(ov_src).unwrap(), &Default::default(), &ov_part).unwrap();
+    near(ov_m.measurements().volume, 96.);
+    let ov_read = springrep::step::read(export_step(&ov_m).unwrap().as_bytes(), "ov").unwrap();
+    assert_eq!(ov_read.brep.solid_ids().count(), 1);
+
+    write_two_solid_step(&dir.join("face_touch.step"), [4., 0., 0.]);
+    let ft_src = r#"partdown 2 part "Ft" { stock = import("face_touch.step") }"#;
+    let ft_part = dir.join("ft.part");
+    std::fs::write(&ft_part, ft_src).unwrap();
+    let ft_m = partup::evaluate_at(&parse(ft_src).unwrap(), &Default::default(), &ft_part).unwrap();
+    near(ft_m.measurements().volume, 128.);
+    let ft_read = springrep::step::read(export_step(&ft_m).unwrap().as_bytes(), "ft").unwrap();
+    assert_eq!(ft_read.brep.solid_ids().count(), 1);
+    near(springrep::measure::area(&ft_read.brep), 160.);
+
+    // 3. Horizontal 4-wall enclosed tangent cylinder (axis along X) exports as BREP_WITH_VOIDS
+    //    and survives STEP import round-trip with exact volume and area.
+    let horiz = model(
+        "sketch base on xy { square = rect(5, 6) }
+         block = extrude(base, 6)
+         tool = tube(along: [[-1.5, 0, 3], [1.5, 0, 3]], d: 6)
+         cutout = difference(block, tool)",
+    )
+    .unwrap();
+    let expected_h_vol = 180. - 27. * PI;
+    let expected_h_area = 2. * (30. + 30. + 36.) + 36. * PI;
+    verify_tangent_cavity(&horiz, expected_h_vol);
+    let horiz_step = export_step(&horiz).unwrap();
+    assert!(horiz_step.contains("BREP_WITH_VOIDS"));
+    std::fs::write(dir.join("inside.step"), &horiz_step).unwrap();
+
+    let read_in_src = r#"partdown 2 part "ReadIn" { stock = import("inside.step") }"#;
+    let read_in_part = dir.join("read_in.part");
+    std::fs::write(&read_in_part, read_in_src).unwrap();
+    let reimport_in = partup::evaluate_at(
+        &parse(read_in_src).unwrap(),
+        &Default::default(),
+        &read_in_part,
+    )
+    .unwrap();
+    near(reimport_in.measurements().volume, expected_h_vol);
+    let again_in = export_step(&reimport_in).unwrap();
+    let again_in_read = springrep::step::read(again_in.as_bytes(), "again_in").unwrap();
+    assert!(again_in_read.rejected.is_empty());
+    near(
+        springrep::measure::volume(&again_in_read.brep),
+        expected_h_vol,
+    );
+    near(
+        springrep::measure::area(&again_in_read.brep),
+        expected_h_area,
+    );
+
+    // 4. Negative controls for enclosed tangent cavities:
+    //    (a) Flush-cap cylinder touching 4 walls + top cap is an open pocket (NOT BREP_WITH_VOIDS).
+    let flush = model(
+        "sketch base on xy { square = rect(6, 6) }
+         block = extrude(base, 5)
+         tool = tube(along: [[0, 0, 1], [0, 0, 5]], d: 6)
+         pocket = difference(block, tool)",
+    )
+    .unwrap();
+    let flush_step = export_step(&flush).unwrap();
+    assert!(!flush_step.contains("BREP_WITH_VOIDS"));
+    near(flush.measurements().volume, 180. - 36. * PI);
+
+    //    (b) Multi-wall tangent cavity followed by a later feature must not drop the later feature.
+    let trailing = model(
+        "sketch base on xy { square = rect(6, 6) }
+         block = extrude(base, 5)
+         tool = tube(along: [[0, 0, 1], [0, 0, 4]], d: 6)
+         cutout = difference(block, tool)
+         sketch top on xy(5) { p = rect(2, 2) }
+         pad = extrude(top, 1)",
+    )
+    .unwrap();
+    assert!(
+        export_step(&trailing)
+            .unwrap_err()
+            .to_string()
+            .contains("retraced planar inner wire")
+    );
+
+    //    (c) Two distinct tangent cylinders on different axes are rejected by `cavity::write`.
+    let two_cyl = model(
+        "sketch base on xy { square = rect(10, 6) }
+         block = extrude(base, 5)
+         t1 = tube(along: [[-2, 0, 1], [-2, 0, 4]], d: 6)
+         c1 = difference(block, t1)
+         t2 = tube(along: [[2, 0, 1], [2, 0, 4]], d: 6)
+         c2 = difference(c1, t2)",
+    )
+    .unwrap();
+    assert!(
+        export_step(&two_cyl)
+            .unwrap_err()
+            .to_string()
+            .contains("retraced planar inner wire")
+    );
 }

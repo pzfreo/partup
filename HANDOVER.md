@@ -1,5 +1,10 @@
 # PartUp and partdown-conformance handover
 
+## Exterior contact STEP round-trips and multi-wall tangent cavities (#113)
+
+- **Exterior contact STEP re-import (`#113`)**: Added `read_step_part` in `src/step.rs` (used by `Motion::StepStock`, `Motion::StepFile`, and `edit::apply` `"exchange"`) so importing a STEP file with multiple externally touching closed `MANIFOLD_SOLID_BREP` solids does not re-introduce a retraced planar slit wire via `step::read_part`'s implicit union, while still merging genuinely overlapping multi-solid STEP imports and verifying volume/area parity.
+- **Multi-wall enclosed tangent cylindrical cavities (`#113`)**: Updated `src/step/cavity.rs` so `slit(..., true)` matches the same underlying inward `Surface::Cylinder` across distinct face IDs (covering 2-, 3-, 4-, and N-wall tangent contacts in convex polyhedra), requires every retraced planar wire in the solid to belong to that single cylinder, enforces strict end-cap enclosure (`distance(q) < -LINEAR` on cap-parallel faces), and verifies exact volume/area conservation before writing `BREP_WITH_VOIDS`. Exported `BREP_WITH_VOIDS` files round-trip cleanly through both `springrep` and `haecceity`. Supersedes the earlier `#113` multi-wall tangent guard note below. See `tests/m6.rs`.
+
 ## Bounded NURBS recovery for skew spline-prism Booleans (#174, #178)
 
 - **Bounded spline-extrusion Boolean recovery (`#174`, `#178`)**: Added `bound_spline_extrusions` and `recover_bounded_boolean` in `src/step/separated.rs` (wired after `separated::recover` in `src/step.rs::boolean_result`) to replace unbounded `Surface::Extrusion(BSpline | Nurbs)` faces with mathematically identical bounded degree-`(deg, 1)` `Surface::Nurbs` patches over each face's trimmed axial range, preserving face names, multi-solid layout, and strict `springrep::check::check` + volume parity. Resolves SpringRep SSI failures on both overlapping skew prisms with disjoint cubic walls (`#178`) and transversely crossing cubic prism walls (`#174`) across `union`, `difference`, and `intersection`. See `tests/m6.rs` and `src/step/separated.rs`.

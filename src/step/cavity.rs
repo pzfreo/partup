@@ -2,37 +2,74 @@
 use super::*;
 use springrep::geom::Curve;
 
+fn same_inward_cylinder(a: &springrep::topo::Face, c: &springrep::topo::Face) -> bool {
+    if !a.reversed || !c.reversed {
+        return false;
+    }
+    let (Surface::Cylinder(ca), Surface::Cylinder(cc)) = (&a.surface, &c.surface) else {
+        return false;
+    };
+    let (Some(za), Some(zc)) = (ca.frame.z.unit(), cc.frame.z.unit()) else {
+        return false;
+    };
+    let delta = cc.frame.origin - ca.frame.origin;
+    (ca.radius - cc.radius).abs() <= springrep::tol::LINEAR
+        && za.cross(zc).norm() <= springrep::tol::ANGULAR
+        && delta.cross(za).norm() <= springrep::tol::LINEAR
+        && delta.cross(zc).norm() <= springrep::tol::LINEAR
+}
+
 // A planar inner bound with two straight edges backtracking between
-// the same vertices has no interior. To reconstruct it, both sides must meet the same
-// inward cylinder. A cut opening through the wall has a real boundary.
+// the same vertices has no interior. To reconstruct it, every such slit must meet
+// the same inward cylinder (possibly split across multiple face IDs when tangent
+// to several planar walls). A cut opening through the wall has a real boundary.
 fn slit(b: &Brep, require_cylinder: bool) -> bool {
-    b.face_ids().any(|id| {
+    let mut found = false;
+    let mut first_cyl: Option<springrep::topo::FaceId> = None;
+    for id in b.face_ids() {
         let wall = b.face(id);
-        matches!(wall.surface, Surface::Plane(_))
-            && wall.loops.iter().skip(1).any(|&l| {
-                let &[a, c] = b.lp(l).coedges.as_slice() else {
-                    return false;
-                };
-                if b.coedge_start(a) != b.coedge_end(c)
-                    || b.coedge_end(a) != b.coedge_start(c)
-                    || ![a, c]
-                        .iter()
-                        .all(|&e| matches!(b.edge(b.coedge(e).edge).curve, Some(Curve::Line(_))))
-                {
+        if !matches!(wall.surface, Surface::Plane(_)) {
+            continue;
+        }
+        for &l in wall.loops.iter().skip(1) {
+            let &[a, c] = b.lp(l).coedges.as_slice() else {
+                continue;
+            };
+            if b.coedge_start(a) != b.coedge_end(c)
+                || b.coedge_end(a) != b.coedge_start(c)
+                || ![a, c]
+                    .iter()
+                    .all(|&e| matches!(b.edge(b.coedge(e).edge).curve, Some(Curve::Line(_))))
+            {
+                continue;
+            }
+            if !require_cylinder {
+                return true;
+            }
+            let (Some(x), Some(y)) = (b.partner(a), b.partner(c)) else {
+                return false;
+            };
+            let fx_id = b.coedge_face(x);
+            let fy_id = b.coedge_face(y);
+            if fx_id == fy_id {
+                let fx = b.face(fx_id);
+                if !(fx.reversed && matches!(fx.surface, Surface::Cylinder(_))) {
                     return false;
                 }
-                if !require_cylinder {
-                    return true;
-                }
-                let (Some(x), Some(y)) = (b.partner(a), b.partner(c)) else {
+            } else if !same_inward_cylinder(b.face(fx_id), b.face(fy_id)) {
+                return false;
+            }
+            if let Some(prev) = first_cyl {
+                if prev != fx_id && !same_inward_cylinder(b.face(prev), b.face(fx_id)) {
                     return false;
-                };
-                let side = b.face(b.coedge_face(x));
-                b.coedge_face(x) == b.coedge_face(y)
-                    && side.reversed
-                    && matches!(side.surface, Surface::Cylinder(_))
-            })
-    })
+                }
+            } else {
+                first_cyl = Some(fx_id);
+            }
+            found = true;
+        }
+    }
+    found
 }
 
 pub(super) fn write(m: &Model, result: &Brep) -> StepResult<Option<String>> {
@@ -92,6 +129,9 @@ pub(super) fn write(m: &Model, result: &Brep) -> StepResult<Option<String>> {
     if disks.len() != 2 || tool.face_ids().count() != 3 || stock.solid_ids().count() != 1 {
         return Ok(None);
     }
+    let Some(cyl_z) = cylinder.frame.z.unit() else {
+        return Ok(None);
+    };
     for id in stock.face_ids() {
         let face = stock.face(id);
         let Surface::Plane(p) = &face.surface else {
@@ -99,16 +139,39 @@ pub(super) fn write(m: &Model, result: &Brep) -> StepResult<Option<String>> {
         };
         let n = util::plane_normal(face, p);
         let distance = |q: Vec3| (q - p.frame.origin).dot(n);
-        let extent = cylinder.radius * n.cross(cylinder.frame.z).norm();
-        if stock
+        let cross_norm = n.cross(cyl_z).norm();
+        let extent = cylinder.radius * cross_norm;
+        // End-cap planes (parallel to cylinder caps) must strictly enclose both end disks;
+        // lateral walls may meet the cylinder tangentially along a zero-area generator.
+        let cap_parallel =
+            cross_norm <= springrep::tol::ANGULAR || extent <= springrep::tol::LINEAR;
+        let vertices_enclosed = stock
             .vertex_ids()
-            .any(|v| distance(stock.vertex(v).point) > springrep::tol::LINEAR)
-            || disks
-                .iter()
-                .any(|&q| distance(q) + extent > springrep::tol::LINEAR)
-        {
+            .all(|v| distance(stock.vertex(v).point) <= springrep::tol::LINEAR);
+        let disks_enclosed = disks.iter().all(|&q| {
+            if cap_parallel {
+                distance(q) < -springrep::tol::LINEAR
+            } else {
+                distance(q) + extent <= springrep::tol::LINEAR
+            }
+        });
+        if !(vertices_enclosed && disks_enclosed) {
             return Ok(None);
         }
+    }
+    if !springrep::check::check(&stock).is_empty() || !springrep::check::check(&tool).is_empty() {
+        return Ok(None);
+    }
+    // Verify pure zero-area tangent enclosure via fail-closed volume and surface-area conservation.
+    let (a_res, v_res) = measure::area_and_volume(result);
+    let (a_stock, v_stock) = measure::area_and_volume(&stock);
+    let (a_tool, v_tool) = measure::area_and_volume(&tool);
+    let diag = measure::bbox(&stock).diagonal() + measure::bbox(&tool).diagonal();
+    let vol_ok =
+        (v_res - (v_stock - v_tool)).abs() <= springrep::tol::LINEAR * (a_stock + a_tool).max(1.);
+    let area_ok = (a_res - (a_stock + a_tool)).abs() <= springrep::tol::LINEAR * diag.max(1.);
+    if !(vol_ok && area_ok) {
+        return Ok(None);
     }
     stock.append(&tool);
     let text = step::write(&stock, &m.name)?;
