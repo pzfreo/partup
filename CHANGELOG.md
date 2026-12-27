@@ -1,5 +1,15 @@
 # PartUp releases
 
+## 0.2.10
+
+- Preserved clean non-overlapping closed shells across exterior-contact multi-solid STEP imports (`import("pair.step")`) and exported multi-wall enclosed tangent cylindrical cavities as `BREP_WITH_VOIDS` with strict cap-enclosure and volume/area conservation ([#113](https://github.com/pzfreo/partup/issues/113), [#186](https://github.com/pzfreo/partup/pull/186)).
+- Recovered skew spline-prism Booleans (both overlapping prisms with disjoint cubic walls and transversely crossing cubic walls) across `union`, `difference` and `intersection` via exact bounded degree-`(deg, 1)` NURBS walls ([#174](https://github.com/pzfreo/partup/issues/174), [#178](https://github.com/pzfreo/partup/issues/178), [#185](https://github.com/pzfreo/partup/pull/185)).
+- Added mitered pocket-rim fillets where two smooth convex C² cubic walls meet at sharp tips (blind and through pockets, single- and multi-span splines, arbitrary planes, with `IncrementalCache` scope isolation from toroidal corner smoothing) ([#171](https://github.com/pzfreo/partup/issues/171), [#184](https://github.com/pzfreo/partup/pull/184)).
+- Recovered parallel-axis cubic-spline prism differences (including rejected transverse corners and dropped overlap bands) via exact 2D planar Booleans, and added distinct `gear(...)` diagnostics for boolean `arcs:` and `inside:` options ([#51](https://github.com/pzfreo/partup/issues/51), [#168](https://github.com/pzfreo/partup/issues/168), [#169](https://github.com/pzfreo/partup/issues/169), [#183](https://github.com/pzfreo/partup/pull/183)).
+- Added Partdown 3 centripetal not-a-knot interpolation for unconstrained open path splines (`n >= 4`), exact C² multi-span cubic spline joining, shared cubic support recovery for split sweep walls, and explicit `offset mask misses the added|removed layer` diagnostics ([#170](https://github.com/pzfreo/partup/issues/170), [#172](https://github.com/pzfreo/partup/issues/172), [#173](https://github.com/pzfreo/partup/issues/173), [#175](https://github.com/pzfreo/partup/issues/175), [#176](https://github.com/pzfreo/partup/issues/176), [#182](https://github.com/pzfreo/partup/pull/182)).
+
+The default CLI includes AP242 and `survey` (`quiddity` `0.7.4`) and keeps experimental features off. Rust library callers constructing `ir::PathRun` directly should review the new `centripetal` field.
+
 ## 0.2.9
 
 - Added `partup heal <INPUT.step> -o <OUTPUT.step>` for opt-in geometric/topological STEP repair with displacement guardrails and post-export AP214 round-trip verification, plus `partup build --verify` and extended `partup audit` mesh/tessellation checks (`open_mesh_edges`, `non_manifold_mesh_edges`, `non_manifold_mesh_vertices`, `untriangulated_faces`, `fine_tessellation_failed` with 3D coordinates and `1e-5 mm` pinched-seam detection) ([#179](https://github.com/pzfreo/partup/pull/179), [#181](https://github.com/pzfreo/partup/pull/181)).

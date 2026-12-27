@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.10
+
+Patch release from main through 333fc25. See CHANGELOG.md for exterior-contact STEP re-imports and multi-wall tangent cavities (`#113`), bounded NURBS skew spline-prism Boolean recovery (`#174`, `#178`), mitered pocket-rim fillets (`#171`), parallel-axis spline prism differences and gear diagnostics (`#168`, `#169`, `#51`), Partdown 3 centripetal open splines, C² spline joining, shared cubic sweep support recovery, and side-offset mask diagnostics (`#170`, `#172`, `#173`, `#175`, `#176`). The 0.3.0 milestone remains separate.
+
 ## Exterior contact STEP round-trips and multi-wall tangent cavities (#113)
 
 - **Exterior contact STEP re-import (`#113`)**: Added `read_step_part` in `src/step.rs` (used by `Motion::StepStock`, `Motion::StepFile`, and `edit::apply` `"exchange"`) so importing a STEP file with multiple externally touching closed `MANIFOLD_SOLID_BREP` solids does not re-introduce a retraced planar slit wire via `step::read_part`'s implicit union, while still merging genuinely overlapping multi-solid STEP imports and verifying volume/area parity.
