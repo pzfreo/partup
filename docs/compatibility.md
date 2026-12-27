@@ -868,3 +868,7 @@ When `union(a, b)` combines individually valid solids that touch only externally
 ### Mitered pocket-rim fillets on convex cubic walls
 
 When a simultaneous rim `fillet(...)` selects both edges of a blind or through pocket bounded by two smooth convex C² cubic walls meeting at sharp tips on a planar face (for example via `difference(block, lens)` or `intersection`-built pocket tools), `src/step/miter.rs` trims the two rolling-ball rounds to each other along exact sharp 3D miter creases by analytically continuing the end-span wall offsets past each tip and fitting each round to `< LINEAR / 2` perpendicular rolling-ball error. Radii that exceed pocket depth, consume a wall, or violate outer-loop / sibling-hole clearance fail explicitly with `E_MODEL`. Single-cut `cut(spline_path, depth: ...)` toroidal corner smoothing (`src/step/lens.rs`) remains unchanged. See `tests/smooth_rims.rs`.
+
+### Skew spline-prism Boolean recovery
+
+When a Boolean union, difference, or intersection fails on operands carrying unbounded `Surface::Extrusion(BSpline | Nurbs)` walls (for example overlapping skew prisms with disjoint cubic walls or transversely crossing cubic walls), `src/step/separated.rs::recover_bounded_boolean` converts those extrusion walls into mathematically identical bounded degree-`(deg, 1)` `Surface::Nurbs` patches spanning each face's trimmed axial range (preserving face names, exact volume, and multi-solid structure) and retries the Boolean with full `springrep::check::check` validation. See `tests/m6.rs` and `src/step/separated.rs`.
