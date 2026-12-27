@@ -1,6 +1,6 @@
 # Sibling files and mesh stock
 
-Keep these files in the same directory. A part dependency ends in `.part`. If it is missing, the loader also tries `.part.txt`. Nested dependencies resolve beside the root design. The loader rejects directory traversal and cycles. PartUp limits part dependencies to 1 MiB each, 16 levels and 64 reads per evaluation.
+Keep these files in the same directory. A part dependency ends in `.part`. If it is missing, the loader also tries `.part.txt`. Nested dependencies resolve beside the root design. The loader rejects directory traversal and cycles. PartUp limits part dependencies to 1 MiB each, 16 levels and 1,024 reads per evaluation.
 
 ```ebnf
 use alias = part("name.part" [, parameter: value ...])

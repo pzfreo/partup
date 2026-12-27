@@ -1678,6 +1678,7 @@ pub(crate) fn build_located_with_cache(
 
     let mut op_index = start_index;
     let mut prev_solid: Option<Brep> = None;
+    let mut skip_cut_batch_until = 0usize;
     while op_index < m.following.len() {
         // When not populating per-op incremental checkpoints, batch consecutive
         // independent pairwise-apart pure-Cut or pure-Add sweeps into one boolean.
@@ -1763,6 +1764,98 @@ pub(crate) fn build_located_with_cache(
                         op_index += tools.len();
                         continue;
                     }
+                }
+            }
+        }
+        // Batch consecutive independent pairwise-apart imported cuts (`cut(import: ...)`).
+        if incremental.is_none()
+            && op_index >= skip_cut_batch_until
+            && solid.solid_ids().next().is_some()
+            && !has_spline_wall(&solid)
+            && let Operation::CutTool {
+                name,
+                op: Boolean::Cut,
+                ..
+            } = &m.following[op_index]
+            && !needed.contains(name.as_str())
+        {
+            let mut run_end = op_index + 1;
+            while run_end < m.following.len() {
+                if let Operation::CutTool {
+                    name,
+                    op: Boolean::Cut,
+                    ..
+                } = &m.following[run_end]
+                    && !needed.contains(name.as_str())
+                {
+                    run_end += 1;
+                } else {
+                    break;
+                }
+            }
+            // Leave the final cut unbatched if immediately followed by a fillet so `prev_solid`
+            // remains available for `reseamed_drill`.
+            if matches!(
+                m.following.get(run_end),
+                Some(Operation::EdgeFinish {
+                    fillet: true,
+                    along: None,
+                    ..
+                })
+            ) && run_end > op_index
+            {
+                run_end -= 1;
+            }
+            if run_end - op_index >= 2 {
+                let mut tools: Vec<Brep> = Vec::with_capacity(run_end - op_index);
+                let mut tool_boxes: Vec<springrep::math::Aabb> =
+                    Vec::with_capacity(run_end - op_index);
+                let mut tool_tols: Vec<f64> = Vec::with_capacity(run_end - op_index);
+                for op in &m.following[op_index..run_end] {
+                    let Operation::CutTool {
+                        name, tool, pose, ..
+                    } = op
+                    else {
+                        unreachable!()
+                    };
+                    let Ok(mut built) = imported(tool, name) else {
+                        break;
+                    };
+                    if let Some(f) = pose
+                        && attach(&mut built, f).is_err()
+                    {
+                        break;
+                    }
+                    if has_spline_wall(&built) {
+                        break;
+                    }
+                    let bb = measure::bbox(&built);
+                    let tol = max_entity_tol(&built);
+                    let overlaps_prev =
+                        tool_boxes
+                            .iter()
+                            .zip(&tool_tols)
+                            .any(|(prev_bb, &prev_tol)| {
+                                let margin = 2.0 * (tol + prev_tol) + 1e-3;
+                                aabb_intersects(prev_bb, &bb, margin)
+                            });
+                    if overlaps_prev {
+                        break;
+                    }
+                    tools.push(built);
+                    tool_boxes.push(bb);
+                    tool_tols.push(tol);
+                }
+                if tools.len() >= 2 {
+                    let refs: Vec<&Brep> = tools.iter().collect();
+                    if let Some(next) = try_difference_all(&solid, &refs) {
+                        solid = next;
+                        prev_solid = None;
+                        last_scope = CheckpointScope::Any;
+                        op_index += tools.len();
+                        continue;
+                    }
+                    skip_cut_batch_until = op_index + tools.len();
                 }
             }
         }

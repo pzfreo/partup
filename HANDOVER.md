@@ -1,5 +1,10 @@
 # PartUp and partdown-conformance handover
 
+## Sibling import read limit & batched imported cuts (#195, post-0.2.13)
+
+- **Raised flat sibling dependency read budget (`src/eval/imports.rs`, `#195`)**: Raised `MAX_SIBLING_READS` from `64` to `1024` (matching `HISTORY_LIMIT`) while retaining the `16`-level nesting depth guard, cycle detection, and `1 MiB` per-`.part` cap, and split the diagnostic into explicit `"part dependency depth limit exceeded (maximum 16)"` and `"part dependency limit exceeded (maximum 1024 sibling reads)"` messages.
+- **Batched pairwise-apart imported cuts (`src/step.rs`)**: Extended consecutive cut batching to `Operation::CutTool { op: Boolean::Cut, .. }` (stopping before trailing fillets so `prev_solid` stays intact for `reseamed_drill`), keeping large flat sequences of disjoint imported cuts fast while preserving exact sequential fallback. Verified with a 65-tool flat sequence and depth/read-limit negative controls in `tests/public_forms.rs`.
+
 ## Gate non-standard binary Booleans behind `experimental` & support additive `import(...)` (post-0.2.13)
 
 - **Gated `union(a, b)`, `difference(a, b)`, `intersection(a, b)`, and sketch `*` intersection behind `--features experimental` (`src/parser.rs`, `src/parser/sketch.rs`, `src/ast.rs`, `src/eval.rs`, `src/step.rs`, `tests/feature_boundary.rs`, `tests/extensions.rs`)**: Default PartUp builds now reject explicit binary Booleans (`R076`) and `*` between sketch shapes (`R054`, standard Partdown uses `&`) during parsing with `ErrorKind::FeatureDisabled` (and `Operation::Combine` in `src/step.rs`), keeping them out of the standard Partdown grammar while retaining full support under `--features experimental`.

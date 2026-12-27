@@ -115,6 +115,9 @@ pub(crate) fn compile_component(
     compile_component_inner(part, overrides, source, true, max_import_bytes, None)
 }
 
+const MAX_DEPENDENCY_DEPTH: usize = 16;
+const MAX_SIBLING_READS: usize = 1024;
+
 fn compile_component_inner(
     part: &Part,
     overrides: &Overrides,
@@ -157,7 +160,7 @@ fn compile_component_inner(
     let mut loader = Loader {
         root,
         stack: BTreeSet::from([src.clone()]),
-        remaining: 64,
+        remaining: MAX_SIBLING_READS,
         max_import_bytes,
     };
     loader.compiled_inner(part, overrides, enforce_checks, incremental)
@@ -216,8 +219,15 @@ pub(super) struct Loader<'a> {
 }
 impl Loader<'_> {
     fn open(&mut self, file: &str) -> Result<(std::path::PathBuf, String)> {
-        if self.stack.len() > 16 || self.remaining == 0 {
-            return Err(Error::model("part dependency limit"));
+        if self.stack.len() > MAX_DEPENDENCY_DEPTH {
+            return Err(Error::model(format!(
+                "part dependency depth limit exceeded (maximum {MAX_DEPENDENCY_DEPTH})"
+            )));
+        }
+        if self.remaining == 0 {
+            return Err(Error::model(format!(
+                "part dependency limit exceeded (maximum {MAX_SIBLING_READS} sibling reads)"
+            )));
         }
         self.remaining -= 1;
         let path = sibling(self.root, file)?;
