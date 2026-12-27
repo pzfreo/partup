@@ -1,9 +1,32 @@
-//! Split elliptical rims analytically, retaining rational quadratics.
+//! Split elliptical rims analytically, retaining exact analytic ellipse arcs.
 use super::*;
 use crate::ir::{Oval, Point};
-use std::f64::consts::{FRAC_PI_2, TAU};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
 type Piece = (Vec2, Vec2, NamedSegment);
+
+pub(super) fn segment(
+    center: [f64; 2],
+    radii: [f64; 2],
+    angle: f64,
+    start: f64,
+    sweep: f64,
+) -> springrep::profile::Segment {
+    let [a, b] = radii;
+    let (rotation, major, minor, shift) = if a >= b {
+        (angle, a, b, 0.)
+    } else {
+        (angle + FRAC_PI_2, b, a, FRAC_PI_2)
+    };
+    springrep::profile::Segment::Ellipse {
+        center: Vec2::new(center[0], center[1]),
+        rotation,
+        major,
+        minor,
+        start: start - shift,
+        sweep,
+    }
+}
 
 fn inside(e: &Oval, p: Vec2) -> bool {
     ((p.x - e.center[0]) / e.radii[0]).hypot((p.y - e.center[1]) / e.radii[1]) < 1.
@@ -18,45 +41,133 @@ fn rim(e: &Oval, mode: Rim, clip: Option<[Point; 2]>, pieces: &mut Vec<Piece>) -
     let [x, y] = e.center;
     let [a, b] = e.radii;
     let point = |t: f64| Vec2::new(x + a * t.cos(), y + b * t.sin());
-    let mut angles: Vec<_> = (0..=4).map(|i| i as f64 * FRAC_PI_2).collect();
-    if let Some(bounds) = clip {
-        for [u, v] in bounds {
-            for (ratio, phase) in [((u - x) / a, 0.), ((v - y) / b, FRAC_PI_2)] {
-                if ratio.abs() < 1. {
-                    let t = ratio.acos();
-                    angles.extend([(phase + t).rem_euclid(TAU), (phase - t).rem_euclid(TAU)]);
+    let hole = matches!(mode, Rim::Hole);
+    let mut angles: Vec<f64> = Vec::new();
+    if let Some([[l, d], [r, u]]) = clip {
+        let tol = springrep::tol::LINEAR;
+        for coord in [l, r] {
+            let ratio = (coord - x) / a;
+            if ratio.abs() < 1. {
+                let t = ratio.acos();
+                for cand in [t.rem_euclid(TAU), (-t).rem_euclid(TAU)] {
+                    let py = y + b * cand.sin();
+                    if py >= d - tol && py <= u + tol {
+                        angles.push(cand);
+                    }
+                }
+            }
+        }
+        for coord in [d, u] {
+            let ratio = (coord - y) / b;
+            if ratio.abs() < 1. {
+                let t = ratio.acos();
+                for cand in [
+                    (FRAC_PI_2 + t).rem_euclid(TAU),
+                    (FRAC_PI_2 - t).rem_euclid(TAU),
+                ] {
+                    let px = x + a * cand.cos();
+                    if px >= l - tol && px <= r + tol {
+                        angles.push(cand);
+                    }
                 }
             }
         }
     }
     angles.sort_by(f64::total_cmp);
     angles.dedup_by(|u, v| (*u - *v).abs() <= springrep::tol::ANGULAR);
-    for pair in angles.windows(2) {
-        let mid = (pair[0] + pair[1]) / 2.;
-        let m = point(mid);
-        if let Some([[l, d], [r, u]]) = clip
-            && (m.x < l || m.x > r || m.y < d || m.y > u) != matches!(mode, Rim::Outside)
-        {
+    if angles.len() > 1 && (angles[0] + TAU) - *angles.last().unwrap() <= springrep::tol::ANGULAR {
+        angles.pop();
+    }
+    let keep = |m: Vec2| {
+        clip.is_none_or(|[[l, d], [r, u]]| {
+            (m.x < l || m.x > r || m.y < d || m.y > u) == matches!(mode, Rim::Outside)
+        })
+    };
+    let cardinal_tangent = || {
+        let Some([[l, d], [r, u]]) = clip else {
+            return false;
+        };
+        let tol = springrep::tol::LINEAR;
+        let x_touch = ((l - (x + a)).abs() <= tol || (r - (x - a)).abs() <= tol)
+            && d <= y + tol
+            && u >= y - tol;
+        let y_touch = ((d - (y + b)).abs() <= tol || (u - (y - b)).abs() <= tol)
+            && l <= x + tol
+            && r >= x - tol;
+        x_touch || y_touch
+    };
+    let push_closed = |pieces: &mut Vec<Piece>| -> StepResult<()> {
+        if hole && clip.is_some() {
+            return Err("ambiguous ellipse boundary".into());
+        }
+        if matches!(mode, Rim::Outside) && cardinal_tangent() {
+            return Err("ambiguous ellipse boundary".into());
+        }
+        let p = point(0.);
+        let seg = NamedSegment::new(
+            segment(e.center, e.radii, 0., 0., if hole { -TAU } else { TAU }),
+            format!("{}_{}", if hole { "inner" } else { "outer" }, pieces.len()),
+        );
+        pieces.push((p, p, seg));
+        Ok(())
+    };
+    if angles.is_empty() {
+        if keep(point(FRAC_PI_4)) {
+            push_closed(pieces)?;
+        }
+        return Ok(());
+    }
+    let n = angles.len();
+    let kept: Vec<bool> = (0..n)
+        .map(|i| {
+            let t0 = angles[i];
+            let t1 = if i + 1 < n {
+                angles[i + 1]
+            } else {
+                angles[0] + TAU
+            };
+            keep(point((t0 + t1) / 2.))
+        })
+        .collect();
+    if kept.iter().all(|&k| !k) {
+        return Ok(());
+    }
+    if kept.iter().all(|&k| k) {
+        if matches!(mode, Rim::Outside) && n == 1 {
+            return Err("ambiguous ellipse boundary".into());
+        }
+        return push_closed(pieces);
+    }
+    // Merge maximal contiguous runs of kept intervals (wrapping around n - 1 -> 0)
+    // so phantom crossings near a corner cannot split a single arc into micro-segments.
+    let first_start = (0..n)
+        .find(|&i| kept[i] && !kept[(i + n - 1) % n])
+        .expect("mixed kept flags have a false -> true transition");
+    let mut offset = 0;
+    while offset < n {
+        let idx = (first_start + offset) % n;
+        if !kept[idx] {
+            offset += 1;
             continue;
         }
-        let w = ((pair[1] - pair[0]) / 2.).cos();
-        let pole = Vec2::new(x + a * mid.cos() / w, y + b * mid.sin() / w);
-        let (mut p, mut q) = (point(pair[0]), point(pair[1]));
-        let hole = matches!(mode, Rim::Hole);
-        if hole {
-            std::mem::swap(&mut p, &mut q);
+        let run_start = idx;
+        while offset < n && kept[(first_start + offset) % n] {
+            offset += 1;
         }
-        let curve = springrep::geom::NurbsCurve::new(
-            2,
-            vec![0., 0., 0., 1., 1., 1.],
-            [p, pole, q].map(|v| Vec3::new(v.x, v.y, 0.)).to_vec(),
-            Some(vec![1., w, 1.]),
-        )?;
+        let run_end = (first_start + offset) % n;
+        let t0 = angles[run_start];
+        let t1 = if angles[run_end] > t0 {
+            angles[run_end]
+        } else {
+            angles[run_end] + TAU
+        };
+        let (p, q, start, sweep) = if hole {
+            (point(t1), point(t0), t1, -(t1 - t0))
+        } else {
+            (point(t0), point(t1), t0, t1 - t0)
+        };
         let seg = NamedSegment::new(
-            springrep::profile::Segment::Nurbs {
-                curve,
-                reversed: false,
-            },
+            segment(e.center, e.radii, 0., start, sweep),
             format!("{}_{}", if hole { "inner" } else { "outer" }, pieces.len()),
         );
         pieces.push((p, q, seg));
@@ -165,8 +276,12 @@ fn assemble(mut pieces: Vec<Piece>, mut holes: Vec<ProfileLoop>) -> StepResult<V
             end = next;
             segments.push(segment);
         }
+        let outline = Profile::outline(segments);
+        if outline.loops[0].signed_area2() <= 0. {
+            return Err("ambiguous ellipse boundary".into());
+        }
         profiles.push(
-            Profile::outline(segments)
+            outline
                 .with_holes(std::mem::take(&mut holes))
                 .normalized()?,
         );
@@ -246,6 +361,24 @@ pub(super) fn parallel(e: &Oval, d: f64) -> StepResult<Profile> {
 
 // Equal concentric ellipses intersect along the bisectors of their axes.
 // Split both at these rays instead of classifying nearly coincident faces.
+pub(super) fn is_near_parallel_recess(m: &Model, f: &SweepFeature) -> bool {
+    let (Section::Ellipse { radii, .. }, Section::Ellipse { radii: b, .. }, Motion::Placed(frame)) =
+        (&m.first.section, &f.section, &f.motion)
+    else {
+        return false;
+    };
+    if radii != b || radii[0] == radii[1] || f.op != Boolean::Cut {
+        return false;
+    }
+    let norm = frame.x[0].hypot(frame.x[1]);
+    let sin = if norm > 0. {
+        frame.x[1].abs() / norm
+    } else {
+        0.
+    };
+    sin > springrep::tol::ANGULAR && sin <= 1e-2
+}
+
 pub(super) fn recess(m: &Model, f: &SweepFeature) -> StepResult<Brep> {
     use springrep::{
         geom::{Curve, NurbsCurve, NurbsSurface},
@@ -277,6 +410,7 @@ pub(super) fn recess(m: &Model, f: &SweepFeature) -> StepResult<Brep> {
         || z + f.height < top
         || *c != [0., 0.]
         || frame.origin[..2] != center[..]
+        || frame.x[1].abs() <= springrep::tol::ANGULAR * frame.x[0].hypot(frame.x[1])
     {
         return Err("not a concentric recess".into());
     }

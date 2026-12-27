@@ -30,6 +30,33 @@ fn near_parallel_recess() {
         );
         assert!((measure::bbox(&b).max.z - 3.).abs() < LINEAR);
     }
+    // Near-parallel recess followed by a disjoint bottom cut must not be bypassed by sweep batching.
+    let theta = 1e-6_f64;
+    let b_batched = read(&format!(
+        "sketch a on xy {{ outer=ellipse(8,6) }}
+    base=extrude(a,3)
+    sketch b on place(origin:[0,0,4],z:[0,0,1],x:[{:.17},{:.17},0]) {{ cutter=ellipse(8,6) }}
+    recess=cut(b,depth:3)
+    sketch c on xy(0.5) {{ slot=rect(1,1) }}
+    notch=cut(c,depth:0.5)",
+        theta.cos(),
+        theta.sin()
+    ));
+    let expected_batched =
+        12. * std::f64::consts::PI + 48. * (theta.sin().abs() * 7. / 24.).atan() - 0.5;
+    assert!(
+        (measure::volume(&b_batched) - expected_batched).abs() < 1e-7,
+        "{} vs {expected_batched}",
+        measure::volume(&b_batched)
+    );
+    // Exact 180-degree rotated concentric cut stays on the analytic boolean path (no spurious recess).
+    let b_180 = read(
+        "sketch a on xy { outer=ellipse(8,6) }
+    base=extrude(a,3)
+    sketch b on place(origin:[0,0,4],z:[0,0,1],x:[-1,0,0]) { cutter=ellipse(8,6) }
+    recess=cut(b,depth:3)",
+    );
+    assert!((measure::volume(&b_180) - 12. * std::f64::consts::PI).abs() < 1e-7);
 }
 #[test]
 fn convex_pocket_normal_sections() {

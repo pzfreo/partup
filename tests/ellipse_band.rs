@@ -18,7 +18,8 @@ fn verify(expr: &str, volume: f64, solids: usize) -> Model {
     assert_eq!(m.measurements().solids, solids);
     assert!((m.measurements().volume - volume).abs() < 1e-7);
     let data = export_step(&m).unwrap();
-    assert!(data.contains("RATIONAL_B_SPLINE_CURVE"));
+    assert!(data.contains("ELLIPSE("));
+    assert!(data.contains("SURFACE_OF_LINEAR_EXTRUSION("));
     let read = springrep::step::read(data.as_bytes(), "band").unwrap();
     assert!(read.rejected.is_empty());
     assert_eq!(read.brep.solid_ids().count(), solids);
@@ -118,6 +119,7 @@ fn union_boundaries() {
     // A fully enclosed ellipse contributes no edges to the rectangle.
     let rectangle = model("ellipse(4,2)+rect(8,6)").unwrap();
     let data = export_step(&rectangle).unwrap();
+    assert!(!data.contains("ELLIPSE("));
     assert!(!data.contains("RATIONAL_B_SPLINE_CURVE"));
     let b = springrep::step::read_part(data.as_bytes(), "rectangle").unwrap();
     assert!(springrep::check::check(&b).is_empty());
@@ -129,4 +131,21 @@ fn union_boundaries() {
     let h = 1.;
     let band = 2. * 5. * 3. * ((h / 3f64).asin() + h / 3. * (1. - h * h / 9.).sqrt());
     verify("rect(14,2)+ellipse(10,6)", 2. * (28. + 15. * PI - band), 1);
+    // Vertical major axis (b > a) with nested elliptical hole (CW -TAU).
+    verify("ellipse(6,10) - ellipse(3,5)", 2. * (15. - 3.75) * PI, 1);
+    // Corner strictly inside ellipse by 0.5e-7 mm must not create a sub-LINEAR micro-segment.
+    let u = 1.8 - 0.5e-7;
+    verify(
+        &format!("ellipse(10,6) + rect(4,{u},center:[2,{}])", u / 2.),
+        2. * 15. * PI,
+        1,
+    );
+    // Cardinal-tangent holes and exterior cardinal tangency must fail rather than invert or pinch.
+    for bad in [
+        "rect(11,8,center:[0.5,0]) - ellipse(10,6)",
+        "(ellipse(14,10) - ellipse(10,6)) * rect(16,6)",
+        "ellipse(10,6) + rect(4,4,center:[-7,0])",
+    ] {
+        assert!(model(bad).is_err(), "expected tangent rejection for {bad}");
+    }
 }
