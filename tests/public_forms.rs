@@ -1431,3 +1431,389 @@ fn gear_arcs_and_inside_options_report_explicit_diagnostics() {
     );
     check_parse_err("gear(28, module: 1.2, arcs: 4)", "expected \"false\"", None);
 }
+
+#[test]
+fn empty_sibling_preserves_parent_stock_and_attributes_errors() {
+    // Issue #199: a sibling whose final intersection is empty must not abort a parent
+    // operation that retains its own stock, while standalone builds and empty parent
+    // results still fail with errors attributed to the failing file.
+    let dir = std::env::temp_dir().join(format!("partup_issue_199_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let remote_src = r#"partdown 2 part "remote" {
+  sketch s on xy { r = rect(4, 2, center: [6, 1]) }
+  a = extrude(s, 2)
+}
+"#;
+    let common_src = r#"partdown 2 part "common" {
+  sketch s on xy { r = rect(4, 2, center: [0, 1]) }
+  a = extrude(s, 2)
+  joined = cut(import: "remote.part", outside: true)
+}
+"#;
+    std::fs::write(dir.join("remote.part"), remote_src).unwrap();
+    let common_path = dir.join("common.part");
+    std::fs::write(&common_path, common_src).unwrap();
+
+    // Standalone build of `common.part` still fails explicitly.
+    let standalone_err =
+        partup::compile_at(&parse(common_src).unwrap(), &BTreeMap::new(), &common_path)
+            .unwrap_err();
+    assert!(
+        standalone_err
+            .to_string()
+            .contains("boolean removed all material"),
+        "expected empty boolean error, got: {standalone_err}"
+    );
+
+    // 1. Additive import of empty sibling keeps parent stock (16 mm^3).
+    let add_src = r#"partdown 2 part "main_add" {
+  sketch s on xy { r = rect(4, 2, center: [0, 1]) }
+  a = extrude(s, 2)
+  joined = import("common.part")
+}
+"#;
+    let add_path = dir.join("main_add.part");
+    std::fs::write(&add_path, add_src).unwrap();
+    let added = partup::compile_at(&parse(add_src).unwrap(), &BTreeMap::new(), &add_path).unwrap();
+    close(added.model().measurements().volume, 16.);
+    assert_eq!(added.model().measurements().solids, 1);
+
+    // 2. Subtractive cut with empty sibling keeps parent stock (16 mm^3).
+    let cut_src = r#"partdown 2 part "main_cut" {
+  sketch s on xy { r = rect(4, 2, center: [0, 1]) }
+  a = extrude(s, 2)
+  joined = cut(import: "common.part")
+}
+"#;
+    let cut_path = dir.join("main_cut.part");
+    std::fs::write(&cut_path, cut_src).unwrap();
+    let cut = partup::compile_at(&parse(cut_src).unwrap(), &BTreeMap::new(), &cut_path).unwrap();
+    close(cut.model().measurements().volume, 16.);
+    assert_eq!(cut.model().measurements().solids, 1);
+
+    // 3. Intersecting with empty sibling fails in `main_outside.part`, not `common.part`.
+    let out_src = r#"partdown 2 part "main_outside" {
+  sketch s on xy { r = rect(4, 2, center: [0, 1]) }
+  a = extrude(s, 2)
+  joined = cut(import: "common.part", outside: true)
+}
+"#;
+    let out_path = dir.join("main_outside.part");
+    std::fs::write(&out_path, out_src).unwrap();
+    let out_err =
+        partup::compile_at(&parse(out_src).unwrap(), &BTreeMap::new(), &out_path).unwrap_err();
+    let out_msg = out_err.to_string();
+    assert!(
+        out_msg.contains("joined: boolean removed all material"),
+        "unexpected error: {out_msg}"
+    );
+    assert!(
+        !out_msg.starts_with("common.part:"),
+        "error should be attributed to parent, not common.part: {out_msg}"
+    );
+    assert_eq!(out_err.location().file, None);
+    let loc = out_err.location().resolve_line_col(out_src);
+    assert_eq!(
+        loc.map(|(l, _)| l),
+        Some(4),
+        "expected error on line 4 of main_outside: {loc:?}"
+    );
+    assert!(
+        partup::compile_at_report(&parse(out_src).unwrap(), &BTreeMap::new(), &out_path).is_err()
+    );
+
+    // 4. Scaled / origin-shifted empty sibling keeps parent stock.
+    let scaled_src = r#"partdown 2 part "main_scaled" {
+  sketch s on xy { r = rect(4, 2, center: [0, 1]) }
+  a = extrude(s, 2)
+  joined = import("common.part", origin: [1, 0, 0], scale: [2, 2, 2])
+}
+"#;
+    let scaled_path = dir.join("main_scaled.part");
+    std::fs::write(&scaled_path, scaled_src).unwrap();
+    let scaled =
+        partup::compile_at(&parse(scaled_src).unwrap(), &BTreeMap::new(), &scaled_path).unwrap();
+    close(scaled.model().measurements().volume, 16.);
+
+    // 4b. Multi-input repeat (pattern) and mirror of empty siblings keep parent stock.
+    let pat_src = r#"partdown 2 part "main_pat" {
+  sketch s on xy { r = rect(4, 2, center: [0, 1]) }
+  a = extrude(s, 2)
+  e1 = import("common.part")
+  e2 = import("common.part")
+  rep = repeat(e1 + e2, count: 3, by: [5, 0, 0])
+  mir = mirror(e1 + e2, across: yz)
+}
+"#;
+    let pat_path = dir.join("main_pat.part");
+    std::fs::write(&pat_path, pat_src).unwrap();
+    let pat = partup::compile_at(&parse(pat_src).unwrap(), &BTreeMap::new(), &pat_path).unwrap();
+    close(pat.model().measurements().volume, 16.);
+
+    // 4c. Posed empty cutter keeps parent stock.
+    let posed_cut_src = r#"partdown 2 part "main_posed_cut" {
+  sketch s on xy { r = rect(4, 2, center: [0, 1]) }
+  a = extrude(s, 2)
+  c = cut(import: "common.part", origin: place(origin: [1, 0, 0], z: [0, 0, 1], x: [1, 0, 0]))
+}
+"#;
+    let posed_cut_path = dir.join("main_posed_cut.part");
+    std::fs::write(&posed_cut_path, posed_cut_src).unwrap();
+    let posed_cut = partup::compile_at(
+        &parse(posed_cut_src).unwrap(),
+        &BTreeMap::new(),
+        &posed_cut_path,
+    )
+    .unwrap();
+    close(posed_cut.model().measurements().volume, 16.);
+
+    // 5. Three-level nested empty sibling (`grand.part` -> `mid.part` -> `common.part`).
+    let mid_src = r#"partdown 2 part "mid" {
+  stock = import("common.part")
+}
+"#;
+    std::fs::write(dir.join("mid.part"), mid_src).unwrap();
+    let grand_src = r#"partdown 2 part "grand" {
+  sketch s on xy { r = rect(4, 2, center: [0, 1]) }
+  a = extrude(s, 2)
+  joined = import("mid.part")
+}
+"#;
+    let grand_path = dir.join("grand.part");
+    std::fs::write(&grand_path, grand_src).unwrap();
+    let grand =
+        partup::compile_at(&parse(grand_src).unwrap(), &BTreeMap::new(), &grand_path).unwrap();
+    close(grand.model().measurements().volume, 16.);
+
+    // 6. Empty sibling as first feature fails if terminal, recovers if followed by additive extrude.
+    let first_only_src = r#"partdown 2 part "first_only" {
+  stock = import("common.part")
+}
+"#;
+    let first_only_path = dir.join("first_only.part");
+    std::fs::write(&first_only_path, first_only_src).unwrap();
+    assert!(
+        partup::compile_at(
+            &parse(first_only_src).unwrap(),
+            &BTreeMap::new(),
+            &first_only_path
+        )
+        .is_err()
+    );
+
+    let first_then_add_src = r#"partdown 2 part "first_then_add" {
+  stock = import("common.part")
+  sketch s on xy { r = rect(4, 2, center: [0, 1]) }
+  a = extrude(s, 2)
+}
+"#;
+    let first_then_add_path = dir.join("first_then_add.part");
+    std::fs::write(&first_then_add_path, first_then_add_src).unwrap();
+    let recovered = partup::compile_at(
+        &parse(first_then_add_src).unwrap(),
+        &BTreeMap::new(),
+        &first_then_add_path,
+    )
+    .unwrap();
+    close(recovered.model().measurements().volume, 16.);
+
+    // 7. Empty assembly component still fails explicitly.
+    let asm_src = r#"partdown 2 assembly "empty_asm" {
+  c = component("common.part")
+}
+"#;
+    let asm_path = dir.join("empty_asm.part");
+    std::fs::write(&asm_path, asm_src).unwrap();
+    assert!(partup::compile_assembly(asm_src, &asm_path).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn coincident_and_coaxial_spheroid_booleans_preserve_valid_brep() {
+    // Issue #200: two coincident oblate spheroids sharing the exact same origin and
+    // revolution axis but built from rotated starting meridian frames must yield valid
+    // 144*pi mm^3 solids for union and intersection in either operand order (and empty
+    // for difference), while non-identical coaxial spheroids keep exact intersection volume.
+    let dir = std::env::temp_dir().join(format!("partup_issue_200_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Build two orthonormal right-handed frames at the same oblique origin sharing the
+    // exact same local Y axis (`z x x`), rotated by ~62 deg around Y.
+    let y_axis = {
+        let v = [-0.2_f64, 0.9, 0.35];
+        let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        [v[0] / n, v[1] / n, v[2] / n]
+    };
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let norm = |a: [f64; 3]| dot(a, a).sqrt();
+    let unit = |a: [f64; 3]| {
+        let n = norm(a);
+        [a[0] / n, a[1] / n, a[2] / n]
+    };
+    let seed = [1.0, 0.0, 0.0];
+    let u0 = unit([
+        seed[0] - y_axis[0] * dot(seed, y_axis),
+        seed[1] - y_axis[1] * dot(seed, y_axis),
+        seed[2] - y_axis[2] * dot(seed, y_axis),
+    ]);
+    let w0 = unit(cross(u0, y_axis));
+    let frame_at = |theta: f64| -> ([f64; 3], [f64; 3]) {
+        let (s, c) = theta.sin_cos();
+        let x = [
+            u0[0] * c + w0[0] * s,
+            u0[1] * c + w0[1] * s,
+            u0[2] * c + w0[2] * s,
+        ];
+        // Choose z so that `z x x == +y_axis` (i.e. `z = x x y_axis`).
+        let z = unit(cross(x, y_axis));
+        (x, z)
+    };
+
+    let (xa, za) = frame_at(0.35);
+    let (xb, zb) = frame_at(1.42);
+    let origin = "[2.75, -1.625, -3.125]";
+    let part_text = |name: &str, x: [f64; 3], z: [f64; 3], a_diam: f64, b_diam: f64, tail: &str| {
+        let half_a = a_diam / 2.;
+        format!(
+            r#"partdown 2 part "{name}" {{
+  sketch s on place(origin: {origin}, z: [{:.16}, {:.16}, {:.16}], x: [{:.16}, {:.16}, {:.16}]) {{
+    p = ellipse({a_diam}, {b_diam}) & rect({half_a}, {b_diam}, center: [{}, 0])
+  }}
+  solid0 = revolve(s, axis: y, at: 0)
+  {tail}
+}}
+"#,
+            z[0],
+            z[1],
+            z[2],
+            x[0],
+            x[1],
+            x[2],
+            half_a / 2.
+        )
+    };
+
+    let expected_vol = 4. * std::f64::consts::PI * 6. * 6. * 3. / 3.; // 144*pi
+    std::fs::write(dir.join("a.part"), part_text("a", xa, za, 12., 6., "")).unwrap();
+    std::fs::write(dir.join("b.part"), part_text("b", xb, zb, 12., 6., "")).unwrap();
+
+    // Test both operand orders for intersection and union, verifying exact volume and strict STEP round-trip.
+    let cases = [
+        (
+            "ab_inter",
+            xa,
+            za,
+            r#"solid1 = cut(import: "b.part", outside: true)"#,
+        ),
+        (
+            "ba_inter",
+            xb,
+            zb,
+            r#"solid1 = cut(import: "a.part", outside: true)"#,
+        ),
+        ("ab_union", xa, za, r#"solid1 = import("b.part")"#),
+        ("ba_union", xb, zb, r#"solid1 = import("a.part")"#),
+    ];
+    for (name, x, z, tail) in cases {
+        let src = part_text(name, x, z, 12., 6., tail);
+        let path = dir.join(format!("{name}.part"));
+        std::fs::write(&path, &src).unwrap();
+        let compiled = partup::compile_at(&parse(&src).unwrap(), &BTreeMap::new(), &path)
+            .unwrap_or_else(|e| panic!("{name} failed: {e}"));
+        assert!(
+            (compiled.model().measurements().volume - expected_vol).abs() < 1e-4,
+            "{name}: expected {expected_vol:.6}, got {:.6}",
+            compiled.model().measurements().volume
+        );
+        let step = compiled.export_step().unwrap();
+        let (clean, report, _) = partup::verify_step_roundtrip(step.as_bytes(), name).unwrap();
+        assert!(
+            clean && report.passed,
+            "{name}: strict round-trip failed: {:?}",
+            report.warnings
+        );
+    }
+
+    // Opposite axis sign (-y_axis) produces the same congruent spheroid.
+    let z_neg = [-zb[0], -zb[1], -zb[2]];
+    std::fs::write(
+        dir.join("b_flip.part"),
+        part_text("b_flip", xb, z_neg, 12., 6., ""),
+    )
+    .unwrap();
+    let flip_src = part_text(
+        "ab_flip",
+        xa,
+        za,
+        12.,
+        6.,
+        r#"solid1 = cut(import: "b_flip.part", outside: true)"#,
+    );
+    let flip_path = dir.join("ab_flip.part");
+    std::fs::write(&flip_path, &flip_src).unwrap();
+    let flipped =
+        partup::compile_at(&parse(&flip_src).unwrap(), &BTreeMap::new(), &flip_path).unwrap();
+    assert!((flipped.model().measurements().volume - expected_vol).abs() < 1e-4);
+
+    // Difference of coincident spheroids removes all material.
+    let diff_src = part_text(
+        "ab_diff",
+        xa,
+        za,
+        12.,
+        6.,
+        r#"solid1 = cut(import: "b.part")"#,
+    );
+    let diff_path = dir.join("ab_diff.part");
+    std::fs::write(&diff_path, &diff_src).unwrap();
+    let diff_err =
+        partup::compile_at(&parse(&diff_src).unwrap(), &BTreeMap::new(), &diff_path).unwrap_err();
+    assert!(
+        diff_err
+            .to_string()
+            .contains("boolean removed all material"),
+        "expected empty difference error, got: {diff_err}"
+    );
+
+    // Non-identical coaxial spheroid (smaller polar diameter) is NOT falsely treated as congruent.
+    std::fs::write(
+        dir.join("c_small.part"),
+        part_text("c_small", xb, zb, 8., 6., ""),
+    )
+    .unwrap();
+    let small_inter_src = part_text(
+        "ac_inter",
+        xa,
+        za,
+        12.,
+        6.,
+        r#"solid1 = cut(import: "c_small.part", outside: true)"#,
+    );
+    let small_path = dir.join("ac_inter.part");
+    std::fs::write(&small_path, &small_inter_src).unwrap();
+    let small_inter = partup::compile_at(
+        &parse(&small_inter_src).unwrap(),
+        &BTreeMap::new(),
+        &small_path,
+    )
+    .unwrap();
+    let expected_small = 4. * std::f64::consts::PI * 4. * 4. * 3. / 3.;
+    assert!(
+        (small_inter.model().measurements().volume - expected_small).abs() < 1e-3,
+        "non-identical coaxial intersection: expected {expected_small:.6}, got {:.6}",
+        small_inter.model().measurements().volume
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -2762,6 +2762,7 @@ pub fn compile(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<crate::
         None,
         true,
         None,
+        false,
     )
 }
 /// Compile a part without short-circuiting on failing design-stated checks so
@@ -2779,6 +2780,7 @@ pub fn compile_report(part: &Part, overrides: &BTreeMap<String, f64>) -> Result<
         None,
         false,
         None,
+        false,
     )
 }
 pub(crate) fn compile_with_cache(
@@ -2800,6 +2802,7 @@ pub(crate) fn compile_with_cache(
         None,
         true,
         Some(cache),
+        false,
     );
     cache.ensure_finished();
     res
@@ -2823,6 +2826,7 @@ pub(crate) fn compile_report_with_cache(
         None,
         false,
         Some(cache),
+        false,
     );
     cache.ensure_finished();
     res
@@ -2843,6 +2847,7 @@ fn resolve(
     loader: Option<&mut imports::Loader<'_>>,
     enforce_checks: bool,
     mut incremental: Option<&mut crate::cache::IncrementalCache>,
+    allow_empty: bool,
 ) -> Result<crate::Compiled> {
     env.version = part.version;
     let early = overrides
@@ -3064,7 +3069,7 @@ fn resolve(
             .color_points_mm
             .insert(index, xyz(point, &env)?);
     }
-    let solid = crate::step::inspect(&mut model, cache).map_err(|err| {
+    let solid = crate::step::inspect_with(&mut model, cache, allow_empty).map_err(|err| {
         let span = match err.op_index {
             Some(i) => op_spans.get(i).copied().flatten(),
             None => {
@@ -3184,13 +3189,15 @@ fn resolve(
     let (single, sets) = frames(part, &env, &model, &reversed)?;
     model.frames = single;
     model.frame_sets = sets;
-    let m = model.measurements();
-    if m.volume <= 0.
-        || !m.volume.is_finite()
-        || !m.centroid.iter().all(|x| x.is_finite())
-        || !m.dimensions.iter().all(|x| x.is_finite() && *x > 0.)
-    {
-        return Err(Error::model("invalid sketch measurements"));
+    if !(allow_empty && solid.solid_ids().next().is_none()) {
+        let m = model.measurements();
+        if m.volume <= 0.
+            || !m.volume.is_finite()
+            || !m.centroid.iter().all(|x| x.is_finite())
+            || !m.dimensions.iter().all(|x| x.is_finite() && *x > 0.)
+        {
+            return Err(Error::model("invalid sketch measurements"));
+        }
     }
     Ok(crate::Compiled::new(model, solid))
 }

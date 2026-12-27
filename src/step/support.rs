@@ -452,7 +452,16 @@ pub(super) fn topology(b: &Brep, m: &Model) -> Topology {
     }
     t
 }
-pub(crate) fn inspect(m: &mut Model, mut cache: SupportCache<'_>) -> Result<Brep, BuildError> {
+#[cfg(test)]
+pub(crate) fn inspect(m: &mut Model, cache: SupportCache<'_>) -> Result<Brep, BuildError> {
+    inspect_with(m, cache, false)
+}
+
+pub(crate) fn inspect_with(
+    m: &mut Model,
+    mut cache: SupportCache<'_>,
+    allow_empty: bool,
+) -> Result<Brep, BuildError> {
     let total_steps = 1 + m.following.len();
     let (b, topo) = match cache.cached.take() {
         Some((len, solid, cached_topo, scope)) if len == m.following.len() && m.hole.is_none() => {
@@ -466,7 +475,12 @@ pub(crate) fn inspect(m: &mut Model, mut cache: SupportCache<'_>) -> Result<Brep
             (solid, topo)
         }
         _ => {
-            let res = build_located_with_cache(m, cache.version, cache.incremental.as_deref_mut());
+            let res = build_located_with_cache_opt(
+                m,
+                cache.version,
+                cache.incremental.as_deref_mut(),
+                allow_empty,
+            );
             let (b, cached_topo, _reused, scope) = match res {
                 Ok(ok) => ok,
                 Err(err) => {
@@ -490,7 +504,17 @@ pub(crate) fn inspect(m: &mut Model, mut cache: SupportCache<'_>) -> Result<Brep
         inc.finish_compile(total_steps);
     }
     m.topology = topo;
-    if !m.following.is_empty()
+    if b.solid_ids().next().is_none() {
+        m.evaluated = Some(Measurements {
+            dimensions: [0.; 3],
+            bbox_min: [0.; 3],
+            bbox_max: [0.; 3],
+            centroid: [0.; 3],
+            volume: 0.,
+            solids: 0,
+            diameters: Vec::new(),
+        });
+    } else if !m.following.is_empty()
         || m.first.motion != Motion::Linear
         || matches!(
             m.first.section,
