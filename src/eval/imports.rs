@@ -151,6 +151,7 @@ fn compile_component_inner(
             None,
             enforce_checks,
             incremental,
+            false,
         );
     }
     let src = source.canonicalize()?;
@@ -163,7 +164,7 @@ fn compile_component_inner(
         remaining: MAX_SIBLING_READS,
         max_import_bytes,
     };
-    loader.compiled_inner(part, overrides, enforce_checks, incremental)
+    loader.compiled_inner(part, overrides, enforce_checks, incremental, false)
 }
 pub(crate) fn validate_sibling_name(file: &str, extensions: &[&str]) -> bool {
     !file.contains(['/', '\\', ':']) && extensions.iter().any(|ext| file.ends_with(ext))
@@ -244,6 +245,7 @@ impl Loader<'_> {
         overrides: &Overrides,
         enforce_checks: bool,
         incremental: Option<&mut crate::cache::IncrementalCache>,
+        allow_empty: bool,
     ) -> Result<crate::Compiled> {
         let env = self.imports(&part.imports, &part.import_spans, &part.bindings, overrides)?;
         resolve(
@@ -253,6 +255,7 @@ impl Loader<'_> {
             Some(self),
             enforce_checks,
             incremental,
+            allow_empty,
         )
     }
 
@@ -260,7 +263,7 @@ impl Loader<'_> {
         let (path, text) = self.open(file)?;
         let part = crate::parse(&text).map_err(|e| e.in_file(file, &text))?;
         let result = self
-            .compiled_inner(&part, overrides, true, None)
+            .compiled_inner(&part, overrides, true, None, true)
             .map(crate::Compiled::into_model);
         self.stack.remove(&path);
         result.map_err(|e| e.in_file(file, &text))

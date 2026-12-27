@@ -15,6 +15,7 @@ mod partition;
 mod precision;
 mod prism;
 mod prisms;
+mod revolve;
 pub(crate) mod rib;
 mod ridge;
 mod rolling;
@@ -37,7 +38,7 @@ use springrep::{
     step,
     sweep::extrude,
 };
-pub(crate) use support::{SupportCache, inspect};
+pub(crate) use support::{SupportCache, inspect_with};
 use support::{direction, topology, verify_drill_cap};
 
 fn segment(edge: &crate::ir::Edge, name: &str) -> NamedSegment {
@@ -383,7 +384,10 @@ fn profiles_for(section: &Section) -> StepResult<Vec<Profile>> {
 // Keep the face roles, but scope them to the importing feature. Internal
 // names of the sibling can collide with unrelated features in this part.
 fn imported(model: &Model, feature: &str) -> StepResult<Brep> {
-    let mut solid = build(model)?;
+    let mut solid = build_allowing_empty(model)?;
+    if solid.solid_ids().next().is_none() {
+        return Ok(solid);
+    }
     solid.rename_faces(|n| {
         let mut face = n.clone();
         face.feature = feature.to_owned();
@@ -396,7 +400,7 @@ fn apply_origin_scale(
     origin: Option<&crate::ir::Frame>,
     scale: Option<[f64; 3]>,
 ) -> StepResult<Brep> {
-    if origin.is_none() && scale.is_none() {
+    if (origin.is_none() && scale.is_none()) || solid.solid_ids().next().is_none() {
         return Ok(solid);
     }
     let (x, y, z, p) = match origin {
@@ -430,6 +434,9 @@ fn apply_origin_scale(
     Ok(out)
 }
 fn attach(solid: &mut Brep, f: &crate::ir::Frame) -> StepResult<()> {
+    if solid.solid_ids().next().is_none() {
+        return Ok(());
+    }
     // Express imported geometry relative to its source attachment frame.
     let x = vector(f.x);
     let z = vector(f.z);
@@ -1175,6 +1182,10 @@ fn boolean_result(a: &Brep, b: &Brep, op: Boolean) -> StepResult<Brep> {
 }
 
 fn boolean_result_inner(a: &Brep, b: &Brep, op: Boolean) -> StepResult<Brep> {
+    if let Some(exact) = revolve::coaxial_congruent_boolean(a, b, op) {
+        return Ok(exact);
+    }
+    let has_rev = revolve::has_revolution(a) || revolve::has_revolution(b);
     match try_boolean(a, b, op) {
         Ok(out) => {
             if op == Boolean::Cut
@@ -1183,11 +1194,25 @@ fn boolean_result_inner(a: &Brep, b: &Brep, op: Boolean) -> StepResult<Brep> {
             {
                 return Ok(recovered);
             }
+            if has_rev
+                && out.solid_ids().next().is_some()
+                && !each_solid_valid(&out)
+                && let Some(recovered) =
+                    revolve::recover_revolution_boolean(a, b, op, true, try_boolean)
+            {
+                return Ok(recovered);
+            }
             Ok(out)
         }
         Err(err) => {
             if op == Boolean::Cut
                 && let Some(recovered) = prisms::recover_difference(a, b)
+            {
+                return Ok(recovered);
+            }
+            if has_rev
+                && let Some(recovered) =
+                    revolve::recover_revolution_boolean(a, b, op, false, try_boolean)
             {
                 return Ok(recovered);
             }
@@ -1555,6 +1580,12 @@ pub(crate) fn build(m: &Model) -> crate::Result<Brep> {
     build_located(m).map_err(|e| e.error)
 }
 
+pub(crate) fn build_allowing_empty(m: &Model) -> crate::Result<Brep> {
+    build_located_with_cache_opt(m, crate::LanguageVersion::V2, None, true)
+        .map(|(b, _, _, _)| b)
+        .map_err(|e| e.error)
+}
+
 pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
     build_located_with_cache(m, crate::LanguageVersion::V2, None).map(|(b, _, _, _)| b)
 }
@@ -1562,7 +1593,34 @@ pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
 pub(crate) fn build_located_with_cache(
     m: &Model,
     version: crate::LanguageVersion,
+    incremental: Option<&mut crate::cache::IncrementalCache>,
+) -> Result<(Brep, Option<Topology>, usize, crate::cache::CheckpointScope), BuildError> {
+    build_located_with_cache_opt(m, version, incremental, false)
+}
+
+fn can_continue_empty_after(next: Option<&Operation>, allow_empty: bool) -> bool {
+    match next {
+        Some(Operation::Combine { .. } | Operation::CutTool { .. }) => true,
+        Some(Operation::Sweep(next)) => {
+            next.support.is_none()
+                && !matches!(
+                    next.motion,
+                    Motion::Through
+                        | Motion::PlacedThrough(_)
+                        | Motion::PlacedBore(_)
+                        | Motion::Wrap(_)
+                )
+        }
+        None => allow_empty,
+        _ => false,
+    }
+}
+
+pub(crate) fn build_located_with_cache_opt(
+    m: &Model,
+    version: crate::LanguageVersion,
     mut incremental: Option<&mut crate::cache::IncrementalCache>,
+    allow_empty: bool,
 ) -> Result<(Brep, Option<Topology>, usize, crate::cache::CheckpointScope), BuildError> {
     use crate::cache::CheckpointScope;
     let first_err = |e: StepError| BuildError {
@@ -1647,6 +1705,13 @@ pub(crate) fn build_located_with_cache(
             inc.record_executed(1);
         }
         let solid = sweep(&m.first, m.hole.as_ref(), None).map_err(first_err)?;
+        if solid.solid_ids().next().is_none()
+            && !can_continue_empty_after(m.following.first(), allow_empty)
+        {
+            return Err(first_err(
+                format!("{}: boolean removed all material", m.first.feature).into(),
+            ));
+        }
         let mut named: BTreeMap<String, Brep> = BTreeMap::new();
         let feature_kinds: BTreeMap<String, Boolean> = BTreeMap::new();
         if needed.contains(m.first.feature.as_str()) {
@@ -1715,7 +1780,9 @@ pub(crate) fn build_located_with_cache(
                     let Ok(tool) = sweep(f, None, Some(&solid)) else {
                         break;
                     };
-                    if batch_op == Boolean::Cut && has_spline_wall(&tool) {
+                    if tool.solid_ids().next().is_none()
+                        || (batch_op == Boolean::Cut && has_spline_wall(&tool))
+                    {
                         break;
                     }
                     let bb = measure::bbox(&tool);
@@ -1826,7 +1893,7 @@ pub(crate) fn build_located_with_cache(
                     {
                         break;
                     }
-                    if has_spline_wall(&built) {
+                    if built.solid_ids().next().is_none() || has_spline_wall(&built) {
                         break;
                     }
                     let bb = measure::bbox(&built);
@@ -1896,20 +1963,8 @@ pub(crate) fn build_located_with_cache(
         }
         // A named expression supplies both operands. An independent sweep
         // can also follow an empty set. Never export it or use it as support.
-        let can_continue_empty = match m.following.get(op_index + 1) {
-            Some(Operation::Combine { .. } | Operation::CutTool { .. }) => true,
-            Some(Operation::Sweep(next)) => {
-                next.support.is_none()
-                    && !matches!(
-                        next.motion,
-                        Motion::Through
-                            | Motion::PlacedThrough(_)
-                            | Motion::PlacedBore(_)
-                            | Motion::Wrap(_)
-                    )
-            }
-            _ => false,
-        };
+        let can_continue_empty =
+            can_continue_empty_after(m.following.get(op_index + 1), allow_empty);
         let mut scope = CheckpointScope::Any;
         let is_non_terminal = op_index + 1 < m.following.len();
         let prev_name = if op_index == 0 {
@@ -2360,6 +2415,7 @@ pub(crate) fn build_located_with_cache(
                                     }
                                     fb
                                 })
+                                .or_else(|| ellipse::finish(&solid, &selected, *radius, name))
                                 .or_else(|| prism::finish(&solid, edges, *radius, name, true))
                                 .or_else(|| {
                                     let fb = reseamed_fillet(m, edges, *radius, name);
@@ -2514,6 +2570,9 @@ pub(crate) fn build_located_with_cache(
                 count,
                 increment,
             } => {
+                if inputs.is_empty() {
+                    return Err("empty pattern".into());
+                }
                 let mut kind = None;
                 let mut input_tools = Vec::with_capacity(inputs.len());
                 for input in inputs {
@@ -2526,9 +2585,19 @@ pub(crate) fn build_located_with_cache(
                     {
                         return Err("pattern requires like additive or subtractive features".into());
                     }
-                    input_tools.push(named.get(input).ok_or("missing pattern input")?);
+                    let tool = named.get(input).ok_or("missing pattern input")?;
+                    if tool.solid_ids().next().is_some() {
+                        input_tools.push(tool);
+                    }
                 }
                 let action = kind.ok_or("empty pattern")?;
+                feature_kinds.insert(name.clone(), action);
+                if input_tools.is_empty() {
+                    if needed.contains(name.as_str()) {
+                        named.insert(name.clone(), Brep::new());
+                    }
+                    return Ok(solid);
+                }
                 let seed = if let [only] = input_tools.as_slice() {
                     (*only).clone()
                 } else if let Some(merged) = try_union_all(&input_tools) {
@@ -2541,7 +2610,6 @@ pub(crate) fn build_located_with_cache(
                     }
                     group
                 };
-                feature_kinds.insert(name.clone(), action);
                 let mut copies = Vec::with_capacity(count.saturating_sub(1));
                 for i in 1..*count {
                     use crate::ir::PatternStep;
@@ -3018,12 +3086,21 @@ pub(crate) fn build_located_with_cache(
                         label.feature = name.clone();
                         [label]
                     });
-                    mirrored.push(tool);
+                    if tool.solid_ids().next().is_some() {
+                        mirrored.push(tool);
+                    }
                 }
-                if mirrored.is_empty() {
+                if inputs.is_empty() {
                     return Err("empty mirror".into());
                 }
                 let op = kind.ok_or("missing mirror kind")?;
+                if mirrored.is_empty() {
+                    feature_kinds.insert(name.clone(), op);
+                    if needed.contains(name.as_str()) {
+                        named.insert(name.clone(), Brep::new());
+                    }
+                    return Ok(solid);
+                }
                 let tool = if mirrored.len() == 1 {
                     mirrored.pop().ok_or("empty mirror")?
                 } else {
@@ -3087,7 +3164,10 @@ pub(crate) fn build_located_with_cache(
                     return Err(format!("missing or duplicate edge selection for {feature}").into());
                 }
                 let result = if *fillet {
-                    springrep::blend::fillet_edges(&solid, &selected, *radius, name)?
+                    match springrep::blend::fillet_edges(&solid, &selected, *radius, name) {
+                        Ok(body) => body,
+                        Err(e) => ellipse::finish(&solid, &selected, *radius, name).finish(e)?,
+                    }
                 } else {
                     match springrep::blend::chamfer_edges(&solid, &selected, *radius, name) {
                         Ok(body) => body,
@@ -3169,7 +3249,8 @@ pub(crate) fn build_located_with_cache(
                         .map_err(|e| e.context(&f.feature))?
                 };
                 if result.solid_ids().next().is_none()
-                    && (!can_continue_empty || f.op == Boolean::Add)
+                    && (!can_continue_empty
+                        || (f.op == Boolean::Add && tool.solid_ids().next().is_some()))
                 {
                     return Err(format!("{}: boolean removed all material", f.feature).into());
                 }
@@ -3231,6 +3312,16 @@ pub(crate) fn build_located_with_cache(
         }
         prev_solid = saved_before_op;
         op_index += 1;
+    }
+    if solid.solid_ids().next().is_none() && !allow_empty {
+        let feature = m
+            .following
+            .last()
+            .map_or(m.first.feature.as_str(), |op| op.feature_name());
+        return Err(BuildError {
+            op_index: m.following.len().checked_sub(1),
+            error: Error::model(format!("{feature}: boolean removed all material")),
+        });
     }
     Ok((solid, cached_topo, reused_steps, last_scope))
 }

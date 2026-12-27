@@ -8,6 +8,12 @@ Source arguments keep their dimensions through sibling imports, imported tools a
 
 Rust callers can read `ast::Part::version` and `Assembly::version`. Code constructing a `Part` using a struct literal must now provide its language version.
 
+## Elliptic-wall rolling-ball fillets, empty sibling solids, and coaxial revolution Booleans (#198, #199, #200)
+
+- **Elliptic rolling-ball fillets (`#198`)**: When `springrep::blend::fillet_edges` rejects an eccentric extruded elliptic wall meeting a perpendicular planar face, PartUp constructs exact degree-`(5, 2)` rational NURBS rolling-ball patches (preserving exact circular cross-sections of radius $r$, analytic `SURFACE_OF_LINEAR_EXTRUSION(ELLIPSE)` walls, and planar caps) across boss feet, through-hole rims, boss top rims, blind pocket floors, simultaneous opposing ends, and non-XY/placed frames. Radii exceeding wall height, supporting-face clearance, adjacent features, or the inward minimum curvature radius $\min(a,b)^2 / \max(a,b)$ fail explicitly with `E_MODEL`.
+- **Empty sibling imports (`#199`)**: When an imported sibling `.part` evaluates to an empty solid (for example via a disjoint `cut(import: ..., outside: true)`), the empty solid propagates to the parent operation so additive `import(...)` and subtractive `cut(import: ...)` retain parent stock, while a parent operation whose own result is terminal-empty fails in the parent file. Direct builds of an empty part and empty assembly components continue to fail explicitly.
+- **Coaxial full-turn revolution Booleans (`#200`)**: Congruent coaxial full-turn solids of revolution (such as coincident oblate spheroids differing only in starting meridian frame) resolve analytically for union, intersection, and difference without coincident-seam SSI distortion; other revolution Booleans that fail or emit an invalid B-rep retry by rotating an axisymmetric operand's invariant seam.
+
 ## Direct face edits, variable/full-round fillets, angled chamfers, frame drafts, and scaled imports
 
 Following the owner-approved `theironchef/cads-last-stand` (`adapters/threedbuilds.py`, commit `2c47b14d`, Apache-2.0) syntax evidence recorded in `PROVENANCE.md` (with geometric semantics derived independently and marked **inferred** where the adapter text does not settle them):
