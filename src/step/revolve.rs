@@ -10,7 +10,7 @@ use super::util::outward_plane_normal;
 use super::{Boolean, StepResult, each_solid_valid};
 use springrep::{
     geom::{Curve, Surface},
-    math::{Transform, Vec3},
+    math::{Transform, Vec2, Vec3},
     measure,
     tol::LINEAR,
     topo::{Brep, FaceId},
@@ -62,6 +62,81 @@ fn is_self_seam_or_pole(body: &Brep, fid: FaceId, eid: springrep::topo::EdgeId) 
 pub(super) fn has_revolution(body: &Brep) -> bool {
     body.face_ids()
         .any(|id| matches!(body.face(id).surface, Surface::Revolution(_)))
+}
+
+/// Returns `true` when any `Surface::Revolution` face carries a non-degenerate `u`-seam
+/// edge whose coedge pcurves lie off `u ≡ 0 (mod 2π)`. Parallel-circle `v`-seams and
+/// interior slits (where `|Δu| ≉ 2π`) are ignored. External STEP readers reject
+/// revolution `u`-seam curves shifted away from `u = 0` / `2π`.
+pub(super) fn has_off_seam_revolution(body: &Brep) -> bool {
+    for fid in body.face_ids() {
+        let f = body.face(fid);
+        let Surface::Revolution(rev) = &f.surface else {
+            continue;
+        };
+        let Some(axis) = rev.axis.unit() else {
+            continue;
+        };
+        for &lp in &f.loops {
+            for &cid in &body.lp(lp).coedges {
+                let eid = body.coedge(cid).edge;
+                let e = body.edge(eid);
+                if e.is_degenerate() {
+                    continue;
+                }
+                let uses = body.edge_uses(eid);
+                // Deduplicate self-seam edges on `fid` by visiting only the first coedge use.
+                if uses.len() != 2
+                    || uses[0] != cid
+                    || body.coedge_face(uses[0]) != fid
+                    || body.coedge_face(uses[1]) != fid
+                {
+                    continue;
+                }
+                let Some(curve) = &e.curve else {
+                    continue;
+                };
+                let ts: Vec<f64> = (1..=5)
+                    .map(|k| e.range.0 + (e.range.1 - e.range.0) * (k as f64 / 6.))
+                    .collect();
+                let sample_uvs = |c| {
+                    if body.coedge(c).reversed {
+                        let rev_ts: Vec<f64> = ts.iter().rev().copied().collect();
+                        let mut uvs = body.coedge_uvs(c, &rev_ts);
+                        uvs.reverse();
+                        uvs
+                    } else {
+                        body.coedge_uvs(c, &ts)
+                    }
+                };
+                let uv0 = sample_uvs(uses[0]);
+                let uv1 = sample_uvs(uses[1]);
+                if uv0.len() != ts.len() || uv1.len() != ts.len() {
+                    continue;
+                }
+                for ((&t, &u0), &u1) in ts.iter().zip(&uv0).zip(&uv1) {
+                    if !(u0.x.is_finite() && u1.x.is_finite()) {
+                        continue;
+                    }
+                    let p = curve.eval(t);
+                    let d = p - rev.origin;
+                    let r = (d - axis * d.dot(axis)).norm();
+                    if r <= LINEAR * 100. {
+                        continue;
+                    }
+                    // Only `u`-seams have coedges separated by `±2π` in `u`.
+                    if ((u0.x - u1.x).abs() - TAU).abs() > 0.1 {
+                        continue;
+                    }
+                    let du = u0.x.rem_euclid(TAU);
+                    if du.min(TAU - du) > 1e-4 {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Verify that `body` is a single-shell, strictly axisymmetric full-turn solid
@@ -196,6 +271,33 @@ struct FaceSamples {
     z_max: f64,
 }
 
+/// Pick an interior UV projection hint on `fid` strictly away from any revolution axis
+/// so `Surface::project_near` resolves double-cover onto the trimmed half of `fid`.
+fn surface_project_hint(body: &Brep, fid: FaceId) -> Option<Vec2> {
+    let (lo, hi) = measure::face_uv_bounds(body, fid);
+    if !(lo.x.is_finite() && hi.x.is_finite() && lo.y.is_finite() && hi.y.is_finite()) {
+        return None;
+    }
+    let mut hint = Vec2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
+    let f = body.face(fid);
+    if let Surface::Revolution(r) = &f.surface
+        && let Some(axis) = r.axis.unit()
+    {
+        let mut best_r = -1.0f64;
+        for k in 0..8 {
+            let v = lo.y + (hi.y - lo.y) * (k as f64 + 0.5) / 8.;
+            let p = f.surface.eval(hint.x, v);
+            let d = p - r.origin;
+            let rad = (d - axis * d.dot(axis)).norm();
+            if rad > best_r {
+                best_r = rad;
+                hint.y = v;
+            }
+        }
+    }
+    Some(hint)
+}
+
 /// Sample trimmed interior points (with outward normals away from poles) and exact
 /// axial extent `[z_min, z_max]` for one curved face of an axisymmetric solid.
 fn sample_curved_face(body: &Brep, fid: FaceId, origin: Vec3, axis: Vec3) -> Option<FaceSamples> {
@@ -281,9 +383,15 @@ fn faces_geometrically_equal(
                 return false;
             }
             let fits_on = |samples: &[(Vec3, Option<Vec3>)], target: &Brep, tfid: FaceId| -> bool {
+                let Some(hint) = surface_project_hint(target, tfid) else {
+                    return false;
+                };
                 let tf = target.face(tfid);
                 samples.iter().all(|&(p, n_opt)| {
-                    let uv = tf.surface.project(p);
+                    // Use `project_near` with an interior off-axis UV hint so double-covered
+                    // surfaces (e.g. `Surface::Revolution` of an axis-crossing ellipse, cones,
+                    // spindle tori) always project onto `tfid`'s trimmed sheet and orientation.
+                    let uv = tf.surface.project_near(p, hint);
                     if tf.surface.eval(uv.x, uv.y).dist(p) > tol {
                         return false;
                     }
@@ -366,18 +474,25 @@ pub(super) fn coaxial_congruent_boolean(a: &Brep, b: &Brep, op: Boolean) -> Opti
         }
         if let Some(pairs) = match_geometrically_equal_faces(a, &b_rot, info_a.origin, info_a.axis)
         {
-            return Some(match op {
+            return match op {
                 Boolean::Add | Boolean::Intersect => {
-                    let mut out = a.clone();
-                    for (fa, fb) in pairs {
-                        let mut merged = out.face(fa).names.clone();
-                        merged.extend(b.face(fb).names.iter().cloned());
-                        out.set_face_names(fa, merged);
+                    let a_bad = has_off_seam_revolution(a);
+                    let b_bad = has_off_seam_revolution(b);
+                    if a_bad && b_bad {
+                        return None;
                     }
-                    out
+                    let mut out = if a_bad { b.clone() } else { a.clone() };
+                    for (fa, fb) in pairs {
+                        let (keep, other_body, other_fid) =
+                            if a_bad { (fb, a, fa) } else { (fa, b, fb) };
+                        let mut merged = out.face(keep).names.clone();
+                        merged.extend(other_body.face(other_fid).names.iter().cloned());
+                        out.set_face_names(keep, merged);
+                    }
+                    Some(out)
                 }
-                Boolean::Cut => Brep::new(),
-            });
+                Boolean::Cut => Some(Brep::new()),
+            };
         }
     }
     None
@@ -412,7 +527,7 @@ pub(super) fn recover_revolution_boolean(
         if out.solid_ids().next().is_none() {
             return !must_keep;
         }
-        if !each_solid_valid(out) {
+        if !each_solid_valid(out) || has_off_seam_revolution(out) {
             return false;
         }
         let vo = measure::volume(out);
@@ -475,4 +590,292 @@ pub(super) fn recover_revolution_boolean(
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tilted_spheroid(angle: f64, a_diam: f64, b_diam: f64, flip_axis: bool) -> Brep {
+        let cross = |u: [f64; 3], v: [f64; 3]| {
+            [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ]
+        };
+        let unit = |v: [f64; 3]| {
+            let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            [v[0] / n, v[1] / n, v[2] / n]
+        };
+        let raw_y = unit([-0.2, 0.9, 0.35]);
+        let y_axis = if flip_axis {
+            [-raw_y[0], -raw_y[1], -raw_y[2]]
+        } else {
+            raw_y
+        };
+        let u0 = unit(cross(y_axis, [0., 0., 1.]));
+        let w0 = unit(cross(y_axis, u0));
+        let (s, c) = angle.sin_cos();
+        let x = [
+            u0[0] * c + w0[0] * s,
+            u0[1] * c + w0[1] * s,
+            u0[2] * c + w0[2] * s,
+        ];
+        let z = unit(cross(x, y_axis));
+        let src = format!(
+            r#"partdown 2 part "S" {{
+  sketch s on place(origin: [1.5, -2.25, 0.75], z: [{:.16}, {:.16}, {:.16}], x: [{:.16}, {:.16}, {:.16}]) {{
+    p = ellipse({a_diam}, {b_diam}) & rect({}, {b_diam}, center: [{}, 0])
+  }}
+  solid0 = revolve(s, axis: y, at: 0)
+}}
+"#,
+            z[0],
+            z[1],
+            z[2],
+            x[0],
+            x[1],
+            x[2],
+            a_diam / 2.,
+            a_diam / 4.
+        );
+        let parsed = crate::parse(&src).unwrap();
+        let compiled = crate::compile(&parsed, &Default::default()).unwrap();
+        crate::step::build(compiled.model()).unwrap()
+    }
+
+    #[test]
+    fn coaxial_congruent_boolean_hits_analytic_path_on_rotated_spheroids() {
+        let a = tilted_spheroid(0.25, 12., 6., false);
+        let b = tilted_spheroid(1.75, 12., 6., false);
+        let b_flip = tilted_spheroid(2.1, 12., 6., true);
+        let smaller = tilted_spheroid(1.75, 10., 6., false);
+
+        for (lhs, rhs) in [(&a, &b), (&b, &a), (&a, &b_flip)] {
+            for op in [Boolean::Intersect, Boolean::Add] {
+                let out = coaxial_congruent_boolean(lhs, rhs, op)
+                    .expect("congruent tilted spheroids must hit analytic path");
+                assert!(!has_off_seam_revolution(&out));
+                assert!(each_solid_valid(&out));
+            }
+            let cut = coaxial_congruent_boolean(lhs, rhs, Boolean::Cut)
+                .expect("congruent tilted spheroids cut must hit analytic path");
+            assert!(cut.solid_ids().next().is_none());
+        }
+        assert!(coaxial_congruent_boolean(&a, &smaller, Boolean::Intersect).is_none());
+    }
+
+    #[test]
+    fn closed_meridian_torus_and_partial_revolution_are_not_flagged_off_seam() {
+        let build_src = |src: &str| {
+            let parsed = crate::parse(src).unwrap();
+            let compiled = crate::compile(&parsed, &Default::default()).unwrap();
+            crate::step::build(compiled.model()).unwrap()
+        };
+
+        // Closed meridian offset from axis has both a meridian u-seam and a parallel circle v-seam.
+        let torus = build_src(
+            r#"partdown 2 part "EllipticTorus" {
+  sketch s on xy { e = ellipse(4, 2, center: [10, 0]) }
+  ring = revolve(s, axis: y, at: 0)
+}"#,
+        );
+        assert!(has_revolution(&torus));
+        assert!(
+            !has_off_seam_revolution(&torus),
+            "valid closed-meridian revolution must not be flagged off-seam on its v-seam"
+        );
+
+        // Cutting a slot through the elliptic torus remains valid and clean on STEP round-trip.
+        let notched = build_src(
+            r#"partdown 2 part "NotchedTorus" {
+  sketch s on xy { e = ellipse(4, 2, center: [10, 0]) }
+  ring = revolve(s, axis: y, at: 0)
+  sketch c on xy { b = rect(6, 6, center: [10, 0]) }
+  notch = cut(c, depth: 4, from: -2)
+}"#,
+        );
+        assert!(each_solid_valid(&notched));
+        assert!(!has_off_seam_revolution(&notched));
+
+        // Partial-sector revolution must also pass without false positives.
+        let partial = build_src(
+            r#"partdown 2 part "HalfSpheroid" {
+  sketch s on xy { p = ellipse(12, 6) & rect(6, 6, center: [3, 0]) }
+  half = revolve(s, axis: y, at: 0, angle: 180 deg)
+}"#,
+        );
+        assert!(has_revolution(&partial));
+        assert!(!has_off_seam_revolution(&partial));
+        assert!(axisymmetric_info(&partial).is_none());
+    }
+
+    #[test]
+    fn off_seam_revolution_detects_general_and_pi_u_shifts() {
+        use std::f64::consts::PI;
+
+        // 1. Raw SSI intersection of two rotated tilted spheroids produces an off-seam u-seam.
+        let a = tilted_spheroid(0.25, 12., 6., false);
+        let b = tilted_spheroid(1.25, 12., 6., false);
+        assert!(!has_off_seam_revolution(&a));
+        let raw_hit = [(&a, &b), (&b, &a)].iter().any(|(lhs, rhs)| {
+            springrep::boolean::intersection(lhs, rhs)
+                .is_ok_and(|raw| has_off_seam_revolution(&raw))
+        });
+        assert!(raw_hit, "expected raw rotated-spheroid SSI to go off-seam");
+
+        // 2. Explicit u-seam shifted by both `1.0 rad` and exact `π` on a full-ellipse
+        //    barrel (`Surface::Revolution(Curve::Ellipse)` bounded by two caps, no poles).
+        let barrel_src = r#"partdown 2 part "Barrel" {
+  sketch s on xy {
+    p = ellipse(12, 8) & rect(6, 4, center: [3, 0])
+  }
+  b = revolve(s, axis: y, at: 0)
+}"#;
+        let barrel = {
+            let p = crate::parse(barrel_src).unwrap();
+            let c = crate::compile(&p, &Default::default()).unwrap();
+            crate::step::build(c.model()).unwrap()
+        };
+        assert!(!has_off_seam_revolution(&barrel));
+        let rev_fid = barrel
+            .face_ids()
+            .find(|&id| matches!(barrel.face(id).surface, Surface::Revolution(_)))
+            .expect("expected Surface::Revolution face");
+        let (origin, axis) = match &barrel.face(rev_fid).surface {
+            Surface::Revolution(r) => (r.origin, r.axis.unit().unwrap()),
+            _ => unreachable!(),
+        };
+
+        for shift in [1.0_f64, PI] {
+            let rot = Transform::rotation(origin, axis, -shift);
+            let mut pieces = Vec::new();
+            for fid in barrel.face_ids() {
+                let f = barrel.face(fid);
+                let surf = if fid == rev_fid {
+                    f.surface.transformed(&rot)
+                } else {
+                    f.surface.clone()
+                };
+                let mut loops = Vec::new();
+                for &lp in &f.loops {
+                    let mut spans = Vec::new();
+                    for &cid in &barrel.lp(lp).coedges {
+                        let co = barrel.coedge(cid);
+                        let e = barrel.edge(co.edge);
+                        if let Some(c) = &e.curve {
+                            let (t0, t1) = if co.reversed {
+                                (e.range.1, e.range.0)
+                            } else {
+                                (e.range.0, e.range.1)
+                            };
+                            spans.push(springrep::sew::Span {
+                                curve: c.clone(),
+                                t0,
+                                t1,
+                            });
+                        }
+                    }
+                    loops.push(spans);
+                }
+                pieces.push(springrep::sew::Piece::bounded(surf, loops, "off"));
+            }
+            let sewn = springrep::sew::sew(&pieces, LINEAR, "off")
+                .expect("expected off-seam barrel to sew");
+            assert!(
+                has_off_seam_revolution(&sewn),
+                "expected off-seam detection for u shift = {shift}"
+            );
+        }
+    }
+
+    #[test]
+    fn faces_geometrically_equal_handles_high_eccentricity_reversed_and_asymmetric_vases() {
+        // 1. High-eccentricity 20:1 oblate spheroid: analytic Curve::Ellipse vs STEP-roundtripped
+        //    Curve::Nurbs twin must still match via `project_near`.
+        let flat_a = tilted_spheroid(0.3, 40., 2., false);
+        let flat_b = tilted_spheroid(1.6, 40., 2., false);
+        let step = springrep::step::write(&flat_b, "flat").unwrap();
+        let flat_b_nurbs = springrep::step::read_part(step.as_bytes(), "flat").unwrap();
+        assert!(
+            coaxial_congruent_boolean(&flat_a, &flat_b_nurbs, Boolean::Intersect).is_some(),
+            "20:1 oblate spheroid analytic vs STEP-roundtripped NURBS twin must match"
+        );
+
+        // 2. Thin flat oblate spheroid (100:1) vs an opposite-oriented inner cavity face on the
+        //    exact same surface must be rejected by `faces_geometrically_equal`.
+        let src_cavity = r#"partdown 2 part "Cavity" {
+  sketch b on xy { r = rect(60, 60) }
+  box0 = extrude(b, 10, from: -5)
+  sketch s on xy { p = ellipse(40, 0.4) & rect(20, 0.4, center: [10, 0]) }
+  cav = cut(s, axis: y, at: 0)
+}"#;
+        let cavity_brep = {
+            let p = crate::parse(src_cavity).unwrap();
+            let c = crate::compile(&p, &Default::default()).unwrap();
+            crate::step::build(c.model()).unwrap()
+        };
+        let solid_thin = {
+            let p = crate::parse(
+                r#"partdown 2 part "Thin" {
+  sketch s on xy { p = ellipse(40, 0.4) & rect(20, 0.4, center: [10, 0]) }
+  s0 = revolve(s, axis: y, at: 0)
+}"#,
+            )
+            .unwrap();
+            let c = crate::compile(&p, &Default::default()).unwrap();
+            crate::step::build(c.model()).unwrap()
+        };
+        let fa = solid_thin.face_ids().next().unwrap();
+        let fb_cav = cavity_brep
+            .face_ids()
+            .find(|&id| matches!(cavity_brep.face(id).surface, Surface::Revolution(_)))
+            .expect("expected inward revolution cavity face");
+        let ia = axisymmetric_info(&solid_thin).unwrap();
+        assert!(
+            !faces_geometrically_equal(&solid_thin, fa, &cavity_brep, fb_cav, ia.origin, ia.axis),
+            "outward thin spheroid face must never match opposite-oriented inner cavity face"
+        );
+
+        // 3. Multi-face asymmetric spline vase (rotated & anti-parallel axis matches; axially
+        //    inverted z -> -z does NOT match).
+        let make_vase = |angle: f64, invert_profile: bool, flip_axis: bool| {
+            let (s, c) = angle.sin_cos();
+            let (z, x) = if flip_axis {
+                ([-s, c, 0.], [c, s, 0.])
+            } else {
+                ([s, -c, 0.], [c, s, 0.])
+            };
+            let pts = if invert_profile {
+                // Axially inverted vase (wide at y = 0, narrow at y = 6): same volume/bbox,
+                // different 3D shape.
+                "path([0, 0], line([4, 0]), spline([[3.2, 2], [2.4, 4], [2, 6]]), line([0, 6]))"
+            } else if flip_axis {
+                // Reversed y-axis: place the same 3D solid (`z ∈ [0, 6]`) using negative local y.
+                "path([0, 0], line([2, 0]), spline([[2.4, -2], [3.2, -4], [4, -6]]), line([0, -6]))"
+            } else {
+                "path([0, 0], line([2, 0]), spline([[2.4, 2], [3.2, 4], [4, 6]]), line([0, 6]))"
+            };
+            let src = format!(
+                r#"partdown 2 part "Vase" {{
+  sketch p on place(origin: [0, 0, 0], z: [{:.16}, {:.16}, {:.16}], x: [{:.16}, {:.16}, {:.16}]) {{
+    outline = {pts}
+  }}
+  v = revolve(p, axis: y, at: 0)
+}}"#,
+                z[0], z[1], z[2], x[0], x[1], x[2]
+            );
+            let parsed = crate::parse(&src).unwrap();
+            let compiled = crate::compile(&parsed, &Default::default()).unwrap();
+            crate::step::build(compiled.model()).unwrap()
+        };
+        let vase_a = make_vase(0.2, false, false);
+        let vase_b = make_vase(1.4, false, false);
+        let vase_flip = make_vase(1.9, false, true);
+        let vase_inv = make_vase(0.2, true, false);
+        assert!(coaxial_congruent_boolean(&vase_a, &vase_b, Boolean::Intersect).is_some());
+        assert!(coaxial_congruent_boolean(&vase_a, &vase_flip, Boolean::Intersect).is_some());
+        assert!(coaxial_congruent_boolean(&vase_a, &vase_inv, Boolean::Intersect).is_none());
+    }
 }
