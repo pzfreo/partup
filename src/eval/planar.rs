@@ -847,8 +847,19 @@ impl SketchEval<'_> {
             }
         };
         let r = a.dist(c);
-        if (b.dist(c) - r).abs() > 1e-7 {
-            return Err(Error::model("unequal arc radii"));
+        let r_end = b.dist(c);
+        let delta = (r_end - r).abs();
+        if delta > 1e-7 {
+            let msg = if delta < 1e-4 {
+                format!(
+                    "unequal arc radii: start radius {r:.7} mm vs end radius {r_end:.7} mm (delta {delta:.7} mm); use higher-precision center coordinates, or arc(end, radius: R) / arc(end, through: pt)"
+                )
+            } else {
+                format!(
+                    "unequal arc radii: start radius {r:.4} mm vs end radius {r_end:.4} mm (delta {delta:.4} mm); use higher-precision center coordinates, or arc(end, radius: R) / arc(end, through: pt)"
+                )
+            };
+            return Err(Error::model(msg));
         }
         let a0 = angle(a - c);
         let delta = angle(b - c) - a0;

@@ -34,6 +34,19 @@ pub(crate) fn print_survey(file: &Path, report: &SurveyReport, warnings: &[Strin
                 "refused": report.face_accounting.refused_faces,
                 "unexplained": report.face_accounting.unexplained_faces,
             },
+            "hole_summary": {
+                "through_count": report.hole_summary.through_count,
+                "blind_count": report.hole_summary.blind_count,
+                "unknown_count": report.hole_summary.unknown_count,
+                "groups": report.hole_summary.groups.iter().map(|g| json!({
+                    "kind": g.kind,
+                    "through": g.through,
+                    "diameter_mm": g.diameter_mm,
+                    "axis": g.axis,
+                    "count": g.count,
+                    "feature_ids": g.feature_ids,
+                })).collect::<Vec<_>>(),
+            },
             "features": report.features.iter().map(|f| json!({
                 "id": f.id,
                 "category": f.category,
@@ -89,6 +102,18 @@ pub(crate) fn print_survey(file: &Path, report: &SurveyReport, warnings: &[Strin
         report.face_accounting.refused_faces,
         report.face_accounting.unexplained_faces,
     );
+    let hs = &report.hole_summary;
+    if hs.through_count + hs.blind_count + hs.unknown_count > 0 {
+        let unk = if hs.unknown_count > 0 {
+            format!(", {} unclassified", hs.unknown_count)
+        } else {
+            String::new()
+        };
+        println!(
+            "  hole_summary: {} through, {} blind{unk}",
+            hs.through_count, hs.blind_count
+        );
+    }
 
     if !report.repeated_features.is_empty() {
         println!("\nRepeated features ({}):", report.repeated_features.len());

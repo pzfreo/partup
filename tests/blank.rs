@@ -57,7 +57,7 @@ fn cli() {
         if code == 0 {
             assert_eq!(
                 String::from_utf8(out.stdout).unwrap().trim(),
-                "Gauge blank: 32 x 18.5 x 4 mm"
+                "Gauge blank: 32 x 18.5 x 4 mm\ntopology: 1 solid, genus 0, 0 voids"
             );
         }
     }

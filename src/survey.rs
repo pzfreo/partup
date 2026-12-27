@@ -87,6 +87,27 @@ pub struct SurveyPattern {
     pub faces: Vec<usize>,
 }
 
+/// One grouped summary of recognized holes or slots sharing kind, through/blind status,
+/// diameter/width, and axis direction.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SurveyHoleGroup {
+    pub kind: String,
+    pub through: Option<bool>,
+    pub diameter_mm: Option<f64>,
+    pub axis: Option<[f64; 3]>,
+    pub count: usize,
+    pub feature_ids: Vec<String>,
+}
+
+/// Top-level through vs blind hole/slot summary for `partup survey`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SurveyHoleSummary {
+    pub through_count: usize,
+    pub blind_count: usize,
+    pub unknown_count: usize,
+    pub groups: Vec<SurveyHoleGroup>,
+}
+
 /// Complete plain-terms feature and AP242 PMI survey of a STEP or Partdown solid.
 #[derive(Debug, Clone)]
 pub struct SurveyReport {
@@ -95,6 +116,7 @@ pub struct SurveyReport {
     pub solids: usize,
     pub faces: usize,
     pub face_accounting: SurveyFaceAccounting,
+    pub hole_summary: SurveyHoleSummary,
     pub features: Vec<SurveyFeature>,
     pub repeated_features: Vec<SurveyPattern>,
     pub pmi: SurveyPmiSummary,
@@ -636,6 +658,189 @@ pub(super) fn describe_record(rec: &Record) -> String {
     }
 }
 
+fn canonical_axis(v: [f64; 3]) -> Option<[f64; 3]> {
+    let norm = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if !(norm.is_finite() && norm > 1e-9) {
+        return None;
+    }
+    let mut u = [v[0] / norm, v[1] / norm, v[2] / norm];
+    let flip = u
+        .iter()
+        .find(|&&c| c.abs() > 1e-4)
+        .is_some_and(|&c| c < 0.0);
+    if flip {
+        u = [-u[0], -u[1], -u[2]];
+    }
+    for c in &mut u {
+        if c.abs() < 1e-9 {
+            *c = 0.0;
+        }
+    }
+    Some(u)
+}
+
+fn axis_from_str(s: &str) -> Option<[f64; 3]> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "x" | "+x" | "-x" => Some([1.0, 0.0, 0.0]),
+        "y" | "+y" | "-y" => Some([0.0, 1.0, 0.0]),
+        "z" | "+z" | "-z" => Some([0.0, 0.0, 1.0]),
+        _ => None,
+    }
+}
+
+fn axis_param(p: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<[f64; 3]> {
+    for &k in keys {
+        if let Some(v) = pos_param(p, &[k]).and_then(canonical_axis) {
+            return Some(v);
+        }
+        if let Some(s) = p.get(k).and_then(Value::as_str)
+            && let Some(v) = axis_from_str(s)
+        {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn slot_depth_axis(p: &serde_json::Map<String, Value>) -> Option<[f64; 3]> {
+    let a = p.get("long_axis").and_then(Value::as_str)?;
+    let b = p.get("width_axis").and_then(Value::as_str)?;
+    match (a, b) {
+        ("x", "y") | ("y", "x") => Some([0.0, 0.0, 1.0]),
+        ("x", "z") | ("z", "x") => Some([0.0, 1.0, 0.0]),
+        ("y", "z") | ("z", "y") => Some([1.0, 0.0, 0.0]),
+        _ => None,
+    }
+}
+
+fn build_hole_summary(features: &[SurveyFeature]) -> SurveyHoleSummary {
+    type Key = (String, u8, Option<i64>, Option<[i64; 3]>);
+    let mut through_count = 0usize;
+    let mut blind_count = 0usize;
+    let mut unknown_count = 0usize;
+    let mut grouped: BTreeMap<Key, SurveyHoleGroup> = BTreeMap::new();
+
+    for feat in features {
+        if !matches!(feat.category.as_str(), "hole" | "slot") {
+            continue;
+        }
+        // `countersinks` records duplicate parent `holes` records that carry `csink`.
+        if feat.family == "countersinks" {
+            continue;
+        }
+        let Some(p) = feat.parameters.as_object() else {
+            continue;
+        };
+        // Skip superseded legacy records (e.g. replaced by annular_grooves) and external threads.
+        if p.get("superseded_by").is_some_and(|v| !v.is_null()) {
+            continue;
+        }
+        if feat.family == "modelled_threads"
+            && p.get("side").and_then(Value::as_str) != Some("internal")
+        {
+            continue;
+        }
+        let through =
+            p.get("through")
+                .and_then(Value::as_bool)
+                .or_else(|| {
+                    p.get("bottom").and_then(Value::as_str).and_then(|b| {
+                        match b.to_ascii_lowercase().as_str() {
+                            "through" => Some(true),
+                            "flat" | "drill_point" | "conical" | "blind" | "spherical"
+                            | "round" => Some(false),
+                            _ => None,
+                        }
+                    })
+                })
+                .or(match feat.family.as_str() {
+                    "slots" | "oriented_slots" | "rectangular_through_notches" => Some(true),
+                    "rectangular_blind_slots"
+                    | "round_bottom_blind_slots"
+                    | "semicircular_blind_slots" => Some(false),
+                    _ => None,
+                });
+        match through {
+            Some(true) => through_count += 1,
+            Some(false) => blind_count += 1,
+            None => unknown_count += 1,
+        }
+        let diameter_mm = match feat.family.as_str() {
+            "double_d_bores" => num_param(p, &["major_diameter", "diameter"]),
+            "round_bottom_blind_slots" => num_param(p, &["width"]).or_else(|| {
+                let fw = num_param(p, &["flat_width"])?;
+                let r = num_param(p, &["radius"])?;
+                Some(fw + 2.0 * r)
+            }),
+            "semicircular_blind_slots" => {
+                num_param(p, &["width"]).or_else(|| num_param(p, &["radius"]).map(|r| 2.0 * r))
+            }
+            _ if feat.category == "hole" => num_param(p, &["diameter"]),
+            _ => {
+                num_param(p, &["width"]).or_else(|| num_param(p, &["end_radius"]).map(|r| 2.0 * r))
+            }
+        };
+        let axis = match feat.family.as_str() {
+            "semicircular_blind_slots" => axis_param(p, &["opening", "depth_axis", "normal"]),
+            "round_bottom_blind_slots" | "rectangular_blind_slots" => {
+                axis_param(p, &["depth_axis", "normal"]).or_else(|| slot_depth_axis(p))
+            }
+            _ if feat.category == "slot" => axis_param(p, &["depth_axis", "normal"])
+                .or_else(|| slot_depth_axis(p))
+                .or_else(|| axis_param(p, &["axis"])),
+            _ => axis_param(p, &["axis", "normal", "depth_axis"]),
+        };
+
+        let through_tag = match through {
+            Some(true) => 0u8,
+            Some(false) => 1u8,
+            None => 2u8,
+        };
+        let dia_key = diameter_mm.map(|d| (d * 1000.0).round() as i64);
+        let axis_key = axis.map(|a| {
+            [
+                (a[0] * 1000.0).round() as i64,
+                (a[1] * 1000.0).round() as i64,
+                (a[2] * 1000.0).round() as i64,
+            ]
+        });
+        let key: Key = (feat.category.clone(), through_tag, dia_key, axis_key);
+        grouped
+            .entry(key)
+            .and_modify(|g| {
+                g.count += 1;
+                g.feature_ids.push(feat.id.clone());
+            })
+            .or_insert_with(|| SurveyHoleGroup {
+                kind: feat.category.clone(),
+                through,
+                diameter_mm,
+                axis,
+                count: 1,
+                feature_ids: vec![feat.id.clone()],
+            });
+    }
+
+    let mut groups: Vec<SurveyHoleGroup> = grouped.into_values().collect();
+    groups.sort_by(|a, b| {
+        b.count
+            .cmp(&a.count)
+            .then_with(|| a.kind.cmp(&b.kind))
+            .then_with(|| {
+                b.diameter_mm
+                    .unwrap_or(-1.0)
+                    .total_cmp(&a.diameter_mm.unwrap_or(-1.0))
+            })
+    });
+
+    SurveyHoleSummary {
+        through_count,
+        blind_count,
+        unknown_count,
+        groups,
+    }
+}
+
 /// Survey a STEP model's recognized features, repeated patterns, and AP242 semantic PMI
 /// in plain engineering terms.
 pub fn survey_step_bytes(bytes: &[u8], name: &str) -> Result<SurveyReport> {
@@ -809,12 +1014,15 @@ pub fn survey_step_bytes_part(
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| name.to_owned());
 
+    let hole_summary = build_hole_summary(&features);
+
     Ok(SurveyReport {
         schema_version: doc.schema_version,
         name: resolved_name,
         solids: loaded.part.solids.len(),
         faces: loaded.part.faces.len(),
         face_accounting: accounting,
+        hole_summary,
         features,
         repeated_features,
         pmi: extracted_pmi.summary,
@@ -1057,5 +1265,63 @@ part "BearingPlate" {
             report.changed[0].summary,
             "position Ø0.1 mm | A -> position Ø0.2 mm | A"
         );
+    }
+
+    #[test]
+    fn hole_summary_groups_through_and_blind_openings() {
+        let compiled = crate::compile(
+            &crate::parse(
+                r#"partdown 2 part "HolePlate" {
+                    sketch s on xy { o = rect(40, 24) }
+                    plate = extrude(s, 8)
+                    thru = hole(plate.top, at: [[-10, 0], [0, 0]], d: 4)
+                    blind = hole(plate.top, at: [[10, 0]], d: 6, depth: 3)
+                    sketch sl on xy { a = slot(from: [-5, 7], to: [5, 7], width: 3) }
+                    c = cut(sl)
+                }"#,
+            )
+            .unwrap(),
+            &Default::default(),
+        )
+        .unwrap();
+        let report = compiled.survey().unwrap();
+        assert_eq!(report.hole_summary.through_count, 3);
+        assert_eq!(report.hole_summary.blind_count, 1);
+        assert_eq!(report.hole_summary.unknown_count, 0);
+        let thru_holes = report
+            .hole_summary
+            .groups
+            .iter()
+            .find(|g| g.kind == "hole" && g.through == Some(true))
+            .expect("through hole group");
+        assert_eq!(thru_holes.count, 2);
+        assert!((thru_holes.diameter_mm.unwrap() - 4.0).abs() < 1e-4);
+        assert_eq!(thru_holes.axis, Some([0.0, 0.0, 1.0]));
+        let blind_holes = report
+            .hole_summary
+            .groups
+            .iter()
+            .find(|g| g.kind == "hole" && g.through == Some(false))
+            .expect("blind hole group");
+        assert_eq!(blind_holes.count, 1);
+        assert!((blind_holes.diameter_mm.unwrap() - 6.0).abs() < 1e-4);
+
+        // Countersunk through hole must not be double-counted as an extra unknown hole.
+        let csink = crate::compile(
+            &crate::parse(
+                r#"partdown 2 part "CsinkPlate" {
+                    sketch s on xy { o = rect(30, 20) }
+                    plate = extrude(s, 8)
+                    h = hole(plate.top, at: [[0, 0]], d: 4, countersink_d: 8)
+                }"#,
+            )
+            .unwrap(),
+            &Default::default(),
+        )
+        .unwrap();
+        let cs_rep = csink.survey().unwrap();
+        assert_eq!(cs_rep.hole_summary.through_count, 1);
+        assert_eq!(cs_rep.hole_summary.blind_count, 0);
+        assert_eq!(cs_rep.hole_summary.unknown_count, 0);
     }
 }

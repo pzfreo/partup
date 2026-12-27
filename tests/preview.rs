@@ -19,7 +19,11 @@ fn preview_is_a_snapshot_across_clips_views_and_edits() {
         (RenderView::Top, vec![ClipPlane::parse("z=3").unwrap()]),
         (RenderView::Sheet, vec![]),
     ] {
-        let opts = RenderOptions { view, clips };
+        let opts = RenderOptions {
+            view,
+            clips,
+            ..Default::default()
+        };
         assert_eq!(
             preview.render_png_report(&opts).unwrap(),
             body.render_png_report(&opts).unwrap()

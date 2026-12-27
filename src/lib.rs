@@ -26,7 +26,10 @@ pub use assembly::{
     compile_assembly_report_with_options, compile_assembly_with, compile_assembly_with_options,
     is_assembly,
 };
-pub use audit::{AuditOptions, AuditReport, AuditSeverity, AuditWarning, WallMeasurement};
+pub use audit::{
+    AuditOptions, AuditReport, AuditSeverity, AuditWarning, SolidTopology, TopologySummary,
+    WallMeasurement,
+};
 pub use cache::{BuildStats, IncrementalCache};
 pub use error::{Error, ErrorKind, Location, Result};
 pub use eval::{
@@ -139,6 +142,11 @@ impl Compiled {
         audit::measure_min_wall(&self.solid)
     }
 
+    /// Compute exact Euler-Poincaré topology (`genus`, `voids`, `shells`, `per_solid`).
+    pub fn topology(&self) -> TopologySummary {
+        audit::topology_of(&self.solid)
+    }
+
     /// Audit the compiled solid for validity, thin walls, suspect fillets,
     /// sliver faces, vanished finishes, and mesh/edge gaps.
     pub fn audit(&self, options: &AuditOptions) -> AuditReport {
@@ -187,14 +195,15 @@ pub use inspect::{
 };
 mod render;
 pub use render::{
-    ClipAxis, ClipPlane, CrossSection, DEFAULT_SLICE_COUNT, Preview, RenderOptions, RenderOutput,
-    RenderView, parse_slice_spec, render_png, render_png_with,
+    ClipAxis, ClipPlane, CrossSection, DEFAULT_SLICE_COUNT, Preview, RenderFocus, RenderOptions,
+    RenderOutput, RenderView, parse_slice_spec, render_png, render_png_with,
 };
 #[cfg(feature = "survey")]
 mod survey;
 #[cfg(feature = "survey")]
 pub use survey::{
     PmiDiffItem, PmiDiffReport, PmiReviewItem, RankedDiffReport, RankedDifference, SurveyDatum,
-    SurveyFaceAccounting, SurveyFeature, SurveyPattern, SurveyPmiItem, SurveyPmiSummary,
-    SurveyReport, diff_step_bytes_ranked, survey_step_bytes, survey_step_bytes_part,
+    SurveyFaceAccounting, SurveyFeature, SurveyHoleGroup, SurveyHoleSummary, SurveyPattern,
+    SurveyPmiItem, SurveyPmiSummary, SurveyReport, diff_step_bytes_ranked, survey_step_bytes,
+    survey_step_bytes_part,
 };

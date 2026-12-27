@@ -1,6 +1,6 @@
 //! CLI formatting and check-report helpers for `partup audit` and `partup check`.
 
-use partup::{AuditReport, AuditSeverity, CheckResult, HealReport, Location};
+use partup::{AuditReport, AuditSeverity, CheckResult, HealReport, Location, TopologySummary};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -58,6 +58,24 @@ pub fn failed_check_diagnostics(
         .collect()
 }
 
+pub fn topology_json(topology: &TopologySummary) -> Value {
+    json!({
+        "solids": topology.solids,
+        "shells": topology.shells,
+        "genus": topology.genus,
+        "voids": topology.voids,
+        "per_solid": topology
+            .per_solid
+            .iter()
+            .map(|s| json!({
+                "genus": s.genus,
+                "voids": s.voids,
+                "faces": s.faces,
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
 pub fn audit_report_json(report: &AuditReport) -> Value {
     let min_wall = report.min_wall.as_ref().map(|w| {
         json!({
@@ -91,6 +109,7 @@ pub fn audit_report_json(report: &AuditReport) -> Value {
         "solid_valid": report.solid_valid,
         "solids": report.solids,
         "faces": report.faces,
+        "topology": topology_json(&report.topology),
         "min_wall": min_wall,
         "warnings": warnings,
     })
@@ -159,6 +178,7 @@ pub fn print_audit(v: &AuditView<'_>) -> bool {
         "{} [{status}]: {} solid(s), {} face(s), valid={}",
         v.name, v.report.solids, v.report.faces, v.report.solid_valid
     );
+    println!("  topology: {}", v.report.topology.format_short());
     if let Some(w) = &v.report.min_wall {
         println!(
             "  min_wall: {:.4} mm ({}, faces #{} and #{})",

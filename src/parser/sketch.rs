@@ -178,45 +178,52 @@ impl Reader<'_> {
             }
             let kind = self.ident()?;
             self.expect("(")?;
-            if kind == "spline" {
-                let points = self.spline_samples()?;
-                let (start, end) = if self.take(",") {
-                    self.expect("smooth")?;
-                    self.expect(":")?;
-                    match self.ident()? {
-                        "start" => (true, false),
-                        "end" => (false, true),
-                        "both" => (true, true),
-                        _ => return Err(self.error("expected start, end or both")),
-                    }
-                } else {
-                    (false, false)
-                };
-                self.expect(")")?;
-                steps.push(Step::Spline(Box::new(points), start, end));
-                continue;
-            }
-            let end = self.coord()?;
-            let step = match kind {
-                "line" => Step::Line(end),
-                "arc" => {
-                    self.expect(",")?;
-                    let spec = self.ident()?;
-                    self.expect(":")?;
-                    Step::Arc(
-                        end,
-                        match spec {
-                            "through" => ArcSpec::Through(self.coord()?),
-                            "center" => ArcSpec::Center(self.coord()?, self.way()?),
-                            "radius" => ArcSpec::Radius(self.expr()?, self.way()?),
-                            _ => return Err(self.error("expected through, center or radius")),
-                        },
-                    )
+            let step = self.in_context(format!("{kind}(...)"), |r| {
+                if kind == "spline" {
+                    let points = r.spline_samples()?;
+                    let (start, end) = if r.take(",") {
+                        r.expect("smooth")?;
+                        r.expect(":")?;
+                        match r.ident()? {
+                            "start" => (true, false),
+                            "end" => (false, true),
+                            "both" => (true, true),
+                            _ => return Err(r.error("expected start, end or both")),
+                        }
+                    } else {
+                        (false, false)
+                    };
+                    r.expect(")")?;
+                    return Ok(Step::Spline(Box::new(points), start, end));
                 }
-                _ => return Err(self.error("expected line or arc")),
-            };
+                let end = r.coord()?;
+                let step = match kind {
+                    "line" => Step::Line(end),
+                    "arc" => {
+                        r.expect(",")?;
+                        let spec = r.ident()?;
+                        r.expect(":")?;
+                        Step::Arc(
+                            end,
+                            match spec {
+                                "through" => ArcSpec::Through(r.coord()?),
+                                "center" => ArcSpec::Center(r.coord()?, r.way()?),
+                                "radius" => ArcSpec::Radius(r.expr()?, r.way()?),
+                                "via" => {
+                                    return Err(r.error(
+                                        "expected through, center or radius (hint: use 'through:', not 'via:')",
+                                    ));
+                                }
+                                _ => return Err(r.error("expected through, center or radius")),
+                            },
+                        )
+                    }
+                    _ => return Err(r.error("expected line or arc")),
+                };
+                r.expect(")")?;
+                Ok(step)
+            })?;
             steps.push(step);
-            self.expect(")")?;
         }
         if stroke {
             return Err(self.error("missing stroke width"));
@@ -366,261 +373,7 @@ impl Reader<'_> {
             if !self.take("(") {
                 Profile::Reference(kind.into())
             } else {
-                let p = match kind {
-                    "text" => {
-                        let value = self.string()?;
-                        self.arg("height")?;
-                        let height = self.expr()?;
-                        self.arg("font")?;
-                        let font = self.ident()?.to_owned();
-                        self.arg("at")?;
-                        let at = self.coord()?;
-                        self.arg("align")?;
-                        self.expect("center")?;
-                        Profile::Text {
-                            value,
-                            height,
-                            font,
-                            at,
-                        }
-                    }
-                    "gear" => {
-                        let teeth = self.expr()?;
-                        self.arg("module")?;
-                        let module = self.expr()?;
-                        let (mut backlash, mut turn, mut pressure) = (None, None, None);
-                        let (mut arcs, mut inside) = (None, None);
-                        let mut first_unsupported = None;
-                        while self.take(",") {
-                            self.skip();
-                            let opt_start = self.snapshot();
-                            let k = self.ident()?;
-                            self.expect(":")?;
-                            match k {
-                                "pressure_angle" if pressure.is_none() => {
-                                    pressure = Some(self.expr()?)
-                                }
-                                "backlash" if backlash.is_none() => backlash = Some(self.expr()?),
-                                "turn" if turn.is_none() => turn = Some(self.expr()?),
-                                "arcs" if arcs.is_none() => {
-                                    let val = self.take("true");
-                                    if !val {
-                                        self.expect("false")?;
-                                    }
-                                    first_unsupported.get_or_insert(opt_start);
-                                    arcs = Some(val);
-                                }
-                                "inside" if inside.is_none() => {
-                                    let val = self.take("true");
-                                    if !val {
-                                        self.expect("false")?;
-                                    }
-                                    first_unsupported.get_or_insert(opt_start);
-                                    inside = Some(val);
-                                }
-                                _ => return Err(self.error("invalid gear option")),
-                            }
-                        }
-                        if let Some(pos) = first_unsupported {
-                            self.restore(pos);
-                            let msg = match (arcs, inside) {
-                                (Some(true), Some(true)) | (Some(false), Some(false)) => {
-                                    "unsupported internal gear arcs convention"
-                                }
-                                (Some(true), Some(false)) | (Some(_), None) => {
-                                    "unsupported gear arcs convention"
-                                }
-                                (Some(false), Some(true)) | (None, Some(_)) => {
-                                    "unsupported internal gear option"
-                                }
-                                (None, None) => unreachable!(),
-                            };
-                            return Err(self.error(msg));
-                        }
-                        Profile::Gear {
-                            teeth,
-                            module,
-                            backlash,
-                            pressure,
-                            turn,
-                        }
-                    }
-                    "outline" => Profile::Outline,
-                    "rect" => {
-                        let w = self.expr()?;
-                        self.expect(",")?;
-                        Profile::Rect(w, self.expr()?, self.options2d(true, true)?)
-                    }
-                    "ellipse" => {
-                        let w = self.expr()?;
-                        self.expect(",")?;
-                        Profile::Ellipse(w, self.expr()?, self.options2d(false, false)?.center)
-                    }
-                    "circle" => {
-                        let radius = self.take("r");
-                        if !radius {
-                            self.expect("d")?;
-                        }
-                        self.expect(":")?;
-                        Profile::Circle(self.expr()?, radius, self.options2d(false, false)?)
-                    }
-                    "ngon" => {
-                        let n = self.expr()?;
-                        self.arg("across")?;
-                        Profile::Ngon(n, self.expr()?, self.options2d(true, true)?)
-                    }
-                    "polygon"
-                        if {
-                            self.skip();
-                            !self.rest.starts_with('[')
-                        } =>
-                    {
-                        Profile::BoundPolygon(
-                            Box::new(self.placements()?),
-                            self.options2d(true, true)?,
-                        )
-                    }
-                    "polygon" => {
-                        self.expect("[")?;
-                        let mut v = vec![];
-                        loop {
-                            let start = self.rest;
-                            if let Ok(id) = self.ident()
-                                && self.take("(")
-                            {
-                                let mut args = vec![self.expr()?];
-                                while self.take(",") {
-                                    args.push(self.expr()?);
-                                }
-                                self.expect(")")?;
-                                v.push(Vertex::Call(id.into(), args));
-                            } else {
-                                self.rest = start;
-                                v.push(Vertex::Direct(self.coord()?))
-                            }
-                            if !self.take(",") {
-                                break;
-                            }
-                        }
-                        self.expect("]")?;
-                        Profile::Polygon(v, self.options2d(true, true)?)
-                    }
-                    "offset" => {
-                        let child = self.shape(depth + 1, 0)?;
-                        self.expect(",")?;
-                        Profile::Offset(Box::new(child), self.expr()?)
-                    }
-                    "round" => {
-                        let child = self.shape(depth + 1, 0)?;
-                        self.expect(",")?;
-                        Profile::Round(Box::new(child), self.expr()?)
-                    }
-                    "spline" => Profile::SplineRegion(Box::new(self.spline_samples()?)),
-                    "path" | "stroke" => self.path2d(kind == "stroke")?,
-                    "slot" => {
-                        self.expect("from")?;
-                        self.expect(":")?;
-                        let a = self.coord()?;
-                        self.arg("to")?;
-                        let b = self.coord()?;
-                        self.arg("width")?;
-                        let w = self.expr()?;
-                        let end = if self.take(",") {
-                            self.expect("end_width")?;
-                            self.expect(":")?;
-                            Some(self.expr()?)
-                        } else {
-                            None
-                        };
-                        Profile::Slot(a, b, w, end)
-                    }
-                    "move" | "turn" | "rotate" | "mirror" | "repeat" | "spin" => {
-                        let p = self.shape(depth + 1, 0)?;
-                        let t = match kind {
-                            "move" => {
-                                self.arg("by")?;
-                                Transform::Move(self.coord()?)
-                            }
-                            "turn" | "rotate" => {
-                                self.expect(",")?;
-                                Transform::Turn(self.expr()?)
-                            }
-                            "mirror" => {
-                                self.arg("across")?;
-                                let x = self.take("x");
-                                if !x {
-                                    self.expect("y")?;
-                                }
-                                Transform::Mirror(x)
-                            }
-                            "spin" => {
-                                self.arg("count")?;
-                                let n = self.expr()?;
-                                let step = if self.take(",") {
-                                    self.expect("step")?;
-                                    self.expect(":")?;
-                                    Some(self.expr()?)
-                                } else {
-                                    None
-                                };
-                                Transform::Spin(n, step)
-                            }
-                            _ => {
-                                self.arg("at")?;
-                                let mark = self.snapshot();
-                                if self.take("spread") && self.take("(") {
-                                    let field = self.ident()?.to_owned();
-                                    self.arg("step")?;
-                                    let step = self.expr()?;
-                                    self.arg("margin")?;
-                                    let margin = self.expr()?;
-                                    self.expect(",")?;
-                                    let pattern = if self.take("center") {
-                                        self.expect(":")?;
-                                        Transform::AnchoredSpread {
-                                            field,
-                                            step,
-                                            margin,
-                                            center: self.coord()?,
-                                        }
-                                    } else {
-                                        self.expect("stagger")?;
-                                        self.expect(":")?;
-                                        let stagger = self.take("true");
-                                        if !stagger {
-                                            self.expect("false")?;
-                                        }
-                                        Transform::Spread {
-                                            field,
-                                            step,
-                                            margin,
-                                            stagger,
-                                        }
-                                    };
-                                    self.expect(")")?;
-                                    pattern
-                                } else {
-                                    self.restore(mark);
-                                    self.placements()?
-                                }
-                            }
-                        };
-                        Profile::Transform(Box::new(p), Box::new(t))
-                    }
-                    _ if self.formulas.contains_key(kind) => {
-                        let mut args = vec![];
-                        for i in 0..self.formulas[kind] {
-                            if i > 0 {
-                                self.expect(",")?;
-                            }
-                            args.push(self.expr()?);
-                        }
-                        Profile::Formula(kind.into(), args)
-                    }
-                    _ => return Err(self.error(&format!("unsupported profile {kind}"))),
-                };
-                self.expect(")")?;
-                p
+                self.in_context(format!("{kind}(...)"), |r| r.shape_call(kind, depth))?
             }
         };
         for _ in 0..128 {
@@ -636,5 +389,257 @@ impl Reader<'_> {
             lhs = Profile::Combine(Box::new(lhs), op, Box::new(self.shape(depth + 1, p)?));
         }
         Err(self.error("too many profile operators"))
+    }
+    fn shape_call(&mut self, kind: &str, depth: usize) -> R<Profile> {
+        let p = match kind {
+            "text" => {
+                let value = self.string()?;
+                self.arg("height")?;
+                let height = self.expr()?;
+                self.arg("font")?;
+                let font = self.ident()?.to_owned();
+                self.arg("at")?;
+                let at = self.coord()?;
+                self.arg("align")?;
+                self.expect("center")?;
+                Profile::Text {
+                    value,
+                    height,
+                    font,
+                    at,
+                }
+            }
+            "gear" => {
+                let teeth = self.expr()?;
+                self.arg("module")?;
+                let module = self.expr()?;
+                let (mut backlash, mut turn, mut pressure) = (None, None, None);
+                let (mut arcs, mut inside) = (None, None);
+                let mut first_unsupported = None;
+                while self.take(",") {
+                    self.skip();
+                    let opt_start = self.snapshot();
+                    let k = self.ident()?;
+                    self.expect(":")?;
+                    match k {
+                        "pressure_angle" if pressure.is_none() => pressure = Some(self.expr()?),
+                        "backlash" if backlash.is_none() => backlash = Some(self.expr()?),
+                        "turn" if turn.is_none() => turn = Some(self.expr()?),
+                        "arcs" if arcs.is_none() => {
+                            let val = self.take("true");
+                            if !val {
+                                self.expect("false")?;
+                            }
+                            first_unsupported.get_or_insert(opt_start);
+                            arcs = Some(val);
+                        }
+                        "inside" if inside.is_none() => {
+                            let val = self.take("true");
+                            if !val {
+                                self.expect("false")?;
+                            }
+                            first_unsupported.get_or_insert(opt_start);
+                            inside = Some(val);
+                        }
+                        _ => return Err(self.error("invalid gear option")),
+                    }
+                }
+                if let Some(pos) = first_unsupported {
+                    self.restore(pos);
+                    let msg = match (arcs, inside) {
+                        (Some(true), Some(true)) | (Some(false), Some(false)) => {
+                            "unsupported internal gear arcs convention"
+                        }
+                        (Some(true), Some(false)) | (Some(_), None) => {
+                            "unsupported gear arcs convention"
+                        }
+                        (Some(false), Some(true)) | (None, Some(_)) => {
+                            "unsupported internal gear option"
+                        }
+                        (None, None) => unreachable!(),
+                    };
+                    return Err(self.error(msg));
+                }
+                Profile::Gear {
+                    teeth,
+                    module,
+                    backlash,
+                    pressure,
+                    turn,
+                }
+            }
+            "outline" => Profile::Outline,
+            "rect" => {
+                let w = self.expr()?;
+                self.expect(",")?;
+                Profile::Rect(w, self.expr()?, self.options2d(true, true)?)
+            }
+            "ellipse" => {
+                let w = self.expr()?;
+                self.expect(",")?;
+                Profile::Ellipse(w, self.expr()?, self.options2d(false, false)?.center)
+            }
+            "circle" => {
+                let radius = self.take("r");
+                if !radius {
+                    self.expect("d")?;
+                }
+                self.expect(":")?;
+                Profile::Circle(self.expr()?, radius, self.options2d(false, false)?)
+            }
+            "ngon" => {
+                let n = self.expr()?;
+                self.arg("across")?;
+                Profile::Ngon(n, self.expr()?, self.options2d(true, true)?)
+            }
+            "polygon"
+                if {
+                    self.skip();
+                    !self.rest.starts_with('[')
+                } =>
+            {
+                Profile::BoundPolygon(Box::new(self.placements()?), self.options2d(true, true)?)
+            }
+            "polygon" => {
+                self.expect("[")?;
+                let mut v = vec![];
+                loop {
+                    let start = self.rest;
+                    if let Ok(id) = self.ident()
+                        && self.take("(")
+                    {
+                        let mut args = vec![self.expr()?];
+                        while self.take(",") {
+                            args.push(self.expr()?);
+                        }
+                        self.expect(")")?;
+                        v.push(Vertex::Call(id.into(), args));
+                    } else {
+                        self.rest = start;
+                        v.push(Vertex::Direct(self.coord()?))
+                    }
+                    if !self.take(",") {
+                        break;
+                    }
+                }
+                self.expect("]")?;
+                Profile::Polygon(v, self.options2d(true, true)?)
+            }
+            "offset" => {
+                let child = self.shape(depth + 1, 0)?;
+                self.expect(",")?;
+                Profile::Offset(Box::new(child), self.expr()?)
+            }
+            "round" => {
+                let child = self.shape(depth + 1, 0)?;
+                self.expect(",")?;
+                Profile::Round(Box::new(child), self.expr()?)
+            }
+            "spline" => Profile::SplineRegion(Box::new(self.spline_samples()?)),
+            "path" | "stroke" => self.path2d(kind == "stroke")?,
+            "slot" => {
+                self.expect("from")?;
+                self.expect(":")?;
+                let a = self.coord()?;
+                self.arg("to")?;
+                let b = self.coord()?;
+                self.arg("width")?;
+                let w = self.expr()?;
+                let end = if self.take(",") {
+                    self.expect("end_width")?;
+                    self.expect(":")?;
+                    Some(self.expr()?)
+                } else {
+                    None
+                };
+                Profile::Slot(a, b, w, end)
+            }
+            "move" | "turn" | "rotate" | "mirror" | "repeat" | "spin" => {
+                let p = self.shape(depth + 1, 0)?;
+                let t = match kind {
+                    "move" => {
+                        self.arg("by")?;
+                        Transform::Move(self.coord()?)
+                    }
+                    "turn" | "rotate" => {
+                        self.expect(",")?;
+                        Transform::Turn(self.expr()?)
+                    }
+                    "mirror" => {
+                        self.arg("across")?;
+                        let x = self.take("x");
+                        if !x {
+                            self.expect("y")?;
+                        }
+                        Transform::Mirror(x)
+                    }
+                    "spin" => {
+                        self.arg("count")?;
+                        let n = self.expr()?;
+                        let step = if self.take(",") {
+                            self.expect("step")?;
+                            self.expect(":")?;
+                            Some(self.expr()?)
+                        } else {
+                            None
+                        };
+                        Transform::Spin(n, step)
+                    }
+                    _ => {
+                        self.arg("at")?;
+                        let mark = self.snapshot();
+                        if self.take("spread") && self.take("(") {
+                            let field = self.ident()?.to_owned();
+                            self.arg("step")?;
+                            let step = self.expr()?;
+                            self.arg("margin")?;
+                            let margin = self.expr()?;
+                            self.expect(",")?;
+                            let pattern = if self.take("center") {
+                                self.expect(":")?;
+                                Transform::AnchoredSpread {
+                                    field,
+                                    step,
+                                    margin,
+                                    center: self.coord()?,
+                                }
+                            } else {
+                                self.expect("stagger")?;
+                                self.expect(":")?;
+                                let stagger = self.take("true");
+                                if !stagger {
+                                    self.expect("false")?;
+                                }
+                                Transform::Spread {
+                                    field,
+                                    step,
+                                    margin,
+                                    stagger,
+                                }
+                            };
+                            self.expect(")")?;
+                            pattern
+                        } else {
+                            self.restore(mark);
+                            self.placements()?
+                        }
+                    }
+                };
+                Profile::Transform(Box::new(p), Box::new(t))
+            }
+            _ if self.formulas.contains_key(kind) => {
+                let mut args = vec![];
+                for i in 0..self.formulas[kind] {
+                    if i > 0 {
+                        self.expect(",")?;
+                    }
+                    args.push(self.expr()?);
+                }
+                Profile::Formula(kind.into(), args)
+            }
+            _ => return Err(self.error(&format!("unsupported profile {kind}"))),
+        };
+        self.expect(")")?;
+        Ok(p)
     }
 }

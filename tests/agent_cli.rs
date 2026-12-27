@@ -1400,3 +1400,101 @@ part "PassingPlate" {
         "E_USAGE"
     );
 }
+
+#[test]
+fn cli_topology_survey_hole_summary_and_focus_render() {
+    let d = Dir::new("topo_focus");
+    d.write(
+        "plate.part",
+        r#"partdown 2
+part "Plate" {
+  sketch s on xy { o = rect(40, 24) }
+  base = extrude(s, 8)
+  thru = hole(base.top, at: [[-10, 0], [0, 0]], d: 4)
+  blind = hole(base.top, at: [[10, 0]], d: 6, depth: 3)
+}
+"#,
+    );
+
+    // 1. info, check, and audit all emit topology with genus 2, 0 voids.
+    for cmd in ["info", "check", "audit"] {
+        let out = d.run(&[cmd, "plate.part"], 0);
+        let topo = &out["topology"];
+        assert_eq!(topo["solids"], 1, "{cmd}: {topo}");
+        assert_eq!(topo["genus"], 2, "{cmd}: {topo}");
+        assert_eq!(topo["voids"], 0, "{cmd}: {topo}");
+        assert_eq!(topo["per_solid"][0]["genus"], 2, "{cmd}: {topo}");
+    }
+
+    // 2. survey emits top-level hole_summary with through_count=2 and blind_count=1.
+    #[cfg(feature = "survey")]
+    {
+        let sv = d.run(&["survey", "plate.part"], 0);
+        assert_eq!(sv["hole_summary"]["through_count"], 2);
+        assert_eq!(sv["hole_summary"]["blind_count"], 1);
+        assert!(!sv["hole_summary"]["groups"].as_array().unwrap().is_empty());
+    }
+
+    // 3. render --focus/--radius/--edges and --box write valid PNGs.
+    let r1 = d.run(
+        &[
+            "render",
+            "plate.part",
+            "--view",
+            "top",
+            "--focus",
+            "10,0,4",
+            "--radius",
+            "6",
+            "--edges",
+            "-o",
+            "closeup.png",
+            "--force",
+        ],
+        0,
+    );
+    assert_eq!(r1["ok"], true);
+    let png1 = fs::read(d.0.join("closeup.png")).unwrap();
+    assert!(png1.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    let r2 = d.run(
+        &[
+            "render",
+            "plate.part",
+            "--view",
+            "front",
+            "--box",
+            "5,-5,0,15,5,8",
+            "-o",
+            "boxed.png",
+            "--force",
+        ],
+        0,
+    );
+    assert_eq!(r2["ok"], true);
+    let png2 = fs::read(d.0.join("boxed.png")).unwrap();
+    assert!(png2.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_ne!(png1, png2);
+
+    // Bad focus flag combinations fail with E_USAGE (exit code 2).
+    assert_eq!(
+        d.run(&["render", "plate.part", "--focus", "0,0,0"], 2)["errors"][0]["code"],
+        "E_USAGE"
+    );
+    assert_eq!(
+        d.run(
+            &[
+                "render",
+                "plate.part",
+                "--focus",
+                "0,0,0",
+                "--radius",
+                "5",
+                "--box",
+                "0,0,0,1,1,1"
+            ],
+            2
+        )["errors"][0]["code"],
+        "E_USAGE"
+    );
+}

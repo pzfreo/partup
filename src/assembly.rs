@@ -104,6 +104,9 @@ impl Assembly {
     pub fn measure_min_wall(&self) -> Option<crate::WallMeasurement> {
         crate::audit::measure_min_wall(&self.solid)
     }
+    pub fn topology(&self) -> crate::TopologySummary {
+        crate::audit::topology_of(&self.solid)
+    }
     pub fn audit(&self, options: &crate::AuditOptions) -> crate::AuditReport {
         #[cfg(any(feature = "ap242", feature = "survey"))]
         let step_bytes = self.export_step().ok().map(String::into_bytes);

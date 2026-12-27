@@ -66,6 +66,13 @@ impl RenderView {
         }
     }
 
+    pub fn is_orthographic(self) -> bool {
+        matches!(
+            self,
+            Self::Front | Self::Back | Self::Right | Self::Left | Self::Top | Self::Bottom
+        )
+    }
+
     fn camera(self) -> (Vec3, Vec3) {
         match self {
             Self::Iso => (Vec3::new(4., -6., 4.), Vec3::new(6., 4., 0.)),
@@ -385,11 +392,106 @@ impl ClipPlane {
     }
 }
 
+/// Optional close-up camera framing target in world coordinates (mm).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RenderFocus {
+    /// Center point and half-extent radius (mm) around a region of interest.
+    PointRadius { center: [f64; 3], radius: f64 },
+    /// Axis-aligned 3D focus bounding box `[min, max]` in mm.
+    Box { min: [f64; 3], max: [f64; 3] },
+}
+
+impl RenderFocus {
+    /// Construct a point + positive radius focus target.
+    pub fn point_radius(center: [f64; 3], radius: f64) -> Result<Self> {
+        if !center.iter().all(|c| c.is_finite()) {
+            return Err(Error::usage("focus center coordinates must be finite"));
+        }
+        if !(radius.is_finite() && radius > 0.0) {
+            return Err(Error::usage(format!(
+                "focus radius must be positive and finite, got {radius}"
+            )));
+        }
+        Ok(Self::PointRadius { center, radius })
+    }
+
+    /// Construct an axis-aligned box focus target.
+    pub fn from_box(min: [f64; 3], max: [f64; 3]) -> Result<Self> {
+        if !min.iter().chain(max.iter()).all(|c| c.is_finite()) {
+            return Err(Error::usage("focus box coordinates must be finite"));
+        }
+        for i in 0..3 {
+            if min[i] > max[i] {
+                return Err(Error::usage(format!(
+                    "focus box min[{}] ({}) exceeds max[{}] ({})",
+                    i, min[i], i, max[i]
+                )));
+            }
+        }
+        let diag =
+            ((max[0] - min[0]).powi(2) + (max[1] - min[1]).powi(2) + (max[2] - min[2]).powi(2))
+                .sqrt();
+        if !(diag.is_finite() && diag > 0.0) {
+            return Err(Error::usage("focus box must have non-zero extent"));
+        }
+        Ok(Self::Box { min, max })
+    }
+
+    /// Parse `X0,Y0,Z0,X1,Y1,Z1` for `partup render --box`.
+    pub fn parse_box(spec: &str) -> Result<Self> {
+        let parts: Vec<&str> = spec.split(',').collect();
+        if parts.len() != 6 {
+            return Err(Error::usage(format!(
+                "expected X0,Y0,Z0,X1,Y1,Z1 box coordinates, got '{spec}'"
+            )));
+        }
+        let mut vals = [0.0; 6];
+        for (slot, part) in vals.iter_mut().zip(parts) {
+            *slot = part
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite())
+                .ok_or_else(|| {
+                    Error::usage(format!("invalid box coordinate '{part}' in '{spec}'"))
+                })?;
+        }
+        Self::from_box([vals[0], vals[1], vals[2]], [vals[3], vals[4], vals[5]])
+    }
+
+    fn corners(self) -> [Vec3; 8] {
+        let (lo, hi) = match self {
+            Self::PointRadius { center, radius } => (
+                [center[0] - radius, center[1] - radius, center[2] - radius],
+                [center[0] + radius, center[1] + radius, center[2] + radius],
+            ),
+            Self::Box { min, max } => (min, max),
+        };
+        [
+            Vec3::new(lo[0], lo[1], lo[2]),
+            Vec3::new(hi[0], lo[1], lo[2]),
+            Vec3::new(lo[0], hi[1], lo[2]),
+            Vec3::new(hi[0], hi[1], lo[2]),
+            Vec3::new(lo[0], lo[1], hi[2]),
+            Vec3::new(hi[0], lo[1], hi[2]),
+            Vec3::new(lo[0], hi[1], hi[2]),
+            Vec3::new(hi[0], hi[1], hi[2]),
+        ]
+    }
+}
+
 /// Options for deterministic orthographic previews.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct RenderOptions {
     pub view: RenderView,
     pub clips: Vec<ClipPlane>,
+    /// Optional close-up camera focus region (with ~15% framing padding).
+    pub focus: Option<RenderFocus>,
+    /// Optional B-rep feature-edge overlay override.
+    /// When `None`, edges are drawn automatically on orthographic views (`front`, `back`,
+    /// `right`, `left`, `top`, `bottom`, `sheet`) and omitted on isometric views for
+    /// backward-compatible default output.
+    pub edges: Option<bool>,
 }
 
 /// Result of rendering a preview image, including any non-fatal fallback warnings.
@@ -417,13 +519,19 @@ pub(crate) fn render(body: &Brep) -> Result<Vec<u8>> {
 pub struct Preview {
     positions: Vec<Vec3>,
     triangles: Vec<[u32; 3]>,
+    edge_segments: Vec<[Vec3; 2]>,
     warnings: Vec<String>,
 }
 
 impl Preview {
     /// Render a view from this mesh. Clipping never changes later views.
     pub fn render_png_with(&self, options: &RenderOptions) -> Result<Vec<u8>> {
-        render_mesh(&self.positions, &self.triangles, options)
+        render_mesh(
+            &self.positions,
+            &self.triangles,
+            &self.edge_segments,
+            options,
+        )
     }
 
     /// Render a view and include the warnings from preparing this mesh.
@@ -435,16 +543,61 @@ impl Preview {
     }
 }
 
+fn extract_feature_edges(body: &Brep, span: f64) -> Vec<[Vec3; 2]> {
+    let opts = mesh::MeshOptions::new((span / 3000.).max(1e-4), 0.12);
+    let mut segments = Vec::new();
+    for eid in body.edge_ids() {
+        let edge = body.edge(eid);
+        if edge.is_degenerate() {
+            continue;
+        }
+        let uses = body.edge_uses(eid);
+        if uses.len() == 2 && body.coedge_face(uses[0]) == body.coedge_face(uses[1]) {
+            continue;
+        }
+        if let Some(curve) = &edge.curve {
+            let ts = mesh::edge_params(curve, edge.range.0, edge.range.1, &opts);
+            let mut prev: Option<Vec3> = None;
+            for t in ts {
+                let p = curve.eval(t);
+                if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+                    prev = None;
+                    continue;
+                }
+                if let Some(a) = prev {
+                    segments.push([a, p]);
+                }
+                prev = Some(p);
+            }
+        } else {
+            let a = body.vertex(edge.start).point;
+            let b = body.vertex(edge.end).point;
+            if a.x.is_finite()
+                && a.y.is_finite()
+                && a.z.is_finite()
+                && b.x.is_finite()
+                && b.y.is_finite()
+                && b.z.is_finite()
+            {
+                segments.push([a, b]);
+            }
+        }
+    }
+    segments
+}
+
 pub(crate) fn tessellate_body_with_fallback(body: &Brep) -> Result<Preview> {
     let span = springrep::measure::bbox(body).diagonal();
     if !(span.is_finite() && span > 0.) {
         return Err(Error::render("empty solid"));
     }
+    let edge_segments = extract_feature_edges(body, span);
     let fine_err = match mesh::tessellate(body, &mesh::MeshOptions::new(span / 3000., 0.12)) {
         Ok(m) => {
             return Ok(Preview {
                 positions: m.positions,
                 triangles: m.triangles,
+                edge_segments,
                 warnings: Vec::new(),
             });
         }
@@ -457,6 +610,7 @@ pub(crate) fn tessellate_body_with_fallback(body: &Brep) -> Result<Preview> {
             return Ok(Preview {
                 positions: m.positions,
                 triangles: m.triangles,
+                edge_segments,
                 warnings: vec![format!(
                     "preview fallback: used coarser tessellation after fine tessellation failed ({fine_err})"
                 )],
@@ -484,6 +638,7 @@ pub(crate) fn tessellate_body_with_fallback(body: &Brep) -> Result<Preview> {
     Ok(Preview {
         positions,
         triangles,
+        edge_segments,
         warnings: vec![warning],
     })
 }
@@ -954,14 +1109,52 @@ fn dedup_clips(clips: &[ClipPlane]) -> Result<Vec<ClipPlane>> {
     Ok(unique)
 }
 
+fn clip_segment_against_clips(mut a: Vec3, mut b: Vec3, clips: &[ClipPlane]) -> Option<[Vec3; 2]> {
+    for &plane in clips {
+        let da = plane.signed_distance(a);
+        let db = plane.signed_distance(b);
+        if da > 1e-9 && db > 1e-9 {
+            return None;
+        }
+        if da <= 1e-9 && db <= 1e-9 {
+            continue;
+        }
+        let denom = da - db;
+        let t = if denom.abs() > 0. {
+            (da / denom).clamp(0., 1.)
+        } else {
+            0.5
+        };
+        let mid = a + (b - a) * t;
+        if da > 1e-9 {
+            a = mid;
+        } else {
+            b = mid;
+        }
+    }
+    Some([a, b])
+}
+
 fn render_mesh(
     vertices: &[Vec3],
     triangles: &[[u32; 3]],
+    edge_segments: &[[Vec3; 2]],
     options: &RenderOptions,
 ) -> Result<Vec<u8>> {
     for &tri in triangles {
         if tri.iter().any(|&i| i as usize >= vertices.len()) {
             return Err(Error::render("invalid mesh index"));
+        }
+    }
+    if let Some(focus) = options.focus {
+        // Validate caller-constructed RenderFocus values cleanly.
+        match focus {
+            RenderFocus::PointRadius { center, radius } => {
+                RenderFocus::point_radius(center, radius)?;
+            }
+            RenderFocus::Box { min, max } => {
+                RenderFocus::from_box(min, max)?;
+            }
         }
     }
     let clips = dedup_clips(&options.clips)?;
@@ -975,10 +1168,42 @@ fn render_mesh(
     if tris.is_empty() {
         return Err(Error::render("no visible faces"));
     }
-    if options.view == RenderView::Sheet {
-        render_sheet(verts, tris, &cut_caps, &clips)
+    let clipped_edges_storage;
+    let active_edges: &[[Vec3; 2]] = if clips.is_empty() {
+        edge_segments
     } else {
-        let pixels = rasterize_panel(verts, tris, &cut_caps, &clips, options.view, SIZE)?;
+        let mut out = Vec::with_capacity(edge_segments.len());
+        for &[a, b] in edge_segments {
+            if let Some(seg) = clip_segment_against_clips(a, b, &clips) {
+                out.push(seg);
+            }
+        }
+        for cap in &cut_caps {
+            for &[a, b] in cap.points_3d.as_chunks::<2>().0 {
+                if let Some(seg) = clip_segment_against_clips(a, b, &clips) {
+                    out.push(seg);
+                }
+            }
+        }
+        clipped_edges_storage = out;
+        &clipped_edges_storage
+    };
+    if options.view == RenderView::Sheet {
+        render_sheet(verts, tris, active_edges, &cut_caps, &clips, options)
+    } else {
+        let show_edges = options
+            .edges
+            .unwrap_or_else(|| options.view.is_orthographic());
+        let pixels = rasterize_panel(
+            verts,
+            tris,
+            if show_edges { active_edges } else { &[] },
+            &cut_caps,
+            &clips,
+            options.view,
+            options.focus,
+            SIZE,
+        )?;
         encode_rgb(SIZE, SIZE, &pixels).map_err(|e| Error::render(e.to_string()))
     }
 }
@@ -1272,12 +1497,45 @@ fn row_span(
     span
 }
 
+/// Liang-Barsky clip of a 2D segment `(a, b)` against `[0, lim] × [0, lim]`.
+/// Returns clipped `(t0, t1)` in `[0, 1]` when any portion enters the viewport.
+fn clip_2d_viewport(a: Vec3, b: Vec3, lim: f64) -> Option<(f64, f64)> {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let mut t0 = 0.0_f64;
+    let mut t1 = 1.0_f64;
+    for (p, q) in [(-dx, a.x), (dx, lim - a.x), (-dy, a.y), (dy, lim - a.y)] {
+        if p.abs() <= 1e-12 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                if r > t1 {
+                    return None;
+                }
+                t0 = t0.max(r);
+            } else {
+                if r < t0 {
+                    return None;
+                }
+                t1 = t1.min(r);
+            }
+        }
+    }
+    (t0 <= t1).then_some((t0, t1))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn rasterize_panel(
     vertices: &[Vec3],
     triangles: &[[u32; 3]],
+    edge_segments: &[[Vec3; 2]],
     cut_caps: &[CutCap],
     clips: &[ClipPlane],
     preset: RenderView,
+    focus: Option<RenderFocus>,
     panel_size: usize,
 ) -> Result<Vec<[u8; 3]>> {
     let n = 2 * panel_size;
@@ -1296,14 +1554,35 @@ fn rasterize_panel(
         )
     };
     let mut points: Vec<_> = vertices.iter().map(|&p| project(p)).collect();
-    let bounds = |f: fn(&Vec3) -> f64| {
-        let lo = points.iter().map(f).fold(f64::INFINITY, f64::min);
-        let hi = points.iter().map(f).fold(f64::NEG_INFINITY, f64::max);
-        ((lo + hi) * 0.5, hi - lo)
+    let (cx, cy, scale) = if let Some(target) = focus {
+        let corners = target.corners().map(project);
+        let lo_x = corners.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+        let hi_x = corners
+            .iter()
+            .map(|p| p.x)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let lo_y = corners.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+        let hi_y = corners
+            .iter()
+            .map(|p| p.y)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let cx = (lo_x + hi_x) * 0.5;
+        let cy = (lo_y + hi_y) * 0.5;
+        let span_xy = (hi_x - lo_x).max(hi_y - lo_y);
+        // ~15% padding around the requested focus region.
+        let scale = n as f64 / (span_xy * 1.15);
+        (cx, cy, scale)
+    } else {
+        let bounds = |f: fn(&Vec3) -> f64| {
+            let lo = points.iter().map(f).fold(f64::INFINITY, f64::min);
+            let hi = points.iter().map(f).fold(f64::NEG_INFINITY, f64::max);
+            ((lo + hi) * 0.5, hi - lo)
+        };
+        let (cx, w) = bounds(|p| p.x);
+        let (cy, h) = bounds(|p| p.y);
+        let scale = n as f64 * 0.88 / w.max(h);
+        (cx, cy, scale)
     };
-    let (cx, w) = bounds(|p| p.x);
-    let (cy, h) = bounds(|p| p.y);
-    let scale = n as f64 * 0.88 / w.max(h);
     if !(scale.is_finite() && scale > 0.) {
         return Err(Error::render("empty preview"));
     }
@@ -1334,15 +1613,28 @@ fn rasterize_panel(
         };
         let color = base_rgb.map(|t| (t * shade) as u8);
         let range = |x: f64, y: f64, z: f64| {
-            x.min(y).min(z) as usize..(x.max(y).max(z).ceil() as usize).min(n)
+            let lo = x.min(y).min(z);
+            let hi = x.max(y).max(z);
+            if hi <= 0. || lo >= n as f64 {
+                0..0
+            } else {
+                (lo.max(0.) as usize)..(hi.ceil() as usize).min(n)
+            }
         };
         let columns = range(a.x, b.x, c.x);
+        if columns.is_empty() {
+            continue;
+        }
+        let rows = range(a.y, b.y, c.y);
+        if rows.is_empty() {
+            continue;
+        }
         let sign = normal.z.signum();
         let edges = [(a, u * sign), (b, (c - b) * sign), (c, (a - c) * sign)];
         // Convert the barycentric slack to twice-area units, plus a
         // roundoff allowance for projected coordinates bounded by n.
         let margin = 1e-10 * normal.z.abs() + 64. * f64::EPSILON * (n * n) as f64;
-        for j in range(a.y, b.y, c.y) {
+        for j in rows {
             let mut span = columns.clone();
             if span.len() > 16 {
                 span = row_span(span, &edges, j as f64 + 0.5, margin);
@@ -1438,6 +1730,71 @@ fn rasterize_panel(
     }
 
     let outline_gap = 6. * (panel_size as f64 / SIZE as f64);
+
+    // Optional depth-tested B-rep feature-edge overlay onto the 2x supersampled color buffer.
+    if !edge_segments.is_empty() {
+        let lim = (n - 1) as f64;
+        let depth_bias = 1.0 * (panel_size as f64 / SIZE as f64).max(0.5);
+        for &[p0, p1] in edge_segments {
+            let a = (project(p0) - Vec3::new(cx, cy, 0.)) * scale + Vec3::new(half, half, 0.);
+            let b = (project(p1) - Vec3::new(cx, cy, 0.)) * scale + Vec3::new(half, half, 0.);
+            let Some((t0, t1)) = clip_2d_viewport(a, b, lim) else {
+                continue;
+            };
+            let s0 = a + (b - a) * t0;
+            let s1 = a + (b - a) * t1;
+            let steps = (s1.x - s0.x).abs().max((s1.y - s0.y).abs()).ceil().max(1.) as usize;
+            let steps = steps.min(n * 2);
+            for step in 0..=steps {
+                let t = step as f64 / steps as f64;
+                let q = s0 + (s1 - s0) * t;
+                let ix = (q.x - 0.5).floor() as isize;
+                let iy = (q.y - 0.5).floor() as isize;
+                let cx_i = q.x.floor() as isize;
+                let cy_i = q.y.floor() as isize;
+                if cx_i < 0 || cy_i < 0 || cx_i >= n as isize || cy_i >= n as isize {
+                    continue;
+                }
+                let idx = cy_i as usize * n + cx_i as usize;
+                // Sample only continuous 3x3 neighbors within `outline_gap` of `depth[idx]`
+                // so step drops / hole rims cannot expose hidden back-side edges.
+                let center_d = depth[idx];
+                if center_d.is_finite() {
+                    let mut ref_depth = center_d;
+                    let x_lo = (cx_i - 1).max(0) as usize;
+                    let x_hi = (cx_i + 1).min(n as isize - 1) as usize;
+                    let y_lo = (cy_i - 1).max(0) as usize;
+                    let y_hi = (cy_i + 1).min(n as isize - 1) as usize;
+                    for yy in y_lo..=y_hi {
+                        for xx in x_lo..=x_hi {
+                            let d = depth[yy * n + xx];
+                            if d.is_finite() && (center_d - d).abs() <= outline_gap {
+                                ref_depth = ref_depth.min(d);
+                            }
+                        }
+                    }
+                    if q.z + depth_bias < ref_depth {
+                        continue;
+                    }
+                }
+                // Stamp a centered 2x2 brush in the 2x supersampled buffer -> crisp 1px antialiased line.
+                for dy in 0..=1isize {
+                    let yy = iy + dy;
+                    if yy < 0 || yy >= n as isize {
+                        continue;
+                    }
+                    for dx in 0..=1isize {
+                        let xx = ix + dx;
+                        if xx < 0 || xx >= n as isize {
+                            continue;
+                        }
+                        colors[yy as usize * n + xx as usize] = OUTLINE;
+                    }
+                }
+            }
+        }
+    }
+
     let mut pixels = Vec::with_capacity(panel_size * panel_size);
     for y in (0..n).step_by(2) {
         for x in (0..n).step_by(2) {
@@ -1464,8 +1821,10 @@ fn rasterize_panel(
 fn render_sheet(
     vertices: &[Vec3],
     triangles: &[[u32; 3]],
+    edge_segments: &[[Vec3; 2]],
     cut_caps: &[CutCap],
     clips: &[ClipPlane],
+    options: &RenderOptions,
 ) -> Result<Vec<u8>> {
     let panels = [
         (RenderView::Iso, "ISO", 0, 0),
@@ -1475,7 +1834,17 @@ fn render_sheet(
     ];
     let mut canvas = vec![BG; SIZE * SIZE];
     for (view, label, ox, oy) in panels {
-        let panel = rasterize_panel(vertices, triangles, cut_caps, clips, view, PANEL_SIZE)?;
+        let show_edges = options.edges.unwrap_or(true);
+        let panel = rasterize_panel(
+            vertices,
+            triangles,
+            if show_edges { edge_segments } else { &[] },
+            cut_caps,
+            clips,
+            view,
+            options.focus,
+            PANEL_SIZE,
+        )?;
         for y in 0..PANEL_SIZE {
             let dst = (oy + y) * SIZE + ox;
             let src = y * PANEL_SIZE;
@@ -1592,6 +1961,7 @@ mod tests {
                 Vec3::new(0., 1., 0.),
             ],
             triangles: vec![[0, 1, 2]],
+            edge_segments: Vec::new(),
             warnings: vec!["preview fallback: test".into()],
         };
         let mut first = preview
@@ -1883,7 +2253,7 @@ part "Asymmetric" {
                 &model,
                 &RenderOptions {
                     view: preset,
-                    clips: vec![],
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -1929,6 +2299,7 @@ part "Asymmetric" {
             &RenderOptions {
                 view: RenderView::Iso,
                 clips: vec![ClipPlane::parse("x=0").unwrap()],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1941,6 +2312,7 @@ part "Asymmetric" {
             &RenderOptions {
                 view: RenderView::IsoBack,
                 clips: vec![ClipPlane::parse("-x=2").unwrap()],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1956,6 +2328,7 @@ part "Asymmetric" {
                     ClipPlane::parse("x=0").unwrap(),
                     ClipPlane::parse("-y=0").unwrap(),
                 ],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1987,6 +2360,7 @@ part "Stepped" {
             &RenderOptions {
                 view: RenderView::Bottom,
                 clips: vec![ClipPlane::parse("-z=6").unwrap()],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -2016,6 +2390,7 @@ part "Box" {
                 &RenderOptions {
                     view: RenderView::Iso,
                     clips: vec![ClipPlane::parse("x=0").unwrap()],
+                    ..Default::default()
                 },
             )
             .is_err()
@@ -2029,6 +2404,7 @@ part "Box" {
                         ClipPlane::parse("x=5").unwrap(),
                         ClipPlane::parse("-x=5").unwrap(),
                     ],
+                    ..Default::default()
                 },
             )
             .is_err()
@@ -2052,7 +2428,7 @@ part "HoledFillet" {
         assert!(total >= 10);
         assert!(skipped.is_empty(), "unexpected skipped faces: {skipped:?}");
         assert!(!tris.is_empty());
-        let png = super::render_mesh(&verts, &tris, &RenderOptions::default()).unwrap();
+        let png = super::render_mesh(&verts, &tris, &[], &RenderOptions::default()).unwrap();
         let (w, h, pixels) = decode_rgb_png(&png);
         assert_eq!((w, h), (SIZE, SIZE));
         assert!(pixels.iter().any(|&p| p != super::BG));
@@ -2077,5 +2453,87 @@ part "HoledFillet" {
                 u.cos()
             );
         }
+    }
+
+    #[test]
+    fn focus_closeup_and_edge_overlay_render_cleanly() {
+        let model = evaluate(
+            &parse(
+                r#"partdown 2 part "SteppedFocus" {
+                    sketch base on xy { o = rect(40, 24) }
+                    plate = extrude(base, 6)
+                    sketch lug on plate.top { p = rect(6, 6, center: [14, 7]) }
+                    step = extrude(lug, 4)
+                    b = chamfer(edges(step.top, step.sides), 0.8)
+                }"#,
+            )
+            .unwrap(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let full_iso = render_png_with(&model, &RenderOptions::default()).unwrap();
+        // Default Iso remains byte-identical to render_png.
+        assert_eq!(full_iso, render_png(&model).unwrap());
+
+        // Explicit --edges on Iso produces a distinct non-empty 768x768 PNG with darker edge pixels.
+        let iso_edges = render_png_with(
+            &model,
+            &RenderOptions {
+                view: RenderView::Iso,
+                edges: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_ne!(full_iso, iso_edges);
+        let (w, h, px_edges) = decode_rgb_png(&iso_edges);
+        assert_eq!((w, h), (SIZE, SIZE));
+        assert!(px_edges.contains(&super::OUTLINE));
+
+        // --focus X,Y,Z --radius R zooms tightly onto the stepped lug at [14, 7, 8].
+        let focus = super::RenderFocus::point_radius([14.0, 7.0, 8.0], 5.0).unwrap();
+        let focused = render_png_with(
+            &model,
+            &RenderOptions {
+                view: RenderView::Top,
+                focus: Some(focus),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let full_top = render_png_with(
+            &model,
+            &RenderOptions {
+                view: RenderView::Top,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_ne!(focused, full_top);
+        let (fw, fh, fpx) = decode_rgb_png(&focused);
+        assert_eq!((fw, fh), (SIZE, SIZE));
+        assert!(fpx.iter().any(|&p| p != super::BG));
+
+        // --box X0,Y0,Z0,X1,Y1,Z1 also renders a valid close-up PNG.
+        let box_focus = super::RenderFocus::parse_box("10,3,5,18,11,11").unwrap();
+        let boxed = render_png_with(
+            &model,
+            &RenderOptions {
+                view: RenderView::Front,
+                focus: Some(box_focus),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (bw, bh, bpx) = decode_rgb_png(&boxed);
+        assert_eq!((bw, bh), (SIZE, SIZE));
+        assert!(bpx.iter().any(|&p| p != super::BG));
+
+        // Validation errors on bad focus specs.
+        assert!(super::RenderFocus::point_radius([0.0, 0.0, 0.0], 0.0).is_err());
+        assert!(super::RenderFocus::point_radius([0.0, 0.0, 0.0], -2.0).is_err());
+        assert!(super::RenderFocus::parse_box("0,0,0,1,1").is_err());
+        assert!(super::RenderFocus::parse_box("5,0,0,1,1,1").is_err());
+        assert!(super::RenderFocus::parse_box("0,0,0,0,0,0").is_err());
     }
 }
