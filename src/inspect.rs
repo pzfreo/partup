@@ -207,6 +207,11 @@ impl LoadedStep {
         inspect_brep(&self.solid, options)
     }
 
+    /// Compute exact Euler-Poincaré topology (`genus`, `voids`, `shells`, `per_solid`).
+    pub fn topology(&self) -> crate::TopologySummary {
+        crate::audit::topology_of(&self.solid)
+    }
+
     /// Audit the loaded STEP solid for validity, thin walls, suspect fillets,
     /// sliver faces, and mesh/edge gaps.
     pub fn audit(&self, options: &crate::AuditOptions) -> crate::AuditReport {

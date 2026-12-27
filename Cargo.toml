@@ -55,4 +55,4 @@ opt-level = 2
 opt-level = 0
 
 [patch.crates-io]
-springrep = { git = "https://github.com/pzfreo/springrep.git", rev = "2bf14980d27ceee28003739d4ef99cdccd1c5343" }
+springrep = { git = "https://github.com/pzfreo/springrep.git", rev = "881daa98831782943fcf8279313907371008f9ce" }

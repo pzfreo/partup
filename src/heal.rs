@@ -584,6 +584,7 @@ fn build_preflight_haecceity_report(bytes: &[u8], rejected: &[String]) -> AuditR
         solid_valid: false,
         solids,
         faces,
+        topology: crate::TopologySummary::default(),
         min_wall: None,
         warnings,
     }

@@ -57,7 +57,7 @@ fn help(cmd: &str) -> Result<(), String> {
             "Usage: partup heal INPUT.step -o OUTPUT.step [--force] [--json] [--tolerance MM] [--max-move MM] [--strict] [--max-import-bytes N]\n\nRun opt-in geometric/topological STEP repair passes, write a healed AP214 STEP file, and report before/after audit results.\n  -o, --output PATH      Destination path for the healed AP214 STEP file (required)\n  --force                Replace an existing regular output file after success\n  --tolerance MM         Initial sewing tolerance for open-shell fallback (default 0.001 mm)\n  --max-move MM          Maximum allowed geometric displacement in mm (default 0.5 mm)\n  --strict               Exit non-zero if post-export round-trip audit still finds fatal defects"
         ),
         "render" => println!(
-            "Usage: partup render FILE [-o OUTPUT.png] [--view VIEW] [--clip SPEC]... [--json] [--force] [--set NAME=VALUE]...\n\nWrite a 768 × 768 orthographic preview for a .part, .asm, or .step file. Use --force to replace an existing output.\n  --view VIEW          Camera preset: iso (default), iso-back, iso-bottom, front, back, right, left, top, bottom, sheet\n  --clip SPEC          Section half-space clip [+-]x|y|z[=<mm>] (repeatable; defaults to keeping <= offset)"
+            "Usage: partup render FILE [-o OUTPUT.png] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--json] [--force] [--set NAME=VALUE]...\n\nWrite a 768 × 768 orthographic preview for a .part, .asm, or .step file. Use --force to replace an existing output.\n  --view VIEW          Camera preset: iso (default), iso-back, iso-bottom, front, back, right, left, top, bottom, sheet\n  --clip SPEC          Section half-space clip [+-]x|y|z[=<mm>] (repeatable; defaults to keeping <= offset)\n  --focus X,Y,Z        Frame tightly around [X,Y,Z] within --radius R (with ~15% padding)\n  --radius R           Half-extent radius in mm for --focus (positive)\n  --box X0,Y0,Z0,X1,Y1,Z1\n                       Frame tightly around an explicit 3D bounding box (with ~15% padding)\n  --edges / --no-edges Show or hide visible B-rep feature-edge overlays (default on for orthographic/sheet views)"
         ),
         "info" => println!(
             "Usage: partup info FILE [--slices AXIS[:COUNT]] [--set NAME=VALUE]... [--json]\n\nShow the resolved dimensions, bounding box, volume, solid count, parameters and ranges for a .part, .asm, or .step file.\n  --slices AXIS[:COUNT]  Sample cross-section areas along x, y, or z (default {} stations)\n  --json                 Emit machine-readable output.",
@@ -73,7 +73,7 @@ fn help(cmd: &str) -> Result<(), String> {
             "Usage: partup diff FILE_A FILE_B [--set NAME=VALUE]... [--json]\n\nCompare volume, bounding box, analytic surfaces, ranked feature/spatial differences (largest first), and AP242 PMI between two .step, .part, or .asm files."
         ),
         "build" => println!(
-            "Usage: partup build FILE [--json] [--force] [-o OUTPUT.step] [--verify] [--render OUTPUT.png] [--view VIEW] [--clip SPEC]... [--max-import-bytes N] [--set NAME=VALUE]... [--ap242] [--no-uuids | --uuid-namespace UUID]\n\n  -o, --output PATH      Write STEP to PATH (default: FILE with .step extension)\n  --verify               Round-trip readback and strict B-rep/mesh validity audit of the exported STEP\n  --render PATH          Also write a PNG preview from the same built B-rep\n  --view VIEW            Camera preset for --render\n  --clip SPEC            Section clip for --render (repeatable)\n  --ap242                Request AP242 even without manufacturing data\n  --no-uuids             Omit stable AP242 identifiers\n  --uuid-namespace UUID  Use this part namespace and select AP242\n\nUse --force to replace an existing output after success. Geometry defaults to AP214. PMI selects AP242.\nAssembly files produce a flat AP214 snapshot of the declared pose."
+            "Usage: partup build FILE [--json] [--force] [-o OUTPUT.step] [--verify] [--render OUTPUT.png] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--max-import-bytes N] [--set NAME=VALUE]... [--ap242] [--no-uuids | --uuid-namespace UUID]\n\n  -o, --output PATH      Write STEP to PATH (default: FILE with .step extension)\n  --verify               Round-trip readback and strict B-rep/mesh validity audit of the exported STEP\n  --render PATH          Also write a PNG preview from the same built B-rep\n  --view VIEW            Camera preset for --render\n  --clip SPEC            Section clip for --render (repeatable)\n  --focus X,Y,Z          Close-up focus center for --render (requires --radius R)\n  --radius R             Half-extent radius in mm for --focus\n  --box X0,Y0,Z0,X1,Y1,Z1\n                         Close-up 3D bounding box for --render\n  --edges / --no-edges   Toggle B-rep feature-edge overlay for --render\n  --ap242                Request AP242 even without manufacturing data\n  --no-uuids             Omit stable AP242 identifiers\n  --uuid-namespace UUID  Use this part namespace and select AP242\n\nUse --force to replace an existing output after success. Geometry defaults to AP214. PMI selects AP242.\nAssembly files produce a flat AP214 snapshot of the declared pose."
         ),
         "example" => {
             println!(
@@ -101,6 +101,10 @@ struct Options {
     force: bool,
     view: Option<partup::RenderView>,
     clips: Vec<partup::ClipPlane>,
+    focus_point: Option<[f64; 3]>,
+    focus_box: Option<partup::RenderFocus>,
+    render_focus: Option<partup::RenderFocus>,
+    render_edges: Option<bool>,
     render_output: Option<PathBuf>,
     slices: Option<(partup::ClipAxis, usize)>,
     inspect: partup::InspectOptions,
@@ -244,12 +248,40 @@ fn options() -> Result<Option<Options>, String> {
             }
             "--cones" if o.cmd == "inspect" && !o.inspect.cones => o.inspect.cones = true,
             "--tori" if o.cmd == "inspect" && !o.inspect.tori => o.inspect.tori = true,
+            "--focus"
+                if matches!(o.cmd.as_str(), "render" | "build") && o.focus_point.is_none() =>
+            {
+                let value = args.next().ok_or("expected X,Y,Z after --focus")?;
+                let spec = value.to_str().ok_or("invalid --focus coordinates")?;
+                o.focus_point = Some(parse_point3(spec)?);
+            }
+            "--box" if matches!(o.cmd.as_str(), "render" | "build") && o.focus_box.is_none() => {
+                let value = args
+                    .next()
+                    .ok_or("expected X0,Y0,Z0,X1,Y1,Z1 after --box")?;
+                let spec = value.to_str().ok_or("invalid --box coordinates")?;
+                o.focus_box =
+                    Some(partup::RenderFocus::parse_box(spec).map_err(|e| e.to_string())?);
+            }
+            "--edges"
+                if matches!(o.cmd.as_str(), "render" | "build") && o.render_edges.is_none() =>
+            {
+                o.render_edges = Some(true);
+            }
+            "--no-edges"
+                if matches!(o.cmd.as_str(), "render" | "build") && o.render_edges.is_none() =>
+            {
+                o.render_edges = Some(false);
+            }
             "--near" if o.cmd == "inspect" && o.near_point.is_none() => {
                 let value = args.next().ok_or("expected X,Y,Z after --near")?;
                 let spec = value.to_str().ok_or("invalid --near coordinates")?;
                 o.near_point = Some(parse_point3(spec)?);
             }
-            "--radius" if o.cmd == "inspect" && o.near_radius.is_none() => {
+            "--radius"
+                if matches!(o.cmd.as_str(), "inspect" | "render" | "build")
+                    && o.near_radius.is_none() =>
+            {
                 let value = args.next().ok_or("expected radius in mm after --radius")?;
                 let spec = value.to_str().ok_or("invalid --radius value")?;
                 let r = spec
@@ -429,14 +461,42 @@ fn options() -> Result<Option<Options>, String> {
             return Err("heal requires -o OUTPUT.step".into());
         }
     }
-    if o.cmd == "build" && o.render_output.is_none() && (o.view.is_some() || !o.clips.is_empty()) {
-        return Err("--view and --clip on build require --render PATH".into());
+    if o.cmd == "build"
+        && o.render_output.is_none()
+        && (o.view.is_some()
+            || !o.clips.is_empty()
+            || o.focus_point.is_some()
+            || o.focus_box.is_some()
+            || o.near_radius.is_some()
+            || o.render_edges.is_some())
+    {
+        return Err(
+            "--view, --clip, --focus, --box, --radius, and --edges on build require --render PATH"
+                .into(),
+        );
     }
-    match (o.near_point, o.near_radius) {
-        (Some(pt), Some(r)) => o.inspect.near = Some((pt, r)),
-        (Some(_), None) => return Err("--near requires --radius R".into()),
-        (None, Some(_)) => return Err("--radius requires --near X,Y,Z".into()),
-        (None, None) => {}
+    if o.cmd == "inspect" {
+        match (o.near_point, o.near_radius) {
+            (Some(pt), Some(r)) => o.inspect.near = Some((pt, r)),
+            (Some(_), None) => return Err("--near requires --radius R".into()),
+            (None, Some(_)) => return Err("--radius requires --near X,Y,Z".into()),
+            (None, None) => {}
+        }
+    } else if matches!(o.cmd.as_str(), "render" | "build") {
+        if o.focus_box.is_some() && (o.focus_point.is_some() || o.near_radius.is_some()) {
+            return Err("--box cannot be combined with --focus or --radius".into());
+        }
+        match (o.focus_point, o.near_radius, o.focus_box) {
+            (Some(pt), Some(r), None) => {
+                o.render_focus =
+                    Some(partup::RenderFocus::point_radius(pt, r).map_err(|e| e.to_string())?);
+            }
+            (Some(_), None, None) => return Err("--focus requires --radius R".into()),
+            (None, Some(_), None) => return Err("--radius requires --focus X,Y,Z".into()),
+            (None, None, Some(b)) => o.render_focus = Some(b),
+            (None, None, None) => {}
+            _ => unreachable!(),
+        }
     }
     if o.cmd == "survey" && o.part_index.is_some() && !is_step_path(&o.input) {
         return Err("--part requires a .step or .stp input".into());
@@ -483,6 +543,7 @@ struct InfoReport<'a> {
     name: &'a str,
     measurements: &'a Measurements,
     faces: usize,
+    topology: &'a partup::TopologySummary,
     parameters: &'a [Parameter],
     pmi: bool,
     slices: Option<(partup::ClipAxis, &'a [partup::CrossSection])>,
@@ -516,6 +577,7 @@ fn info(r: InfoReport<'_>) {
             "centroid_mm": g.centroid,
             "solids": g.solids,
             "faces": r.faces,
+            "topology": cli_audit::topology_json(r.topology),
             "parameters": parameters,
             "has_pmi": r.pmi,
         });
@@ -543,8 +605,12 @@ fn info(r: InfoReport<'_>) {
     let [x0, y0, z0] = g.bbox_min;
     let [x1, y1, z1] = g.bbox_max;
     println!(
-        "{}\n  Size     {x:.3} × {y:.3} × {z:.3} mm\n  Bounds   [{x0:.3}, {y0:.3}, {z0:.3}] .. [{x1:.3}, {y1:.3}, {z1:.3}] mm\n  Volume   {:.3} mm³\n  Solids   {}\n  Faces    {}",
-        r.name, g.volume, g.solids, r.faces
+        "{}\n  Size     {x:.3} × {y:.3} × {z:.3} mm\n  Bounds   [{x0:.3}, {y0:.3}, {z0:.3}] .. [{x1:.3}, {y1:.3}, {z1:.3}] mm\n  Volume   {:.3} mm³\n  Solids   {}\n  Faces    {}\n  Topology {}",
+        r.name,
+        g.volume,
+        g.solids,
+        r.faces,
+        r.topology.format_short()
     );
     if let Some((axis, sections)) = r.slices {
         let [u_ax, v_ax] = axis.plane_axes();
@@ -1281,6 +1347,8 @@ fn run(o: &Options) -> Result<bool, Failure> {
     let ro = partup::RenderOptions {
         view: o.view.unwrap_or_default(),
         clips: o.clips.clone(),
+        focus: o.render_focus,
+        edges: o.render_edges,
     };
 
     if is_step_path(&o.input) {
@@ -1309,11 +1377,13 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 })
                 .transpose()
                 .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?;
+            let topology = loaded.topology();
             info(InfoReport {
                 version: None,
                 name: loaded.name(),
                 measurements: &g,
                 faces: loaded.faces(),
+                topology: &topology,
                 parameters: &[],
                 pmi: false,
                 slices: sliced.as_ref().map(|(ax, s)| (*ax, s.as_slice())),
@@ -1342,6 +1412,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 "volume_mm3": g.volume,
                 "solids": g.solids,
                 "faces": loaded.faces(),
+                "topology": cli_audit::topology_json(&loaded.topology()),
                 "output": o.output.as_ref().map(|p| p.to_string_lossy()),
                 "view": ro.view.as_str(),
                 "warnings": warnings,
@@ -1373,7 +1444,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
     let mut valid_step: Option<bool> = None;
     let mut verify_errors: Vec<serde_json::Value> = Vec::new();
 
-    let (name, g, faces, version) = if doc.kind == partup::DocumentKind::Assembly {
+    let (name, g, faces, version, topology) = if doc.kind == partup::DocumentKind::Assembly {
         if ap242 {
             return Err(diagnostic(
                 &o.input,
@@ -1435,11 +1506,13 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 })
                 .transpose()
                 .map_err(geometry)?;
+            let topology = a.topology();
             info(InfoReport {
                 version: Some(a.version),
                 name: &a.name,
                 measurements: &a.measurements,
                 faces: a.faces,
+                topology: &topology,
                 parameters: &a.parameters,
                 pmi: false,
                 slices: sliced.as_ref().map(|(ax, s)| (*ax, s.as_slice())),
@@ -1488,7 +1561,8 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 }
             }
         }
-        (a.name, a.measurements, a.faces, a.version)
+        let topology = a.topology();
+        (a.name, a.measurements, a.faces, a.version, topology)
     } else {
         let part =
             partup::parse(&source).map_err(|e| diagnostics::syntax(&o.input, &source, &e, true))?;
@@ -1547,11 +1621,13 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 .transpose()
                 .map_err(geometry)?;
             let measurements = model.measurements();
+            let topology = compiled.topology();
             info(InfoReport {
                 version: Some(part.version),
                 name: &model.name,
                 measurements: &measurements,
                 faces: model.topology.face_count,
+                topology: &topology,
                 parameters: &model.parameters,
                 pmi: !model.pmi.is_empty(),
                 slices: sliced.as_ref().map(|(ax, s)| (*ax, s.as_slice())),
@@ -1611,11 +1687,13 @@ fn run(o: &Options) -> Result<bool, Failure> {
             }
         }
         let g = model.measurements();
+        let topology = compiled.topology();
         (
             model.name.clone(),
             g,
             model.topology.face_count,
             part.version,
+            topology,
         )
     };
     let mut all_errors =
@@ -1636,6 +1714,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
             "volume_mm3": g.volume,
             "solids": g.solids,
             "faces": faces,
+            "topology": cli_audit::topology_json(&topology),
             "output": o.output.as_ref().map(|p| p.to_string_lossy()),
             "warnings": warnings,
             "errors": all_errors,
@@ -1697,6 +1776,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
     } else {
         let [w, d, h] = g.dimensions;
         println!("{name}: {w} x {d} x {h} mm");
+        println!("topology: {}", topology.format_short());
         cli_audit::print_checks_human(&design_checks, Some(&source));
         if !checks_ok {
             for d in &all_errors {

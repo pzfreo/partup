@@ -16,12 +16,14 @@ pub(crate) struct Reader<'a> {
     formulas: std::collections::BTreeMap<String, usize>,
     source: &'a str,
     rest: &'a str,
+    context: Vec<String>,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Snapshot<'a> {
     rest: &'a str,
     nodes: usize,
+    context_len: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -29,12 +31,25 @@ impl<'a> Reader<'a> {
         Snapshot {
             rest: self.rest,
             nodes: self.nodes,
+            context_len: self.context.len(),
         }
     }
 
     pub(super) fn restore(&mut self, snap: Snapshot<'a>) {
         self.rest = snap.rest;
         self.nodes = snap.nodes;
+        self.context.truncate(snap.context_len);
+    }
+
+    pub(super) fn in_context<T>(
+        &mut self,
+        ctx: impl Into<String>,
+        f: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        self.context.push(ctx.into());
+        let res = f(self);
+        self.context.pop();
+        res
     }
 
     pub(super) fn try_parse<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Option<T> {
@@ -55,6 +70,7 @@ impl<'a> Reader<'a> {
             version: LanguageVersion::V2,
             nodes: 0,
             formulas: Default::default(),
+            context: Vec::new(),
         }
     }
 
@@ -303,9 +319,15 @@ impl<'a> Reader<'a> {
         true
     }
     pub(crate) fn expect(&mut self, token: &str) -> Result<()> {
-        self.take(token)
-            .then_some(())
-            .ok_or_else(|| self.error(&format!("expected {token:?}")))
+        self.take(token).then_some(()).ok_or_else(|| {
+            if matches!(token, ")" | ",")
+                && let Some(ctx) = self.context.last()
+            {
+                self.error(&format!("expected {token:?} in {ctx}"))
+            } else {
+                self.error(&format!("expected {token:?}"))
+            }
+        })
     }
     pub(crate) fn ident(&mut self) -> Result<&'a str> {
         self.skip();
@@ -866,6 +888,7 @@ pub fn parse(source: &str) -> Result<Part> {
                 r.expect("=")?;
                 let op = r.ident()?;
                 r.expect("(")?;
+                r.context.push(format!("{op}(...)"));
                 match op {
                     "rib" => {
                         use crate::ir::Plane;
@@ -2204,6 +2227,7 @@ pub fn parse(source: &str) -> Result<Part> {
                 }
             }
         }
+        r.context.clear();
         while history_spans.len() < history.len() {
             history_spans.push(stmt_start);
         }
@@ -2524,6 +2548,84 @@ mod tests {
         assert!(
             !err.message().contains("expected indexed points"),
             "stroke width syntax error should not backtrack into coord: {err}"
+        );
+    }
+
+    #[test]
+    fn actionable_arc_via_and_enclosing_construct_diagnostics() {
+        // arc(..., via: ...) hints to use 'through:' instead of 'via:'.
+        let via_src = r#"partdown 2 part "Via" {
+            sketch s on xy { p = path([0, 0], arc([10, 0], via: [5, 5]), line([0, 0])) }
+            b = extrude(s, 2)
+        }"#;
+        let err = super::parse(via_src).unwrap_err();
+        assert!(
+            err.message()
+                .contains("expected through, center or radius (hint: use 'through:', not 'via:')"),
+            "unexpected via error: {err}"
+        );
+
+        // Missing ')' inside path(...) names path(...) as the enclosing construct.
+        let path_paren = r#"partdown 2 part "PathParen" {
+            sketch s on xy { p = path([0, 0], line([10, 0]), line([0, 10]) }
+            b = extrude(s, 2)
+        }"#;
+        let err = super::parse(path_paren).unwrap_err();
+        assert!(
+            err.message().contains("expected \")\" in path(...)"),
+            "unexpected path paren error: {err}"
+        );
+
+        // Missing ',' inside arc(...) names arc(...) as the enclosing construct.
+        let arc_comma = r#"partdown 2 part "ArcComma" {
+            sketch s on xy { p = path([0, 0], arc([10, 0] radius: 5)) }
+            b = extrude(s, 2)
+        }"#;
+        let err = super::parse(arc_comma).unwrap_err();
+        assert!(
+            err.message().contains("expected \",\" in arc(...)"),
+            "unexpected arc comma error: {err}"
+        );
+
+        // Missing ')' inside a feature call names the feature call.
+        let feat_paren = r#"partdown 2 part "FeatParen" {
+            sketch s on xy { p = rect(10, 10) }
+            b = extrude(s, 4
+        }"#;
+        let err = super::parse(feat_paren).unwrap_err();
+        assert!(
+            err.message().contains("expected \")\" in extrude(...)"),
+            "unexpected feature paren error: {err}"
+        );
+
+        // Unequal arc radii reports exact start radius, end radius, delta, and guidance.
+        let arc_radii = r#"partdown 2 part "BadRadii" {
+            sketch s on xy { p = path([0, 0], arc([10, 0], center: [5.001, 0], way: ccw), line([0, 0])) }
+            b = extrude(s, 2)
+        }"#;
+        let ast = super::parse(arc_radii).unwrap();
+        let err = crate::evaluate(&ast, &Default::default()).unwrap_err();
+        let msg = err.message();
+        assert!(
+            msg.contains("unequal arc radii:")
+                && msg.contains("5.0010 mm")
+                && msg.contains("4.9990 mm")
+                && msg.contains("delta 0.0020 mm")
+                && msg.contains("arc(end, radius: R)"),
+            "unexpected unequal arc radii message: {msg}"
+        );
+
+        // Sub-micron mismatch (> 1e-7 mm) uses 7-decimal precision so delta is never printed as 0.
+        let tiny_radii = r#"partdown 2 part "TinyRadii" {
+            sketch s on xy { p = path([0, 0], arc([10, 0], center: [5.0000002, 0], way: ccw), line([0, 0])) }
+            b = extrude(s, 2)
+        }"#;
+        let tiny_err =
+            crate::evaluate(&super::parse(tiny_radii).unwrap(), &Default::default()).unwrap_err();
+        assert!(
+            tiny_err.message().contains("delta 0.0000004 mm"),
+            "unexpected tiny arc delta message: {}",
+            tiny_err.message()
         );
     }
 }

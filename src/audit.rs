@@ -11,7 +11,7 @@ use springrep::{
     geom::Surface,
     math::{Aabb, Vec3},
     measure, mesh,
-    topo::{Brep, EdgeId, FaceId},
+    topo::{Brep, EdgeId, FaceId, ShellId, VertexId},
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
@@ -88,6 +88,44 @@ pub struct WallMeasurement {
     pub method: &'static str,
 }
 
+/// Euler-Poincaré topology summary for one B-rep solid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SolidTopology {
+    /// Topological genus (handle / through-tunnel count across closed shells of this solid).
+    pub genus: usize,
+    /// Number of internal cavity shells (`shells.len().saturating_sub(1)`).
+    pub voids: usize,
+    /// Number of faces belonging to this solid.
+    pub faces: usize,
+}
+
+/// Euler-Poincaré topology summary for a B-rep body (one or more solids).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TopologySummary {
+    pub solids: usize,
+    /// Total shells across all solids (`solids + voids` for closed solids; orphan shell count if `solids == 0`).
+    pub shells: usize,
+    /// Total handle / through-tunnel count across all solids.
+    pub genus: usize,
+    /// Total internal cavity shells across all solids.
+    pub voids: usize,
+    pub per_solid: Vec<SolidTopology>,
+}
+
+impl TopologySummary {
+    /// Compact one-line summary for human CLI output.
+    pub fn format_short(&self) -> String {
+        format!(
+            "{} solid{}, genus {}, {} void{}",
+            self.solids,
+            if self.solids == 1 { "" } else { "s" },
+            self.genus,
+            self.voids,
+            if self.voids == 1 { "" } else { "s" },
+        )
+    }
+}
+
 /// Structured audit report for a compiled Partdown design or loaded STEP file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AuditReport {
@@ -97,6 +135,7 @@ pub struct AuditReport {
     pub solid_valid: bool,
     pub solids: usize,
     pub faces: usize,
+    pub topology: TopologySummary,
     pub min_wall: Option<WallMeasurement>,
     pub warnings: Vec<AuditWarning>,
 }
@@ -123,6 +162,344 @@ struct FaceMeshGroup {
     bb_min: Vec3,
     bb_max: Vec3,
     tris: Vec<Tri>,
+}
+
+fn shell_genus_brep(brep: &Brep, shell_id: ShellId) -> Option<usize> {
+    let shell = brep.shell(shell_id);
+    if shell.faces.is_empty() {
+        return Some(0);
+    }
+    let mut edge_verts: BTreeSet<VertexId> = BTreeSet::new();
+    let mut vloop_verts: BTreeMap<VertexId, usize> = BTreeMap::new();
+    let mut edge_uses: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    let mut face_chi_sum: isize = 0;
+    for &fid in &shell.faces {
+        let face = brep.face(fid);
+        if face.loops.is_empty() {
+            match &face.surface {
+                Surface::Sphere(_) => face_chi_sum += 2,
+                Surface::Torus(_) => {}
+                _ => return None,
+            }
+            continue;
+        }
+        // Doubly periodic surfaces (e.g. a trimmed seamless torus without seam edges)
+        // can have intrinsic face genus > 0, so defer to closed manifold mesh fallback.
+        if face.surface.u_period().is_some() && face.surface.v_period().is_some() {
+            return None;
+        }
+        // A genus-0 punctured disk with `b = face.loops.len()` boundary loops has chi = 2 - b.
+        face_chi_sum += 2 - face.loops.len() as isize;
+        for &lp_id in &face.loops {
+            let lp = brep.lp(lp_id);
+            if brep.is_vertex_loop(lp_id) {
+                let mut seen_in_loop = BTreeSet::new();
+                for &co_id in &lp.coedges {
+                    let e = brep.edge(brep.coedge(co_id).edge);
+                    if seen_in_loop.insert(e.start) {
+                        *vloop_verts.entry(e.start).or_insert(0) += 1;
+                    }
+                }
+                continue;
+            }
+            for &co_id in &lp.coedges {
+                let co = brep.coedge(co_id);
+                let e = brep.edge(co.edge);
+                if e.is_degenerate() {
+                    edge_verts.insert(e.start);
+                } else {
+                    *edge_uses.entry(co.edge).or_insert(0) += 1;
+                    edge_verts.insert(e.start);
+                    edge_verts.insert(e.end);
+                }
+            }
+        }
+    }
+    // Every non-degenerate edge in a closed 2-manifold shell must have exactly 2 uses.
+    if edge_uses.values().any(|&c| c != 2) {
+        return None;
+    }
+    // A vertex loop whose vertex is shared with another edge or another vertex loop
+    // represents a pinch/touch rather than an isolated pole; defer to mesh fallback.
+    if vloop_verts
+        .iter()
+        .any(|(vid, &cnt)| cnt > 1 || edge_verts.contains(vid))
+    {
+        return None;
+    }
+    let total_verts = edge_verts.len() + vloop_verts.len();
+    let chi = total_verts as isize - edge_uses.len() as isize + face_chi_sum;
+    if chi <= 2 && (2 - chi) % 2 == 0 {
+        Some(((2 - chi) / 2) as usize)
+    } else {
+        None
+    }
+}
+
+fn shell_genus_mesh(brep: &Brep, shell_id: ShellId, cached_mesh: Option<&mesh::Mesh>) -> usize {
+    let shell_faces: BTreeSet<FaceId> = brep.shell(shell_id).faces.iter().copied().collect();
+    if shell_faces.is_empty() {
+        return 0;
+    }
+    let owned_mesh;
+    let m = if let Some(cm) = cached_mesh {
+        cm
+    } else {
+        let bb = measure::bbox(brep);
+        let diag = bb.diagonal().max(1.0);
+        let opts = mesh::MeshOptions::new((diag / 400.0).max(1e-4), 0.35);
+        match mesh::tessellate(brep, &opts) {
+            Ok(tm) => {
+                owned_mesh = tm;
+                &owned_mesh
+            }
+            Err(_) => return 0,
+        }
+    };
+    let weld_eps = springrep::tol::LINEAR.max(1e-6);
+    let weld_eps2 = weld_eps * weld_eps;
+    const MAX_CELL_COORD: f64 = 1e15;
+    let mut grid: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
+    let mut welded_pos: Vec<Vec3> = Vec::new();
+    let mut raw_to_welded: HashMap<u32, usize> = HashMap::new();
+    let mut weld_index = |raw: u32| -> Option<usize> {
+        if let Some(&id) = raw_to_welded.get(&raw) {
+            return Some(id);
+        }
+        let p = *m.positions.get(raw as usize)?;
+        if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+            return None;
+        }
+        let fx = (p.x / weld_eps).floor();
+        let fy = (p.y / weld_eps).floor();
+        let fz = (p.z / weld_eps).floor();
+        if fx.abs() > MAX_CELL_COORD || fy.abs() > MAX_CELL_COORD || fz.abs() > MAX_CELL_COORD {
+            let id = welded_pos.len();
+            welded_pos.push(p);
+            raw_to_welded.insert(raw, id);
+            return Some(id);
+        }
+        let (cx, cy, cz) = (fx as i64, fy as i64, fz as i64);
+        let mut best: Option<(f64, usize)> = None;
+        for dx in -1_i64..=1 {
+            for dy in -1_i64..=1 {
+                for dz in -1_i64..=1 {
+                    let (Some(nx), Some(ny), Some(nz)) =
+                        (cx.checked_add(dx), cy.checked_add(dy), cz.checked_add(dz))
+                    else {
+                        continue;
+                    };
+                    if let Some(bucket) = grid.get(&(nx, ny, nz)) {
+                        for &cand in bucket {
+                            let d = welded_pos[cand] - p;
+                            let d2 = d.dot(d);
+                            if d2 <= weld_eps2 && best.is_none_or(|(bd2, _)| d2 < bd2) {
+                                best = Some((d2, cand));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((_, cand)) = best {
+            raw_to_welded.insert(raw, cand);
+            return Some(cand);
+        }
+        let id = welded_pos.len();
+        welded_pos.push(p);
+        grid.entry((cx, cy, cz)).or_default().push(id);
+        raw_to_welded.insert(raw, id);
+        Some(id)
+    };
+
+    let mut clean_tris: Vec<[usize; 3]> = Vec::new();
+    let mut edge_counts: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut adj: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut vert_tris: HashMap<usize, Vec<usize>> = HashMap::new();
+
+    for &(fid, ref range) in &m.faces {
+        if !shell_faces.contains(&fid) {
+            continue;
+        }
+        for tri in &m.triangles[range.clone()] {
+            let (Some(a), Some(b), Some(c)) =
+                (weld_index(tri[0]), weld_index(tri[1]), weld_index(tri[2]))
+            else {
+                continue;
+            };
+            if a == b || b == c || c == a {
+                continue;
+            }
+            let tid = clean_tris.len();
+            clean_tris.push([a, b, c]);
+            for v in [a, b, c] {
+                vert_tris.entry(v).or_default().push(tid);
+            }
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                let key = if u < v { (u, v) } else { (v, u) };
+                *edge_counts.entry(key).or_insert(0) += 1;
+                adj.entry(u).or_default().push(v);
+                adj.entry(v).or_default().push(u);
+            }
+        }
+    }
+    if clean_tris.is_empty() || edge_counts.values().any(|&c| c != 2) {
+        return 0;
+    }
+    // Reject non-manifold vertices whose incident triangles split into > 1 edge-adjacent fan.
+    for (&v, tids) in &vert_tris {
+        if tids.len() <= 1 {
+            continue;
+        }
+        let mut fan_visited = vec![false; tids.len()];
+        let mut queue = VecDeque::new();
+        fan_visited[0] = true;
+        queue.push_back(0usize);
+        let mut seen = 1usize;
+        while let Some(cur) = queue.pop_front() {
+            let tc = clean_tris[tids[cur]];
+            let other_c: Vec<usize> = tc.into_iter().filter(|&x| x != v).collect();
+            for (ni, &ntid) in tids.iter().enumerate() {
+                if fan_visited[ni] {
+                    continue;
+                }
+                let tn = clean_tris[ntid];
+                if other_c.iter().any(|&oc| tn.contains(&oc)) {
+                    fan_visited[ni] = true;
+                    seen += 1;
+                    queue.push_back(ni);
+                }
+            }
+        }
+        if seen < tids.len() {
+            return 0;
+        }
+    }
+    // Count connected components `C` over vertices actually referenced by clean triangles.
+    let mut visited: BTreeSet<usize> = BTreeSet::new();
+    let mut components = 0usize;
+    for &start in vert_tris.keys() {
+        if !visited.insert(start) {
+            continue;
+        }
+        components += 1;
+        let mut q = VecDeque::new();
+        q.push_back(start);
+        while let Some(u) = q.pop_front() {
+            if let Some(nbrs) = adj.get(&u) {
+                for &w in nbrs {
+                    if visited.insert(w) {
+                        q.push_back(w);
+                    }
+                }
+            }
+        }
+    }
+    let chi = vert_tris.len() as isize - edge_counts.len() as isize + clean_tris.len() as isize;
+    let two_c = 2 * components as isize;
+    if chi <= two_c && (two_c - chi) % 2 == 0 {
+        ((two_c - chi) / 2) as usize
+    } else {
+        0
+    }
+}
+
+/// Compute exact Euler-Poincaré topology (`genus`, `voids`, `shells`, `per_solid`) for a B-rep.
+pub fn topology_of(brep: &Brep) -> TopologySummary {
+    topology_of_with_mesh(brep, None)
+}
+
+fn topology_of_with_mesh(brep: &Brep, cached_mesh: Option<&mesh::Mesh>) -> TopologySummary {
+    let mut per_solid = Vec::new();
+    let mut total_genus = 0usize;
+    let mut total_voids = 0usize;
+    let mut total_shells = 0usize;
+    for sid in brep.solid_ids() {
+        let solid = brep.solid(sid);
+        let voids = solid.shells.len().saturating_sub(1);
+        total_shells += solid.shells.len();
+        let mut solid_faces = 0usize;
+        let mut solid_genus = 0usize;
+        for &sh_id in &solid.shells {
+            solid_faces += brep.shell(sh_id).faces.len();
+            let g = shell_genus_brep(brep, sh_id)
+                .unwrap_or_else(|| shell_genus_mesh(brep, sh_id, cached_mesh));
+            solid_genus += g;
+        }
+        total_genus += solid_genus;
+        total_voids += voids;
+        per_solid.push(SolidTopology {
+            genus: solid_genus,
+            voids,
+            faces: solid_faces,
+        });
+    }
+    if per_solid.is_empty() {
+        total_shells = brep.shell_ids().count();
+    }
+    TopologySummary {
+        solids: per_solid.len(),
+        shells: total_shells,
+        genus: total_genus,
+        voids: total_voids,
+        per_solid,
+    }
+}
+
+/// Check whether a trimmed face on a degenerate/spindle torus (`minor >= major`) actually
+/// crosses or collapses onto the spindle self-intersection (`major + minor * cos(v) == 0`),
+/// or has invalid/zero-area UV bounds. Valid outer- or inner-sheet corner blends return `false`.
+fn torus_patch_is_self_intersecting(
+    brep: &Brep,
+    fid: FaceId,
+    t: &springrep::geom::Torus,
+    area: f64,
+) -> bool {
+    if !area.is_finite() || area <= 1e-12 {
+        return true;
+    }
+    let (lo, hi) = measure::face_uv_bounds(brep, fid);
+    if !(lo.x.is_finite()
+        && lo.y.is_finite()
+        && hi.x.is_finite()
+        && hi.y.is_finite()
+        && hi.x > lo.x + 1e-12
+        && hi.y > lo.y + 1e-12)
+    {
+        return true;
+    }
+    // Spherical limit (`major ≈ 0`): smooth spherical corner patch as long as UV/area are valid.
+    if t.major <= 1e-9 {
+        return false;
+    }
+    let pi = std::f64::consts::PI;
+    // Horn torus (`minor ≈ major`): pinch singularity occurs at odd multiples of PI (`r(v) == 0`).
+    if (t.minor - t.major).abs() <= 1e-9 {
+        let k_start = ((lo.y + 1e-5) / pi - 1.0) * 0.5;
+        let k = k_start.ceil() as i64;
+        let v_pinch = (2 * k + 1) as f64 * pi;
+        return v_pinch > lo.y + 1e-5 && v_pinch < hi.y - 1e-5;
+    }
+    // Spindle torus (`minor > major`): evaluate exact extrema of `r(v) = major + minor * cos(v)`
+    // over `[lo.y, hi.y]` (at endpoints and every stationary point `k * PI` inside `(lo.y, hi.y)`).
+    let mut r_min = f64::INFINITY;
+    let mut r_max = f64::NEG_INFINITY;
+    let mut consider = |v: f64| {
+        let r = t.major + t.minor * v.cos();
+        r_min = r_min.min(r);
+        r_max = r_max.max(r);
+    };
+    consider(lo.y);
+    consider(hi.y);
+    let k_lo = (lo.y / pi).floor() as i64;
+    let k_hi = (hi.y / pi).ceil() as i64;
+    for k in k_lo..=k_hi {
+        let vk = k as f64 * pi;
+        if vk > lo.y && vk < hi.y {
+            consider(vk);
+        }
+    }
+    (r_min < -1e-5 && r_max > 1e-5) || (r_max <= 1e-5 && r_min >= -1e-5)
 }
 
 fn clean_zero(v: f64) -> f64 {
@@ -2167,6 +2544,14 @@ pub(crate) fn audit_brep(
         && !has_fatal_mesh_errors;
 
     // 4. Per-face surface, sliver, and fillet checks.
+    let defect_faces: BTreeSet<usize> = warnings
+        .iter()
+        .filter(|w| w.severity == AuditSeverity::Error)
+        .flat_map(|w| w.faces.iter().copied())
+        .collect();
+    let has_unlocated_fatal_error = warnings
+        .iter()
+        .any(|w| w.severity == AuditSeverity::Error && w.faces.is_empty());
     let finish_names: BTreeSet<String> = model
         .map(|m| finish_feature_names(m).into_iter().collect())
         .unwrap_or_default();
@@ -2219,12 +2604,17 @@ pub(crate) fn audit_brep(
         // Suspect / tiny fillet check.
         match &face.surface {
             Surface::Torus(t) => {
-                if t.minor >= t.major - 1e-6 {
+                let degenerate_torus = t.minor >= t.major - 1e-6;
+                if degenerate_torus
+                    && (defect_faces.contains(&idx)
+                        || has_unlocated_fatal_error
+                        || torus_patch_is_self_intersecting(brep, fid, t, area))
+                {
                     warnings.push(AuditWarning {
                         code: "suspect_fillet".into(),
                         severity: AuditSeverity::Error,
                         message: format!(
-                            "face #{idx} (torus) is self-intersecting (minor radius {:.4} mm >= major radius {:.4} mm)",
+                            "face #{idx} (torus) is self-intersecting or degenerate (minor radius {:.4} mm >= major radius {:.4} mm)",
                             t.minor, t.major
                         ),
                         count: Some(1),
@@ -2354,12 +2744,14 @@ pub(crate) fn audit_brep(
         });
     }
 
+    let topology = topology_of_with_mesh(brep, cached_std_mesh.as_ref());
     let passed = warnings.is_empty();
     AuditReport {
         passed,
         solid_valid,
         solids,
         faces,
+        topology,
         min_wall,
         warnings,
     }
@@ -2697,5 +3089,155 @@ mod tests {
         assert_eq!(f_clear.open_edges, 0);
         assert_eq!(f_clear.non_manifold_edges, 0);
         assert_eq!(f_clear.non_manifold_vertices, 0);
+    }
+
+    #[test]
+    fn topology_summary_matches_cube_through_holes_blind_holes_and_voids() {
+        // 1. Solid cube: 1 solid, genus 0, 0 voids, 6 faces.
+        let cube = compile(
+            &parse(
+                r#"partdown 2 part "Cube" {
+                    sketch s on xy { r = rect(10, 10) }
+                    b = extrude(s, 10)
+                }"#,
+            )
+            .unwrap(),
+            &Default::default(),
+        )
+        .unwrap();
+        let t_cube = cube.topology();
+        assert_eq!(t_cube.solids, 1);
+        assert_eq!(t_cube.shells, 1);
+        assert_eq!(t_cube.genus, 0);
+        assert_eq!(t_cube.voids, 0);
+        assert_eq!(
+            t_cube.per_solid,
+            vec![SolidTopology {
+                genus: 0,
+                voids: 0,
+                faces: 6,
+            }]
+        );
+
+        // 2. Plate with 1 through-hole: genus 1, 0 voids.
+        let one_hole = compile(
+            &parse(
+                r#"partdown 2 part "OneHole" {
+                    sketch s on xy { r = rect(20, 20) }
+                    plate = extrude(s, 6)
+                    h = hole(plate.top, at: [[0, 0]], d: 5)
+                }"#,
+            )
+            .unwrap(),
+            &Default::default(),
+        )
+        .unwrap();
+        let t_one = one_hole.topology();
+        assert_eq!(t_one.solids, 1);
+        assert_eq!(t_one.genus, 1);
+        assert_eq!(t_one.voids, 0);
+        assert_eq!(t_one.per_solid[0].genus, 1);
+
+        // 3. Plate with 3 through-holes + 2 blind holes: genus 3, 0 voids.
+        let mixed = compile(
+            &parse(
+                r#"partdown 2 part "Mixed" {
+                    sketch s on xy { r = rect(50, 30) }
+                    plate = extrude(s, 8)
+                    thru = hole(plate.top, at: [[-15, 0], [0, 0], [15, 0]], d: 4)
+                    blind = hole(plate.top, at: [[-10, 8], [10, 8]], d: 5, depth: 4)
+                }"#,
+            )
+            .unwrap(),
+            &Default::default(),
+        )
+        .unwrap();
+        let t_mixed = mixed.topology();
+        assert_eq!(t_mixed.solids, 1);
+        assert_eq!(t_mixed.genus, 3);
+        assert_eq!(t_mixed.voids, 0);
+        assert_eq!(t_mixed.per_solid[0].genus, 3);
+
+        // 4. Hollow box with internal void: genus 0, voids 1.
+        let hollow = compile(
+            &parse(
+                r#"partdown 2 part "Hollow" {
+                    sketch s on xy { r = rect(14, 12) }
+                    stock = extrude(s, 10)
+                    c = shell(wall: 2)
+                }"#,
+            )
+            .unwrap(),
+            &Default::default(),
+        )
+        .unwrap();
+        let t_hollow = hollow.topology();
+        assert_eq!(t_hollow.solids, 1);
+        assert_eq!(t_hollow.shells, 2);
+        assert_eq!(t_hollow.genus, 0);
+        assert_eq!(t_hollow.voids, 1);
+        assert_eq!(t_hollow.per_solid[0].voids, 1);
+        assert_eq!(t_hollow.per_solid[0].genus, 0);
+        assert_eq!(t_hollow.per_solid[0].faces, 12);
+
+        // 5. Spherical-limit rolling-ball corner fillet (`corner == fillet_r`, `major == 0`)
+        //    must pass audit without false-positive suspect_fillet errors.
+        let spherical = compile(
+            &parse(
+                r#"partdown 2 part "SphereLimit" {
+                    sketch s on xy { o = rect(20, 16, corner: 2) }
+                    blank = extrude(s, 10)
+                    r = fillet(edges(blank.top, blank.sides), 2)
+                }"#,
+            )
+            .unwrap(),
+            &Default::default(),
+        )
+        .unwrap();
+        let rep_sph = spherical.audit(&AuditOptions::default());
+        assert!(
+            rep_sph.passed && !rep_sph.has_errors(),
+            "spherical-limit corner fillet should pass audit cleanly: {:?}",
+            rep_sph.warnings
+        );
+    }
+
+    #[test]
+    fn valid_degenerate_torus_corner_fillet_passes_audit() {
+        // Rounding the top rim of a rounded rectangle with r = 1.5 > corner = 2.0 - 1.5 = 0.5
+        // produces valid outer-sheet rolling-ball torus corner patches with major = 0.5 < minor = 1.5.
+        let part = compile(
+            &parse(
+                r#"partdown 2 part "CornerTorus" {
+                    sketch s on xy { o = rect(20, 16, corner: 2) }
+                    blank = extrude(s, 10)
+                    r = fillet(edges(blank.top, blank.sides), 1.5)
+                }"#,
+            )
+            .unwrap(),
+            &Default::default(),
+        )
+        .unwrap();
+        let has_deg_torus = part.solid().face_ids().any(|fid| {
+            matches!(
+                &part.solid().face(fid).surface,
+                Surface::Torus(t) if t.minor >= t.major - 1e-6
+            )
+        });
+        assert!(
+            has_deg_torus,
+            "test fixture must exercise a valid minor >= major torus fillet patch"
+        );
+        let rep = part.audit(&AuditOptions::default());
+        assert!(
+            rep.passed,
+            "valid rolling-ball corner torus should pass audit cleanly, got warnings: {:?}",
+            rep.warnings
+        );
+        assert!(
+            !rep.has_errors(),
+            "expected zero error warnings, got: {:?}",
+            rep.warnings
+        );
     }
 }

@@ -267,6 +267,7 @@ fn structured_errors_report_kind_and_location_across_stages() {
     let clipped_away = RenderOptions {
         view: RenderView::Iso,
         clips: vec![ClipPlane::parse("z=-100").unwrap()],
+        ..Default::default()
     };
     assert_eq!(
         compiled.render_png_with(&clipped_away).unwrap_err().kind(),
