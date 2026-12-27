@@ -1,6 +1,7 @@
 mod bevel;
 mod cavity;
 pub(crate) use cavity::check_bounds;
+mod circular_loft;
 #[cfg(feature = "experimental")]
 mod edit;
 mod ellipse;
@@ -430,7 +431,14 @@ fn frames_parallel(a: &Frame, b: &Frame) -> bool {
 /// corners stay exact cylinders rather than rational ruled NURBS patches that Boolean
 /// sewing can merge onto a shorter patch (#149). For other multi-section ruled lofts,
 /// drop strictly redundant collinear identical interior sections.
-fn build_loft(items: &[(Frame, &Section)], feature: &str) -> StepResult<Brep> {
+fn build_loft(
+    items: &[(Frame, &Section)],
+    smooth_circular: bool,
+    feature: &str,
+) -> StepResult<Brep> {
+    if let Some(res) = circular_loft::try_build(items, smooth_circular, feature) {
+        return res;
+    }
     if items.len() >= 2 {
         let (f0, s0) = &items[0];
         let all_equal_parallel = items
@@ -628,14 +636,14 @@ fn sweep(
             let basis = Frame::new(vector(f.origin), vector(f.z), vector(f.x))?;
             items.push((basis, s));
         }
-        return build_loft(&items, &model.feature);
+        return build_loft(&items, model.op == Boolean::Add, &model.feature);
     }
     if let Motion::Loft { sections } = &model.motion {
         let mut items = Vec::with_capacity(sections.len());
         for (w, s) in sections {
             items.push((frame(*w)?, s));
         }
-        return build_loft(&items, &model.feature);
+        return build_loft(&items, model.op == Boolean::Add, &model.feature);
     }
     if let Motion::Draft { angle, down, .. } = model.motion
         && let Section::Ellipse { center, radii } = model.section
@@ -1334,34 +1342,44 @@ fn loft_shell(
             vector(f.plane.world([1., 0.], 0.)),
         )
     };
-    // In the meridian, r - slope*z is constant along a cone.
-    // Offset the line along its unit normal before trimming the floor.
-    let inset = if let [(_, first), (_, last)] = sections.as_slice()
-        && let (Some((c, r)), Some((d, s))) = (circle_section(first), circle_section(last))
-        && c == d
-    {
-        wall * depth.hypot(s - r) / depth
-    } else {
-        wall
+    let tool = {
+        let items: Vec<(Frame, &Section)> = sections
+            .iter()
+            .map(|(w, s)| Ok((plane(*w)?, s)))
+            .collect::<StepResult<_>>()?;
+        if let Some(res) = circular_loft::try_build_shell_cavity(&items, wall, name) {
+            res?
+        } else {
+            // In the meridian, r - slope*z is constant along a cone.
+            // Offset the line along its unit normal before trimming the floor.
+            let inset = if let [(_, first), (_, last)] = sections.as_slice()
+                && let (Some((c, r)), Some((d, s))) = (circle_section(first), circle_section(last))
+                && c == d
+            {
+                wall * depth.hypot(s - r) / depth
+            } else {
+                wall
+            };
+            let mut levels = vec![];
+            for (w, s) in sections {
+                let profiles = profiles_for(s)?;
+                let [profile] = profiles.as_slice() else {
+                    return Err("expected one loft section".into());
+                };
+                if profile.loops.len() != 1 {
+                    return Err("expected a simple loft outline".into());
+                }
+                let mut inner = springrep::profile::region::Region::of(profile)?
+                    .offset(-inset)?
+                    .profiles()?;
+                if inner.len() != 1 || inner[0].loops.len() != 1 {
+                    return Err("inset breaks loft".into());
+                }
+                levels.push(springrep::loft::Section::new(inner.remove(0), plane(*w)?));
+            }
+            springrep::loft::loft(&levels, true, name)?
+        }
     };
-    let mut levels = vec![];
-    for (w, s) in sections {
-        let profiles = profiles_for(s)?;
-        let [profile] = profiles.as_slice() else {
-            return Err("expected one loft section".into());
-        };
-        if profile.loops.len() != 1 {
-            return Err("expected a simple loft outline".into());
-        }
-        let mut inner = springrep::profile::region::Region::of(profile)?
-            .offset(-inset)?
-            .profiles()?;
-        if inner.len() != 1 || inner[0].loops.len() != 1 {
-            return Err("inset breaks loft".into());
-        }
-        levels.push(springrep::loft::Section::new(inner.remove(0), plane(*w)?));
-    }
-    let tool = springrep::loft::loft(&levels, true, name)?;
     let bb = measure::bbox(stock);
     let size = (bb.max - bb.min).norm() + 1.;
     let [x, y, _] = f.plane.local(array((bb.max + bb.min) * 0.5));
@@ -2437,6 +2455,7 @@ pub(crate) fn build_located_with_cache(
             } => {
                 if except.is_empty()
                     && witnesses.is_empty()
+                    && !circular_loft::is_analytic_solid(&solid)
                     && let [cap] = caps.as_slice()
                     && matches!(cap.as_str(), "start" | "end")
                     && op_index == 0

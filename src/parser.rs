@@ -926,8 +926,25 @@ pub fn parse(source: &str) -> Result<Part> {
                         r.expect("thick")?;
                         r.expect(":")?;
                         let thickness = r.expr()?;
+                        let mut inside = false;
+                        if version == LanguageVersion::V3 && r.take(",") {
+                            r.expect("side")?;
+                            r.expect(":")?;
+                            let side = r.ident()?;
+                            if side == "inside" {
+                                inside = true;
+                            } else {
+                                return Err(r.error(&format!("unsupported skin side {side}")));
+                            }
+                        }
                         r.expect(")")?;
-                        history.push(Statement::Skin(name, grid, thickness));
+                        history.push(Statement::Skin {
+                            name,
+                            grid,
+                            thickness,
+                            cut: false,
+                            inside,
+                        });
                     }
                     "sculpt" => {
                         r.expect("[")?;
@@ -1049,6 +1066,52 @@ pub fn parse(source: &str) -> Result<Part> {
                         let direction = r.triple()?;
                         r.expect(")")?;
                         history.push(Statement::SurfaceCut(name, grid, direction));
+                    }
+                    "cut"
+                        if version == LanguageVersion::V3 && {
+                            let before = r.rest;
+                            let yes = r.take("skin") && r.take(":");
+                            if !yes {
+                                r.rest = before;
+                            }
+                            yes
+                        } =>
+                    {
+                        r.skip();
+                        let grid = if r.rest.starts_with('[') {
+                            let key = format!("skin:{name}");
+                            let value = r.binding_value(&key)?;
+                            if !matches!(value.kind, ExprKind::Grid(_)) {
+                                return Err(r.error("expected a rectangular skin grid"));
+                            }
+                            history.push(Statement::Let(key.clone(), value));
+                            key
+                        } else {
+                            r.ident()?.to_owned()
+                        };
+                        r.expect(",")?;
+                        r.expect("thick")?;
+                        r.expect(":")?;
+                        let thickness = r.expr()?;
+                        let mut inside = false;
+                        if version == LanguageVersion::V3 && r.take(",") {
+                            r.expect("side")?;
+                            r.expect(":")?;
+                            let side = r.ident()?;
+                            if side == "inside" {
+                                inside = true;
+                            } else {
+                                return Err(r.error(&format!("unsupported skin side {side}")));
+                            }
+                        }
+                        r.expect(")")?;
+                        history.push(Statement::Skin {
+                            name,
+                            grid,
+                            thickness,
+                            cut: true,
+                            inside,
+                        });
                     }
                     "cut" if r.take("sew") => {
                         r.expect(":")?;

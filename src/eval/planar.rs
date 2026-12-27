@@ -555,6 +555,154 @@ fn anchored_spread(
     Ok(())
 }
 
+fn stroke_polyline(pts: &[V], w: f64) -> R<Region> {
+    if pts.len() < 2 {
+        return Err(Error::model("empty stroke"));
+    }
+    let h = w / 2.;
+    // Collapse repeated consecutive vertices within linear tolerance first.
+    let mut clean: Vec<V> = Vec::with_capacity(pts.len());
+    for &p in pts {
+        if clean
+            .last()
+            .is_none_or(|&prev| prev.dist(p) > springrep::tol::LINEAR)
+        {
+            clean.push(p);
+        }
+    }
+    if clean.len() < 2 {
+        return Err(Error::model("degenerate stroke"));
+    }
+    if clean.len() == 2 {
+        return stroke(
+            Geom::Line {
+                a: clean[0],
+                b: clean[1],
+            },
+            w,
+        );
+    }
+    // Collapse forward-collinear interior vertices.
+    let mut reduced: Vec<V> = Vec::with_capacity(clean.len());
+    reduced.push(clean[0]);
+    for i in 1..clean.len() - 1 {
+        let a = *reduced.last().unwrap();
+        let b = clean[i];
+        let c = clean[i + 1];
+        let u = (b - a) / a.dist(b);
+        let v = (c - b) / b.dist(c);
+        if u.cross(v).abs() <= springrep::tol::ANGULAR && u.dot(v) > 0. {
+            continue;
+        }
+        reduced.push(b);
+    }
+    reduced.push(*clean.last().unwrap());
+
+    let fallback = || {
+        let pieces: Vec<Region> = reduced
+            .windows(2)
+            .filter(|p| p[0].dist(p[1]) > springrep::tol::LINEAR)
+            .map(|p| stroke(Geom::Line { a: p[0], b: p[1] }, w))
+            .collect::<R<_>>()?;
+        if pieces.is_empty() {
+            return Err(Error::model("degenerate stroke"));
+        }
+        union(pieces)
+    };
+
+    // Closed polyline (first == last, at least 3 distinct vertices): build mitered ring.
+    if reduced.len() >= 4
+        && reduced.first().unwrap().dist(*reduced.last().unwrap()) <= springrep::tol::LINEAR
+    {
+        let verts = &reduced[..reduced.len() - 1];
+        let m = verts.len();
+        let mut normals = Vec::with_capacity(m);
+        for i in 0..m {
+            let d = verts[(i + 1) % m] - verts[i];
+            let len = d.norm();
+            if len <= springrep::tol::LINEAR {
+                return fallback();
+            }
+            let u = d / len;
+            normals.push(V::new(-u.y, u.x));
+        }
+        let mut left = Vec::with_capacity(m);
+        let mut right = Vec::with_capacity(m);
+        for i in 0..m {
+            let prev = (i + m - 1) % m;
+            let b = normals[prev] + normals[i];
+            let denom = b.dot(normals[prev]);
+            if denom < 0.125 {
+                return fallback();
+            }
+            let off = b * (h / denom);
+            left.push(verts[i] + off);
+            right.push(verts[i] - off);
+        }
+        let signed_area = |ring: &[V]| -> f64 {
+            ring.iter()
+                .enumerate()
+                .map(|(i, &p)| {
+                    let q = ring[(i + 1) % ring.len()];
+                    p.x * q.y - q.x * p.y
+                })
+                .sum::<f64>()
+                * 0.5
+        };
+        let (outer, inner) = if signed_area(&left).abs() >= signed_area(&right).abs() {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        if let (Ok(out_r), Ok(in_r)) = (polygon(&outer, &[]), polygon(&inner, &[]))
+            && let Ok(ring) = combine(out_r, in_r, Bool::Cut)
+            && !ring.loops.is_empty()
+        {
+            return Ok(ring);
+        }
+        return fallback();
+    }
+
+    let segs = reduced.len() - 1;
+    let mut normals = Vec::with_capacity(segs);
+    for i in 0..segs {
+        let d = reduced[i + 1] - reduced[i];
+        let len = d.norm();
+        if len <= springrep::tol::LINEAR {
+            return fallback();
+        }
+        let u = d / len;
+        normals.push(V::new(-u.y, u.x));
+    }
+
+    let mut left = Vec::with_capacity(reduced.len());
+    let mut right = Vec::with_capacity(reduced.len());
+    left.push(reduced[0] + normals[0] * h);
+    right.push(reduced[0] - normals[0] * h);
+    for i in 1..segs {
+        let b = normals[i - 1] + normals[i];
+        let denom = b.dot(normals[i - 1]);
+        // Miter limit 4*h (denom = 2*cos^2(theta/2) >= 0.125 -> ||off|| <= 4*h).
+        if denom < 0.125 {
+            return fallback();
+        }
+        let off = b * (h / denom);
+        left.push(reduced[i] + off);
+        right.push(reduced[i] - off);
+    }
+    left.push(reduced[segs] + normals[segs - 1] * h);
+    right.push(reduced[segs] - normals[segs - 1] * h);
+
+    // CCW contour: right edge forward, end butt cap, left edge backward, start butt cap.
+    let mut poly = Vec::with_capacity(2 * reduced.len());
+    poly.extend_from_slice(&right);
+    poly.extend(left.into_iter().rev());
+    match polygon(&poly, &[]) {
+        Ok(region) => Ok(region),
+        Err(_) => fallback(),
+    }
+}
+
 fn stroke(edge: Geom, w: f64) -> R<Region> {
     let h = w / 2.;
     match edge {
@@ -757,6 +905,14 @@ impl SketchEval<'_> {
         }
         if let Some(w) = width {
             let w = self.positive(w)?;
+            if edges.len() >= 2 && edges.iter().all(|g| matches!(g, Geom::Line { .. })) {
+                let mut pts = Vec::with_capacity(edges.len() + 1);
+                pts.push(edges[0].start());
+                for g in &edges {
+                    pts.push(g.end());
+                }
+                return stroke_polyline(&pts, w);
+            }
             return union(edges.into_iter().map(|g| stroke(g, w)).collect::<R<_>>()?);
         }
         if p.dist(first) > 1e-8 {
@@ -1143,11 +1299,7 @@ impl SketchEval<'_> {
             Profile::BoundStroke(path, width) => {
                 let w = self.positive(width)?;
                 let pts = self.positions(path)?;
-                union(
-                    pts.windows(2)
-                        .map(|p| stroke(Geom::Line { a: p[0], b: p[1] }, w))
-                        .collect::<R<_>>()?,
-                )
+                stroke_polyline(&pts, w)
             }
             Profile::Ellipse(..) => Err(Error::model("ellipse requires a standalone outline")),
             Profile::Plot { .. } => Err(Error::model("plot requires sew")),
@@ -1158,16 +1310,24 @@ impl SketchEval<'_> {
                 let mut shape = child(p)?;
                 let mut pairs = vec![];
                 for (i, lp) in shape.loops.iter_mut().enumerate() {
+                    round_radial_steps(lp, radius)?;
                     let n = lp.segs.len();
                     for (k, s) in lp.segs.iter_mut().enumerate() {
                         let id = format!("edge{i}_{k}");
                         s.names.clear();
-                        s.names.insert(id.clone());
-                        if n > 1 {
-                            pairs.push((id, format!("edge{i}_{}", (k + 1) % n)));
+                        s.names.insert(id);
+                    }
+                    if n > 1 {
+                        for k in 0..n {
+                            let next = (k + 1) % n;
+                            let u = lp.segs[k].geom.tangent(1.);
+                            let v = lp.segs[next].geom.tangent(0.);
+                            if u.cross(v).abs() <= springrep::tol::TANGENT && u.dot(v) > 0. {
+                                continue;
+                            }
+                            pairs.push((format!("edge{i}_{k}"), format!("edge{i}_{next}")));
                         }
                     }
-                    round_radial_steps(lp, radius)?;
                 }
                 for (a, b) in pairs {
                     shape.fillet(&a, &b, radius).map_err(error)?;

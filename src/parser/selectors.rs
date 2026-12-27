@@ -194,10 +194,28 @@ impl Reader<'_> {
         let kind = match (datum, op) {
             (true, "face") => RequirementKind::Datum,
             (false, "size") => {
-                for t in [",", "fit", ":"] {
-                    self.expect(t)?;
+                self.expect(",")?;
+                if self.take("plus") {
+                    self.expect(":")?;
+                    let plus = self.expr()?;
+                    for t in [",", "minus", ":"] {
+                        self.expect(t)?;
+                    }
+                    let minus = self.expr()?;
+                    RequirementKind::PlusMinus { plus, minus }
+                } else if self.take("minus") {
+                    self.expect(":")?;
+                    let minus = self.expr()?;
+                    for t in [",", "plus", ":"] {
+                        self.expect(t)?;
+                    }
+                    let plus = self.expr()?;
+                    RequirementKind::PlusMinus { plus, minus }
+                } else {
+                    self.expect("fit")?;
+                    self.expect(":")?;
+                    RequirementKind::Fit(self.string()?)
                 }
-                RequirementKind::Fit(self.string()?)
             }
             (false, "position") => {
                 for t in [",", "within", ":"] {
