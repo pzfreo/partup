@@ -436,6 +436,7 @@ pub enum Statement {
     Let(String, Expr),
     Sketch(Sketch),
     Sweep(Box<SweepDecl>),
+    #[cfg(feature = "experimental")]
     Boolean {
         name: String,
         op: crate::ir::Boolean,

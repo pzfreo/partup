@@ -1,4 +1,5 @@
-use partup::{evaluate, export_step, parse};
+mod common;
+use partup::{IncrementalCache, evaluate, evaluate_at, export_step, parse};
 use springrep::{check, math::Vec3, measure, step, tol::LINEAR, topo::Brep};
 use std::f64::consts::PI;
 fn body(src: &str) -> partup::Result<Brep> {
@@ -296,9 +297,7 @@ fn transverse_drill_preserves_open_rim_at_the_foot() {
             "
             sketch p on xy(-4) {{ disk=circle(r:15) }} flange=extrude(p,4)
             post=tube(along:[[0,0,0],[0,0,11]],d:18)
-            blank=union(flange,post)
-            drill=tube(along:[[-13,0,{height}],[13,0,{height}]],d:4)
-            cross=difference(blank,drill)
+            cross=cut(along:[[-13,0,{height}],[13,0,{height}]],d:4)
             root=fillet(edges(near:[0,9,0]),2)"
         ))
         .unwrap();
@@ -329,6 +328,41 @@ fn transverse_drill_preserves_open_rim_at_the_foot() {
             2
         );
     }
+
+    // Sibling imported tube cutter (`cut(import: "drill.part")`) and IncrementalCache hit right
+    // before the fillet (`DrillStock::Prefix` fallback when `prev_solid` is None).
+    let tmp = common::TempDir::new("transverse-drill");
+    tmp.write(
+        "drill.part",
+        r#"partdown 2 part "Drill" { d = tube(along: [[-13, 0, 3], [13, 0, 3]], d: 4) }"#,
+    );
+    let prefix_src = r#"partdown 2 part "Post" {
+        sketch p on xy(-4) { disk = circle(r: 15) }
+        flange = extrude(p, 4)
+        post = tube(along: [[0, 0, 0], [0, 0, 11]], d: 18)
+        cross = cut(import: "drill.part")
+    }"#;
+    let full_src = r#"partdown 2 part "Post" {
+        sketch p on xy(-4) { disk = circle(r: 15) }
+        flange = extrude(p, 4)
+        post = tube(along: [[0, 0, 0], [0, 0, 11]], d: 18)
+        cross = cut(import: "drill.part")
+        root = fillet(edges(near: [0, 9, 0]), 2)
+    }"#;
+    let post_path = tmp.write("post.part", prefix_src);
+    let mut cache = IncrementalCache::new();
+    let _ = cache
+        .compile_at(&parse(prefix_src).unwrap(), &Default::default(), &post_path)
+        .unwrap();
+    tmp.write("post.part", full_src);
+    let cached = cache
+        .compile_at(&parse(full_src).unwrap(), &Default::default(), &post_path)
+        .unwrap();
+    assert!(cache.last_stats().reused_steps >= 2);
+    let b_imp = step::read_part(cached.export_step().unwrap().as_bytes(), "imp").unwrap();
+    assert_eq!(b_imp.solid_ids().count(), 1);
+    assert!(check::check(&b_imp).is_empty());
+    assert!(measure::face_at(&b_imp, Vec3::new(9., 0., 1.)).unwrap().1 < LINEAR);
 }
 
 #[test]
@@ -340,7 +374,6 @@ fn crowned_bar_rounds_independent_of_hub_parametrization() {
         bar = extrude(section, 16)
     ";
     let rounds = "
-        body = union(bar, hub)
         endRound = fillet(edges(near: [16, 0, 5.5]), 0.8)
         sides = fillet(edges(near: [8, 1.5, 5.098076211353316]) + edges(near: [8, -1.5, 5.098076211353316]), 0.8)
     ";
@@ -377,7 +410,6 @@ fn crowned_bar_rounds_independent_of_hub_parametrization() {
     let with_junction = |hub_def: &str| {
         body(&format!(
             "{base_bar} {hub_def}
-             body = union(bar, hub)
              junc = fillet(edges(near: [3.7080992435478315, 1.5, 1.5]) + edges(near: [3.7080992435478315, -1.5, 1.5]), 0.5)
              endRound = fillet(edges(near: [16, 0, 5.5]), 0.8)
              sides = fillet(edges(near: [8, 1.5, 5.098076211353316]) + edges(near: [8, -1.5, 5.098076211353316]), 0.8)"
@@ -398,34 +430,51 @@ fn crowned_bar_rounds_independent_of_hub_parametrization() {
          bar = extrude(section, 16)
          sketch disk on xy(0) { profile = circle(r: 4, center: [0, 0]) }
          hub = extrude(disk, 3)
-         body = union(bar, hub)
          endRound = fillet(edges(near: [0, 16, 5.5]), 0.8)
          sides = fillet(edges(near: [-1.5, 8, 5.098076211353316]) + edges(near: [1.5, 8, 5.098076211353316]), 0.8)",
     )
     .unwrap();
     assert!((measure::volume(&y_bar) - ref_vol).abs() < 1e-6);
 
-    // Reversed union operand order (`union(hub, bar)`) exercises left_is_cyl == true.
-    let reversed_union = body(&format!(
-        "{base_bar}
-         hub = tube(along: [[0, 0, 0], [0, 0, 3]], d: 8)
-         body = union(hub, bar)
+    // Hub first, then bar exercises left_is_cyl == true without experimental `union()`.
+    let hub_first = body(&format!(
+        "hub = tube(along: [[0, 0, 0], [0, 0, 3]], d: 8)
+         {base_bar}
          endRound = fillet(edges(near: [16, 0, 5.5]), 0.8)
          sides = fillet(edges(near: [8, 1.5, 5.098076211353316]) + edges(near: [8, -1.5, 5.098076211353316]), 0.8)"
     ))
     .unwrap();
-    assert!((measure::volume(&reversed_union) - ref_vol).abs() < 1e-6);
+    assert!((measure::volume(&hub_first) - ref_vol).abs() < 1e-6);
 
-    // Implicit additive sweep (`union_idx == 0` without explicit `union()`) and
-    // off-center rotated circle extrusion.
-    let implicit_add = body(&format!(
-        "{base_bar}
-         hub = tube(along: [[0, 0, 0], [0, 0, 3]], d: 8)
-         endRound = fillet(edges(near: [16, 0, 5.5]), 0.8)
-         sides = fillet(edges(near: [8, 1.5, 5.098076211353316]) + edges(near: [8, -1.5, 5.098076211353316]), 0.8)"
-    ))
-    .unwrap();
-    assert!((measure::volume(&implicit_add) - ref_vol).abs() < 1e-6);
+    #[cfg(feature = "experimental")]
+    {
+        // Reversed explicit union operand order (`union(hub, bar)`) exercises left_is_cyl == true.
+        let reversed_union = body(&format!(
+            "{base_bar}
+             hub = tube(along: [[0, 0, 0], [0, 0, 3]], d: 8)
+             body = union(hub, bar)
+             endRound = fillet(edges(near: [16, 0, 5.5]), 0.8)
+             sides = fillet(edges(near: [8, 1.5, 5.098076211353316]) + edges(near: [8, -1.5, 5.098076211353316]), 0.8)"
+        ))
+        .unwrap();
+        assert!((measure::volume(&reversed_union) - ref_vol).abs() < 1e-6);
+    }
+
+    // Additive imported cylinder (`hub = import("hub.part")`) unwraps `Motion::Imported`
+    // in `reseamed_cylinder_union` and matches the reference volume.
+    let tmp = common::TempDir::new("crowned-hub-import");
+    tmp.write(
+        "hub.part",
+        r#"partdown 2 part "Hub" { h = tube(along: [[0, 0, 0], [0, 0, 3]], d: 8) }"#,
+    );
+    let imp_src =
+        format!(r#"partdown 2 part "Trial" {{ {base_bar} hub = import("hub.part") {rounds} }}"#);
+    let imp_path = tmp.write("main.part", &imp_src);
+    let imp_m = evaluate_at(&parse(&imp_src).unwrap(), &Default::default(), &imp_path).unwrap();
+    let imp_b = step::read_part(export_step(&imp_m).unwrap().as_bytes(), "imp_hub").unwrap();
+    assert_eq!(imp_b.solid_ids().count(), 1);
+    assert!(check::check(&imp_b).is_empty());
+    assert!((measure::volume(&imp_b) - ref_vol).abs() < 1e-6);
 
     // Off-center rotated circle extrusion on Motion::Placed verifies frame origin projection.
     let off_center = body(&format!(

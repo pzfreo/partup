@@ -2,7 +2,7 @@
 
 Find a construct by name or search for an argument such as `counterbore_depth`. Every example is a complete file for PartUp with default features. New to Partdown? [Build a spacer](../index.md) first.
 
-[Download all 124 examples and their dependencies](examples.zip) · [Printable reference](../partdown-2.pdf)
+[Download all 123 examples and their dependencies](examples.zip) · [Printable reference](../partdown-2.pdf)
 
 ## Construct index
 
@@ -11,7 +11,7 @@ Find a construct by name or search for an argument such as `counterbore_depth`. 
 | [Names, types and expressions](expressions.md) | `param`, `let`, `formula`, `check` |
 | [Sketch profiles and region operators](profiles.md) | `rect`, `circle`, `ellipse`, `ngon`, `polygon`, `slot`, `text`, `gear`, `round`, `offset` |
 | [Paths, strokes and placement patterns](paths.md) | `path`, `stroke`, `spline`, `move`, `turn`, `mirror`, `repeat`, `spread`, `spin`, `plot` |
-| [Planes and solid operations](features.md) | `extrude`, `cut`, `revolve`, `union`, `difference`, `intersection`, `split` |
+| [Planes and solid operations](features.md) | `extrude`, `cut`, `revolve`, `split` |
 | [Holes, frames and shells](drilling.md) | `hole`, `frame`, `axis`, `place`, `shell` |
 | [Edge selection and finishing](finishes.md) | `edges`, `fillet`, `chamfer` |
 | [Lofts, tubes and sweeps](sweeps.md) | `loft`, `sweep`, `tube`, `helix` |
@@ -42,4 +42,4 @@ The first command changes a parameter for one invocation. The second imports sto
 
 This is an independent reference for the default-feature language implemented by [PartUp](https://github.com/pzfreo/partup/tree/dfd2b81d5b76cc301f9c7501d28f29fa466da1c5). It describes supported construct families and their working forms. Geometry, operation order and option combinations can restrict individual calls. The [language audit](https://github.com/pzfreo/partup/blob/main/docs/language-audit.md) distinguishes observed syntax from PartUp conventions. The [export guide](../export.md) explains diagnostics and limitations.
 
-The optional `precisionSweep`, `directEdit`, `readStep` and `edges(at:…)` extensions are outside this reference. The standard point selector is [`edges(near:…)`](finishes.md#multiple-point-selectors).
+The optional `union`, `difference`, `intersection`, sketch `*` intersection, `precisionSweep`, `directEdit`, `readStep` and `edges(at:…)` extensions are outside this reference. The standard point selector is [`edges(near:…)`](finishes.md#multiple-point-selectors).

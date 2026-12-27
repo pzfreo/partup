@@ -9,7 +9,6 @@ cut(sketch [, depth: length] [, from: length] [, outside: bool] [, down: bool | 
 cut(sketch, depth: length [, from: length] [, down: bool], draft: angle)
 revolve(sketch, axis: x|y|pair [, at: length] [, angle: angle])
 cut(sketch, axis: x|y|pair [, at: length] [, angle: angle] [, outside: bool])
-union|difference|intersection(first, second)
 principal = (xy | xz | yz) [(offset)]
 split(by: principal, half: 0|1)
 cut(above: principal) | cut(below: principal)
@@ -166,57 +165,6 @@ partdown 2
 part "Vector axis" {
   sketch p on xy { bar = rect(6,2,center:[0,5]) }
   arc = revolve(p,axis:[1,0],angle:-180 deg)
-}
-```
-
-## Union of named solids
-
-Combine both tools. Explicit Boolean calls take two feature names and replace the running body. The two blocks overlap by 2 × 4 × 2 mm.
-
-**`union.part`**
-
-```text
-partdown 2
-part "Union of named solids" {
-  sketch a on xy { r = rect(6,4) }
-  left = extrude(a,2)
-  sketch b on xy { r = rect(6,4,center:[4,0]) }
-  right = extrude(b,2)
-  result = union(left,right)
-}
-```
-
-## Difference of named solids
-
-Remove the second tool from the first. Explicit Boolean calls take two feature names and replace the running body. The two blocks overlap by 2 × 4 × 2 mm.
-
-**`difference.part`**
-
-```text
-partdown 2
-part "Difference of named solids" {
-  sketch a on xy { r = rect(6,4) }
-  left = extrude(a,2)
-  sketch b on xy { r = rect(6,4,center:[4,0]) }
-  right = extrude(b,2)
-  result = difference(left,right)
-}
-```
-
-## Intersection of named solids
-
-Keep their common volume. An empty result can feed another named Boolean or an independent sweep. Union with an empty operand retains the other operand. A final empty solid or a request for a face on empty stock is an error. Explicit Boolean calls take two feature names and replace the running body. The two blocks overlap by 2 × 4 × 2 mm.
-
-**`intersection.part`**
-
-```text
-partdown 2
-part "Intersection of named solids" {
-  sketch a on xy { r = rect(6,4) }
-  left = extrude(a,2)
-  sketch b on xy { r = rect(6,4,center:[4,0]) }
-  right = extrude(b,2)
-  result = intersection(left,right)
 }
 ```
 

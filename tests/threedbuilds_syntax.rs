@@ -424,7 +424,7 @@ fn delete_face_restores_planar_trimmed_elliptic_cylinder() {
     // 1. Axis-aligned planar trim via sketch clip (issue #190).
     let axis = build_v2(
         r#"
-  sketch p on xy { boundary = ellipse(10, 6) * rect(10, 8, center: [-1, 0]) }
+  sketch p on xy { boundary = ellipse(10, 6) & rect(10, 8, center: [-1, 0]) }
   stock = extrude(p, 6)
   healed = delete(stock.near([4, 0.5, 3]))
 "#,
@@ -446,7 +446,7 @@ fn delete_face_restores_planar_trimmed_elliptic_cylinder() {
     // 2. Vertical major axis (b > a): axis swap normalization preserves exact ellipse.
     let tall = build_v2(
         r#"
-  sketch p on xy { boundary = ellipse(6, 10) * rect(8, 10, center: [0, -1]) }
+  sketch p on xy { boundary = ellipse(6, 10) & rect(8, 10, center: [0, -1]) }
   stock = extrude(p, 6)
   healed = delete(stock.near([0.5, 4, 3]))
 "#,
@@ -466,7 +466,7 @@ fn delete_face_restores_planar_trimmed_elliptic_cylinder() {
     // 2b. Circular ellipse (a == b) clipped and healed.
     let eq = build_v2(
         r#"
-  sketch p on xy { boundary = ellipse(10, 10) * rect(10, 12, center: [-1, 0]) }
+  sketch p on xy { boundary = ellipse(10, 10) & rect(10, 12, center: [-1, 0]) }
   stock = extrude(p, 6)
   healed = delete(stock.near([4, 0.5, 3]))
 "#,
@@ -480,7 +480,7 @@ fn delete_face_restores_planar_trimmed_elliptic_cylinder() {
     let rotated = build_v2(
         r#"
   frame f = place(origin: [1, 2, 3], z: [0, 0, 1], x: [0.6, 0.8, 0])
-  sketch p on f { boundary = ellipse(10, 6) * rect(10, 8, center: [-1, 0]) }
+  sketch p on f { boundary = ellipse(10, 6) & rect(10, 8, center: [-1, 0]) }
   stock = extrude(p, 6)
   healed = delete(stock.near([3, 5.5, 6]))
 "#,
@@ -508,7 +508,7 @@ fn delete_face_restores_planar_trimmed_elliptic_cylinder() {
     // 5. Double-sided planar clip with both flat walls deleted simultaneously.
     let double = build_v2(
         r#"
-  sketch p on xy { boundary = ellipse(10, 6) * rect(8, 8) }
+  sketch p on xy { boundary = ellipse(10, 6) & rect(8, 8) }
   stock = extrude(p, 6)
   healed = delete(stock.near([4, 0.5, 3]) + stock.near([-4, -0.5, 3]))
 "#,

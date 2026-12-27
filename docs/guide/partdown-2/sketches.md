@@ -30,6 +30,6 @@ Multiplication and division bind before addition and subtraction. Group expressi
 
 Use `rect(40,20)` for width and height, `circle(r:4)` for radius, `circle(d:8)` for diameter and `ellipse(10,6)` for full axis lengths. These shapes default to the sketch origin. A slot such as `slot(from:[-5,0], to:[5,0], width:4)` joins two round ends.
 
-Within a sketch, `+` joins regions, `-` removes material and `*` or `&` takes the intersection. Intersection binds first. For line and arc profiles, referenced names serve as construction geometry. PartUp combines the remaining unreferenced regions. Name the final result explicitly to make the intended outline clear.
+Within a sketch, `+` joins regions, `-` removes material and `&` takes the intersection. Intersection binds first. For line and arc profiles, referenced names serve as construction geometry. PartUp combines the remaining unreferenced regions. Name the final result explicitly to make the intended outline clear.
 
 Use `move(a, by:[4,0])`, `turn(a, 30 deg)` or `mirror(a, across:y)` to transform a region. For a pattern, try `repeat(circle(r:1), at:[[0,0],[5,0]])`. The [flange example](https://github.com/pzfreo/partup/blob/main/examples/flange.part) uses a rectangular grid.

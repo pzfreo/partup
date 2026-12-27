@@ -1052,7 +1052,15 @@ fn is_batchable_sweep(f: &SweepFeature, batch_op: Boolean, needed: &BTreeSet<&st
         Boolean::Cut => !matches!(f.motion, Motion::Wrap(_)),
         Boolean::Add => !matches!(
             f.motion,
-            Motion::Wrap(_) | Motion::Through | Motion::PlacedThrough(_) | Motion::PlacedBore(_)
+            Motion::Wrap(_)
+                | Motion::Through
+                | Motion::PlacedThrough(_)
+                | Motion::PlacedBore(_)
+                | Motion::Imported(_)
+                | Motion::ImportedScaled { .. }
+                | Motion::StepStock(..)
+                | Motion::StepStockScaled { .. }
+                | Motion::Mesh(_)
         ),
         Boolean::Intersect => false,
     }
@@ -1669,6 +1677,7 @@ pub(crate) fn build_located_with_cache(
     };
 
     let mut op_index = start_index;
+    let mut prev_solid: Option<Brep> = None;
     while op_index < m.following.len() {
         // When not populating per-op incremental checkpoints, batch consecutive
         // independent pairwise-apart pure-Cut or pure-Add sweeps into one boolean.
@@ -1749,6 +1758,7 @@ pub(crate) fn build_located_with_cache(
                     };
                     if let Some(next) = batched_result {
                         solid = next;
+                        prev_solid = None;
                         last_scope = CheckpointScope::Any;
                         op_index += tools.len();
                         continue;
@@ -1757,13 +1767,44 @@ pub(crate) fn build_located_with_cache(
             }
         }
         let op = &m.following[op_index];
+        let saved_before_op = if matches!(
+            m.following.get(op_index + 1),
+            Some(Operation::EdgeFinish {
+                fillet: true,
+                along: None,
+                ..
+            })
+        ) && (matches!(
+            op,
+            Operation::Sweep(f)
+                if f.op == Boolean::Cut
+                    && matches!(
+                        f.motion,
+                        Motion::Tube {
+                            bore: None,
+                            spline: false,
+                            ..
+                        }
+                    )
+        ) || matches!(
+            op,
+            Operation::CutTool {
+                op: Boolean::Cut,
+                pose: None,
+                ..
+            }
+        )) {
+            Some(solid.clone())
+        } else {
+            None
+        };
         if let Some(inc) = incremental.as_deref_mut() {
             inc.record_executed(1);
         }
         // A named expression supplies both operands. An independent sweep
         // can also follow an empty set. Never export it or use it as support.
         let can_continue_empty = match m.following.get(op_index + 1) {
-            Some(Operation::Combine { .. }) => true,
+            Some(Operation::Combine { .. } | Operation::CutTool { .. }) => true,
             Some(Operation::Sweep(next)) => {
                 next.support.is_none()
                     && !matches!(
@@ -2236,8 +2277,10 @@ pub(crate) fn build_located_with_cache(
                                 })
                                 .or_else(|| {
                                     let fb = reseamed_drill(
-                                        &m.following[..op_index],
+                                        m,
+                                        op_index,
                                         &named,
+                                        prev_solid.as_ref(),
                                         edges,
                                         *radius,
                                         name,
@@ -2347,18 +2390,17 @@ pub(crate) fn build_located_with_cache(
                 if let Some(f) = pose {
                     attach(&mut tool, f)?;
                 }
-                let out = boolean_result(&solid, &tool, *op)?;
-                if *op == Boolean::Cut {
-                    if out.solid_ids().next().is_none() {
+                let mut out = boolean_result(&solid, &tool, *op)?;
+                let empty = out.solid_ids().next().is_none()
+                    || (*op == Boolean::Intersect && {
+                        let vol = measure::volume(&out);
+                        !vol.is_finite() || vol <= springrep::tol::LINEAR.powi(3)
+                    });
+                if empty {
+                    if !can_continue_empty {
                         return Err(format!("{name}: boolean removed all material").into());
                     }
-                    if measure::volume(&out) >= measure::volume(&solid) {
-                        return Err(format!("{name}: tool misses stock").into());
-                    }
-                } else if out.solid_ids().next().is_none()
-                    || measure::volume(&out) <= springrep::tol::LINEAR.powi(3)
-                {
-                    return Err(format!("{name}: tool misses stock").into());
+                    out = Brep::new();
                 }
                 feature_kinds.insert(name.clone(), *op);
                 if needed.contains(name.as_str()) {
@@ -3050,6 +3092,11 @@ pub(crate) fn build_located_with_cache(
                 }
                 result
             }
+            #[cfg(not(feature = "experimental"))]
+            Operation::Combine { .. } => {
+                return Err(Error::feature_disabled(crate::EXPERIMENTAL_DISABLED).into());
+            }
+            #[cfg(feature = "experimental")]
             Operation::Combine {
                 name,
                 op,
@@ -3089,6 +3136,7 @@ pub(crate) fn build_located_with_cache(
                 scope,
             );
         }
+        prev_solid = saved_before_op;
         op_index += 1;
     }
     Ok((solid, cached_topo, reused_steps, last_scope))

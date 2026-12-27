@@ -771,14 +771,70 @@ fn imported_cut_outside_retains_overlap_and_rejects_disjoint() {
     verify_step(&m_sub, 1, 1000.);
     close(m_sub.measurements().centroid[0], -5.);
 
-    // Disjoint tool with `outside: true` fails explicitly with tool-misses-stock error.
+    // Disjoint tool with `outside: true` reports an explicit empty-result diagnostic (#194).
     let src_miss = src_file.replace("clip.part", "miss.part");
     let miss_err = partup::evaluate_at(&parse(&src_miss).unwrap(), &Default::default(), &main_file)
         .unwrap_err()
         .to_string();
     assert!(
-        miss_err.contains("tool misses stock"),
-        "expected tool misses stock, got: {miss_err}"
+        miss_err.contains("boolean removed all material"),
+        "expected empty-result diagnostic, got: {miss_err}"
+    );
+
+    // Subtracting a disjoint or face-touching imported tool leaves stock unchanged under
+    // regularized Boolean semantics, while `outside: true` on face contact reports empty (#194).
+    let sub_miss_src = r#"partdown 2 part "SubMiss" {
+        sketch s on xy { p = rect(4, 2) }
+        stock = extrude(s, 2)
+        joined = cut(import: "miss.part")
+    }"#;
+    let sub_miss_file = dir.join("sub_miss.part");
+    std::fs::write(&sub_miss_file, sub_miss_src).unwrap();
+    let m_sub_miss = partup::evaluate_at(
+        &parse(sub_miss_src).unwrap(),
+        &Default::default(),
+        &sub_miss_file,
+    )
+    .unwrap();
+    verify_step(&m_sub_miss, 1, 16.);
+
+    let touch_file = dir.join("touch.part");
+    std::fs::write(
+        &touch_file,
+        r#"partdown 2 part "Touch" {
+            sketch q on xy { face = rect(4, 2, center: [4, 0]) }
+            stock = extrude(q, 2)
+        }"#,
+    )
+    .unwrap();
+    let sub_touch_src = sub_miss_src.replace("miss.part", "touch.part");
+    let sub_touch_file = dir.join("sub_touch.part");
+    std::fs::write(&sub_touch_file, &sub_touch_src).unwrap();
+    let m_sub_touch = partup::evaluate_at(
+        &parse(&sub_touch_src).unwrap(),
+        &Default::default(),
+        &sub_touch_file,
+    )
+    .unwrap();
+    verify_step(&m_sub_touch, 1, 16.);
+
+    let inter_touch_src = r#"partdown 2 part "InterTouch" {
+        sketch s on xy { p = rect(4, 2) }
+        stock = extrude(s, 2)
+        joined = cut(import: "touch.part", outside: true)
+    }"#;
+    let inter_touch_file = dir.join("inter_touch.part");
+    std::fs::write(&inter_touch_file, inter_touch_src).unwrap();
+    let inter_touch_err = partup::evaluate_at(
+        &parse(inter_touch_src).unwrap(),
+        &Default::default(),
+        &inter_touch_file,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        inter_touch_err.contains("boolean removed all material"),
+        "expected empty-result diagnostic on face contact, got: {inter_touch_err}"
     );
 
     // Enclosing tool retains the full stock unchanged.
@@ -797,19 +853,195 @@ fn imported_cut_outside_retains_overlap_and_rejects_disjoint() {
     .unwrap();
     verify_step(&m_huge, 1, 2000.);
 
-    // Downstream `union(kept, lug)` must use the clipped result `kept`, not the raw imported tool.
-    let src_union = r#"partdown 2 part "Union after outside import" {
+    // Downstream additive extrusion after `cut(import: ..., outside: true)` adds onto the clipped result.
+    let src_union = r#"partdown 2 part "Add after outside import" {
         sketch s on xy { p = rect(20, 10) }
         stock = extrude(s, 10)
         kept = cut(import: "clip.part", outside: true)
         sketch s2 on xy { q = rect(4, 10, center: [-2, 0]) }
         lug = extrude(s2, 10)
-        joined = union(kept, lug)
     }"#;
     let m_union =
         partup::evaluate_at(&parse(src_union).unwrap(), &Default::default(), &main_file).unwrap();
     // kept is x in [0, 10] (vol 1000), lug is x in [-4, 0] (vol 400) -> joined vol 1400 (raw clip would be 12*12*12=1728!).
     verify_step(&m_union, 1, 1400.);
+
+    // Additive sibling `import("b.part")` on non-empty stock combines two parts without experimental `union()`,
+    // and saving the combined solid as its own part allows `.near(...)` face edits on the imported solid.
+    let right_file = dir.join("right.part");
+    std::fs::write(
+        &right_file,
+        r#"partdown 2 part "Right" {
+            sketch s on xy { p = rect(4, 10, center: [12, 0]) }
+            b = extrude(s, 10)
+        }"#,
+    )
+    .unwrap();
+    let combined_file = dir.join("combined.part");
+    let combined_src = r#"partdown 2 part "Combined" {
+        sketch s on xy { p = rect(20, 10) }
+        stock = extrude(s, 10)
+        extra = import("right.part")
+    }"#;
+    std::fs::write(&combined_file, combined_src).unwrap();
+    let m_combined = partup::evaluate_at(
+        &parse(combined_src).unwrap(),
+        &Default::default(),
+        &combined_file,
+    )
+    .unwrap();
+    // x in [-10, 10] + x in [10, 14] = 24 x 10 x 10 = 2400 mm³.
+    verify_step(&m_combined, 1, 2400.);
+
+    // Alias form `use rhs = part("right.part"); extra = import(rhs)` on existing stock (#193).
+    let alias_add_file = dir.join("alias_add.part");
+    let alias_add_src = r#"partdown 2 part "AliasAdd" {
+        use rhs = part("right.part")
+        sketch s on xy { p = rect(20, 10) }
+        stock = extrude(s, 10)
+        extra = import(rhs)
+    }"#;
+    std::fs::write(&alias_add_file, alias_add_src).unwrap();
+    let m_alias_add = partup::evaluate_at(
+        &parse(alias_add_src).unwrap(),
+        &Default::default(),
+        &alias_add_file,
+    )
+    .unwrap();
+    verify_step(&m_alias_add, 1, 2400.);
+
+    let edited_src = r#"partdown 2 part "EditedCombined" {
+        ab = import("combined.part")
+        pushed = offset(ab.near([14, 0, 5]), by: 2)
+    }"#;
+    let edited_file = dir.join("edited.part");
+    std::fs::write(&edited_file, edited_src).unwrap();
+    let m_edited = partup::evaluate_at(
+        &parse(edited_src).unwrap(),
+        &Default::default(),
+        &edited_file,
+    )
+    .unwrap();
+    // Extending the +X face at x=14 by 2 mm gives 26 x 10 x 10 = 2600 mm³.
+    verify_step(&m_edited, 1, 2600.);
+
+    // Second additive `.step` import on non-empty stock also unions into the running body.
+    let right_m = partup::evaluate_at(
+        &parse(&std::fs::read_to_string(&right_file).unwrap()).unwrap(),
+        &Default::default(),
+        &right_file,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("right.step"),
+        partup::export_step(&right_m).unwrap(),
+    )
+    .unwrap();
+    let step_add_src = r#"partdown 2 part "StepAdd" {
+        sketch s on xy { p = rect(20, 10) }
+        stock = extrude(s, 10)
+        extra = import("right.step")
+    }"#;
+    let step_add_file = dir.join("step_add.part");
+    std::fs::write(&step_add_file, step_add_src).unwrap();
+    let m_step_add = partup::evaluate_at(
+        &parse(step_add_src).unwrap(),
+        &Default::default(),
+        &step_add_file,
+    )
+    .unwrap();
+    verify_step(&m_step_add, 1, 2400.);
+
+    // Additive `import(..., origin:, scale:)` + `repeat` on an additive import + duplicate name rejection.
+    let scaled_add_src = r#"partdown 2 part "ScaledAdd" {
+        sketch s on xy { p = rect(20, 10) }
+        stock = extrude(s, 10)
+        extra = import("right.part", origin: [10, 0, 0], scale: [2, 1, 1])
+    }"#;
+    let scaled_add_file = dir.join("scaled_add.part");
+    std::fs::write(&scaled_add_file, scaled_add_src).unwrap();
+    let m_scaled_add = partup::evaluate_at(
+        &parse(scaled_add_src).unwrap(),
+        &Default::default(),
+        &scaled_add_file,
+    )
+    .unwrap();
+    // right.part spans x in [10, 14]; shifting by origin [10, 0, 0] gives [0, 4], scaling x by 2 gives [0, 8],
+    // which lies inside stock [-10, 10] -> volume remains 2000 mm³.
+    verify_step(&m_scaled_add, 1, 2000.);
+
+    let repeat_imp_src = r#"partdown 2 part "RepeatImp" {
+        sketch s on xy { p = rect(20, 10) }
+        stock = extrude(s, 10)
+        extra = import("right.part")
+        row = repeat(extra, count: 2, by: [4, 0, 0])
+    }"#;
+    let repeat_imp_file = dir.join("repeat_imp.part");
+    std::fs::write(&repeat_imp_file, repeat_imp_src).unwrap();
+    let m_repeat_imp = partup::evaluate_at(
+        &parse(repeat_imp_src).unwrap(),
+        &Default::default(),
+        &repeat_imp_file,
+    )
+    .unwrap();
+    // stock [-10,10] + extra [10,14] + copy [14,18] = 28 x 10 x 10 = 2800 mm³.
+    verify_step(&m_repeat_imp, 1, 2800.);
+
+    let dup_imp_src = r#"partdown 2 part "DupImp" {
+        sketch s on xy { p = rect(20, 10) }
+        stock = extrude(s, 10)
+        stock = import("right.part")
+    }"#;
+    let dup_imp_file = dir.join("dup_imp.part");
+    std::fs::write(&dup_imp_file, dup_imp_src).unwrap();
+    assert!(
+        partup::evaluate_at(
+            &parse(dup_imp_src).unwrap(),
+            &Default::default(),
+            &dup_imp_file,
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("duplicate feature")
+    );
+
+    // Intermediate empty `cut(import: ..., outside: true)` recovers when followed by an additive import.
+    let recover_empty_src = r#"partdown 2 part "RecoverEmpty" {
+        sketch s on xy { p = rect(4, 2) }
+        stock = extrude(s, 2)
+        gone = cut(import: "miss.part", outside: true)
+        back = import("right.part")
+    }"#;
+    let recover_empty_file = dir.join("recover_empty.part");
+    std::fs::write(&recover_empty_file, recover_empty_src).unwrap();
+    let m_recover = partup::evaluate_at(
+        &parse(recover_empty_src).unwrap(),
+        &Default::default(),
+        &recover_empty_file,
+    )
+    .unwrap();
+    // Only `right.part` (4 x 10 x 10 = 400 mm³) remains.
+    verify_step(&m_recover, 1, 400.);
+
+    // Under `--features experimental`, explicit `union(kept, lug)` still uses the clipped result `kept`.
+    #[cfg(feature = "experimental")]
+    {
+        let src_exp_union = r#"partdown 2 part "ExpUnion" {
+            sketch s on xy { p = rect(20, 10) }
+            stock = extrude(s, 10)
+            kept = cut(import: "clip.part", outside: true)
+            sketch s2 on xy { q = rect(4, 10, center: [-2, 0]) }
+            lug = extrude(s2, 10)
+            joined = union(kept, lug)
+        }"#;
+        let m_exp = partup::evaluate_at(
+            &parse(src_exp_union).unwrap(),
+            &Default::default(),
+            &main_file,
+        )
+        .unwrap();
+        verify_step(&m_exp, 1, 1400.);
+    }
 
     // Patterning (`spin`) an `outside: true` imported cut is rejected explicitly.
     let src_spin = r#"partdown 2 part "Bad spin" {
@@ -886,12 +1118,11 @@ fn single_section_loft_cut_to_point_both_modes_and_inclined_frame() {
     // Frustum volume = h/3 * (64 + 16 + sqrt(64*16)) = 10/3 * 112.
     verify_step(&m_multi_out, 1, 1120. / 3.);
 
-    // Reversed option order (`outside: true, to: [...]`) and downstream `union(keep, lug)`
-    // using the intersected result rather than the untrimmed pyramid.
+    // Reversed option order (`outside: true, to: [...]`) followed by an additive extrusion
+    // on the intersected pyramid rather than the untrimmed stock.
     let m_rev_union = model(&format!(
         "{stock} {base} keep = cut(loft: [base], outside: true, to: [0, 0, 9]) \
-         sketch s2 on xy(-2) {{ r = rect(6, 6) }} lug = extrude(s2, 2) \
-         joined = union(keep, lug)"
+         sketch s2 on xy(-2) {{ r = rect(6, 6) }} lug = extrude(s2, 2)"
     ));
     // Pyramid (108) + 6x6x2 base lug (72) = 180 mm³.
     verify_step(&m_rev_union, 1, 180.);

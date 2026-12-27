@@ -4,8 +4,8 @@ Keep these files in the same directory. A part dependency ends in `.part`. If it
 
 ```ebnf
 use alias = part("name.part" [, parameter: value ...])
-import(alias | "name.part") | import("name.stl")
-cut(import: alias | "name.part" [, origin: place(...)])
+import(alias | "name.part" | "name.step") | import("name.stl")
+cut(import: alias | "name.part" [, origin: place(...)] [, outside: bool])
 ```
 
 ## Stock with a parameter
@@ -46,7 +46,7 @@ part "Tool or component" {
 
 ## Quoted filenames
 
-`import` as the first feature loads solid stock. In a cut the same filename syntax supplies a tool. A quoted file uses its default parameters. Save `block.part` and `peg.part` first.
+`import` as the first feature loads solid stock, and a later `import` unions another sibling part into the running body. In a cut the same filename syntax subtracts a tool (or intersects it with `outside:true`). A quoted file uses its default parameters. Save `block.part` and `peg.part` first.
 
 **`literal.part`**
 
@@ -55,6 +55,26 @@ partdown 2
 part "Quoted filenames" {
   stock = import("block.part")
   bore = cut(import:"peg.part")
+}
+```
+
+**`join_import.part`**
+
+```text
+partdown 2
+part "Join imported solid" {
+  stock = import("block.part")
+  pin = import("peg.part")
+}
+```
+
+**`overlap_import.part`**
+
+```text
+partdown 2
+part "Intersect imported solid" {
+  stock = import("block.part")
+  common = cut(import:"peg.part",outside:true)
 }
 ```
 
@@ -113,6 +133,6 @@ part "Centred block" {
 }
 ```
 
-Omit `origin` to keep file coordinates. Use `origin:place(origin:[0,0,2],z:[0,0,1],x:[0,1,0])` to express the stock in a rotated source frame. A sibling `.step` or `.stp` file must be at most 16 MiB. The import supplies the first solid and carries no parameter history.
+Omit `origin` to keep file coordinates. Use `origin:place(origin:[0,0,2],z:[0,0,1],x:[0,1,0])` to express the stock in a rotated source frame. A `.step` or `.stp` import can supply the initial stock or join into existing stock and carries no parameter history.
 
 The native STEP reader rejects stock that cannot be validated within its healing limits. The published AirTag tray currently reaches this limit before its first cut.

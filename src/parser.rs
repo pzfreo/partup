@@ -2207,21 +2207,25 @@ pub fn parse(source: &str) -> Result<Part> {
                         history.push(Statement::Sweep(Box::new(sweep(&mut r, name, op)?)))
                     }
                     "union" | "difference" | "intersection" => {
-                        let left = r.ident()?.into();
-                        r.expect(",")?;
-                        let right = r.ident()?.into();
-                        r.expect(")")?;
-                        let op = match op {
-                            "union" => Boolean::Add,
-                            "difference" => Boolean::Cut,
-                            _ => Boolean::Intersect,
-                        };
-                        history.push(Statement::Boolean {
-                            name,
-                            op,
-                            left,
-                            right,
-                        });
+                        r.require_experimental()?;
+                        #[cfg(feature = "experimental")]
+                        {
+                            let left = r.ident()?.into();
+                            r.expect(",")?;
+                            let right = r.ident()?.into();
+                            r.expect(")")?;
+                            let op = match op {
+                                "union" => Boolean::Add,
+                                "difference" => Boolean::Cut,
+                                _ => Boolean::Intersect,
+                            };
+                            history.push(Statement::Boolean {
+                                name,
+                                op,
+                                left,
+                                right,
+                            });
+                        }
                     }
                     _ => return Err(r.error(&format!("unsupported solid operation {op}"))),
                 }

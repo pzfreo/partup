@@ -362,6 +362,9 @@ pub(super) fn parallel(e: &Oval, d: f64) -> StepResult<Profile> {
 // Equal concentric ellipses intersect along the bisectors of their axes.
 // Split both at these rays instead of classifying nearly coincident faces.
 pub(super) fn is_near_parallel_recess(m: &Model, f: &SweepFeature) -> bool {
+    if m.first.motion != Motion::Linear {
+        return false;
+    }
     let (Section::Ellipse { radii, .. }, Section::Ellipse { radii: b, .. }, Motion::Placed(frame)) =
         (&m.first.section, &f.section, &f.motion)
     else {

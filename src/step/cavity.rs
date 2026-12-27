@@ -76,10 +76,27 @@ pub(super) fn write(m: &Model, result: &Brep) -> StepResult<Option<String>> {
     if !slit(result, true) {
         return Ok(None);
     }
-    // A named difference refers to the original two tools, not the
-    // intermediate additive result of evaluating the second sweep.
-    let cut = match m.following.as_slice() {
-        [Operation::Sweep(cut)] if cut.op == Boolean::Cut => cut,
+    let (mut stock, tool) = match m.following.as_slice() {
+        [Operation::Sweep(cut)] if cut.op == Boolean::Cut => {
+            let stock = sweep(&m.first, m.hole.as_ref(), None)?;
+            let tool = sweep(cut, None, Some(&stock))?;
+            (stock, tool)
+        }
+        [
+            Operation::CutTool {
+                name,
+                tool,
+                pose,
+                op: Boolean::Cut,
+            },
+        ] => {
+            let stock = sweep(&m.first, m.hole.as_ref(), None)?;
+            let mut cutter = imported(tool, name)?;
+            if let Some(f) = pose {
+                attach(&mut cutter, f)?;
+            }
+            (stock, cutter)
+        }
         [
             Operation::Sweep(tool),
             Operation::Combine {
@@ -93,12 +110,12 @@ pub(super) fn write(m: &Model, result: &Brep) -> StepResult<Option<String>> {
             && tool.op == Boolean::Add
             && tool.support.is_none() =>
         {
-            tool
+            let stock = sweep(&m.first, m.hole.as_ref(), None)?;
+            let cutter = sweep(tool, None, Some(&stock))?;
+            (stock, cutter)
         }
         _ => return Ok(None),
     };
-    let mut stock = sweep(&m.first, m.hole.as_ref(), None)?;
-    let tool = sweep(cut, None, Some(&stock))?;
     // Require a convex polyhedron and one complete capped cylinder. Check
     // the support of both end disks against every outward half-space.
     let mut disks = Vec::new();

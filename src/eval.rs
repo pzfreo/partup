@@ -1199,8 +1199,8 @@ fn history<'a, 'c>(
                     origin,
                     scale,
                 } => {
-                    if first.is_some() || !names.insert(name.clone()) {
-                        return Err(Error::model("STEP import requires empty stock"));
+                    if !names.insert(name.clone()) {
+                        return Err(Error::model(format!("duplicate feature {name}")));
                     }
                     let pose = match origin {
                         None => None,
@@ -1226,7 +1226,7 @@ fn history<'a, 'c>(
                         },
                         None => Motion::StepStock(data, pose.map(Box::new)),
                     };
-                    first = Some(SweepFeature {
+                    let f = SweepFeature {
                         feature: name.clone(),
                         sketch: String::new(),
                         profile: String::new(),
@@ -1237,7 +1237,12 @@ fn history<'a, 'c>(
                         motion,
                         op: Boolean::Add,
                         support: None,
-                    });
+                    };
+                    if first.is_none() {
+                        first = Some(f);
+                    } else {
+                        following.push(Operation::Sweep(Box::new(f)));
+                    }
                 }
                 Statement::Mesh(name, path) => {
                     if first.is_some() || !names.insert(name.clone()) {
@@ -1268,8 +1273,8 @@ fn history<'a, 'c>(
                     origin,
                     scale,
                 } => {
-                    if first.is_some() || !names.insert(name.clone()) {
-                        return Err(Error::model("import requires empty stock"));
+                    if !names.insert(name.clone()) {
+                        return Err(Error::model(format!("duplicate feature {name}")));
                     }
                     let pose = match origin {
                         None => None,
@@ -1305,9 +1310,12 @@ fn history<'a, 'c>(
                     if !model.pmi.is_empty() {
                         return Err(Error::model("cannot flatten imported PMI"));
                     }
-                    let mut f = model.first.clone();
-                    f.feature = name.clone();
-                    f.motion = if pose.is_some() || scale.is_some() {
+                    let plane = if first.is_none() && pose.is_none() && scale.is_none() {
+                        model.first.plane
+                    } else {
+                        Plane::Xy
+                    };
+                    let motion = if pose.is_some() || scale.is_some() {
                         Motion::ImportedScaled {
                             model: Box::new(model),
                             origin: pose.map(Box::new),
@@ -1316,7 +1324,23 @@ fn history<'a, 'c>(
                     } else {
                         Motion::Imported(Box::new(model))
                     };
-                    first = Some(f);
+                    let f = SweepFeature {
+                        feature: name.clone(),
+                        sketch: String::new(),
+                        profile: String::new(),
+                        section: Section::Contours(vec![]),
+                        plane,
+                        base: 0.,
+                        height: 0.,
+                        motion,
+                        op: Boolean::Add,
+                        support: None,
+                    };
+                    if first.is_none() {
+                        first = Some(f);
+                    } else {
+                        following.push(Operation::Sweep(Box::new(f)));
+                    }
                 }
                 Statement::WallFinish(name, base, cut, radius, fillet) => {
                     let radius = length(radius, env)?;
@@ -1913,7 +1937,19 @@ fn history<'a, 'c>(
                                 None
                             }
                         }))
-                        .find(|f| f.feature == *feature && f.profile == *profile)
+                        .find(|f| {
+                            f.feature == *feature
+                                && f.profile == *profile
+                                && !f.profile.is_empty()
+                                && !matches!(
+                                    f.motion,
+                                    Motion::Imported(_)
+                                        | Motion::ImportedScaled { .. }
+                                        | Motion::StepStock(..)
+                                        | Motion::StepStockScaled { .. }
+                                        | Motion::Mesh(_)
+                                )
+                        })
                         .ok_or_else(|| Error::model("unknown offset feature or profile"))?;
                     if !matches!(&target.section,Section::Contours(items) if items.len()==1)
                         || !names.insert(name.clone())
@@ -2396,6 +2432,7 @@ fn history<'a, 'c>(
                         fillet: *fillet,
                     });
                 }
+                #[cfg(feature = "experimental")]
                 Statement::Boolean {
                     name,
                     op,
