@@ -580,6 +580,12 @@ fn hash_sweep(h: &mut Fnv64, f: &SweepFeature) {
     hash_motion(h, &f.motion);
 }
 
+pub(crate) fn model_ir_hash(m: &Model) -> u64 {
+    let mut h = Fnv64::new();
+    hash_model_ir(&mut h, m);
+    h.finish()
+}
+
 fn hash_model_ir(h: &mut Fnv64, m: &Model) {
     use std::fmt::Write;
     hash_sweep(h, &m.first);

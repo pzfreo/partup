@@ -1,5 +1,10 @@
 # PartUp and partdown-conformance handover
 
+## Arc-closed paths & compact multi-turn helical sweeps (#205, #206, post-0.2.15)
+
+- **Closing `path(...)` ending with an arc (`src/eval/planar.rs`, `#205`)**: When `arc()` accepts `0 < |r_start - r_end| <= 1e-7`, projects the center onto the perpendicular bisector of `(a, b)` whenever the shift is `<= 1e-6 mm` so `edge.end()` matches `b` to machine precision, and aligns `path()`'s implicit closing threshold to `1e-7` when the final step explicitly targeted `first` within `1e-8`. Verified in `tests/profile_forms.rs`.
+- **Compact degree-`(7, 2)` circular helical sweeps & sibling `Brep` caching (`src/step/helix.rs`, `src/step/support.rs`, `src/eval/imports.rs`, `src/eval.rs`, `src/step.rs`, `#206`)**: Added `helix::try_circle_helix` (three 120° degree-`(7, 2)` clamped simple-knot rational NURBS patches fitted by banded Greville collocation to `< tol::LINEAR * 0.1`, ~12× smaller STEP and ~12× fewer control points on 128-turn coils) and per-compile `SiblingSolids` caching so `Loader::geometry`'s built `Brep` is reused by `step::imported` without rebuilding imported `.part` files twice. On a 128-turn helical cavity cut, STEP size drops from `16 MB` (`157,386` points) to `1.4 MB` (`12,767` points) with `0.70 s` STEP readback. Verified in `tests/profile_forms.rs`.
+
 ## Rounded edge witnesses, transverse start-cap holes, and countersink angles (#201, #202, #203, post-0.2.15)
 
 - **`edges(near: [x, y, z])` rounded witness tolerance (`src/step/select.rs`, `#201`)**: Replaced the strict `<= tol::LINEAR` filter in `select::edge` with unambiguous nearest-edge matching within `NEAR_EDGE_TOL = 1e-3 mm`, rejecting ties and near-vertex witnesses whenever `second <= d * 10. + tol::LINEAR` and rejecting points `> 1e-3 mm` with `no edge`. Verified in `tests/edge_sets.rs` and `tests/point_edges.rs`.

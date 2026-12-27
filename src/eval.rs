@@ -1303,10 +1303,12 @@ fn history<'a, 'c>(
                             )
                         }
                     };
-                    let model = loader
+                    let (model, solid) = loader
                         .as_deref_mut()
                         .ok_or_else(|| Error::model("import requires a path"))?
-                        .geometry(file, args)?;
+                        .geometry(file, args)?
+                        .into_parts();
+                    cache.insert_sibling(&model, solid);
                     if !model.pmi.is_empty() {
                         return Err(Error::model("cannot flatten imported PMI"));
                     }
@@ -1401,10 +1403,12 @@ fn history<'a, 'c>(
                             (*file, args)
                         }
                     };
-                    let tool = loader
+                    let (tool, solid) = loader
                         .as_deref_mut()
                         .ok_or_else(|| Error::model("tool requires source path"))?
-                        .geometry(file, overrides)?;
+                        .geometry(file, overrides)?
+                        .into_parts();
+                    cache.insert_sibling(&tool, solid);
                     following.push(Operation::CutTool {
                         name: name.clone(),
                         tool: Box::new(tool),
