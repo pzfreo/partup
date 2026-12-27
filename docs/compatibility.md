@@ -183,7 +183,7 @@ See the [fin](../examples/fin.part), [rail](../examples/rail.part) and [M9 tests
 - A grid, row or ring can be bound with `let`. World-space triples in drilling lists project onto the selected cap.
 - An explicit frame can replace a cap in `hole`. Use local pairs or a pattern. The drill starts at the frame plane and travels along negative frame Z. Plain holes can be blind or through. A blind hole may also take `counterbore_d` and `counterbore_depth`. The head recess starts on the same plane, must be wider than the pilot and must end before its floor. Frame countersinks and through counterbores are supported. World triples on frames remain unsupported. In the Rust IR, `DrillPattern.placement` holds an explicit frame for the new forms and is `None` on a cap. Plain blind frame holes still lower to placed sweeps.
 - `gear(n, module: m, backlash: b, turn: a)` sketches a conceptual external spur gear with up to 128 teeth, subject to the pressure-angle limit below. We assume 20° pressure by default, addendum m and dedendum 1.25m. Backlash reduces tooth thickness at the pitch circle by b. Each flank uses 12 chords, with radial root connections and circular tips. This approximation is unsuitable for cutting production gears.
-- Use `use alias = part("other.part")` in the header and refer to `alias.name`. The CLI and Rust `evaluate_at` read scalar defaults and bindings from sibling .part or .part.txt files. The declaration prefix suffices for header bindings. See M10 for geometry imports and later point literals. Resolution rejects cycles and limits file size to 1 MiB and imports to 64.
+- Use `use alias = part("other.part")` in the header and refer to `alias.name`. The CLI and Rust `evaluate_at` read scalar defaults and bindings from sibling .part or .part.txt files. The declaration prefix suffices for header bindings. See M10 for geometry imports and later point literals. Resolution rejects cycles and limits file size to 1 MiB, nesting depth to 16 and sibling reads to 1,024.
 
 ## Measurement references
 
@@ -553,7 +553,7 @@ Mixed or filtered selections do not use this fallback.
 - Nested solid imports and imported cutting tools resolve beside the original
   file. Each child receives its own argument overrides and declarations.
   The loader checks canonical paths, rejects cycles and permits 16 dependency
-  levels and 64 sibling reads per evaluation. Declaration and geometry reads
+  levels and 1,024 sibling reads per evaluation. Declaration and geometry reads
   both use this budget. A missing `.part` can resolve to a sibling `.part.txt`.
 - A part can have 1,024 history entries. Each sketch and each extrusion
   uses one, so 512 sketch/extrusion pairs fit. The 513th sketch is entry

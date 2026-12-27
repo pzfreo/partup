@@ -1056,6 +1056,105 @@ fn imported_cut_outside_retains_overlap_and_rejects_disjoint() {
 }
 
 #[test]
+fn flat_sibling_imported_cuts_exceed_64_and_enforce_depth_limit() {
+    // Issue #195: 65 independent disjoint sibling cuts in a flat sequence build cleanly
+    // with exact volume (260 - 65 * pi / 4 mm³), while nesting > 16 levels fails explicitly.
+    let tmp = common::TempDir::new("many-sibling-cuts");
+    let dir = tmp.path();
+    let mut src = String::from(
+        "partdown 2\npart \"PerforatedStrip\" {\n  sketch p on xy {\n    l = path([0, 0], line([130, 0]), line([130, 2]), line([0, 2]))\n  }\n  a = extrude(p, 1)\n",
+    );
+    for i in 0..65 {
+        let x = 2 * i + 1;
+        std::fs::write(
+            dir.join(format!("b{i}.part")),
+            format!(
+                "partdown 2\npart \"Tool{i}\" {{\n  b = tube(along: [[{x}, 1, -1], [{x}, 1, 2]], d: 1)\n}}\n"
+            ),
+        )
+        .unwrap();
+        src.push_str(&format!("  c{i} = cut(import: \"b{i}.part\")\n"));
+    }
+    src.push_str("}\n");
+    let root = dir.join("strip.part");
+    std::fs::write(&root, &src).unwrap();
+    let m = partup::evaluate_at(&parse(&src).unwrap(), &Default::default(), &root).unwrap();
+    let expected = 260. - 65. * std::f64::consts::FRAC_PI_4;
+    verify_step(&m, 1, expected);
+
+    // Placed (`origin: place(...)`) + overlapping imported cuts and trailing fillet after batched cuts.
+    std::fs::write(
+        dir.join("unit_cyl.part"),
+        "partdown 2\npart \"UnitCyl\" {\n  b = tube(along: [[0, 0, -1], [0, 0, 2]], d: 1)\n}\n",
+    )
+    .unwrap();
+    let placed_src = r#"partdown 2
+part "PlacedAndFillet" {
+  sketch p on xy { r = rect(20, 10) }
+  base = extrude(p, 4)
+  c0 = cut(import: "unit_cyl.part", origin: place(origin: [4, 0, 0], z: [0, 0, 1]))
+  c1 = cut(import: "unit_cyl.part", origin: place(origin: [-4, 0, 0], z: [0, 0, 1]))
+  c2 = cut(import: "unit_cyl.part", origin: place(origin: [-4, 0, 0], z: [0, 0, 1]))
+  rim = fillet(edges(base.top, base.sides), 0.5)
+}
+"#;
+    let placed_path = dir.join("placed.part");
+    std::fs::write(&placed_path, placed_src).unwrap();
+    let m_placed = partup::evaluate_at(
+        &parse(placed_src).unwrap(),
+        &Default::default(),
+        &placed_path,
+    )
+    .unwrap();
+    assert_eq!(m_placed.measurements().solids, 1);
+    assert!(m_placed.measurements().volume < 800. - 2. * std::f64::consts::PI);
+
+    // 17-level deep chain exceeds MAX_DEPENDENCY_DEPTH (16) and reports an explicit depth error.
+    let deep_tmp = common::TempDir::new("deep-sibling-chain");
+    let deep_dir = deep_tmp.path();
+    std::fs::write(
+        deep_dir.join("d17.part"),
+        "partdown 2\npart \"Leaf\" {\n  let v = 1\n  sketch s on xy { p = rect(2, 2) }\n  a = extrude(s, 2)\n}\n",
+    )
+    .unwrap();
+    for level in (0..=16).rev() {
+        std::fs::write(
+            deep_dir.join(format!("d{level}.part")),
+            format!(
+                "partdown 2\npart \"L{level}\" {{\n  use child = part(\"d{}.part\")\n  sketch s on xy {{ p = rect(2, 2) }}\n  a = extrude(s, 2)\n}}\n",
+                level + 1
+            ),
+        )
+        .unwrap();
+    }
+    let d0_path = deep_dir.join("d0.part");
+    let d0_src = std::fs::read_to_string(&d0_path).unwrap();
+    let depth_err = partup::evaluate_at(&parse(&d0_src).unwrap(), &Default::default(), &d0_path)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        depth_err.contains("depth limit") && depth_err.contains("16"),
+        "expected depth limit diagnostic, got: {depth_err}"
+    );
+
+    // 1,025 sibling reads exceed MAX_SIBLING_READS (1,024) and report the explicit read budget.
+    let mut wide_src = String::from("partdown 2\npart \"TooManyImports\" {\n");
+    for i in 0..1025 {
+        wide_src.push_str(&format!("  use u{i} = part(\"d17.part\")\n"));
+    }
+    wide_src.push_str("  sketch s on xy { p = rect(2, 2) }\n  a = extrude(s, 2)\n}\n");
+    let wide_path = deep_dir.join("wide.part");
+    std::fs::write(&wide_path, &wide_src).unwrap();
+    let read_err = partup::evaluate_at(&parse(&wide_src).unwrap(), &Default::default(), &wide_path)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        read_err.contains("sibling reads") && read_err.contains("1024"),
+        "expected sibling read limit diagnostic, got: {read_err}"
+    );
+}
+
+#[test]
 fn single_section_loft_cut_to_point_both_modes_and_inclined_frame() {
     // Issue #142: `cut(loft: [s], to: [x, y, z])` and `cut(loft: [s], to: [x, y, z], outside: true)`.
     let stock = "sketch s on xy { p = rect(12, 12) } body = extrude(s, 10)";
