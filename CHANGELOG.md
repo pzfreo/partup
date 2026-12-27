@@ -1,5 +1,13 @@
 # PartUp releases
 
+## 0.2.12
+
+- Added Partdown 2 and Partdown 3 direct face editing (`offset(<faces>, by: d)`, `move(<faces>, by: [dx, dy, dz])`, `delete(<faces>)`) with `<feature>.near([x, y, z])` and named face selectors, enforcing boundary-edge ambiguity checks (while allowing cylindrical/conical seam interiors), feature ownership checks, and solid-count integrity ([#189](https://github.com/pzfreo/partup/pull/189)).
+- Added reusable `let <id> = edges(...) + ...` edge-set bindings (with expansion cap and cross-namespace binding checks), variable-radius fillets `fillet(edges(...), [r0, r1, ...], at: [p0, p1, ...])` with strict endpoint matching, full-round fillets `fillet(between: [f1, f2], full: f_mid)`, and Partdown 2/3 two-distance `chamfer(<edges>, [d1, d2], along: <face>)` and distance-angle `chamfer(<edges>, d, angle: <expr>, along: <face>)` ([#189](https://github.com/pzfreo/partup/pull/189)).
+- Added Partdown 2 and Partdown 3 `draft(<faces>, angle: <expr>, from: <frame | xy(z)>)`, closed `shell(wall: <expr>)`, and `import(..., origin: [x, y, z] | place(...), scale: [sx, sy, sz])` affine placement/scaling on `.part`, alias, and `.step` imports with deterministic cache hashing and audit tracking ([#189](https://github.com/pzfreo/partup/pull/189)).
+
+The default CLI includes AP242 and `survey` (`quiddity` `0.7.4`) and keeps experimental features off.
+
 ## 0.2.11
 
 - Added smooth multi-section circular lofts (`C²` degree-`(2, 3)` rational not-a-knot B-spline walls with exact circular cross-sections, zero-twist parallel transport, planar caps, and station-interval waist/shell guards) and lowered coaxial two-section circular lofts to exact analytic cylinders and cones with constant-normal-thickness `shell` walls ([#114](https://github.com/pzfreo/partup/issues/114), [#188](https://github.com/pzfreo/partup/pull/188)).

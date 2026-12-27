@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.12
+
+Patch release from main through f09399c. See CHANGELOG.md for Partdown 2/3 direct face editing (`offset`, `move`, `delete` with `.near(...)`), reusable `let` edge-set bindings, variable-radius and full-round fillets, two-distance and distance-angle chamfers, `draft(..., from: <frame|xy(z)>)`, closed `shell(wall: ...)`, and `import(..., origin:, scale:)` (`#189`). The 0.3.0 milestone remains separate.
+
 ## Direct face editing, advanced blends, frame drafts, and scaled imports (post-0.2.11)
 
 - Implemented the approved Partdown 2/3 syntax evidenced by `theironchef/cads-last-stand` (`adapters/threedbuilds.py`, commit `2c47b14d`, Apache-2.0) with independently derived geometric semantics across `ir/src/lib.rs`, `src/ast.rs`, `src/parser.rs`, `src/parser/selectors.rs`, `src/eval.rs`, `src/eval/imports.rs`, `src/cache.rs`, `src/step/select.rs`, and `src/step.rs`:
