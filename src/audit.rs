@@ -1883,7 +1883,7 @@ pub(crate) fn audit_brep(
     }
     let (located_issues, crossing_records): (Vec<LocatedCheckIssue>, Vec<CrossingRecord>) =
         if solids <= 1 {
-            let issues = check::check(brep)
+            let issues: Vec<LocatedCheckIssue> = check::check(brep)
                 .into_iter()
                 .map(|issue| {
                     let loc = locate_check_issue(
@@ -1903,27 +1903,47 @@ pub(crate) fn audit_brep(
                     }
                 })
                 .collect();
-            let recs = check::self_crossings(brep)
-                .into_iter()
-                .map(|c| {
-                    let mut fs = Vec::new();
-                    if let Some(&ia) = face_index.get(&c.a) {
-                        fs.push(ia);
-                    }
-                    if let Some(&ib) = face_index.get(&c.b)
-                        && !fs.contains(&ib)
-                    {
-                        fs.push(ib);
-                    }
-                    fs.sort_unstable();
-                    CrossingRecord {
-                        faces: fs,
-                        at: arr_clean(c.at),
-                        depth: c.depth,
-                    }
-                })
-                .collect();
+            // On a sound single-shell solid, `check::check` has already run the full
+            // crossing and boundary-meeting scan with no inter-shell touching exemption
+            // (`b.face(a).shell == b.face(b).shell`), so `self_crossings` is guaranteed
+            // empty. Still run `self_crossings` when `issues` is non-empty (structure
+            // errors short-circuit `check`'s crossing pass), when `solids == 0`, or when
+            // the solid has void shells (`shell_ids().count() != 1`).
+            let recs = if solids == 1 && issues.is_empty() && brep.shell_ids().count() == 1 {
+                Vec::new()
+            } else {
+                check::self_crossings(brep)
+                    .into_iter()
+                    .map(|c| {
+                        let mut fs = Vec::new();
+                        if let Some(&ia) = face_index.get(&c.a) {
+                            fs.push(ia);
+                        }
+                        if let Some(&ib) = face_index.get(&c.b)
+                            && !fs.contains(&ib)
+                        {
+                            fs.push(ib);
+                        }
+                        fs.sort_unstable();
+                        CrossingRecord {
+                            faces: fs,
+                            at: arr_clean(c.at),
+                            depth: c.depth,
+                        }
+                    })
+                    .collect()
+            };
             (issues, recs)
+        } else if brep.shell_ids().count() == solids
+            && brep
+                .solid_ids()
+                .all(|sid| brep.solid(sid).shells.len() == 1)
+            && check::check_each(brep).is_empty()
+        {
+            // Fast path: `check_each` uses the Brep's soundness memo without cloning each
+            // solid via `solids_of`. When every solid is single-shell and `check_each` is
+            // clean, every per-solid `check` and `self_crossings` is guaranteed empty.
+            (Vec::new(), Vec::new())
         } else {
             let mut issues = Vec::new();
             let mut recs = Vec::new();
@@ -1963,7 +1983,9 @@ pub(crate) fn audit_brep(
                         })
                         .map(|&(gidx, _)| gidx)
                 };
-                for issue in check::check(&single) {
+                let single_issues = check::check(&single);
+                let single_clean = single_issues.is_empty();
+                for issue in single_issues {
                     let loc = locate_check_issue(
                         &single,
                         &issue.message,
@@ -1984,22 +2006,24 @@ pub(crate) fn audit_brep(
                         edges: Vec::new(),
                     });
                 }
-                for c in check::self_crossings(&single) {
-                    let mut fs = Vec::new();
-                    for fid in [c.a, c.b] {
-                        if let Some(&lidx) = s_face_index.get(&fid)
-                            && let Some(gidx) = map_local_face(lidx)
-                            && !fs.contains(&gidx)
-                        {
-                            fs.push(gidx);
+                if !(single_clean && single.shell_ids().count() == 1) {
+                    for c in check::self_crossings(&single) {
+                        let mut fs = Vec::new();
+                        for fid in [c.a, c.b] {
+                            if let Some(&lidx) = s_face_index.get(&fid)
+                                && let Some(gidx) = map_local_face(lidx)
+                                && !fs.contains(&gidx)
+                            {
+                                fs.push(gidx);
+                            }
                         }
+                        fs.sort_unstable();
+                        recs.push(CrossingRecord {
+                            faces: fs,
+                            at: arr_clean(c.at),
+                            depth: c.depth,
+                        });
                     }
-                    fs.sort_unstable();
-                    recs.push(CrossingRecord {
-                        faces: fs,
-                        at: arr_clean(c.at),
-                        depth: c.depth,
-                    });
                 }
             }
             (issues, recs)
