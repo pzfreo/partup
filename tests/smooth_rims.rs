@@ -1,4 +1,5 @@
-use partup::{evaluate, export_step, parse};
+mod common;
+use partup::{evaluate, evaluate_at, export_step, parse};
 use springrep::{math::Vec3, measure, step, tol::LINEAR, topo::Brep};
 fn read(body: &str) -> Brep {
     let part = parse(&format!("partdown 2 part \"Trial\" {{ {body} }}")).unwrap();
@@ -8,6 +9,39 @@ fn read(body: &str) -> Brep {
     assert_eq!(b.solid_ids().count(), 1);
     assert!(springrep::check::check(&b).is_empty());
     b
+}
+fn read_cut(stock_body: &str, tool_body: &str, tail_body: &str) -> Brep {
+    let tmp = common::TempDir::new("smooth-rims");
+    tmp.write(
+        "lens.part",
+        format!("partdown 2 part \"Lens\" {{ {tool_body} }}"),
+    );
+    let main_src = format!(
+        "partdown 2 part \"Trial\" {{ {stock_body}\nstock = cut(import: \"lens.part\")\n{tail_body} }}"
+    );
+    let main_path = tmp.write("main.part", &main_src);
+    let m = evaluate_at(&parse(&main_src).unwrap(), &Default::default(), &main_path).unwrap();
+    let data = export_step(&m).unwrap();
+    let b = step::read_part(data.as_bytes(), "roundtrip").unwrap();
+    assert_eq!(b.solid_ids().count(), 1);
+    assert!(springrep::check::check(&b).is_empty());
+    b
+}
+fn build_err_cut(stock_body: &str, tool_body: &str, tail_body: &str) -> String {
+    let tmp = common::TempDir::new("smooth-rims-err");
+    tmp.write(
+        "lens.part",
+        format!("partdown 2 part \"Lens\" {{ {tool_body} }}"),
+    );
+    let main_src = format!(
+        "partdown 2 part \"Trial\" {{ {stock_body}\nstock = cut(import: \"lens.part\")\n{tail_body} }}"
+    );
+    let main_path = tmp.write("main.part", &main_src);
+    let part = parse(&main_src).unwrap();
+    match evaluate_at(&part, &Default::default(), &main_path) {
+        Err(e) => e.to_string(),
+        Ok(m) => export_step(&m).unwrap_err().to_string(),
+    }
 }
 #[test]
 fn near_parallel_recess() {
@@ -111,15 +145,14 @@ fn convex_pocket_normal_sections() {
 
 #[test]
 fn parabolic_pocket_mitered_fillet() {
-    let b = read(
+    let b = read_cut(
         "sketch plate on xy(-8) { border = rect(20, 16) }
-         block = extrude(plate, 8)
-         sketch plan on xy(-4) {
+         block = extrude(plate, 8)",
+        "sketch plan on xy(-4) {
            outline = path([5, 0], spline([[0, 2.5], [-5, 0]]), spline([[0, -2.5], [5, 0]]))
          }
-         lens = extrude(plan, 5)
-         stock = difference(block, lens)
-         finish = fillet(edges(near: [0, 2.5, 0]) + edges(near: [0, -2.5, 0]), 1)",
+         lens = extrude(plan, 5)",
+        "finish = fillet(edges(near: [0, 2.5, 0]) + edges(near: [0, -2.5, 0]), 1)",
     );
     // Exact independent integral: 2560 - 3*A(0) - int_0^(pi/2) A(1-cos t) cos t dt = 2421.400284730 mm^3.
     let expected = 2421.400284730_f64;
@@ -168,20 +201,18 @@ fn parabolic_pocket_mitered_fillet() {
 
 #[test]
 fn parabolic_pocket_mitered_fillet_from_intersection() {
-    let b = read(
+    let b = read_cut(
         "sketch plate on xy(-8) { border = rect(20, 16) }
-         block = extrude(plate, 8)
-         sketch s1 on xy(-4) {
+         block = extrude(plate, 8)",
+        "sketch s1 on xy(-4) {
            outline = path([5, 0], spline([[0, 2.5], [-5, 0]]), line([-5, -4]), line([5, -4]))
          }
-         sketch s2 on xy(-4) {
+         sketch s2 on xy(1) {
            outline = path([-5, 0], spline([[0, -2.5], [5, 0]]), line([5, 4]), line([-5, 4]))
          }
          a = extrude(s1, 5)
-         b = extrude(s2, 5)
-         lens = intersection(a, b)
-         stock = difference(block, lens)
-         finish = fillet(edges(near: [0, 2.5, 0]) + edges(near: [0, -2.5, 0]), 1)",
+         lens = cut(s2, depth: 5, outside: true)",
+        "finish = fillet(edges(near: [0, 2.5, 0]) + edges(near: [0, -2.5, 0]), 1)",
     );
     let expected = 2421.400284730_f64;
     let vol = measure::volume(&b);
@@ -193,15 +224,14 @@ fn parabolic_pocket_mitered_fillet_from_intersection() {
 
 #[test]
 fn mitered_pocket_fillet_through_hole() {
-    let b_through = read(
+    let b_through = read_cut(
         "sketch plate on xy(-8) { border = rect(20, 16) }
-         block = extrude(plate, 8)
-         sketch plan on xy(-9) {
+         block = extrude(plate, 8)",
+        "sketch plan on xy(-9) {
            outline = path([5, 0], spline([[0, 2.5], [-5, 0]]), spline([[0, -2.5], [5, 0]]))
          }
-         lens = extrude(plan, 10)
-         stock = difference(block, lens)
-         finish = fillet(edges(near: [0, 2.5, 0]) + edges(near: [0, -2.5, 0]), 1)",
+         lens = extrude(plan, 10)",
+        "finish = fillet(edges(near: [0, 2.5, 0]) + edges(near: [0, -2.5, 0]), 1)",
     );
     // Through-pocket removes the extra 4 mm of lens (4 * 100/3 mm^3) vs blind depth 4.
     let expected_through = 2421.400284730 - 4. * (100. / 3.);
@@ -214,15 +244,14 @@ fn mitered_pocket_fillet_through_hole() {
 
 #[test]
 fn mitered_pocket_fillet_xz_plane() {
-    let b_xz = read(
+    let b_xz = read_cut(
         "sketch plate on xz(-8) { border = rect(20, 16) }
-         block = extrude(plate, 8)
-         sketch plan on xz(-4) {
+         block = extrude(plate, 8)",
+        "sketch plan on xz(-4) {
            outline = path([5, 0], spline([[0, 2.5], [-5, 0]]), spline([[0, -2.5], [5, 0]]))
          }
-         lens = extrude(plan, 5)
-         stock = difference(block, lens)
-         finish = fillet(edges(near: [0, 0, 2.5]) + edges(near: [0, 0, -2.5]), 1)",
+         lens = extrude(plan, 5)",
+        "finish = fillet(edges(near: [0, 0, 2.5]) + edges(near: [0, 0, -2.5]), 1)",
     );
     assert!(
         (measure::volume(&b_xz) - 2421.400284730).abs() < 1e-5,
@@ -233,21 +262,22 @@ fn mitered_pocket_fillet_xz_plane() {
 
 #[test]
 fn mitered_pocket_fillet_multi_span_spline() {
-    let stock_body = "sketch plate on xy(-8) { border = rect(20, 16) }
-         block = extrude(plate, 8)
-         sketch plan on xy(-4) {
+    let stock = "sketch plate on xy(-8) { border = rect(20, 16) }
+         block = extrude(plate, 8)";
+    let tool = "sketch plan on xy(-4) {
            outline = path(
              [5, 0],
              spline([[2.5, 1.875], [0, 2.5], [-2.5, 1.875], [-5, 0]]),
              spline([[-2.5, -1.875], [0, -2.5], [2.5, -1.875], [5, 0]])
            )
          }
-         lens = extrude(plan, 5)
-         stock = difference(block, lens)";
-    let v_stock = measure::volume(&read(stock_body));
-    let b_multi = read(&format!(
-        "{stock_body}\nfinish = fillet(edges(near: [0, 2.5, 0]) + edges(near: [0, -2.5, 0]), 1)"
-    ));
+         lens = extrude(plan, 5)";
+    let v_stock = measure::volume(&read_cut(stock, tool, ""));
+    let b_multi = read_cut(
+        stock,
+        tool,
+        "finish = fillet(edges(near: [0, 2.5, 0]) + edges(near: [0, -2.5, 0]), 1)",
+    );
     let removed = v_stock - measure::volume(&b_multi);
     assert!(
         removed > 4.5 && removed < 6.0,
@@ -261,25 +291,15 @@ fn mitered_pocket_fillet_multi_span_spline() {
 
 #[test]
 fn mitered_pocket_fillet_rejects_excessive_depth_or_clearance() {
-    let build_err = |src: &str| -> String {
-        let part = parse(src).unwrap();
-        match evaluate(&part, &Default::default()) {
-            Err(e) => e.to_string(),
-            Ok(m) => export_step(&m).unwrap_err().to_string(),
-        }
-    };
     // Radius exceeds blind pocket depth (depth 1.0, r 1.2).
-    let err = build_err(
-        "partdown 2 part \"TooDeep\" {
-           sketch plate on xy(-8) { border = rect(20, 16) }
-           block = extrude(plate, 8)
-           sketch plan on xy(-1) {
-             outline = path([5, 0], spline([[0, 2.5], [-5, 0]]), spline([[0, -2.5], [5, 0]]))
-           }
-           lens = extrude(plan, 2)
-           stock = difference(block, lens)
-           finish = fillet(edges(near: [0, 2.5, 0]) + edges(near: [0, -2.5, 0]), 1.2)
-         }",
+    let err = build_err_cut(
+        "sketch plate on xy(-8) { border = rect(20, 16) }
+         block = extrude(plate, 8)",
+        "sketch plan on xy(-1) {
+           outline = path([5, 0], spline([[0, 2.5], [-5, 0]]), spline([[0, -2.5], [5, 0]]))
+         }
+         lens = extrude(plan, 2)",
+        "finish = fillet(edges(near: [0, 2.5, 0]) + edges(near: [0, -2.5, 0]), 1.2)",
     );
     assert!(
         err.contains("exceeds") || err.contains("depth"),
@@ -287,17 +307,14 @@ fn mitered_pocket_fillet_rejects_excessive_depth_or_clearance() {
     );
 
     // Radius exceeds outer plate clearance (plate width 11, tips at ±5, miter extends past ±5.5).
-    let err = build_err(
-        "partdown 2 part \"TooTight\" {
-           sketch plate on xy(-8) { border = rect(11, 16) }
-           block = extrude(plate, 8)
-           sketch plan on xy(-4) {
-             outline = path([5, 0], spline([[0, 2.5], [-5, 0]]), spline([[0, -2.5], [5, 0]]))
-           }
-           lens = extrude(plan, 5)
-           stock = difference(block, lens)
-           finish = fillet(edges(near: [0, 2.5, 0]) + edges(near: [0, -2.5, 0]), 1)
-         }",
+    let err = build_err_cut(
+        "sketch plate on xy(-8) { border = rect(11, 16) }
+         block = extrude(plate, 8)",
+        "sketch plan on xy(-4) {
+           outline = path([5, 0], spline([[0, 2.5], [-5, 0]]), spline([[0, -2.5], [5, 0]]))
+         }
+         lens = extrude(plan, 5)",
+        "finish = fillet(edges(near: [0, 2.5, 0]) + edges(near: [0, -2.5, 0]), 1)",
     );
     assert!(
         err.contains("clearance") || err.contains("exceeds"),
@@ -305,18 +322,15 @@ fn mitered_pocket_fillet_rejects_excessive_depth_or_clearance() {
     );
 
     // Small sibling hole completely swallowed inside the expanded fillet lip must be rejected.
-    let err = build_err(
-        "partdown 2 part \"SwallowedHole\" {
-           sketch plate on xy(-8) { border = rect(20, 16) }
-           block = extrude(plate, 8)
-           sketch plan on xy(-4) {
-             outline = path([5, 0], spline([[0, 2.5], [-5, 0]]), spline([[0, -2.5], [5, 0]]))
-           }
-           lens = extrude(plan, 5)
-           stock = difference(block, lens)
-           pin = hole(block.top, at: [0, 3.0], d: 0.4)
-           finish = fillet(edges(near: [0, 2.5, 0]) + edges(near: [0, -2.5, 0]), 1)
-         }",
+    let err = build_err_cut(
+        "sketch plate on xy(-8) { border = rect(20, 16) }
+         block = extrude(plate, 8)",
+        "sketch plan on xy(-4) {
+           outline = path([5, 0], spline([[0, 2.5], [-5, 0]]), spline([[0, -2.5], [5, 0]]))
+         }
+         lens = extrude(plan, 5)",
+        "pin = hole(block.top, at: [0, 3.0], d: 0.4)
+         finish = fillet(edges(near: [0, 2.5, 0]) + edges(near: [0, -2.5, 0]), 1)",
     );
     assert!(
         err.contains("clearance"),
@@ -327,15 +341,14 @@ fn mitered_pocket_fillet_rejects_excessive_depth_or_clearance() {
 #[test]
 fn mitered_pocket_fillet_underside_oblique_and_downstream_op() {
     // 1. Underside (-Z) pocket on xy(-8) face (reversed == true on planar face).
-    let b_under = read(
+    let b_under = read_cut(
         "sketch plate on xy(-8) { border = rect(20, 16) }
-         block = extrude(plate, 8)
-         sketch plan on xy(-9) {
+         block = extrude(plate, 8)",
+        "sketch plan on xy(-9) {
            outline = path([5, 0], spline([[0, 2.5], [-5, 0]]), spline([[0, -2.5], [5, 0]]))
          }
-         lens = extrude(plan, 5)
-         stock = difference(block, lens)
-         finish = fillet(edges(near: [0, 2.5, -8]) + edges(near: [0, -2.5, -8]), 1)",
+         lens = extrude(plan, 5)",
+        "finish = fillet(edges(near: [0, 2.5, -8]) + edges(near: [0, -2.5, -8]), 1)",
     );
     assert!(
         (measure::volume(&b_under) - 2421.400284730).abs() < 1e-5,
@@ -344,15 +357,14 @@ fn mitered_pocket_fillet_underside_oblique_and_downstream_op() {
     );
 
     // 2. Oblique placed pocket (tilted frame).
-    let b_oblique = read(
+    let b_oblique = read_cut(
         "sketch plate on place(origin: [0, 0, 0], z: [0, 3, 4], x: [1, 0, 0]) { border = rect(20, 16) }
-         block = extrude(plate, 8)
-         sketch plan on place(origin: [0, 2.4, 3.2], z: [0, 3, 4], x: [1, 0, 0]) {
+         block = extrude(plate, 8)",
+        "sketch plan on place(origin: [0, 2.4, 3.2], z: [0, 3, 4], x: [1, 0, 0]) {
            outline = path([5, 0], spline([[0, 2.5], [-5, 0]]), spline([[0, -2.5], [5, 0]]))
          }
-         lens = extrude(plan, 5)
-         stock = difference(block, lens)
-         finish = fillet(edges(near: [0, 2.8, 7.9]) + edges(near: [0, 6.8, 4.9]), 1)",
+         lens = extrude(plan, 5)",
+        "finish = fillet(edges(near: [0, 2.8, 7.9]) + edges(near: [0, 6.8, 4.9]), 1)",
     );
     assert!(
         (measure::volume(&b_oblique) - 2421.400284730).abs() < 1e-5,
@@ -361,15 +373,14 @@ fn mitered_pocket_fillet_underside_oblique_and_downstream_op() {
     );
 
     // 3. Non-terminal mitered fillet followed by a clear sibling hole + preserved hole on top face.
-    let b_chain = read(
+    let b_chain = read_cut(
         "sketch plate on xy(-8) { border = rect(20, 16) }
-         block = extrude(plate, 8)
-         sketch plan on xy(-4) {
+         block = extrude(plate, 8)",
+        "sketch plan on xy(-4) {
            outline = path([5, 0], spline([[0, 2.5], [-5, 0]]), spline([[0, -2.5], [5, 0]]))
          }
-         lens = extrude(plan, 5)
-         stock = difference(block, lens)
-         existing = hole(block.top, at: [8, 6], d: 2)
+         lens = extrude(plan, 5)",
+        "existing = hole(block.top, at: [8, 6], d: 2)
          finish = fillet(edges(near: [0, 2.5, 0]) + edges(near: [0, -2.5, 0]), 1)
          after = hole(block.top, at: [-8, -6], d: 2)",
     );
@@ -385,15 +396,14 @@ fn mitered_pocket_fillet_underside_oblique_and_downstream_op() {
 fn mitered_pocket_fillet_large_circular_plate_and_asymmetric_cubic() {
     // 1. Large R=100 circular outer plate with pocket rim only 0.2 mm inside the circle;
     //    adaptive curve sampling must not falsely reject due to chord sagitta.
-    let b_circ = read(
+    let b_circ = read_cut(
         "sketch plate on xy(-8) { border = circle(d: 200) }
-         block = extrude(plate, 8)
-         sketch plan on xy(-4) {
+         block = extrude(plate, 8)",
+        "sketch plan on xy(-4) {
            outline = path([5, 96.2], spline([[0, 98.7], [-5, 96.2]]), spline([[0, 93.7], [5, 96.2]]))
          }
-         lens = extrude(plan, 5)
-         stock = difference(block, lens)
-         finish = fillet(edges(near: [0, 98.7, 0]) + edges(near: [0, 93.7, 0]), 1)",
+         lens = extrude(plan, 5)",
+        "finish = fillet(edges(near: [0, 98.7, 0]) + edges(near: [0, 93.7, 0]), 1)",
     );
     let expected_circ = std::f64::consts::PI * 100. * 100. * 8. - (2560. - 2421.400284730);
     assert!(
@@ -403,19 +413,18 @@ fn mitered_pocket_fillet_large_circular_plate_and_asymmetric_cubic() {
     );
 
     // 2. Asymmetric cubic walls (unequal heights/curvatures, non-zero jerk).
-    let b_asym = read(
+    let b_asym = read_cut(
         "sketch plate on xy(-8) { border = rect(24, 20) }
-         block = extrude(plate, 8)
-         sketch plan on xy(-4) {
+         block = extrude(plate, 8)",
+        "sketch plan on xy(-4) {
            outline = path(
              [5, 0],
              spline([[1.5, 2.6], [-2, 2.4], [-5, 0]]),
              spline([[-1, -1.8], [5, 0]])
            )
          }
-         lens = extrude(plan, 5)
-         stock = difference(block, lens)
-         finish = fillet(edges(near: [1.5, 2.6, 0]) + edges(near: [-1, -1.8, 0]), 0.8)",
+         lens = extrude(plan, 5)",
+        "finish = fillet(edges(near: [1.5, 2.6, 0]) + edges(near: [-1, -1.8, 0]), 0.8)",
     );
     assert_eq!(b_asym.face_ids().count(), 11);
     assert!(

@@ -87,6 +87,7 @@ fn blind_and_through() {
         verify(&model(&s).unwrap(), volume);
     }
 }
+#[cfg(feature = "experimental")]
 #[test]
 fn named_boolean_operands() {
     for (op, v) in [
@@ -134,6 +135,7 @@ fn reject_invalid_history() {
         "a=revolve(s,axis:y,angle:361 deg)",
         "a=revolve(s,axis:x)",
         "a=extrude(s,2) a=extrude(s,3)",
+        #[cfg(feature = "experimental")]
         "a=extrude(s,1) b=union(a,missing)",
         "a=extrude(s,1) b=cut(s,depth:0)",
         "a=extrude(s,1) b=extrude(t,1)",
@@ -438,6 +440,7 @@ fn enclosing_cut_must_stay_empty_after_a_change_of_units() {
     );
 }
 
+#[cfg(feature = "experimental")]
 #[test]
 fn empty_named_boolean_operands() {
     let start = "sketch left on xy {a=rect(4,3,center:[-8,1])} l=extrude(left,2)
@@ -487,8 +490,8 @@ fn named_difference_does_not_double_back_on_a_tangent_plane() {
     for y in [-3.5_f64, 3.5, 2.75] {
         let m = model(&format!(
             "sketch s on xy {{ a=rect(14,10) }} stock=extrude(s,9)
-            sketch p on xy(1) {{ disk=circle(r:1.5,center:[1,{y}]) }}
-            pin=extrude(p,5) cavity=difference(stock,pin)"
+            sketch p on xy(6) {{ disk=circle(r:1.5,center:[1,{y}]) }}
+            cavity=cut(p,depth:5)"
         ))
         .unwrap();
         if y.abs() == 3.5 {
@@ -522,8 +525,8 @@ fn later_features_cannot_export_an_unrepaired_slit() {
     // silently discard the raised pad.
     let m = model(
         "sketch s on xy { a=rect(18,12) } stock=extrude(s,10)
-        sketch p on xy(3) { disk=circle(r:2,center:[-7,0]) }
-        pin=extrude(p,4) cavity=difference(stock,pin)
+        sketch p on xy(7) { disk=circle(r:2,center:[-7,0]) }
+        cavity=cut(p,depth:4)
         sketch top on xy(10) { patch=rect(4,3) } pad=extrude(top,1)",
     )
     .unwrap();
@@ -542,8 +545,7 @@ fn multiple_tangent_generators() {
         let cavity = |r: f64| {
             model(&format!(
                 "sketch s on xy {{p=rect({width},8)}} base=extrude(s,10)
-            peg=tube(along:[[0,0,2],[0,0,6]],d:{})
-            hollow=difference(base,peg)",
+            hollow=cut(along:[[0,0,2],[0,0,6]],d:{})",
                 2. * r
             ))
             .unwrap()
@@ -596,8 +598,7 @@ fn exterior_line_contact_union_avoids_retraced_planar_wire() {
     let resting = model(
         "sketch base on xy { plate = rect(8, 6) }
          block = extrude(base, 2)
-         roller = tube(along: [[-3, 0, 3], [3, 0, 3]], d: 2)
-         joined = union(block, roller)",
+         roller = tube(along: [[-3, 0, 3], [3, 0, 3]], d: 2)",
     )
     .unwrap();
     let expected_vol = 96. + 6. * PI;
@@ -632,12 +633,11 @@ fn exterior_line_contact_union_avoids_retraced_planar_wire() {
         }
     }
 
-    // Reversed operand order `union(roller, block)` is symmetric.
+    // Reversed feature order (roller first, then block) is symmetric.
     let reversed = model(
-        "sketch base on xy { plate = rect(8, 6) }
-         block = extrude(base, 2)
-         roller = tube(along: [[-3, 0, 3], [3, 0, 3]], d: 2)
-         joined = union(roller, block)",
+        "roller = tube(along: [[-3, 0, 3], [3, 0, 3]], d: 2)
+         sketch base on xy { plate = rect(8, 6) }
+         block = extrude(base, 2)",
     )
     .unwrap();
     near(reversed.measurements().volume, expected_vol);
@@ -655,11 +655,8 @@ fn exterior_line_contact_union_avoids_retraced_planar_wire() {
          block = extrude(base, 2)
          r1 = tube(along: [[-4, -2, 3], [4, -2, 3]], d: 2)
          r2 = tube(along: [[-4, 2, 3], [4, 2, 3]], d: 2)
-         j1 = union(block, r1)
-         j2 = union(j1, r2)
-         sketch cut_s on xy { pocket = rect(2, 2, center: [5, 0]) }
-         cutter = extrude(cut_s, 1)
-         final_part = difference(j2, cutter)",
+         sketch cut_s on xy(1) { pocket = rect(2, 2, center: [5, 0]) }
+         final_part = cut(cut_s, depth: 1)",
     )
     .unwrap();
     let chained_vol = 192. + 16. * PI - 4.;
@@ -680,8 +677,7 @@ fn exterior_line_contact_union_avoids_retraced_planar_wire() {
     let fused = model(
         "sketch base on xy { plate = rect(8, 6) }
          block = extrude(base, 2)
-         roller = tube(along: [[-3, 0, 2.9], [3, 0, 2.9]], d: 2)
-         joined = union(block, roller)",
+         roller = tube(along: [[-3, 0, 2.9], [3, 0, 2.9]], d: 2)",
     )
     .unwrap();
     let fused_step = export_step(&fused).unwrap();
@@ -699,8 +695,7 @@ fn named_difference_keeps_disjoint_spline_stock() {
         stock=extrude(p,12,both:true)
         sketch q on place(origin:[3,4,0],z:[0,0,1],x:[0.6,0.8,0]) {
         b=path([-1.5,0],spline([[-0.5,1],[0.5,0],[1.5,1]]),line([1.5,-4]),line([-1.5,-4])) }
-        tool=extrude(q,12,both:true)
-        result=difference(stock,tool)",
+        result=cut(q,depth:12,both:true)",
     )
     .unwrap();
     // The common local x intervals are [-1.5,1.5] and [3.5,6.5].
@@ -750,8 +745,7 @@ fn joined_parabola_covers_entire_boss_after_union() {
         sketch plan on xy(-1) { rim=path([5.4375,-3],
         spline([[5.833055856299692,-1.6343519508370674],[5.993879253437124,-0.31294080112061606],[5.9375,1.0]]),
         spline([[5.828929234796652,1.6544280713447668],[5.6637019893005505,2.319648286096666],[5.4375,3]])) }
-        boss=extrude(plan,4)
-        stock=union(block,boss)").unwrap();
+        boss=extrude(plan,4)").unwrap();
     // Integrate (9-t²)/16 between -3 and 3 above the plate.
     let read = common::verify_step_volume(&m, 18. * 12. * 3. + 3. * 36. / 16., 1e-7);
     assert_eq!(read.solid_ids().count(), 1);
@@ -789,8 +783,7 @@ fn slightly_rotated_spline_prism_difference_preserves_upper_regions() {
             sketch toolPlan on place(origin: [0,0,2], z: [0,0,1], x: [{cos_t:.17},{sin_t:.17},0]) {{
                 b = path([550,0], spline([[250,400],[-250,400],[-550,0]]), spline([[-250,-400],[250,-400],[550,0]]))
             }}
-            tool = extrude(toolPlan, 8)
-            result = difference(stock, tool)
+            tool = cut(toolPlan, depth: 8, down: true)
         "#
         );
         let m = model(&src).unwrap();
@@ -821,8 +814,7 @@ fn slightly_rotated_spline_prism_difference_preserves_upper_regions() {
         sketch toolPlan on place(origin: [0,0,-2], z: [0,0,1], x: [0.9999999999995,0.000001,0]) {
             b = path([550,0], spline([[250,400],[-250,400],[-550,0]]), spline([[-250,-400],[250,-400],[550,0]]))
         }
-        tool = extrude(toolPlan, 8)
-        result = difference(stock, tool)
+        tool = cut(toolPlan, depth: 8, down: true)
     "#;
     let m_bot = model(bottom_recess).unwrap();
     let read_bot = common::verify_step_volume(&m_bot, 1_536_000.6, 1e-4);
@@ -840,8 +832,7 @@ fn slightly_rotated_spline_prism_difference_preserves_upper_regions() {
         sketch toolPlan on place(origin: [0,0,-1], z: [0,0,1], x: [0.9999999999995,0.000001,0]) {
             b = path([550,0], spline([[250,400],[-250,400],[-550,0]]), spline([[-250,-400],[250,-400],[550,0]]))
         }
-        tool = extrude(toolPlan, 10)
-        result = difference(stock, tool)
+        tool = cut(toolPlan, depth: 10, down: true)
     "#;
     let m_thru = model(through_cut).unwrap();
     let read_thru = common::verify_step_volume(&m_thru, 0.8, 1e-4);
@@ -858,8 +849,7 @@ fn slightly_rotated_spline_prism_difference_preserves_upper_regions() {
         sketch toolPlan on place(origin: [0,-2,0], z: [0,-1,0], x: [0.9999999999995,0,0.000001]) {
             b = path([550,0], spline([[250,400],[-250,400],[-550,0]]), spline([[-250,-400],[250,-400],[550,0]]))
         }
-        tool = extrude(toolPlan, 8)
-        result = difference(stock, tool)
+        tool = cut(toolPlan, depth: 8, down: true)
     "#;
     let m_xz = model(xz_recess).unwrap();
     let read_xz = common::verify_step_volume(&m_xz, 1_536_000.6, 1e-4);
@@ -874,8 +864,7 @@ fn slightly_rotated_spline_prism_difference_preserves_upper_regions() {
         }
         stock = extrude(basePlan, 8)
         sketch cover on xy(2) { b = rect(1400, 1200) }
-        tool = extrude(cover, 8)
-        result = difference(stock, tool)
+        tool = cut(cover, depth: 8, down: true)
     "#;
     let m_enc = model(enclosed).unwrap();
     let read_enc = common::verify_step_volume(&m_enc, 1_536_000., 1e-3);
@@ -894,8 +883,7 @@ fn slightly_rotated_spline_wedges_preserve_transverse_corner() {
         sketch toolPlan on place(origin: [0,0,2], z: [0,0,1], x: [0.9999999999995,0.000001,0]) {
             rightSide = path([1.53,-4.34], spline([[2.58,-4.08],[3.49,-3.64],[4.14,-3.02]]), line([0,1]))
         }
-        tool = extrude(toolPlan, 8)
-        result = difference(stock, tool)
+        tool = cut(toolPlan, depth: 8, down: true)
     "#;
     let m = model(src).unwrap();
     let step_data = export_step(&m).unwrap();
@@ -944,19 +932,25 @@ fn overlapping_skew_spline_prisms_with_disjoint_walls() {
         }
         stock = extrude(leftPlan, 10)
     "#;
-    let right = r#"
+    let right_sk = r#"
         sketch rightPlan on place(origin: [-4, -1, 5], z: [0.8, 0.6, 0], x: [0, 0, 1]) {
             rightEdge = path([-2, -2], spline([[-0.7, -2.6], [0.7, -2.6], [2, -2]]), line([0, 2.2]))
         }
-        tool = extrude(rightPlan, 12)
     "#;
+    let right = format!("{right_sk}\ntool = extrude(rightPlan, 12)");
     let pair = format!("{left}\n{right}");
     let v_stock = model(left).unwrap().measurements().volume;
-    let v_tool = model(right).unwrap().measurements().volume;
+    let v_tool = model(&right).unwrap().measurements().volume;
 
     let m_union = model(&pair).unwrap();
-    let m_diff = model(&format!("{pair}\nresult = difference(stock, tool)")).unwrap();
-    let m_inter = model(&format!("{pair}\ncommon = intersection(stock, tool)")).unwrap();
+    let m_diff = model(&format!(
+        "{left}\n{right_sk}\nresult = cut(rightPlan, depth: 12, down: true)"
+    ))
+    .unwrap();
+    let m_inter = model(&format!(
+        "{left}\n{right_sk}\ncommon = cut(rightPlan, depth: 12, down: true, outside: true)"
+    ))
+    .unwrap();
 
     let b_u = common::verify_step_volume(&m_union, m_union.measurements().volume, 1e-5);
     let b_d = common::verify_step_volume(&m_diff, m_diff.measurements().volume, 1e-5);
@@ -988,19 +982,25 @@ fn transversely_crossing_skew_spline_prisms() {
         }
         a = extrude(firstPlan, 10)
     "#;
-    let second = r#"
+    let second_sk = r#"
         sketch secondPlan on place(origin: [-6, 0.5, 5], z: [0.96, 0.28, 0], x: [0, 0, 1]) {
             wall1 = path([-2.5, 0.6], spline([[-0.8, 1.4], [0.8, 1.4], [2.5, 0.6]]), line([0, -2]))
         }
-        b = extrude(secondPlan, 12)
     "#;
+    let second = format!("{second_sk}\nb = extrude(secondPlan, 12)");
     let pair = format!("{first}\n{second}");
     let v0 = model(first).unwrap().measurements().volume;
-    let v1 = model(second).unwrap().measurements().volume;
+    let v1 = model(&second).unwrap().measurements().volume;
 
     let m_union = model(&pair).unwrap();
-    let m_inter = model(&format!("{pair}\ncommon = intersection(a, b)")).unwrap();
-    let m_diff = model(&format!("{pair}\nrem = difference(a, b)")).unwrap();
+    let m_inter = model(&format!(
+        "{first}\n{second_sk}\nb = cut(secondPlan, depth: 12, down: true, outside: true)"
+    ))
+    .unwrap();
+    let m_diff = model(&format!(
+        "{first}\n{second_sk}\nb = cut(secondPlan, depth: 12, down: true)"
+    ))
+    .unwrap();
 
     let b_u = common::verify_step_volume(&m_union, m_union.measurements().volume, 1e-5);
     let b_i = common::verify_step_volume(&m_inter, m_inter.measurements().volume, 1e-5);
@@ -1034,8 +1034,7 @@ fn exterior_contact_and_enclosed_tangent_cavity_step_roundtrip() {
     let contact = model(
         "sketch p on xy { border = rect(8, 6) }
          plate = extrude(p, 2)
-         rod = tube(along: [[-2, 0, 3], [2, 0, 3]], d: 2)
-         pair = union(plate, rod)",
+         rod = tube(along: [[-2, 0, 3], [2, 0, 3]], d: 2)",
     )
     .unwrap();
     let pair_step = export_step(&contact).unwrap();
@@ -1135,8 +1134,7 @@ fn exterior_contact_and_enclosed_tangent_cavity_step_roundtrip() {
     let horiz = model(
         "sketch base on xy { square = rect(5, 6) }
          block = extrude(base, 6)
-         tool = tube(along: [[-1.5, 0, 3], [1.5, 0, 3]], d: 6)
-         cutout = difference(block, tool)",
+         cutout = cut(along: [[-1.5, 0, 3], [1.5, 0, 3]], d: 6)",
     )
     .unwrap();
     let expected_h_vol = 180. - 27. * PI;
@@ -1173,8 +1171,7 @@ fn exterior_contact_and_enclosed_tangent_cavity_step_roundtrip() {
     let flush = model(
         "sketch base on xy { square = rect(6, 6) }
          block = extrude(base, 5)
-         tool = tube(along: [[0, 0, 1], [0, 0, 5]], d: 6)
-         pocket = difference(block, tool)",
+         pocket = cut(along: [[0, 0, 1], [0, 0, 5]], d: 6)",
     )
     .unwrap();
     let flush_step = export_step(&flush).unwrap();
@@ -1185,8 +1182,7 @@ fn exterior_contact_and_enclosed_tangent_cavity_step_roundtrip() {
     let trailing = model(
         "sketch base on xy { square = rect(6, 6) }
          block = extrude(base, 5)
-         tool = tube(along: [[0, 0, 1], [0, 0, 4]], d: 6)
-         cutout = difference(block, tool)
+         cutout = cut(along: [[0, 0, 1], [0, 0, 4]], d: 6)
          sketch top on xy(5) { p = rect(2, 2) }
          pad = extrude(top, 1)",
     )
@@ -1202,10 +1198,8 @@ fn exterior_contact_and_enclosed_tangent_cavity_step_roundtrip() {
     let two_cyl = model(
         "sketch base on xy { square = rect(10, 6) }
          block = extrude(base, 5)
-         t1 = tube(along: [[-2, 0, 1], [-2, 0, 4]], d: 6)
-         c1 = difference(block, t1)
-         t2 = tube(along: [[2, 0, 1], [2, 0, 4]], d: 6)
-         c2 = difference(c1, t2)",
+         c1 = cut(along: [[-2, 0, 1], [-2, 0, 4]], d: 6)
+         c2 = cut(along: [[2, 0, 1], [2, 0, 4]], d: 6)",
     )
     .unwrap();
     assert!(
@@ -1214,4 +1208,25 @@ fn exterior_contact_and_enclosed_tangent_cavity_step_roundtrip() {
             .to_string()
             .contains("retraced planar inner wire")
     );
+
+    //    (d) Tangent cylindrical cavity cut via `cut(import: "pin.part")` also exports clean BREP_WITH_VOIDS.
+    let pin_src = r#"partdown 2 part "Pin" {
+        pin = tube(along: [[-1.5, 0, 3], [1.5, 0, 3]], d: 6)
+    }"#;
+    std::fs::write(dir.join("pin.part"), pin_src).unwrap();
+    let cut_imp_src = r#"partdown 2 part "CutImpCavity" {
+        sketch base on xy { square = rect(5, 6) }
+        block = extrude(base, 6)
+        cutout = cut(import: "pin.part")
+    }"#;
+    let cut_imp_path = dir.join("cut_imp_cavity.part");
+    std::fs::write(&cut_imp_path, cut_imp_src).unwrap();
+    let cut_imp = partup::evaluate_at(
+        &parse(cut_imp_src).unwrap(),
+        &Default::default(),
+        &cut_imp_path,
+    )
+    .unwrap();
+    verify_tangent_cavity(&cut_imp, expected_h_vol);
+    assert!(export_step(&cut_imp).unwrap().contains("BREP_WITH_VOIDS"));
 }

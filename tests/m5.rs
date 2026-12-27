@@ -107,7 +107,7 @@ fn patterns_and_transforms() {
 }
 #[test]
 fn booleans_and_references() {
-    check("rect(6,4) * rect(4,6)", 16.);
+    check("rect(6,4) & rect(4,6)", 16.);
     check("rect(6,4) + rect(4,6)", 32.);
     check(
         "rect(20,10) holes = repeat(circle(r:1),at:grid(center:[0,0],count:[2,2],step:[6,4])) result = outline - holes",

@@ -53,7 +53,7 @@ fn half_band_and_reversed_operands() {
     let x = 2. * (49. * 5. - 25. * 3.) / 3. / (10. * PI);
     for expr in [
         format!("({BAND}) & rect(10,12,center:[5,0])"),
-        format!("{BAND} result = rect(10,12,center:[5,0]) * region"),
+        format!("{BAND} result = rect(10,12,center:[5,0]) & region"),
     ] {
         let m = verify(&expr, 20. * PI, 1);
         assert!((m.measurements().centroid[0] - x).abs() < 1e-8);
@@ -69,7 +69,7 @@ fn strip_with_two_islands_or_a_hole() {
     };
     for (h, count) in [(1., 2), (4., 1)] {
         let v = 2. * (strip(7., 5., h) - strip(5., 3., h));
-        verify(&format!("({BAND}) * rect(16,{})", 2. * h), v, count);
+        verify(&format!("({BAND}) & rect(16,{})", 2. * h), v, count);
     }
 }
 
@@ -143,7 +143,7 @@ fn union_boundaries() {
     // Cardinal-tangent holes and exterior cardinal tangency must fail rather than invert or pinch.
     for bad in [
         "rect(11,8,center:[0.5,0]) - ellipse(10,6)",
-        "(ellipse(14,10) - ellipse(10,6)) * rect(16,6)",
+        "(ellipse(14,10) - ellipse(10,6)) & rect(16,6)",
         "ellipse(10,6) + rect(4,4,center:[-7,0])",
     ] {
         assert!(model(bad).is_err(), "expected tangent rejection for {bad}");

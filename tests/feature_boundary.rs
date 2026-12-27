@@ -14,6 +14,9 @@ fn extensions_require_opt_in() {
         (false, "directEdit(offset,at:[],values:[1])"),
         (false, "fillet(edges(at:[[3,2,1]]),1)"),
         (false, "chamfer(edges(at:[[3,2,1]]),1)"),
+        (false, "union(stock,stock)"),
+        (false, "difference(stock,stock)"),
+        (false, "intersection(stock,stock)"),
     ] {
         for base in if first {
             &["", STOCK][..]
@@ -46,4 +49,28 @@ fn named_edges_and_identifiers_are_unaffected() {
     }}"#
     ))
     .unwrap();
+}
+
+#[test]
+fn sketch_star_intersection_requires_experimental() {
+    let std_src = r#"partdown 2 part "Std" {
+        sketch s on xy { p = rect(6, 4) & rect(4, 6) }
+        stock = extrude(s, 5)
+    }"#;
+    parse(std_src).unwrap();
+
+    let ext_src = r#"partdown 2 part "Ext" {
+        sketch s on xy { p = rect(6, 4) * rect(4, 6) }
+        stock = extrude(s, 5)
+    }"#;
+    if cfg!(feature = "experimental") {
+        parse(ext_src).unwrap();
+    } else {
+        let err = parse(ext_src).unwrap_err();
+        assert_eq!(err.kind(), partup::ErrorKind::FeatureDisabled);
+        assert!(
+            err.to_string().contains("feature `experimental`"),
+            "unexpected error: {err}"
+        );
+    }
 }

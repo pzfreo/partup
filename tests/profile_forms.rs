@@ -414,7 +414,6 @@ fn equal_section_loft_union_preserves_exact_area_across_step_roundtrip() {
         prism = loft([s0, s1, s2])
         sketch b on xy { q = rect(10, 20, center: [10, 0]) }
         wing = extrude(b, 4)
-        joined = union(prism, wing)
     "#;
     let m = model(src).unwrap();
     let step_data = export_step(&m).unwrap();
@@ -463,7 +462,6 @@ fn equal_section_loft_union_preserves_exact_area_across_step_roundtrip() {
         prism = loft([s0, s1, s2])
         sketch b on xy { q = rect(10, 20, center: [10, 0]) }
         wing = extrude(b, 4)
-        joined = union(prism, wing)
     "#;
     let m_desc = model(desc).unwrap();
     assert!((m_desc.measurements().volume - vol_before).abs() < 1e-5);
@@ -501,7 +499,6 @@ fn equal_section_loft_union_preserves_exact_area_across_step_roundtrip() {
         prism = loft([s0, s1, s2])
         sketch b on xy { q = rect(10, 20, center: [10, 0]) }
         wing = extrude(b, 4)
-        joined = union(prism, wing)
     "#;
     let m_obl = model(oblique).unwrap();
     let obl_step = export_step(&m_obl).unwrap();
@@ -591,7 +588,6 @@ fn split_parabolic_walls_merge_c3_for_fillet_chamfer_and_union() {
                 spline([[0.43103051622107147, 2.4814212694086195], [-2.0297496812726243, 2.088011623137368], [-5, 0]]))
         }
         lens = extrude(plan, 5)
-        stock = union(block, lens)
     "#;
     let m_union = model(union_src).unwrap();
     let expected_union = 20. * 16. * 8. + 4. * (50. / 3.);
@@ -642,7 +638,6 @@ fn c2_multi_span_boss_chamfer_traverses_short_tip_spans() {
                 spline([[4.832412027526501, -0.16628592749653956], [4.915680113519749, -0.0847166118995726], [5, 0]]))
         }
         lens = extrude(plan, 5)
-        stock = union(block, lens)
         finish = chamfer(edges(near: [0, 2.5015625, 4]) + edges(near: [0, -2.5015625, 4]), 1)
     "#;
     let m = model(src).unwrap();
@@ -672,7 +667,6 @@ fn c2_multi_span_boss_chamfer_traverses_short_tip_spans() {
                 spline([[4.915680113519749, 0.0847166118995726], [4.832412027526501, 0.16628592749653956], [4.75, 0.2453124999999999]]))
         }
         lens = extrude(plan, 5)
-        stock = union(block, lens)
         finish = chamfer(edges(near: [0, 2.5015625, 4]) + edges(near: [0, -2.5015625, 4]), 1)
     "#;
     let m_rot = model(rotated).unwrap();

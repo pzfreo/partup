@@ -16,7 +16,7 @@ gear(teeth, module: length [, pressure_angle: angle] [, backlash: length] [, tur
 
 ## Rectangles, circles and region algebra
 
-`rect(width,height)` and `circle(r:radius)` or `circle(d:diameter)` default to the origin. Add with `+`, subtract with `-`, intersect with `*` or `&`. Intersection binds first. Equal precedence associates left. The rectangular clipping region limits the added disk before the bore is removed.
+`rect(width,height)` and `circle(r:radius)` or `circle(d:diameter)` default to the origin. Add with `+`, subtract with `-`, intersect with `&`. Intersection binds first. Equal precedence associates left. The rectangular clipping region limits the added disk before the bore is removed.
 
 **`regions.part`**
 
@@ -75,7 +75,7 @@ part "Polygon vertices and corner radii" {
 partdown 2
 part "Ellipses and clipping" {
   sketch plan on xy {
-    outline = (ellipse(14,10) - ellipse(10,6)) * rect(16,2)
+    outline = (ellipse(14,10) - ellipse(10,6)) & rect(16,2)
   }
   body = extrude(plan, 2)
 }

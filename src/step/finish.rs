@@ -163,59 +163,112 @@ pub(super) fn retry_meridians(m: &Model) -> Fallback {
 // rolling contact interval. Rotate only the parameter origin of a circular
 // two-point tool. Re-cut the original named stock and resolve witnesses anew.
 pub(super) fn reseamed_drill(
-    prior: &[Operation],
+    m: &Model,
+    op_index: usize,
     named: &BTreeMap<String, Brep>,
+    prev_solid: Option<&Brep>,
     edges: &[crate::ir::EdgeSet<[f64; 3]>],
     radius: f64,
     name: &str,
 ) -> Fallback {
-    let [
-        ..,
-        Operation::Sweep(tool),
-        Operation::Combine {
-            op: Boolean::Cut,
-            left,
-            right,
-            ..
-        },
-    ] = prior
-    else {
-        return Fallback::NotApplicable;
-    };
-    let (
-        Motion::Tube {
-            points,
-            bore: None,
-            spline: false,
-            ..
-        },
-        Section::Circle { diameter },
-    ) = (&tool.motion, &tool.section)
-    else {
-        return Fallback::NotApplicable;
-    };
-    let [a, b] = points.as_slice() else {
-        return Fallback::NotApplicable;
-    };
-    if right != &tool.feature
-        || left == right
-        || !edges
-            .iter()
-            .all(|e| matches!(e, crate::ir::EdgeSet::Near(_)))
+    if !edges
+        .iter()
+        .all(|e| matches!(e, crate::ir::EdgeSet::Near(_)))
     {
         return Fallback::NotApplicable;
     }
+    let tube_args = |tool: &SweepFeature| -> Option<([f64; 3], [f64; 3], f64)> {
+        let (
+            Motion::Tube {
+                points,
+                bore: None,
+                spline: false,
+                ..
+            },
+            Section::Circle { diameter },
+        ) = (&tool.motion, &tool.section)
+        else {
+            return None;
+        };
+        let [a, b] = points.as_slice() else {
+            return None;
+        };
+        Some((*a, *b, *diameter))
+    };
+    let prior = &m.following[..op_index];
+    enum DrillStock<'a> {
+        Borrowed(&'a Brep),
+        Prefix(usize),
+    }
+    let (a, b, diameter, drill_name, stock_src) = match prior {
+        [
+            ..,
+            Operation::Sweep(tool),
+            Operation::Combine {
+                op: Boolean::Cut,
+                left,
+                right,
+                ..
+            },
+        ] if right == &tool.feature && left != right => {
+            let Some((a, b, diameter)) = tube_args(tool) else {
+                return Fallback::NotApplicable;
+            };
+            let Some(stock) = named.get(left) else {
+                return Fallback::NotApplicable;
+            };
+            (a, b, diameter, right.as_str(), DrillStock::Borrowed(stock))
+        }
+        [.., Operation::Sweep(tool)] if tool.op == Boolean::Cut => {
+            let Some((a, b, diameter)) = tube_args(tool) else {
+                return Fallback::NotApplicable;
+            };
+            let stock_src = match prev_solid {
+                Some(s) => DrillStock::Borrowed(s),
+                None => DrillStock::Prefix(op_index - 1),
+            };
+            (a, b, diameter, tool.feature.as_str(), stock_src)
+        }
+        [
+            ..,
+            Operation::CutTool {
+                name: tool_name,
+                tool: sub,
+                pose: None,
+                op: Boolean::Cut,
+            },
+        ] if sub.following.is_empty() && sub.hole.is_none() => {
+            let Some((a, b, diameter)) = tube_args(&sub.first) else {
+                return Fallback::NotApplicable;
+            };
+            let stock_src = match prev_solid {
+                Some(s) => DrillStock::Borrowed(s),
+                None => DrillStock::Prefix(op_index - 1),
+            };
+            (a, b, diameter, tool_name.as_str(), stock_src)
+        }
+        _ => return Fallback::NotApplicable,
+    };
     let attempt = || -> StepResult<Brep> {
-        let delta = vector(*b) - vector(*a);
+        let delta = vector(b) - vector(a);
         let z = delta.unit().ok_or("short drill")?;
-        let frame = Frame::new(vector(*a), z, z.any_perpendicular().cross(z))?;
+        let frame = Frame::new(vector(a), z, z.any_perpendicular().cross(z))?;
         let cutter = extrude(
-            &Profile::circle(Vec2::ZERO, *diameter),
+            &Profile::circle(Vec2::ZERO, diameter),
             &frame,
             delta.norm(),
-            right,
+            drill_name,
         )?;
-        let stock = named.get(left).ok_or("missing drill stock")?;
+        let rebuilt;
+        let stock = match stock_src {
+            DrillStock::Borrowed(s) => s,
+            DrillStock::Prefix(len) => {
+                let mut prefix = m.clone();
+                prefix.following.truncate(len);
+                rebuilt = build(&prefix)?;
+                &rebuilt
+            }
+        };
         let body = combine(stock, &cutter, Boolean::Cut)?;
         witnessed_fillet(&body, edges, radius, name)
     };
@@ -235,6 +288,15 @@ struct CylinderSpec<'a> {
 }
 
 fn cylinder_spec(s: &SweepFeature) -> Option<CylinderSpec<'_>> {
+    if let Motion::Imported(sub) = &s.motion
+        && sub.following.is_empty()
+        && sub.hole.is_none()
+    {
+        return cylinder_spec(&sub.first).map(|mut spec| {
+            spec.feature = &s.feature;
+            spec
+        });
+    }
     let (center, radius) = circle_section(&s.section)?;
     if !radius.is_finite() || radius <= 0. {
         return None;

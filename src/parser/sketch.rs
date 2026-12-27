@@ -377,7 +377,10 @@ impl Reader<'_> {
             }
         };
         for _ in 0..128 {
-            let (op, p) = if prec < 2 && (self.take("*") || self.take("&")) {
+            let (op, p) = if prec < 2 && self.take("&") {
+                (Op::Multiply, 2)
+            } else if prec < 2 && self.take("*") {
+                self.require_experimental()?;
                 (Op::Multiply, 2)
             } else if prec < 1 && self.take("+") {
                 (Op::Add, 1)

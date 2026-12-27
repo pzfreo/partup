@@ -454,7 +454,6 @@ part "Pinched" {
   a = extrude(s1, 10)
   sketch s2 on xy { q = rect(10, 10, center: [15, 15]) }
   b = extrude(s2, 10)
-  u = union(a, b)
 }"#,
     );
     let aud_pinched = d.run_json(&["audit", "pinched.part", "--strict"], 1);

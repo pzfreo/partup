@@ -267,9 +267,8 @@ fn localized_multi_solid_boolean_and_clean_multi_solid_audit() {
   sketch s0 on xy { p = rect(10, 10) }
   b0 = extrude(s0, 10)
   row = repeat(b0, count: 8, by: [20, 0, 0])
-  sketch keep_sk on xy { p = rect(6, 6) }
-  keep = extrude(keep_sk, 6)
-  clipped = intersection(row, keep)
+  sketch keep_sk on xy(6) { p = rect(6, 6) }
+  clipped = cut(keep_sk, depth: 6, outside: true)
 "#;
     let compiled_inter = build_part(inter_body).unwrap();
     verify_compiled(&compiled_inter, 1, 6.0 * 6.0 * 6.0, 1e-5);

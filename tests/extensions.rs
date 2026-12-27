@@ -106,3 +106,16 @@ fn signed_radius_and_loops_are_preserved() {
     assert!(build(&format!("tool = precisionSweep(sphere,{FRAME},-3)")).is_err());
     assert!(build(&format!("tool = precisionSweep(extrude,{FRAME},[[arc([0,0],2,0,6.283185307179586)],[arc([5,0],1,0,-6.283185307179586)]],2)")).is_err());
 }
+
+#[test]
+fn explicit_binary_booleans_work_under_experimental() {
+    let pair = "sketch a on xy { r = rect(6,4) } left = extrude(a,2) \
+                sketch b on xy { r = rect(6,4,center:[4,0]) } right = extrude(b,2)";
+    volume(&format!("{pair} result = union(left,right)"), 80.);
+    volume(&format!("{pair} result = difference(left,right)"), 32.);
+    volume(&format!("{pair} result = intersection(left,right)"), 16.);
+    volume(
+        "sketch s on xy { p = rect(6,4) * rect(4,6) } stock = extrude(s,2)",
+        32.,
+    );
+}
