@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.13
+
+Patch release from main through 244f85b. See CHANGELOG.md for exact Euler-Poincaré `topology` reporting (`info`/`check`/`audit`/`render`), `partup survey` `hole_summary`, the degenerate/spindle torus `suspect_fillet` audit fix, focused close-up and B-rep edge-overlay rendering (`--focus`/`--radius`/`--box`/`--edges`), actionable arc/syntax diagnostics, `springrep@881daa98` (`#192`), analytic `Segment::Ellipse` preservation (`#190`), and Partdown 3 downward `xz` outer-rim selector docs/tests (`#180`, `#191`). The 0.3.0 milestone remains separate.
+
 ## CLI topology, survey hole_summary, torus audit fix, close-up/edge rendering & diagnostics (post-0.2.12)
 
 - **Euler-Poincaré topology & survey `hole_summary` (`src/audit.rs`, `src/survey.rs`, `src/cli_audit.rs`, `src/cli_survey.rs`, `src/main.rs`)**: Added `TopologySummary` / `SolidTopology` (`solids`, `shells`, `genus`, `voids`, `per_solid`) via exact B-rep Euler-Poincaré (`V - E + F - R` per closed shell, with closed manifold mesh fallback) exposed in `partup info`, `partup check`, and `partup audit` (`--json` + compact human line). Added top-level `hole_summary` (`through_count`, `blind_count`, `unknown_count`, and grouped diameters/axes) in `partup survey`.

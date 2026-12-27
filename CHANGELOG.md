@@ -1,5 +1,16 @@
 # PartUp releases
 
+## 0.2.13
+
+- Added exact Euler-Poincaré topology reporting (`solids`, `shells`, `genus`, `voids`, `per_solid`) in `partup info`, `partup check`, `partup audit`, and direct-STEP `partup render` (additive JSON `"topology"` object + compact text summary), plus top-level `"hole_summary"` (`through_count`, `blind_count`, `unknown_count`, grouped diameters/axes) in `partup survey` ([#192](https://github.com/pzfreo/partup/pull/192)).
+- Fixed false-positive `suspect_fillet` audit errors on valid smooth outer/inner-sheet rolling-ball corner fillets (`minor >= major` tori) by checking exact trimmed UV bounds via `springrep::measure::face_uv_bounds`, keeping genuine self-intersecting/pinched/defective torus patches as errors ([#192](https://github.com/pzfreo/partup/pull/192)).
+- Added close-up framing (`--focus X,Y,Z --radius R`, `--box X0,Y0,Z0,X1,Y1,Z1`) and depth-tested B-rep feature-edge overlays (`--edges` / `--no-edges`, on by default for orthographic and `sheet` views; default `iso` unchanged) to `partup render` and `partup build --render` ([#192](https://github.com/pzfreo/partup/pull/192)).
+- Improved sketch and parser diagnostics: `unequal arc radii` now reports computed `r_start`, `r_end`, `delta_mm`, and `radius:`/`through:` hints; `arc(..., via: ...)` hints to use `through:`; and `expected ")"` / `expected ","` errors include the enclosing construct name ([#192](https://github.com/pzfreo/partup/pull/192)).
+- Updated the `springrep` patch revision to `881daa98` (planar tangent circle-circle cusp resolution on STEP write + near-pole vertex snapping on STEP read) ([#192](https://github.com/pzfreo/partup/pull/192)).
+- Preserved exact analytic `Segment::Ellipse` profiles on standalone, rotated, unioned, notched, and clipped ellipses so extrusions emit closed periodic `Surface::Extrusion(Curve::Ellipse)` walls and `delete(...)` heals planar-trimmed elliptic cylinders cleanly, and documented/tested Partdown 3 outer-rim selectors on downward `xz` extrusions after blind pockets ([#180](https://github.com/pzfreo/partup/issues/180), [#190](https://github.com/pzfreo/partup/issues/190), [#191](https://github.com/pzfreo/partup/pull/191)).
+
+The default CLI includes AP242 and `survey` (`quiddity` `0.7.4`) and keeps experimental features off.
+
 ## 0.2.12
 
 - Added Partdown 2 and Partdown 3 direct face editing (`offset(<faces>, by: d)`, `move(<faces>, by: [dx, dy, dz])`, `delete(<faces>)`) with `<feature>.near([x, y, z])` and named face selectors, enforcing boundary-edge ambiguity checks (while allowing cylindrical/conical seam interiors), feature ownership checks, and solid-count integrity ([#189](https://github.com/pzfreo/partup/pull/189)).
