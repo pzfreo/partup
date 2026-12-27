@@ -739,6 +739,7 @@ pub fn parse(source: &str) -> Result<Part> {
     ) = header(source, false)?;
     let mut history = vec![];
     let mut history_spans = vec![];
+    let mut edge_lets = std::collections::BTreeSet::new();
     let mut hole: Option<Hole> = None;
     let mut hole_span: Option<usize> = None;
     let mut requirements = vec![];
@@ -828,8 +829,23 @@ pub fn parse(source: &str) -> Result<Part> {
             } else if r.take("let") {
                 let id = r.ident()?.to_owned();
                 r.expect("=")?;
-                let value = r.binding_value(&id)?;
-                history.push(Statement::Let(id, value));
+                let mark = r.snapshot();
+                let starts_edges = (r.take("edges") && r.take("(")) || {
+                    r.restore(mark);
+                    r.ident().is_ok_and(|tok| edge_lets.contains(tok))
+                };
+                r.restore(mark);
+                if starts_edges {
+                    let terms = r
+                        .edge_terms(true, &edge_lets)?
+                        .ok_or_else(|| r.error("expected edge selector"))?;
+                    edge_lets.insert(id.clone());
+                    history.push(Statement::LetEdges(id, terms));
+                } else {
+                    edge_lets.remove(&id);
+                    let value = r.binding_value(&id)?;
+                    history.push(Statement::Let(id, value));
+                }
             } else if r.take("sketch") {
                 let s = sketch(&mut r)?;
                 if let Support::Frame(key) = &s.support
@@ -883,29 +899,31 @@ pub fn parse(source: &str) -> Result<Part> {
                             thickness,
                         });
                     }
-                    "draft" if version == LanguageVersion::V3 => {
-                        let mut caps = vec![];
-                        loop {
-                            let face = r.face_ref()?;
-                            if !matches!(face.role.as_str(), "start" | "end") {
-                                return Err(r.error("draft expects a named start or end cap"));
-                            }
-                            caps.push(face);
-                            if !r.take("+") {
-                                break;
-                            }
-                        }
+                    "draft" => {
+                        let faces = r.face_targets()?;
                         for token in [",", "angle", ":"] {
                             r.expect(token)?;
                         }
                         let angle = r.expr()?;
-                        for token in [",", "from", ":", "xy", "("] {
+                        for token in [",", "from", ":"] {
                             r.expect(token)?;
                         }
-                        let neutral = r.expr()?;
+                        let xy_mark = r.snapshot();
+                        let neutral = if r.take("xy") && r.take("(") {
+                            let z = r.expr()?;
+                            r.expect(")")?;
+                            DraftNeutral::Xy(z)
+                        } else {
+                            r.restore(xy_mark);
+                            DraftNeutral::Frame(r.ident()?.to_owned())
+                        };
                         r.expect(")")?;
-                        r.expect(")")?;
-                        history.push(Statement::DraftCaps(name, caps, Box::new([angle, neutral])));
+                        history.push(Statement::DraftFaces {
+                            name,
+                            faces,
+                            angle,
+                            neutral,
+                        });
                     }
                     "skin" => {
                         r.skip();
@@ -980,33 +998,60 @@ pub fn parse(source: &str) -> Result<Part> {
                     }
                     "import" => {
                         let source = r.part_ref()?;
+                        let mut origin = None;
+                        let mut scale = None;
+                        while r.take(",") {
+                            if r.take("origin") {
+                                if origin.is_some() {
+                                    return Err(r.error("duplicate import origin"));
+                                }
+                                r.expect(":")?;
+                                origin = Some(if r.take("place") {
+                                    r.expect("(")?;
+                                    r.expect("origin")?;
+                                    let place = r.explicit_place()?;
+                                    r.expect(")")?;
+                                    StepOrigin::Frame(Box::new(place))
+                                } else {
+                                    StepOrigin::Point(r.triple()?)
+                                });
+                            } else if r.take("scale") {
+                                if scale.is_some() {
+                                    return Err(r.error("duplicate import scale"));
+                                }
+                                r.expect(":")?;
+                                scale = Some(r.triple()?);
+                            } else {
+                                return Err(r.error("expected origin or scale"));
+                            }
+                        }
+                        r.expect(")")?;
                         let statement = match source {
                             PartRef::File(path)
                                 if path.ends_with(".step") || path.ends_with(".stp") =>
                             {
-                                let origin = if r.take(",") {
-                                    r.expect("origin")?;
-                                    r.expect(":")?;
-                                    Some(if r.take("place") {
-                                        r.expect("(")?;
-                                        r.expect("origin")?;
-                                        let place = r.explicit_place()?;
-                                        r.expect(")")?;
-                                        StepOrigin::Frame(Box::new(place))
-                                    } else {
-                                        StepOrigin::Point(r.triple()?)
-                                    })
-                                } else {
-                                    None
-                                };
-                                Statement::StepStock(name, path, origin)
+                                Statement::StepStock {
+                                    name,
+                                    path,
+                                    origin,
+                                    scale,
+                                }
                             }
                             PartRef::File(path) if path.ends_with(".stl") => {
+                                if origin.is_some() || scale.is_some() {
+                                    return Err(
+                                        r.error("mesh import does not support origin or scale")
+                                    );
+                                }
                                 Statement::Mesh(name, path)
                             }
-                            source => Statement::Import(name, source),
+                            source => Statement::Import {
+                                name,
+                                source,
+                                origin,
+                                scale,
+                            },
                         };
-                        r.expect(")")?;
                         history.push(statement);
                     }
                     "split" | "cut"
@@ -1227,6 +1272,20 @@ pub fn parse(source: &str) -> Result<Part> {
                         });
                     }
                     "offset" => {
+                        let mark = r.snapshot();
+                        let is_masked_side =
+                            r.ident().is_ok() && r.take(".") && r.take("side") && r.take("(");
+                        r.restore(mark);
+                        if !is_masked_side {
+                            let faces = r.face_targets()?;
+                            for t in [",", "by", ":"] {
+                                r.expect(t)?;
+                            }
+                            let by = r.expr()?;
+                            r.expect(")")?;
+                            history.push(Statement::OffsetFaces { name, faces, by });
+                            break 'stmt;
+                        }
                         let feature = r.ident()?.to_owned();
                         for t in [".", "side", "("] {
                             r.expect(t)?;
@@ -1286,8 +1345,22 @@ pub fn parse(source: &str) -> Result<Part> {
                             down,
                         });
                     }
+                    "move" => {
+                        let faces = r.face_targets()?;
+                        for t in [",", "by", ":"] {
+                            r.expect(t)?;
+                        }
+                        let by = r.triple()?;
+                        r.expect(")")?;
+                        history.push(Statement::MoveFaces { name, faces, by });
+                    }
+                    "delete" => {
+                        let faces = r.face_targets()?;
+                        r.expect(")")?;
+                        history.push(Statement::DeleteFaces { name, faces });
+                    }
                     "shell" => {
-                        if version == LanguageVersion::V3 && r.take("wall") {
+                        if r.take("wall") {
                             r.expect(":")?;
                             let wall = r.expr()?;
                             r.expect(")")?;
@@ -1638,6 +1711,145 @@ pub fn parse(source: &str) -> Result<Part> {
                         });
                     }
                     "fillet" | "chamfer" => {
+                        let full_mark = r.snapshot();
+                        if op == "fillet" && r.take("between") && r.take(":") {
+                            r.expect("[")?;
+                            let side_a = r.face_target()?;
+                            r.expect(",")?;
+                            let side_b = r.face_target()?;
+                            for t in ["]", ",", "full", ":"] {
+                                r.expect(t)?;
+                            }
+                            let middle = r.face_target()?;
+                            r.expect(")")?;
+                            history.push(Statement::FullRound {
+                                name,
+                                sides: Box::new([side_a, side_b]),
+                                middle,
+                            });
+                            break 'stmt;
+                        }
+                        r.restore(full_mark);
+                        // Try generalized edge-term list for two-distance chamfer, distance-angle
+                        // chamfer, variable-radius fillet, and let-bound edge aliases first.
+                        let edge_mark = r.snapshot();
+                        let starts_with_alias = {
+                            let m = r.snapshot();
+                            let yes = r.ident().is_ok_and(|id| edge_lets.contains(id));
+                            r.restore(m);
+                            yes
+                        };
+                        let parsed_terms = if starts_with_alias {
+                            r.edge_terms(true, &edge_lets)?
+                        } else {
+                            r.edge_terms(true, &edge_lets).ok().flatten()
+                        };
+                        if let Some(terms) = parsed_terms
+                            && r.take(",")
+                        {
+                            if op == "chamfer" {
+                                if r.take("[") {
+                                    let first = r.expr()?;
+                                    r.expect(",")?;
+                                    let second = r.expr()?;
+                                    for t in ["]", ",", "along", ":"] {
+                                        r.expect(t)?;
+                                    }
+                                    let along = r.face_target()?;
+                                    r.expect(")")?;
+                                    history.push(Statement::ChamferAlong {
+                                        name,
+                                        edges: terms,
+                                        first,
+                                        second: Some(second),
+                                        angle: None,
+                                        along,
+                                    });
+                                    break 'stmt;
+                                }
+                                let ang_mark = r.snapshot();
+                                if let Ok(first) = r.expr()
+                                    && r.take(",")
+                                    && r.take("angle")
+                                {
+                                    r.expect(":")?;
+                                    let angle = r.expr()?;
+                                    for t in [",", "along", ":"] {
+                                        r.expect(t)?;
+                                    }
+                                    let along = r.face_target()?;
+                                    r.expect(")")?;
+                                    history.push(Statement::ChamferAlong {
+                                        name,
+                                        edges: terms,
+                                        first,
+                                        second: None,
+                                        angle: Some(angle),
+                                        along,
+                                    });
+                                    break 'stmt;
+                                }
+                                r.restore(ang_mark);
+                            } else if r.take("[") {
+                                let mut radii = vec![r.expr()?];
+                                while r.take(",") {
+                                    if radii.len() >= 64 {
+                                        return Err(r.error("variable fillet station limit"));
+                                    }
+                                    radii.push(r.expr()?);
+                                }
+                                r.expect("]")?;
+                                if radii.len() < 2 {
+                                    return Err(
+                                        r.error("variable fillet requires at least two radii")
+                                    );
+                                }
+                                for t in [",", "at", ":", "["] {
+                                    r.expect(t)?;
+                                }
+                                let mut points = vec![*r.triple()?];
+                                while r.take(",") {
+                                    if points.len() >= 64 {
+                                        return Err(r.error("variable fillet station limit"));
+                                    }
+                                    points.push(*r.triple()?);
+                                }
+                                r.expect("]")?;
+                                r.expect(")")?;
+                                if points.len() != radii.len() {
+                                    return Err(
+                                        r.error("variable fillet radii and points count mismatch")
+                                    );
+                                }
+                                history.push(Statement::VariableFillet {
+                                    name,
+                                    edges: terms,
+                                    radii,
+                                    points,
+                                });
+                                break 'stmt;
+                            }
+                            if starts_with_alias {
+                                let radius = r.expr()?;
+                                let stop_at_ends = r.take(",");
+                                if stop_at_ends {
+                                    r.expect("run_on")?;
+                                    r.expect(":")?;
+                                    r.expect("false")?;
+                                }
+                                r.expect(")")?;
+                                history.push(Statement::EdgeFinish {
+                                    along: None,
+                                    stop_at_ends,
+                                    name,
+                                    edges: terms,
+                                    radius,
+                                    fillet: op == "fillet",
+                                });
+                                break 'stmt;
+                            }
+                        }
+                        r.restore(edge_mark);
                         r.expect("edges")?;
                         r.expect("(")?;
                         let feature = r.ident()?.to_owned();
@@ -1670,51 +1882,27 @@ pub fn parse(source: &str) -> Result<Part> {
                                 break 'stmt;
                             }
                         }
-                        // Cap pairs normally use the specialised equal-distance
-                        // construction. Keep the explicit face for a V3 pair.
-                        if version == LanguageVersion::V3 && op == "chamfer" {
-                            let mark = r.snapshot();
-                            if let Ok(Some(set)) = r.edge_set(true, &feature)
-                                && r.take(")")
-                                && r.take(",")
-                                && let Ok(Expr {
-                                    kind: ExprKind::Pair(pair),
-                                    ..
-                                }) = r.expr()
-                                && r.take(",")
-                                && r.take("along")
-                            {
-                                let [radius, other] = *pair;
-                                r.expect(":")?;
-                                let owner = r.ident()?;
-                                let face = r.face_group(owner)?;
-                                r.expect(")")?;
-                                history.push(Statement::EdgeFinish {
-                                    along: Some(Box::new((other, face))),
-                                    stop_at_ends: false,
-                                    name,
-                                    edges: vec![set],
-                                    radius,
-                                    fillet: false,
-                                });
-                                break 'stmt;
-                            }
-                            r.restore(mark);
-                        }
                         if let Some(first) = r.edge_set(false, &feature)? {
-                            let mut edges = vec![first];
+                            let mut edges = vec![EdgeTerm::Set(first)];
                             r.expect(")")?;
                             while r.take("+") {
                                 if edges.len() >= 256 {
                                     return Err(r.error("edge selector limit"));
                                 }
-                                r.expect("edges")?;
-                                r.expect("(")?;
-                                let key = r.ident()?;
-                                edges.push(r.edge_set(true, key)?.ok_or_else(|| {
-                                    r.error("unsupported combined edge selector")
-                                })?);
-                                r.expect(")")?;
+                                if r.take("edges") {
+                                    r.expect("(")?;
+                                    let key = r.ident()?;
+                                    edges.push(EdgeTerm::Set(r.edge_set(true, key)?.ok_or_else(
+                                        || r.error("unsupported combined edge selector"),
+                                    )?));
+                                    r.expect(")")?;
+                                } else {
+                                    let alias = r.ident()?;
+                                    if !edge_lets.contains(alias) {
+                                        return Err(r.error("unsupported combined edge selector"));
+                                    }
+                                    edges.push(EdgeTerm::Alias(alias.to_owned()));
+                                }
                             }
                             r.expect(",")?;
                             let radius = r.expr()?;

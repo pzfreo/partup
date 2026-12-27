@@ -522,6 +522,16 @@ fn hash_motion(h: &mut Fnv64, motion: &Motion) {
             h.write_bytes(bytes);
             let _ = write!(h, ";{frame:?};");
         }
+        Motion::StepStockScaled {
+            data: bytes,
+            origin: frame,
+            scale,
+        } => {
+            h.write_bytes(b"StepStockScaled:");
+            h.write_bytes(&(bytes.len() as u64).to_le_bytes());
+            h.write_bytes(bytes);
+            let _ = write!(h, ";{frame:?};{scale:?};");
+        }
         Motion::StepFile(bytes, placement) => {
             h.write_bytes(b"StepFile:");
             h.write_bytes(&(bytes.len() as u64).to_le_bytes());
@@ -544,6 +554,15 @@ fn hash_motion(h: &mut Fnv64, motion: &Motion) {
             h.write_bytes(b"Imported:");
             hash_model_ir(h, sub);
             h.write_bytes(b";");
+        }
+        Motion::ImportedScaled {
+            model: sub,
+            origin,
+            scale,
+        } => {
+            h.write_bytes(b"ImportedScaled:");
+            hash_model_ir(h, sub);
+            let _ = write!(h, ";{origin:?};{scale:?};");
         }
         _ => {
             let _ = write!(h, "m={motion:?};");
@@ -671,9 +690,11 @@ fn estimate_brep_bytes(b: &Brep) -> usize {
 
 fn estimate_motion_bytes(motion: &Motion) -> usize {
     match motion {
-        Motion::StepStock(bytes, _) | Motion::StepFile(bytes, _) => bytes.len(),
+        Motion::StepStock(bytes, _)
+        | Motion::StepStockScaled { data: bytes, .. }
+        | Motion::StepFile(bytes, _) => bytes.len(),
         Motion::Mesh(facets) => facets.len() * std::mem::size_of::<[[f64; 3]; 3]>(),
-        Motion::Imported(m) => estimate_model_ir_bytes(m),
+        Motion::Imported(m) | Motion::ImportedScaled { model: m, .. } => estimate_model_ir_bytes(m),
         _ => 256,
     }
 }

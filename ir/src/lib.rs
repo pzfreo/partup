@@ -231,6 +231,11 @@ pub struct Brush {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Motion {
     StepStock(std::sync::Arc<[u8]>, Option<Box<Frame>>),
+    StepStockScaled {
+        data: std::sync::Arc<[u8]>,
+        origin: Option<Box<Frame>>,
+        scale: [f64; 3],
+    },
     StepFile(std::sync::Arc<[u8]>, Option<f64>),
     Precision(Box<precise::Precision>),
     /// Brushes, sampling interval and optional rounding of the seed slab.
@@ -246,6 +251,11 @@ pub enum Motion {
     },
     Wrap(String),
     Imported(Box<Model>),
+    ImportedScaled {
+        model: Box<Model>,
+        origin: Option<Box<Frame>>,
+        scale: Option<[f64; 3]>,
+    },
     Path {
         frame: Frame,
         points: Vec<[f64; 3]>,
@@ -357,12 +367,67 @@ pub enum EdgeSet<P> {
 
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
+pub enum FaceTarget {
+    /// Named feature + role (e.g. `block.start`, `block.end`, `block.top`).
+    Named { feature: String, role: String },
+    /// Point-picked face on a feature (e.g. `stock.near([x, y, z])`).
+    Near { feature: String, point: [f64; 3] },
+}
+
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Operation {
     DraftCaps {
         name: String,
         caps: Vec<(String, String)>,
         radians: f64,
         neutral_z: f64,
+    },
+    /// General face draft about an explicit neutral frame.
+    DraftFaces {
+        name: String,
+        faces: Vec<FaceTarget>,
+        radians: f64,
+        neutral: Frame,
+    },
+    /// Direct face offset along outward face normals (without a cutting mask).
+    OffsetFaces {
+        name: String,
+        faces: Vec<FaceTarget>,
+        by: f64,
+    },
+    /// Direct rigid translation of selected faces.
+    MoveFaces {
+        name: String,
+        faces: Vec<FaceTarget>,
+        by: [f64; 3],
+    },
+    /// Direct deletion and healing of selected faces.
+    DeleteFaces {
+        name: String,
+        faces: Vec<FaceTarget>,
+    },
+    /// Variable-radius fillet along an edge/chain with ordered (radius, point) stations.
+    VariableFillet {
+        name: String,
+        edges: Vec<EdgeSet<[f64; 3]>>,
+        radii: Vec<f64>,
+        points: Vec<[f64; 3]>,
+    },
+    /// Full-round fillet between two flanking faces replacing a middle face.
+    FullRound {
+        name: String,
+        sides: [FaceTarget; 2],
+        middle: FaceTarget,
+    },
+    /// Two-distance or distance-angle chamfer measured along an explicit reference face.
+    ChamferAlong {
+        name: String,
+        edges: Vec<EdgeSet<[f64; 3]>>,
+        first: f64,
+        second: Option<f64>,
+        angle_rad: Option<f64>,
+        along: FaceTarget,
     },
     EdgeFinish {
         along: Option<(f64, String, String)>,
@@ -468,6 +533,13 @@ impl Operation {
             | Self::PointFinish { name, .. }
             | Self::WallFinish { name, .. }
             | Self::DraftCaps { name, .. }
+            | Self::DraftFaces { name, .. }
+            | Self::OffsetFaces { name, .. }
+            | Self::MoveFaces { name, .. }
+            | Self::DeleteFaces { name, .. }
+            | Self::VariableFillet { name, .. }
+            | Self::FullRound { name, .. }
+            | Self::ChamferAlong { name, .. }
             | Self::SewCut { name, .. }
             | Self::Split { name, .. }
             | Self::CutTool { name, .. }
@@ -523,7 +595,7 @@ impl Model {
         fn motion_uses_facets(motion: &Motion) -> bool {
             match motion {
                 Motion::Limbs(..) | Motion::Sculpt { .. } | Motion::Mesh(_) => true,
-                Motion::Imported(m) => m.uses_facets(),
+                Motion::Imported(m) | Motion::ImportedScaled { model: m, .. } => m.uses_facets(),
                 _ => false,
             }
         }

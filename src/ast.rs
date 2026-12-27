@@ -226,6 +226,24 @@ pub enum PartRef {
     File(String),
 }
 #[derive(Debug, PartialEq)]
+pub enum FaceTargetExpr {
+    Named(FaceRef),
+    Near {
+        feature: String,
+        point: Box<[Expr; 3]>,
+    },
+}
+#[derive(Debug, PartialEq)]
+pub enum EdgeTerm {
+    Set(crate::ir::EdgeSet<Box<[Expr; 3]>>),
+    Alias(String),
+}
+#[derive(Debug, PartialEq)]
+pub enum DraftNeutral {
+    Xy(Expr),
+    Frame(String),
+}
+#[derive(Debug, PartialEq)]
 pub enum Statement {
     Rib {
         name: String,
@@ -234,7 +252,47 @@ pub enum Statement {
         offset: Option<Expr>,
         thickness: Expr,
     },
+    LetEdges(String, Vec<EdgeTerm>),
     DraftCaps(String, Vec<FaceRef>, Box<[Expr; 2]>),
+    DraftFaces {
+        name: String,
+        faces: Vec<FaceTargetExpr>,
+        angle: Expr,
+        neutral: DraftNeutral,
+    },
+    OffsetFaces {
+        name: String,
+        faces: Vec<FaceTargetExpr>,
+        by: Expr,
+    },
+    MoveFaces {
+        name: String,
+        faces: Vec<FaceTargetExpr>,
+        by: Box<[Expr; 3]>,
+    },
+    DeleteFaces {
+        name: String,
+        faces: Vec<FaceTargetExpr>,
+    },
+    VariableFillet {
+        name: String,
+        edges: Vec<EdgeTerm>,
+        radii: Vec<Expr>,
+        points: Vec<[Expr; 3]>,
+    },
+    FullRound {
+        name: String,
+        sides: Box<[FaceTargetExpr; 2]>,
+        middle: FaceTargetExpr,
+    },
+    ChamferAlong {
+        name: String,
+        edges: Vec<EdgeTerm>,
+        first: Expr,
+        second: Option<Expr>,
+        angle: Option<Expr>,
+        along: FaceTargetExpr,
+    },
     Skin {
         name: String,
         grid: String,
@@ -247,20 +305,30 @@ pub enum Statement {
         along: Option<Box<(Expr, crate::ir::FaceGroup)>>,
         stop_at_ends: bool,
         name: String,
-        edges: Vec<crate::ir::EdgeSet<Box<[Expr; 3]>>>,
+        edges: Vec<EdgeTerm>,
         radius: Expr,
         fillet: bool,
     },
     Limbs(String, Vec<SculptItem>, Box<[Expr; 2]>, Option<Box<Slab>>),
     Mesh(String, String),
-    StepStock(String, String, Option<StepOrigin>),
+    StepStock {
+        name: String,
+        path: String,
+        origin: Option<StepOrigin>,
+        scale: Option<Box<[Expr; 3]>>,
+    },
     #[cfg(feature = "experimental")]
     StepFile(String, String, Option<f64>),
     #[cfg(feature = "experimental")]
     Precision(String, Box<crate::ir::precise::Precision>),
     Sculpt(String, Box<Sculpt>),
     Sew(String, Vec<[Expr; 2]>),
-    Import(String, PartRef),
+    Import {
+        name: String,
+        source: PartRef,
+        origin: Option<StepOrigin>,
+        scale: Option<Box<[Expr; 3]>>,
+    },
     Split(String, crate::ir::Plane, Option<Expr>, Expr),
     #[cfg(feature = "experimental")]
     DirectEdit {

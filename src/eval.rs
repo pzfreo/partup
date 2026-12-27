@@ -285,6 +285,95 @@ fn finite_floor(ops: &[Operation], feature: &str) -> bool {
             && matches!(s.motion, Motion::Linear | Motion::Placed(_) | Motion::Draft { .. }))
     })
 }
+type EvaluatedSketch<'a> = (&'a Sketch, Plane, f64, f64, Option<String>, Section);
+
+#[allow(clippy::too_many_arguments)]
+fn eval_edge_set<'a>(
+    set: &EdgeSet<Box<[Expr; 3]>>,
+    name: &str,
+    env: &Env,
+    first: Option<&SweepFeature>,
+    following: &[Operation],
+    names: &BTreeSet<String>,
+    reversed: &BTreeSet<String>,
+    sketches: &BTreeMap<String, EvaluatedSketch<'a>>,
+    formulas: &Formulas<'a>,
+) -> Result<EdgeSet<[f64; 3]>> {
+    let resolve = |g: &FaceGroup| -> Result<FaceGroup> {
+        let mut out = g.clone();
+        for (id, role) in &mut out.0 {
+            if !names.contains(id) {
+                return Err(Error::model(format!("unknown feature {id}")));
+            }
+            if let Some(query) = role.strip_prefix("side.") {
+                let (profile, member) = query
+                    .split_once('.')
+                    .ok_or_else(|| Error::model("missing profile member"))?;
+                let f = first
+                    .into_iter()
+                    .chain(following.iter().filter_map(|op| {
+                        if let Operation::Sweep(f) = op {
+                            Some(f.as_ref())
+                        } else {
+                            None
+                        }
+                    }))
+                    .find(|s| s.feature == *id)
+                    .ok_or_else(|| Error::model("expected extrusion"))?;
+                if f.profile != profile || !matches!(f.motion, Motion::Linear | Motion::Placed(_)) {
+                    return Err(Error::model("expected original extruded profile"));
+                }
+                let (sketch, ..) = sketches
+                    .get(&f.sketch)
+                    .ok_or_else(|| Error::model("missing sketch"))?;
+                let key = planar::named_side(sketch, env, formulas, &f.section, member)?;
+                *role = format!("label.{key}");
+                continue;
+            }
+            if role == "floor" {
+                if !finite_floor(following, id) {
+                    return Err(Error::model(format!("{id}.floor requires a finite cut")));
+                }
+                *role = "end".into();
+            }
+            match role.as_str() {
+                "top" => *role = "end".into(),
+                "bottom" => *role = "start".into(),
+                "start" if reversed.contains(id) => *role = "end".into(),
+                "end" if reversed.contains(id) => *role = "start".into(),
+                _ => {}
+            }
+        }
+        Ok(out)
+    };
+    match set {
+        EdgeSet::Circular(g) => Ok(EdgeSet::Circular(resolve(g)?)),
+        EdgeSet::Faces {
+            first: f,
+            second,
+            convex,
+        } => Ok(EdgeSet::Faces {
+            first: resolve(f)?,
+            second: resolve(second)?,
+            convex: *convex,
+        }),
+        EdgeSet::Near(p) if first.is_some() => Ok(EdgeSet::Near(xyz(p, env)?)),
+        EdgeSet::Vertical(id) if names.contains(id) => Ok(EdgeSet::Vertical(id.clone())),
+        EdgeSet::All(id) if names.contains(id) => Ok(EdgeSet::All(id.clone())),
+        EdgeSet::Shared {
+            first: f,
+            second,
+            lateral,
+            convex,
+        } if f != second && names.contains(f) && names.contains(second) => Ok(EdgeSet::Shared {
+            first: f.clone(),
+            second: second.clone(),
+            lateral: *lateral,
+            convex: *convex,
+        }),
+        _ => Err(Error::model(format!("invalid edge selection for {name}"))),
+    }
+}
 fn floor_key(
     face: &FaceRef,
     following: &[Operation],
@@ -374,12 +463,80 @@ fn history<'a, 'c>(
     let mut first_span = None;
     let mut following = vec![];
     let mut op_spans = vec![];
+    let mut edge_bindings: BTreeMap<String, Vec<EdgeSet<[f64; 3]>>> = BTreeMap::new();
     let len = |v: &Option<Expr>, env: &Env| {
         v.as_ref()
             .map(|e| length(e, env))
             .transpose()
             .map(|n| n.unwrap_or(0.))
     };
+    let eval_scale = |s: &Option<Box<[Expr; 3]>>, env: &Env| -> Result<Option<[f64; 3]>> {
+        let Some(arr) = s else {
+            return Ok(None);
+        };
+        let sx = scalar(&arr[0], env)?;
+        let sy = scalar(&arr[1], env)?;
+        let sz = scalar(&arr[2], env)?;
+        if !sx.is_finite() || !sy.is_finite() || !sz.is_finite() || sx <= 0. || sy <= 0. || sz <= 0.
+        {
+            return Err(Error::model(
+                "import scale factors must be positive finite numbers",
+            ));
+        }
+        Ok(Some([sx, sy, sz]))
+    };
+    let eval_face_target = |target: &FaceTargetExpr,
+                            env: &Env,
+                            names: &BTreeSet<String>,
+                            reversed: &BTreeSet<String>,
+                            following: &[Operation]|
+     -> Result<FaceTarget> {
+        match target {
+            FaceTargetExpr::Near { feature, point } => {
+                if !names.contains(feature) {
+                    return Err(Error::model(format!("unknown feature {feature}")));
+                }
+                Ok(FaceTarget::Near {
+                    feature: feature.clone(),
+                    point: xyz(point, env)?,
+                })
+            }
+            FaceTargetExpr::Named(face) => {
+                if !names.contains(&face.feature) {
+                    return Err(Error::model(format!("unknown feature {}", face.feature)));
+                }
+                if face.role == "floor" {
+                    if !finite_floor(following, &face.feature) {
+                        return Err(Error::model(format!(
+                            "{}.floor requires a finite cut",
+                            face.feature
+                        )));
+                    }
+                    let role = if reversed.contains(&face.feature) {
+                        "start"
+                    } else {
+                        "end"
+                    };
+                    return Ok(FaceTarget::Named {
+                        feature: face.feature.clone(),
+                        role: role.to_owned(),
+                    });
+                }
+                let role = match face.role.as_str() {
+                    "top" => "end",
+                    "bottom" => "start",
+                    "start" if reversed.contains(&face.feature) => "end",
+                    "end" if reversed.contains(&face.feature) => "start",
+                    other => other,
+                };
+                Ok(FaceTarget::Named {
+                    feature: face.feature.clone(),
+                    role: role.to_owned(),
+                })
+            }
+        }
+    };
+    const MAX_EDGE_SETS: usize = 256;
     for (stmt_idx, item) in part.history.iter().enumerate() {
         let span = part.history_spans.get(stmt_idx).copied();
         let had_first = first.is_some();
@@ -424,6 +581,306 @@ fn history<'a, 'c>(
                         op: Boolean::Add,
                         support: None,
                     })));
+                }
+                Statement::LetEdges(id, terms) => {
+                    if env.contains_key(id)
+                        || env.contains_key(&format!("{id}.x"))
+                        || env.contains_key(&format!("{id}.0.x"))
+                        || special.world.contains_key(id)
+                        || special.grids.contains_key(id)
+                        || special.formulas.contains_key(id)
+                        || edge_bindings.contains_key(id)
+                    {
+                        return Err(Error::model(format!("duplicate binding {id}")));
+                    }
+                    let mut expanded = Vec::new();
+                    for term in terms {
+                        match term {
+                            EdgeTerm::Alias(alias) => {
+                                let Some(sets) = edge_bindings.get(alias) else {
+                                    return Err(Error::model(format!(
+                                        "unknown edge selection {alias}"
+                                    )));
+                                };
+                                if expanded.len() + sets.len() > MAX_EDGE_SETS {
+                                    return Err(Error::model("edge selector limit"));
+                                }
+                                expanded.extend(sets.iter().cloned());
+                            }
+                            EdgeTerm::Set(set) => {
+                                if expanded.len() >= MAX_EDGE_SETS {
+                                    return Err(Error::model("edge selector limit"));
+                                }
+                                expanded.push(eval_edge_set(
+                                    set,
+                                    id,
+                                    env,
+                                    first.as_ref(),
+                                    &following,
+                                    &names,
+                                    &reversed,
+                                    &sketches,
+                                    &special.formulas,
+                                )?);
+                            }
+                        }
+                    }
+                    edge_bindings.insert(id.clone(), expanded);
+                }
+                Statement::DraftFaces {
+                    name,
+                    faces,
+                    angle,
+                    neutral,
+                } => {
+                    if first.is_none() || names.contains(name) {
+                        return Err(Error::model("draft requires stock and a unique name"));
+                    }
+                    let radians = typed(angle, env, ParameterType::Angle)?.to_radians();
+                    if !radians.is_finite()
+                        || radians == 0.0
+                        || radians.abs() >= std::f64::consts::FRAC_PI_2
+                    {
+                        return Err(Error::model(
+                            "expected a nonzero draft angle below 90 degrees",
+                        ));
+                    }
+                    let frame = match neutral {
+                        DraftNeutral::Xy(z) => Frame {
+                            origin: [0., 0., length(z, env)?],
+                            x: [1., 0., 0.],
+                            z: [0., 0., 1.],
+                        },
+                        DraftNeutral::Frame(frame_name) => {
+                            let def = part
+                                .frames
+                                .iter()
+                                .find(|f| f.name == *frame_name)
+                                .ok_or_else(|| {
+                                    Error::model(format!("unknown draft frame {frame_name}"))
+                                })?;
+                            explicit_frame(&def.definition, env)?
+                        }
+                    };
+                    let mut targets = Vec::with_capacity(faces.len());
+                    for f in faces {
+                        targets.push(eval_face_target(f, env, &names, &reversed, &following)?);
+                    }
+                    names.insert(name.clone());
+                    following.push(Operation::DraftFaces {
+                        name: name.clone(),
+                        faces: targets,
+                        radians,
+                        neutral: frame,
+                    });
+                }
+                Statement::OffsetFaces { name, faces, by } => {
+                    if first.is_none() || names.contains(name) {
+                        return Err(Error::model("offset requires stock and a unique name"));
+                    }
+                    let by = length(by, env)?;
+                    let mut targets = Vec::with_capacity(faces.len());
+                    for f in faces {
+                        targets.push(eval_face_target(f, env, &names, &reversed, &following)?);
+                    }
+                    names.insert(name.clone());
+                    following.push(Operation::OffsetFaces {
+                        name: name.clone(),
+                        faces: targets,
+                        by,
+                    });
+                }
+                Statement::MoveFaces { name, faces, by } => {
+                    if first.is_none() || names.contains(name) {
+                        return Err(Error::model("move requires stock and a unique name"));
+                    }
+                    let by = xyz(by, env)?;
+                    let mut targets = Vec::with_capacity(faces.len());
+                    for f in faces {
+                        targets.push(eval_face_target(f, env, &names, &reversed, &following)?);
+                    }
+                    names.insert(name.clone());
+                    following.push(Operation::MoveFaces {
+                        name: name.clone(),
+                        faces: targets,
+                        by,
+                    });
+                }
+                Statement::DeleteFaces { name, faces } => {
+                    if first.is_none() || names.contains(name) {
+                        return Err(Error::model("delete requires stock and a unique name"));
+                    }
+                    let mut targets = Vec::with_capacity(faces.len());
+                    for f in faces {
+                        targets.push(eval_face_target(f, env, &names, &reversed, &following)?);
+                    }
+                    names.insert(name.clone());
+                    following.push(Operation::DeleteFaces {
+                        name: name.clone(),
+                        faces: targets,
+                    });
+                }
+                Statement::VariableFillet {
+                    name,
+                    edges,
+                    radii,
+                    points,
+                } => {
+                    if first.is_none() || names.contains(name) {
+                        return Err(Error::model(
+                            "variable fillet requires stock and a unique name",
+                        ));
+                    }
+                    let mut selected = Vec::new();
+                    for term in edges {
+                        match term {
+                            EdgeTerm::Alias(alias) => {
+                                let Some(sets) = edge_bindings.get(alias) else {
+                                    return Err(Error::model(format!(
+                                        "unknown edge selection {alias}"
+                                    )));
+                                };
+                                if selected.len() + sets.len() > MAX_EDGE_SETS {
+                                    return Err(Error::model("edge selector limit"));
+                                }
+                                selected.extend(sets.iter().cloned());
+                            }
+                            EdgeTerm::Set(set) => {
+                                if selected.len() >= MAX_EDGE_SETS {
+                                    return Err(Error::model("edge selector limit"));
+                                }
+                                selected.push(eval_edge_set(
+                                    set,
+                                    name,
+                                    env,
+                                    first.as_ref(),
+                                    &following,
+                                    &names,
+                                    &reversed,
+                                    &sketches,
+                                    &special.formulas,
+                                )?);
+                            }
+                        }
+                    }
+                    let mut eval_radii = Vec::with_capacity(radii.len());
+                    for r in radii {
+                        let v = length(r, env)?;
+                        if !v.is_finite() || v <= 0. {
+                            return Err(Error::model("variable fillet requires positive radii"));
+                        }
+                        eval_radii.push(v);
+                    }
+                    let mut eval_points = Vec::with_capacity(points.len());
+                    for p in points {
+                        eval_points.push(xyz(p, env)?);
+                    }
+                    names.insert(name.clone());
+                    following.push(Operation::VariableFillet {
+                        name: name.clone(),
+                        edges: selected,
+                        radii: eval_radii,
+                        points: eval_points,
+                    });
+                }
+                Statement::FullRound {
+                    name,
+                    sides,
+                    middle,
+                } => {
+                    if first.is_none() || names.contains(name) {
+                        return Err(Error::model("full round requires stock and a unique name"));
+                    }
+                    let side_a = eval_face_target(&sides[0], env, &names, &reversed, &following)?;
+                    let side_b = eval_face_target(&sides[1], env, &names, &reversed, &following)?;
+                    let mid = eval_face_target(middle, env, &names, &reversed, &following)?;
+                    names.insert(name.clone());
+                    following.push(Operation::FullRound {
+                        name: name.clone(),
+                        sides: [side_a, side_b],
+                        middle: mid,
+                    });
+                }
+                Statement::ChamferAlong {
+                    name,
+                    edges,
+                    first: d1,
+                    second: d2,
+                    angle,
+                    along,
+                } => {
+                    if first.is_none() || names.contains(name) {
+                        return Err(Error::model("chamfer requires stock and a unique name"));
+                    }
+                    let d1_val = length(d1, env)?;
+                    if !d1_val.is_finite() || d1_val <= 0. {
+                        return Err(Error::model("expected positive chamfer distance"));
+                    }
+                    let d2_val = d2
+                        .as_ref()
+                        .map(|e| {
+                            let v = length(e, env)?;
+                            if !v.is_finite() || v <= 0. {
+                                return Err(Error::model("expected positive chamfer distance"));
+                            }
+                            Ok(v)
+                        })
+                        .transpose()?;
+                    let angle_rad = angle
+                        .as_ref()
+                        .map(|e| {
+                            let rad = typed(e, env, ParameterType::Angle)?.to_radians();
+                            if !rad.is_finite() || !(0.0 < rad && rad < std::f64::consts::FRAC_PI_2)
+                            {
+                                return Err(Error::model(
+                                    "expected a positive chamfer angle below 90 degrees",
+                                ));
+                            }
+                            Ok(rad)
+                        })
+                        .transpose()?;
+                    let mut selected = Vec::new();
+                    for term in edges {
+                        match term {
+                            EdgeTerm::Alias(alias) => {
+                                let Some(sets) = edge_bindings.get(alias) else {
+                                    return Err(Error::model(format!(
+                                        "unknown edge selection {alias}"
+                                    )));
+                                };
+                                if selected.len() + sets.len() > MAX_EDGE_SETS {
+                                    return Err(Error::model("edge selector limit"));
+                                }
+                                selected.extend(sets.iter().cloned());
+                            }
+                            EdgeTerm::Set(set) => {
+                                if selected.len() >= MAX_EDGE_SETS {
+                                    return Err(Error::model("edge selector limit"));
+                                }
+                                selected.push(eval_edge_set(
+                                    set,
+                                    name,
+                                    env,
+                                    first.as_ref(),
+                                    &following,
+                                    &names,
+                                    &reversed,
+                                    &sketches,
+                                    &special.formulas,
+                                )?);
+                            }
+                        }
+                    }
+                    let along_target = eval_face_target(along, env, &names, &reversed, &following)?;
+                    names.insert(name.clone());
+                    following.push(Operation::ChamferAlong {
+                        name: name.clone(),
+                        edges: selected,
+                        first: d1_val,
+                        second: d2_val,
+                        angle_rad,
+                        along: along_target,
+                    });
                 }
                 Statement::DraftCaps(name, faces, args) => {
                     if first.is_none() || !names.insert(name.clone()) {
@@ -736,7 +1193,12 @@ fn history<'a, 'c>(
                         support: None,
                     });
                 }
-                Statement::StepStock(name, path, origin) => {
+                Statement::StepStock {
+                    name,
+                    path,
+                    origin,
+                    scale,
+                } => {
                     if first.is_some() || !names.insert(name.clone()) {
                         return Err(Error::model("STEP import requires empty stock"));
                     }
@@ -749,12 +1211,21 @@ fn history<'a, 'c>(
                         }),
                         Some(StepOrigin::Frame(p)) => Some(explicit_frame(p, env)?),
                     };
+                    let scale = eval_scale(scale, env)?;
                     let max_import_bytes = loader.as_deref().and_then(|l| l.max_import_bytes);
                     let data = imports::step_file(
                         root.ok_or_else(|| Error::model("STEP requires path"))?,
                         path,
                         max_import_bytes,
                     )?;
+                    let motion = match scale {
+                        Some(s) => Motion::StepStockScaled {
+                            data,
+                            origin: pose.map(Box::new),
+                            scale: s,
+                        },
+                        None => Motion::StepStock(data, pose.map(Box::new)),
+                    };
                     first = Some(SweepFeature {
                         feature: name.clone(),
                         sketch: String::new(),
@@ -763,7 +1234,7 @@ fn history<'a, 'c>(
                         plane: Plane::Xy,
                         base: 0.,
                         height: 0.,
-                        motion: Motion::StepStock(data, pose.map(Box::new)),
+                        motion,
                         op: Boolean::Add,
                         support: None,
                     });
@@ -791,10 +1262,25 @@ fn history<'a, 'c>(
                         support: None,
                     });
                 }
-                Statement::Import(name, id) => {
+                Statement::Import {
+                    name,
+                    source: id,
+                    origin,
+                    scale,
+                } => {
                     if first.is_some() || !names.insert(name.clone()) {
                         return Err(Error::model("import requires empty stock"));
                     }
+                    let pose = match origin {
+                        None => None,
+                        Some(StepOrigin::Point(p)) => Some(Frame {
+                            origin: xyz(p, env)?,
+                            x: [1., 0., 0.],
+                            z: [0., 0., 1.],
+                        }),
+                        Some(StepOrigin::Frame(p)) => Some(explicit_frame(p, env)?),
+                    };
+                    let scale = eval_scale(scale, env)?;
                     let (file, args) = match id {
                         PartRef::File(file) => (file, &defaults),
                         PartRef::Alias(alias) => {
@@ -821,7 +1307,15 @@ fn history<'a, 'c>(
                     }
                     let mut f = model.first.clone();
                     f.feature = name.clone();
-                    f.motion = Motion::Imported(Box::new(model));
+                    f.motion = if pose.is_some() || scale.is_some() {
+                        Motion::ImportedScaled {
+                            model: Box::new(model),
+                            origin: pose.map(Box::new),
+                            scale,
+                        }
+                    } else {
+                        Motion::Imported(Box::new(model))
+                    };
                     first = Some(f);
                 }
                 Statement::WallFinish(name, base, cut, radius, fillet) => {
@@ -908,6 +1402,9 @@ fn history<'a, 'c>(
                     );
                 }
                 Statement::Let(id, expr) => {
+                    if edge_bindings.contains_key(id) {
+                        return Err(Error::model(format!("duplicate binding {id}")));
+                    }
                     if !bind_special(id, expr, env, &mut special)? {
                         env.insert(id.clone(), eval(expr, env)?);
                     }
@@ -1803,45 +2300,36 @@ fn history<'a, 'c>(
                         }
                         Ok(out)
                     };
-                    for set in edges {
-                        selected.push(match set {
-                            EdgeSet::Circular(g) => EdgeSet::Circular(resolve(g)?),
-                            EdgeSet::Faces {
-                                first,
-                                second,
-                                convex,
-                            } => EdgeSet::Faces {
-                                first: resolve(first)?,
-                                second: resolve(second)?,
-                                convex: *convex,
-                            },
-                            EdgeSet::Near(p) if first.is_some() => EdgeSet::Near(xyz(p, env)?),
-                            EdgeSet::Vertical(id) if names.contains(id) => {
-                                EdgeSet::Vertical(id.clone())
-                            }
-                            EdgeSet::All(id) if names.contains(id) => EdgeSet::All(id.clone()),
-                            EdgeSet::Shared {
-                                first,
-                                second,
-                                lateral,
-                                convex,
-                            } if first != second
-                                && names.contains(first)
-                                && names.contains(second) =>
-                            {
-                                EdgeSet::Shared {
-                                    first: first.clone(),
-                                    second: second.clone(),
-                                    lateral: *lateral,
-                                    convex: *convex,
+                    for term in edges {
+                        match term {
+                            EdgeTerm::Alias(alias) => {
+                                let Some(sets) = edge_bindings.get(alias) else {
+                                    return Err(Error::model(format!(
+                                        "unknown edge selection {alias}"
+                                    )));
+                                };
+                                if selected.len() + sets.len() > MAX_EDGE_SETS {
+                                    return Err(Error::model("edge selector limit"));
                                 }
+                                selected.extend(sets.iter().cloned());
                             }
-                            _ => {
-                                return Err(Error::model(format!(
-                                    "invalid edge selection for {name}"
-                                )));
+                            EdgeTerm::Set(set) => {
+                                if selected.len() >= MAX_EDGE_SETS {
+                                    return Err(Error::model("edge selector limit"));
+                                }
+                                selected.push(eval_edge_set(
+                                    set,
+                                    name,
+                                    env,
+                                    first.as_ref(),
+                                    &following,
+                                    &names,
+                                    &reversed,
+                                    &sketches,
+                                    &special.formulas,
+                                )?);
                             }
-                        });
+                        }
                     }
                     let along = if let Some(pair) = along {
                         let other = length(&pair.0, env)?;

@@ -127,8 +127,11 @@ fn compile_component_inner(
         && !part.history.iter().any(|s| match s {
             Statement::Tool(..)
             | Statement::Mesh(..)
-            | Statement::StepStock(..)
-            | Statement::Import(_, PartRef::File(_))
+            | Statement::StepStock { .. }
+            | Statement::Import {
+                source: PartRef::File(_),
+                ..
+            }
             | Statement::CutTool {
                 source: PartRef::File(_),
                 ..

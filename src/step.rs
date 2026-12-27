@@ -410,6 +410,44 @@ fn imported(model: &Model, feature: &str) -> StepResult<Brep> {
     });
     Ok(solid)
 }
+fn apply_origin_scale(
+    mut solid: Brep,
+    origin: Option<&crate::ir::Frame>,
+    scale: Option<[f64; 3]>,
+) -> StepResult<Brep> {
+    if origin.is_none() && scale.is_none() {
+        return Ok(solid);
+    }
+    let (x, y, z, p) = match origin {
+        Some(f) => {
+            let x = vector(f.x);
+            let z = vector(f.z);
+            let y = z.cross(x);
+            (x, y, z, vector(f.origin))
+        }
+        None => (Vec3::X, Vec3::Y, Vec3::Z, Vec3::ZERO),
+    };
+    let Some([sx, sy, sz]) = scale else {
+        solid.transform_similar(
+            [array(x), array(y), array(z)],
+            -Vec3::new(p.dot(x), p.dot(y), p.dot(z)),
+        )?;
+        return Ok(solid);
+    };
+    let a = springrep::edit::Affine {
+        m: [
+            [sx * x.x, sx * x.y, sx * x.z],
+            [sy * y.x, sy * y.y, sy * y.z],
+            [sz * z.x, sz * z.y, sz * z.z],
+        ],
+        t: Vec3::new(-sx * p.dot(x), -sy * p.dot(y), -sz * p.dot(z)),
+    };
+    let out = springrep::edit::affine(&solid, &a)?;
+    if out.solid_ids().next().is_none() || !springrep::check::check(&out).is_empty() {
+        return Err("invalid scaled import solid".into());
+    }
+    Ok(out)
+}
 fn attach(solid: &mut Brep, f: &crate::ir::Frame) -> StepResult<()> {
     // Express imported geometry relative to its source attachment frame.
     let x = vector(f.x);
@@ -560,6 +598,15 @@ fn sweep(
         }
         return Ok(stock);
     }
+    if let Motion::StepStockScaled {
+        data,
+        origin,
+        scale,
+    } = &model.motion
+    {
+        let stock = read_step_part(data, &model.feature)?;
+        return apply_origin_scale(stock, origin.as_deref(), Some(*scale));
+    }
     if let Motion::Wrap(key) = &model.motion {
         return wrapped(model, target.ok_or("missing spherical stock")?, key);
     }
@@ -577,6 +624,15 @@ fn sweep(
     }
     if let Motion::Imported(m) = &model.motion {
         return imported(m, &model.feature);
+    }
+    if let Motion::ImportedScaled {
+        model: sub,
+        origin,
+        scale,
+    } = &model.motion
+    {
+        let stock = imported(sub, &model.feature)?;
+        return apply_origin_scale(stock, origin.as_deref(), *scale);
     }
     let frame = |w: f64| {
         if let Some(f) = match &model.motion {
@@ -1740,8 +1796,249 @@ pub(crate) fn build_located_with_cache(
         };
         let mut scope = CheckpointScope::Any;
         let is_non_terminal = op_index + 1 < m.following.len();
+        let prev_name = if op_index == 0 {
+            m.first.feature.as_str()
+        } else {
+            m.following[op_index - 1].feature_name()
+        };
+        let current_body = prev_name.split('#').next().unwrap_or(prev_name);
         solid = (|| -> StepResult<Brep> {
             let next = match op {
+            Operation::DraftFaces {
+                name,
+                faces,
+                radians,
+                neutral,
+            } => {
+                let ids = select::resolve_unique_faces(&solid, name, faces, current_body)?;
+                let frame = Frame::new(
+                    vector(neutral.origin),
+                    vector(neutral.z),
+                    vector(neutral.x),
+                )?;
+                let out = springrep::edit::draft(&solid, &ids, &frame, *radians)?;
+                if out.solid_ids().count() != solid.solid_ids().count()
+                    || !springrep::check::check(&out).is_empty()
+                {
+                    return Err("invalid drafted solid".into());
+                }
+                if needed.contains(name.as_str()) {
+                    named.insert(name.clone(), out.clone());
+                }
+                out
+            }
+            Operation::OffsetFaces { name, faces, by } => {
+                let ids = select::resolve_unique_faces(&solid, name, faces, current_body)?;
+                let out = if *by == 0.0 {
+                    solid.clone()
+                } else {
+                    let map: std::collections::HashMap<_, _> =
+                        ids.into_iter().map(|id| (id, *by)).collect();
+                    let out = springrep::edit::offset_faces(&solid, &map)?;
+                    if out.solid_ids().count() < solid.solid_ids().count()
+                        || !springrep::check::check(&out).is_empty()
+                    {
+                        return Err(format!("{name}: invalid offset solid").into());
+                    }
+                    out
+                };
+                if needed.contains(name.as_str()) {
+                    named.insert(name.clone(), out.clone());
+                }
+                out
+            }
+            Operation::MoveFaces { name, faces, by } => {
+                let ids = select::resolve_unique_faces(&solid, name, faces, current_body)?;
+                let out = if *by == [0.0, 0.0, 0.0] {
+                    solid.clone()
+                } else {
+                    let motion = springrep::math::Transform::rigid(
+                        [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                        vector(*by),
+                    )?;
+                    let out = springrep::edit::move_faces_by(&solid, &ids, &motion)?;
+                    if out.solid_ids().count() < solid.solid_ids().count()
+                        || !springrep::check::check(&out).is_empty()
+                    {
+                        return Err(format!("{name}: invalid moved solid").into());
+                    }
+                    out
+                };
+                if needed.contains(name.as_str()) {
+                    named.insert(name.clone(), out.clone());
+                }
+                out
+            }
+            Operation::DeleteFaces { name, faces } => {
+                let ids = select::resolve_unique_faces(&solid, name, faces, current_body)?;
+                let out = springrep::edit::delete_faces(&solid, &ids)?;
+                if out.solid_ids().count() != solid.solid_ids().count()
+                    || !springrep::check::check(&out).is_empty()
+                {
+                    return Err(format!("{name}: invalid solid after deleting faces").into());
+                }
+                if needed.contains(name.as_str()) {
+                    named.insert(name.clone(), out.clone());
+                }
+                out
+            }
+            Operation::VariableFillet {
+                name,
+                edges,
+                radii,
+                points,
+            } => {
+                let mut selected = vec![];
+                let mut seen = BTreeSet::new();
+                for set in edges {
+                    selected.extend(
+                        select::resolve(&solid, name, set)?
+                            .into_iter()
+                            .filter(|id| seen.insert(*id)),
+                    );
+                }
+                let [edge_id] = selected.as_slice() else {
+                    return Err(format!("{name}: variable fillet requires one edge").into());
+                };
+                if radii.len() != points.len() || radii.len() < 2 {
+                    return Err(format!("{name}: variable fillet requires matching stations").into());
+                }
+                let out = if radii.len() == 2 {
+                    let p0 = vector(points[0]);
+                    let p1 = vector(points[1]);
+                    if p0.dist(p1) <= springrep::tol::LINEAR {
+                        return Err(
+                            format!("{name}: variable fillet endpoints must be distinct").into(),
+                        );
+                    }
+                    let edge = solid.edge(*edge_id);
+                    let matched_from = if edge.start != edge.end {
+                        let a = solid.vertex(edge.start).point;
+                        let b = solid.vertex(edge.end).point;
+                        if p0.dist(a) <= springrep::tol::LINEAR
+                            && p1.dist(b) <= springrep::tol::LINEAR
+                        {
+                            Some(a)
+                        } else if p0.dist(b) <= springrep::tol::LINEAR
+                            && p1.dist(a) <= springrep::tol::LINEAR
+                        {
+                            Some(b)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(from_pt) = matched_from {
+                        match springrep::blend::fillet_variable_section(
+                            &solid, *edge_id, from_pt, radii[0], radii[1], name,
+                        ) {
+                            Ok(out) => out,
+                            Err(springrep::Error::Unsupported(_)) => {
+                                springrep::blend::fillet_variable(
+                                    &solid, *edge_id, from_pt, radii[0], radii[1], name,
+                                )?
+                            }
+                            Err(err) => return Err(err.into()),
+                        }
+                    } else {
+                        let stations = [(p0, radii[0]), (p1, radii[1])];
+                        springrep::blend::fillet_with(
+                            &solid,
+                            springrep::blend::Edges::Ids(&[*edge_id]),
+                            springrep::blend::Radius::Piecewise {
+                                stations: &stations,
+                            },
+                            &springrep::blend::FilletOptions::default(),
+                            name,
+                        )?
+                    }
+                } else {
+                    let stations: Vec<_> = points
+                        .iter()
+                        .zip(radii.iter())
+                        .map(|(&p, &r)| (vector(p), r))
+                        .collect();
+                    springrep::blend::fillet_with(
+                        &solid,
+                        springrep::blend::Edges::Ids(&[*edge_id]),
+                        springrep::blend::Radius::Piecewise {
+                            stations: &stations,
+                        },
+                        &springrep::blend::FilletOptions::default(),
+                        name,
+                    )?
+                };
+                if out.solid_ids().next().is_none() || !springrep::check::check(&out).is_empty() {
+                    return Err(format!("{name}: invalid variable fillet solid").into());
+                }
+                if needed.contains(name.as_str()) {
+                    named.insert(name.clone(), out.clone());
+                }
+                out
+            }
+            Operation::FullRound {
+                name,
+                sides,
+                middle,
+            } => {
+                let ids = select::resolve_unique_faces(
+                    &solid,
+                    name,
+                    &[sides[0].clone(), sides[1].clone(), middle.clone()],
+                    current_body,
+                )?;
+                let out = springrep::blend::full_round(&solid, ids[0], ids[2], ids[1], name)?;
+                if out.solid_ids().next().is_none() || !springrep::check::check(&out).is_empty() {
+                    return Err(format!("{name}: invalid full round solid").into());
+                }
+                if needed.contains(name.as_str()) {
+                    named.insert(name.clone(), out.clone());
+                }
+                out
+            }
+            Operation::ChamferAlong {
+                name,
+                edges,
+                first,
+                second,
+                angle_rad,
+                along,
+            } => {
+                use springrep::blend::{ChamferOptions, ChamferSize, Edges, chamfer_with};
+                let mut selected = vec![];
+                let mut seen = BTreeSet::new();
+                for set in edges {
+                    selected.extend(
+                        select::resolve(&solid, name, set)?
+                            .into_iter()
+                            .filter(|id| seen.insert(*id)),
+                    );
+                }
+                let face = select::resolve_face(&solid, name, along, current_body)?;
+                let size = match (second, angle_rad) {
+                    (Some(other), None) => ChamferSize::Two(*first, *other),
+                    (None, Some(angle)) => ChamferSize::DistanceAngle {
+                        distance: *first,
+                        angle: *angle,
+                    },
+                    _ => return Err(format!("{name}: invalid chamfer specification").into()),
+                };
+                let out = chamfer_with(
+                    &solid,
+                    Edges::OnFace(&selected, face),
+                    size,
+                    &ChamferOptions::default(),
+                    name,
+                )?;
+                if out.solid_ids().next().is_none() || !springrep::check::check(&out).is_empty() {
+                    return Err(format!("{name}: invalid chamfered solid").into());
+                }
+                if needed.contains(name.as_str()) {
+                    named.insert(name.clone(), out.clone());
+                }
+                out
+            }
             Operation::DraftCaps {
                 name,
                 caps,
