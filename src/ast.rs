@@ -235,7 +235,13 @@ pub enum Statement {
         thickness: Expr,
     },
     DraftCaps(String, Vec<FaceRef>, Box<[Expr; 2]>),
-    Skin(String, String, Expr),
+    Skin {
+        name: String,
+        grid: String,
+        thickness: Expr,
+        cut: bool,
+        inside: bool,
+    },
     SurfaceCut(String, String, Box<[Expr; 3]>),
     EdgeFinish {
         along: Option<Box<(Expr, crate::ir::FaceGroup)>>,
@@ -446,6 +452,7 @@ pub struct Requirement {
 pub enum RequirementKind {
     Datum,
     Fit(String),
+    PlusMinus { plus: Expr, minus: Expr },
     Position { within: Expr, datum: String },
 }
 

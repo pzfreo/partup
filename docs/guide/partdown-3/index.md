@@ -229,3 +229,9 @@ part "Uneven arch" {
 ```
 
 This 2 mm extrusion measures 355.246710825 mm³. Closed `spline(plot(...))` profiles, spatial `tube(spline(...))` paths, `smooth:`-constrained joins and Partdown 2 multi-station (five or more stations) open splines keep their separate rules. See [the CC BY 4.0 shelf measurements](https://github.com/pzfreo/partup/blob/main/PROVENANCE.md#partdown-3-open-path-splines-175) for the published evidence behind this rule.
+
+## Multi-section circular lofts, stroked sheets and `skin(..., side: inside)`
+
+- Ordinary additive `loft([s0, s1, ...])` through three or more circular sketches builds a smooth `C²` rational cubic B-spline surface (degree 2 around the circumference with exact circular cross-sections, degree 3 not-a-knot along the span for 4+ sections) with planar end caps and zero-twist frame alignment. Coaxial two-section circular lofts emit exact analytic cylinders or cones whose `shell(...)` maintains constant normal wall thickness (`wall * sqrt(1 + slope²)` radially). Polygonal lofts remain distinct.
+- Multi-segment line `stroke([[p0], [p1], [p2], ...], width: t)` profiles use flat butt end caps and mitered corners; `round(..., r)` fillets sharp corners to analytic circular arcs while skipping already-tangent `C¹` joins (such as `round(circle(...) + stroke(...), r)`). Two-point straight slots and arc strokes keep round end caps.
+- `skin(grid, thick: t, side: inside)` and `cut(skin: grid, thick: t, side: inside)` accept explicit `side: inside` on planar parallelogram grids (offsetting along the negative grid normal). Warped non-planar grids, non-`inside` `side:` values, AP242 export of `size(..., plus:, minus:)` tolerances, and dedicated native sheet-metal `flange` commands remain unsupported with explicit diagnostics. See [PROVENANCE.md](https://github.com/pzfreo/partup/blob/main/PROVENANCE.md#smooth-multi-section-circular-lofts-and-evidenced-partdown-3-sheetshell-features-114-2026-12-27).

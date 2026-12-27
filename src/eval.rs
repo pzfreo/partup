@@ -477,7 +477,16 @@ fn history<'a, 'c>(
                         support: None,
                     })));
                 }
-                Statement::Skin(name, grid, thickness) => {
+                Statement::Skin {
+                    name,
+                    grid,
+                    thickness,
+                    cut,
+                    inside,
+                } => {
+                    if *cut && first.is_none() {
+                        return Err(Error::model("skin cut requires stock"));
+                    }
                     let points = special
                         .grids
                         .get(grid)
@@ -495,13 +504,14 @@ fn history<'a, 'c>(
                         plane: Plane::Xy,
                         // grid_section points along inner × outer, the negative
                         // normal for the grid's outer-then-inner parameter order.
-                        base: match part.version {
-                            crate::LanguageVersion::V2 => -height / 2.,
-                            crate::LanguageVersion::V3 => 0.,
+                        base: if *inside || part.version == crate::LanguageVersion::V3 {
+                            0.
+                        } else {
+                            -height / 2.
                         },
                         height,
                         motion: Motion::Placed(frame),
-                        op: Boolean::Add,
+                        op: if *cut { Boolean::Cut } else { Boolean::Add },
                         support: None,
                     };
                     if first.is_none() {
@@ -1272,10 +1282,33 @@ fn history<'a, 'c>(
                         .get(&sections[0])
                         .ok_or_else(|| Error::model("missing loft sketch"))?;
                     let explicit = sections.iter().any(|id| placed.contains_key(id));
+                    let is_single_circle = |shape: &Section| match shape {
+                        Section::Circle { .. } => true,
+                        Section::Contours(islands) => match islands.as_slice() {
+                            [island] => match island.as_slice() {
+                                [ring] => matches!(
+                                    ring.as_slice(),
+                                    [crate::ir::Edge::Arc { sweep, .. }]
+                                        if (sweep.abs() - std::f64::consts::TAU).abs() < 1e-9
+                                ),
+                                _ => false,
+                            },
+                            _ => false,
+                        },
+                        _ => false,
+                    };
+                    let allow_tilted = *op == Boolean::Add
+                        && sections.len() >= 3
+                        && sections.iter().all(|id| {
+                            sketches
+                                .get(id)
+                                .is_some_and(|(_, _, _, _, _, shape)| is_single_circle(shape))
+                        });
                     let mut frames = Vec::new();
                     let mut levels = Vec::new();
                     let mut heights = Vec::new();
                     let mut normal = None;
+                    let mut all_parallel = true;
                     for id in sections {
                         let (_, p, w, _, support, shape) = sketches
                             .get(id)
@@ -1291,9 +1324,12 @@ fn history<'a, 'c>(
                             });
                             let axis = *normal.get_or_insert(frame.z);
                             if frame.z.iter().zip(axis).any(|(a, b)| (a - b).abs() > 1e-12) {
-                                return Err(Error::model(
-                                    "expected parallel independent loft planes",
-                                ));
+                                if !allow_tilted {
+                                    return Err(Error::model(
+                                        "expected parallel independent loft planes",
+                                    ));
+                                }
+                                all_parallel = false;
                             }
                             frame.origin =
                                 std::array::from_fn(|i| frame.origin[i] + w * frame.z[i]);
@@ -1312,11 +1348,28 @@ fn history<'a, 'c>(
                         }
                     }
                     let end = *heights.last().unwrap();
-                    if heights
-                        .windows(2)
-                        .any(|v| (v[1] - v[0]) * (end - heights[0]) <= 0.)
-                    {
-                        return Err(Error::model("loft sections must advance monotonically"));
+                    if all_parallel {
+                        if heights
+                            .windows(2)
+                            .any(|v| (v[1] - v[0]) * (end - heights[0]) <= 0.)
+                        {
+                            return Err(Error::model("loft sections must advance monotonically"));
+                        }
+                    } else {
+                        for pair in frames.windows(2) {
+                            let (fa, _) = &pair[0];
+                            let (fb, _) = &pair[1];
+                            let dot_n: f64 = fa.z.iter().zip(fb.z).map(|(a, b)| a * b).sum();
+                            let step: [f64; 3] =
+                                std::array::from_fn(|i| fb.origin[i] - fa.origin[i]);
+                            let proj_a: f64 = step.iter().zip(fa.z).map(|(a, b)| a * b).sum();
+                            let proj_b: f64 = step.iter().zip(fb.z).map(|(a, b)| a * b).sum();
+                            if dot_n <= 1e-9 || proj_a <= 1e-7 || proj_b <= 1e-7 {
+                                return Err(Error::model(
+                                    "tilted loft sections must advance along consistent normals",
+                                ));
+                            }
+                        }
                     }
                     let motion = if explicit {
                         // Off-axis caps cannot be described by an offset in the first sketch plane.
@@ -2432,6 +2485,13 @@ fn resolve(
                 }
                 RequirementKind::Fit(class) if wall && class == "H7" && pmi.h7.is_none() => {
                     pmi.h7 = Some(req.name.clone())
+                }
+                RequirementKind::PlusMinus { plus, minus } => {
+                    let _ = (length(plus, &env)?, length(minus, &env)?);
+                    return Err(Error::model(format!(
+                        "{}: plus/minus size tolerance on {}.{} is not yet supported for STEP PMI export",
+                        req.name, face.feature, face.role
+                    )));
                 }
                 RequirementKind::Position { within, datum } if wall && pmi.position.is_none() => {
                     let index = pmi
