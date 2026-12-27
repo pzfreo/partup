@@ -536,17 +536,17 @@ fn sweep(
     }
     #[cfg(feature = "experimental")]
     if let Motion::StepFile(data, sew) = &model.motion {
-        return Ok(match sew {
-            Some(d) => step::sew(data, *d)?,
-            None => step::read_part(data, &model.feature)?,
-        });
+        return match sew {
+            Some(d) => Ok(step::sew(data, *d)?),
+            None => read_step_part(data, &model.feature),
+        };
     }
     #[cfg(feature = "experimental")]
     if let Motion::Precision(data) = &model.motion {
         return precision::make(data, &model.feature);
     }
     if let Motion::StepStock(data, pose) = &model.motion {
-        let mut stock = step::read_part(data, &model.feature)?;
+        let mut stock = read_step_part(data, &model.feature)?;
         if let Some(f) = pose {
             attach(&mut stock, f)?;
         }
@@ -867,6 +867,74 @@ fn each_solid_valid(body: &Brep) -> bool {
         }
     }
     count > 0
+}
+
+/// Read a STEP file via `springrep::step::read_part`, falling back to `springrep::step::read`
+/// when `read_part` merges externally touching closed solids into a retraced planar slit wire
+/// (proven zero-area by area/volume parity) or fails on strictly separated multi-solid inputs.
+fn read_step_part(data: &[u8], name: &str) -> StepResult<Brep> {
+    let part = match step::read_part(data, name) {
+        Ok(brep) if !cavity::has_slit(&brep) => return Ok(brep),
+        other => other,
+    };
+    if let Ok(raw) = step::read(data, name)
+        && raw.rejected.is_empty()
+        && raw.brep.solid_ids().count() > 1
+        && !cavity::has_slit(&raw.brep)
+    {
+        // When `read_part` succeeded with a slit, verify exact volume and surface-area parity
+        // first (O(N)) so genuinely overlapping or face-to-face touching solids bail out early.
+        let allow_touching = match &part {
+            Ok(merged) => {
+                let (ar, vr) = measure::area_and_volume(&raw.brep);
+                let (am, vm) = measure::area_and_volume(merged);
+                let diag = measure::bbox(&raw.brep).diagonal();
+                let vol_ok = (vm - vr).abs() <= springrep::tol::LINEAR * ar.max(1.);
+                let area_ok = (am - ar).abs() <= springrep::tol::LINEAR * diag.max(1.);
+                if !(vol_ok && area_ok) {
+                    return Ok(part?);
+                }
+                true
+            }
+            // Without merged area parity, never accept `Meeting::Touching` (which includes
+            // positive-area face-to-face contact); only recover strictly apart solids.
+            Err(_) => false,
+        };
+        let solids: Vec<Brep> = raw
+            .brep
+            .solid_ids()
+            .map(|id| boolean::solids_of(&raw.brep, &[id]))
+            .collect();
+        if solids.iter().all(|s| springrep::check::check(s).is_empty()) {
+            let bboxes: Vec<_> = solids.iter().map(measure::bbox).collect();
+            let aabb_apart = |i: usize, j: usize| {
+                let (a, b) = (&bboxes[i], &bboxes[j]);
+                let eps = springrep::tol::LINEAR;
+                a.max.x + eps < b.min.x
+                    || b.max.x + eps < a.min.x
+                    || a.max.y + eps < b.min.y
+                    || b.max.y + eps < a.min.y
+                    || a.max.z + eps < b.min.z
+                    || b.max.z + eps < a.min.z
+            };
+            let pairs_ok = (0..solids.len()).all(|i| {
+                ((i + 1)..solids.len()).all(|j| {
+                    if aabb_apart(i, j) {
+                        return true;
+                    }
+                    match springrep::overlap::between(&solids[i], &solids[j]) {
+                        Ok(springrep::overlap::Meeting::Apart(_)) => true,
+                        Ok(springrep::overlap::Meeting::Touching) => allow_touching,
+                        _ => false,
+                    }
+                })
+            });
+            if pairs_ok {
+                return Ok(raw.brep);
+            }
+        }
+    }
+    Ok(part?)
 }
 
 // Empty is a valid intermediate set for independent sweep operations.
