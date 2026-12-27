@@ -1442,6 +1442,7 @@ fn history<'a, 'c>(
                     diameter,
                     depth,
                     sink,
+                    sink_angle,
                     bore,
                 } => {
                     if support.role.starts_with("side.edge.") {
@@ -1462,11 +1463,32 @@ fn history<'a, 'c>(
                         None
                     };
                     let countersink = sink.as_ref().map(|e| length(e, env)).transpose()?;
+                    let countersink_angle_rad = sink_angle
+                        .as_ref()
+                        .map(|e| typed(e, env, ParameterType::Angle).map(f64::to_radians))
+                        .transpose()?;
+                    if let Some(rad) = countersink_angle_rad
+                        && (countersink.is_none()
+                            || !rad.is_finite()
+                            || rad <= 0.
+                            || rad >= std::f64::consts::PI)
+                    {
+                        return Err(Error::model(format!("invalid countersink angle on {name}")));
+                    }
+                    let sink_depth = countersink.map(|d| {
+                        let half =
+                            countersink_angle_rad.unwrap_or(std::f64::consts::FRAC_PI_2) * 0.5;
+                        (d / 2. - diameter / 2.) / half.tan()
+                    });
                     if !names.insert(name.clone())
                         || diameter <= 0.
                         || depth.is_some_and(|d| d <= 0.)
                         || countersink.is_some_and(|d| {
-                            d <= diameter || depth.is_some_and(|h| h < (d - diameter) / 2.)
+                            let h_sink = sink_depth.unwrap_or(0.);
+                            d <= diameter
+                                || !h_sink.is_finite()
+                                || h_sink <= springrep::tol::LINEAR
+                                || depth.is_some_and(|h| h + springrep::tol::LINEAR < h_sink)
                         })
                     {
                         return Err(Error::model(format!("invalid hole pattern {name}")));
@@ -1587,7 +1609,7 @@ fn history<'a, 'c>(
                     };
                     if !top && world.is_none() && !matches!(at.as_ref(), Transform::World(_)) {
                         for pt in &mut centers {
-                            let axis = usize::from(!transverse(support));
+                            let axis = usize::from(plane == Plane::Xy);
                             pt[axis] = -pt[axis];
                         }
                     }
@@ -1614,6 +1636,7 @@ fn history<'a, 'c>(
                         diameter,
                         depth,
                         countersink,
+                        countersink_angle_rad,
                         counterbore,
                     }));
                 }

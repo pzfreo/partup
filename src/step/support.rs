@@ -50,9 +50,13 @@ fn circular_floors(
         .into_iter()
         .find(|p| p.local(array(z))[2].abs() == 1.)?;
     let w = plane.local(array(origin))[2];
-    for &[mut u, v] in points {
+    for &[mut u, mut v] in points {
         if plane.local(array(z))[2] < 0. {
-            u = -u;
+            if plane == Plane::Xy {
+                v = -v;
+            } else {
+                u = -u;
+            }
         }
         let pt = vector(plane.world([u, v], w));
         if disks

@@ -205,3 +205,73 @@ fn changing_convexity_chamfer() {
         }
     }
 }
+
+#[test]
+fn near_edge_accepts_rounded_unambiguous_witness_and_rejects_ambiguous_or_far() {
+    // Issue #201: exact radius 2.8538925 -> 6-decimal witness [0, -2.853892, 5] is 5e-7 mm off.
+    let base = "sketch base_plan on xy { outline = rect(20, 20) }
+        base = extrude(base_plan, 5)
+        sketch bore_plan on xy(5) { outline = circle(d: 5.707785, center: [0, 0]) }
+        bore = cut(bore_plan)";
+    let r_bore = 5.707785 / 2.;
+    let r_fil = 0.5_f64;
+    // Quarter-torus ring volume removed around a circular hole rim of radius r_bore.
+    let fillet_removed = 2. * PI * r_fil * r_fil * (1. - PI / 4.) * r_bore
+        + PI * r_fil * r_fil * r_fil * (5. / 3. - PI / 2.);
+    let expected = 20. * 20. * 5. - 5. * PI * r_bore * r_bore - fillet_removed;
+
+    // 6-decimal witness (5e-7 mm off) and 4-decimal witness (9.25e-5 mm off) both resolve cleanly.
+    for y in ["-2.853892", "-2.8538"] {
+        verify(
+            &format!("{base} rounds = fillet(edges(near: [0, {y}, 5]), 0.5)"),
+            expected,
+        );
+    }
+
+    // Rounded witness near a multi-edge vertex still fails as ambiguous.
+    let amb = model(&format!(
+        "{base} rounds = fillet(edges(near: [10.0000005, 10.0000005, 5]), 0.5)"
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(
+        amb.contains("ambiguous edge"),
+        "expected ambiguous edge, got: {amb}"
+    );
+
+    // Witness with `d < 1e-3`, `second > 1e-3`, and `second <= 10 * d + LINEAR` is rejected
+    // as ambiguous (specifically exercising the 10x disambiguation margin near a corner).
+    let near_corner_amb = model(&format!(
+        "{base} rounds = fillet(edges(near: [10.0004, 9.9985, 5]), 0.5)"
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(
+        near_corner_amb.contains("ambiguous edge"),
+        "expected 10x-margin ambiguous edge, got: {near_corner_amb}"
+    );
+
+    // Exact midpoint between two parallel edges separated by 1e-3 mm is rejected as ambiguous.
+    let thin_amb = model(
+        "sketch s on xy { r = rect(10, 10) }
+        a = extrude(s, 0.001)
+        f = fillet(edges(near: [5, 0, 0.0005]), 0.0002)",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        thin_amb.contains("ambiguous edge"),
+        "expected parallel-tie ambiguous edge, got: {thin_amb}"
+    );
+
+    // Witness 0.01 mm off the edge or far away still fails with `no edge`.
+    for bad in ["[0, -2.863892, 5]", "[100, 100, 100]"] {
+        let err = model(&format!("{base} rounds = fillet(edges(near: {bad}), 0.5)"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("no edge"),
+            "for {bad}, expected no edge, got: {err}"
+        );
+    }
+}

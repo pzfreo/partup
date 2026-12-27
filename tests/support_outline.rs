@@ -260,3 +260,159 @@ part "Bottom and top bores" {
         "missing bottom countersink at (-30, 12): {cs_axes:?}"
     );
 }
+
+#[test]
+fn start_and_reversed_end_holes_on_xz_and_yz_match_back_and_left() {
+    // Issue #202: `hole(body.start, ...)` (and `body.end` on reversed extrusions) on `xz`
+    // and `yz` extrusions must negate axis 0 (`u`), matching `body.back` and `body.left`,
+    // while `xy` lower caps continue negating axis 1 (`v`).
+    let expected_vol = 20. * 10. * 6. - 6. * std::f64::consts::PI * 4.;
+
+    // 1. Ascending xz: body.start == body.back (+Y face) -> negates X.
+    let xz_start = build(
+        r#"partdown 2 part "xz_start" {
+  sketch s on xz { r = rect(20, 10, center: [15, 0]) }
+  body = extrude(s, 6)
+  h = hole(body.start, at: [-15, 0], d: 4)
+}"#,
+    )
+    .unwrap();
+    let xz_back = build(
+        r#"partdown 2 part "xz_back" {
+  sketch s on xz { r = rect(20, 10, center: [15, 0]) }
+  body = extrude(s, 6)
+  h = hole(body.back, at: [-15, 0], d: 4)
+}"#,
+    )
+    .unwrap();
+    assert!((xz_start.measurements().volume - expected_vol).abs() < 1e-5);
+    assert!((xz_back.measurements().volume - expected_vol).abs() < 1e-5);
+    for i in 0..3 {
+        assert!(
+            (xz_start.measurements().centroid[i] - xz_back.measurements().centroid[i]).abs() < 1e-6
+        );
+    }
+    assert!(
+        build(
+            r#"partdown 2 part "xz_miss" {
+  sketch s on xz { r = rect(20, 10, center: [15, 0]) }
+  body = extrude(s, 6)
+  h = hole(body.start, at: [15, 0], d: 4)
+}"#
+        )
+        .is_err()
+    );
+
+    // 2. Ascending yz: body.start == body.left (-X face) -> negates local u (Y).
+    let yz_start = build(
+        r#"partdown 2 part "yz_start" {
+  sketch s on yz { r = rect(20, 10, center: [15, 0]) }
+  body = extrude(s, 6)
+  h = hole(body.start, at: [-15, 0], d: 4)
+}"#,
+    )
+    .unwrap();
+    let yz_left = build(
+        r#"partdown 2 part "yz_left" {
+  sketch s on yz { r = rect(20, 10, center: [15, 0]) }
+  body = extrude(s, 6)
+  h = hole(body.left, at: [-15, 0], d: 4)
+}"#,
+    )
+    .unwrap();
+    assert!((yz_start.measurements().volume - expected_vol).abs() < 1e-5);
+    assert!((yz_left.measurements().volume - expected_vol).abs() < 1e-5);
+    for i in 0..3 {
+        assert!(
+            (yz_start.measurements().centroid[i] - yz_left.measurements().centroid[i]).abs() < 1e-6
+        );
+    }
+
+    // 3. Reversed (descending) xz and yz extrusions: body.end is the lower cap -> negates u.
+    let xz_rev_end = build(
+        r#"partdown 2 part "xz_rev_end" {
+  sketch s on xz { r = rect(20, 10, center: [15, 0]) }
+  body = extrude(s, 6, down: true)
+  h = hole(body.end, at: [-15, 0], d: 4)
+}"#,
+    )
+    .unwrap();
+    assert!((xz_rev_end.measurements().volume - expected_vol).abs() < 1e-5);
+    let yz_rev_end = build(
+        r#"partdown 2 part "yz_rev_end" {
+  sketch s on yz { r = rect(20, 10, center: [15, 0]) }
+  body = extrude(s, 6, down: true)
+  h = hole(body.end, at: [-15, 0], d: 4)
+}"#,
+    )
+    .unwrap();
+    assert!((yz_rev_end.measurements().volume - expected_vol).abs() < 1e-5);
+
+    // 4. Ascending xy: body.start == body.bottom (-Z face) still negates axis 1 (Y).
+    let xy_start = build(
+        r#"partdown 2 part "xy_start" {
+  sketch s on xy { r = rect(10, 20, center: [0, 15]) }
+  body = extrude(s, 6)
+  h = hole(body.start, at: [0, -15], d: 4)
+}"#,
+    )
+    .unwrap();
+    let xy_bottom = build(
+        r#"partdown 2 part "xy_bottom" {
+  sketch s on xy { r = rect(10, 20, center: [0, 15]) }
+  body = extrude(s, 6)
+  h = hole(body.bottom, at: [0, -15], d: 4)
+}"#,
+    )
+    .unwrap();
+    assert!((xy_start.measurements().volume - expected_vol).abs() < 1e-5);
+    for i in 0..3 {
+        assert!(
+            (xy_start.measurements().centroid[i] - xy_bottom.measurements().centroid[i]).abs()
+                < 1e-6
+        );
+    }
+
+    // 5. World-space coordinates on xz body.start are NOT negated, and `frame place(body.start)`
+    //    matches `place(body.back)` / `place(body.left)`.
+    let xz_world_and_frames = build(
+        r#"partdown 2 part "xz_world_frames" {
+  sketch s on xz { r = rect(20, 10, center: [15, 0]) }
+  body = extrude(s, 6)
+  h = hole(body.start.near([15, 0, 0]), at: [[15, 0, 0]], d: 4)
+  frame f_start = place(body.start, at: [-15, 2])
+  frame f_back = place(body.back, at: [-15, 2])
+}"#,
+    )
+    .unwrap();
+    assert!((xz_world_and_frames.measurements().volume - expected_vol).abs() < 1e-5);
+    assert_eq!(xz_world_and_frames.frames["f_start"].origin, [15., 0., 2.]);
+    assert_eq!(
+        xz_world_and_frames.frames["f_start"].origin,
+        xz_world_and_frames.frames["f_back"].origin
+    );
+
+    // 6. Repeated circular blind pockets cut upward from `xy` bottom: `circular_floors` and
+    //    `Statement::Drill` must both negate `v` (Y), never `u` (X).
+    let up_pockets = build(
+        r#"partdown 2 part "up_pockets" {
+  sketch s on xy { r = rect(40, 30) }
+  plate = extrude(s, 10)
+  sketch p on plate.bottom {
+    c1 = circle(d: 8, center: [-10, 6])
+    c2 = circle(d: 8, center: [10, 6])
+    both = c1 + c2
+  }
+  wells = cut(p, depth: 3)
+  bores = hole(wells.floor, at: [[-10, -6], [10, -6]], d: 4)
+}"#,
+    )
+    .unwrap();
+    let expected_up =
+        40. * 30. * 10. - 2. * (3. * std::f64::consts::PI * 16. + 7. * std::f64::consts::PI * 4.);
+    assert!(
+        (up_pockets.measurements().volume - expected_up).abs() < 1e-4,
+        "upward xy circular_floors: expected {expected_up:.6}, got {:.6}",
+        up_pockets.measurements().volume
+    );
+}

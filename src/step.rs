@@ -2749,26 +2749,38 @@ pub(crate) fn build_located_with_cache_opt(
                         copy
                     } else {
                         let radius = p.diameter / 2.;
-                        let mut tool = springrep::primitive::cylinder(
-                            &entry,
-                            radius,
-                            p.depth.unwrap_or(through),
-                            &p.name,
-                        )?;
-                        if let Some([d, h]) = p.counterbore {
-                            let head =
-                                springrep::primitive::cylinder(&entry, d / 2., h, &p.name)?;
-                            tool = combine(&tool, &head, Boolean::Add)?;
-                        }
-                        if let Some(d) = p.countersink {
+                        let total_depth = p.depth.unwrap_or(through);
+                        let mut tool = if let Some(d) = p.countersink {
+                            let half = p
+                                .countersink_angle_rad
+                                .unwrap_or(std::f64::consts::FRAC_PI_2)
+                                * 0.5;
+                            let sink_depth = (d / 2. - radius) / half.tan();
                             let cone = springrep::primitive::cone(
                                 &entry,
                                 d / 2.,
                                 radius,
-                                d / 2. - radius,
+                                sink_depth,
                                 &p.name,
                             )?;
-                            tool = combine(&tool, &cone, Boolean::Add)?;
+                            if total_depth <= sink_depth + springrep::tol::LINEAR {
+                                cone
+                            } else {
+                                let pilot = springrep::primitive::cylinder(
+                                    &entry,
+                                    radius,
+                                    total_depth,
+                                    &p.name,
+                                )?;
+                                combine(&pilot, &cone, Boolean::Add)?
+                            }
+                        } else {
+                            springrep::primitive::cylinder(&entry, radius, total_depth, &p.name)?
+                        };
+                        if let Some([d, h]) = p.counterbore {
+                            let head =
+                                springrep::primitive::cylinder(&entry, d / 2., h, &p.name)?;
+                            tool = combine(&tool, &head, Boolean::Add)?;
                         }
                         if can_template {
                             template = Some((origin, tool.clone()));

@@ -334,6 +334,7 @@ pub struct DrillPattern {
     pub diameter: f64,
     pub depth: Option<f64>,
     pub countersink: Option<f64>,
+    pub countersink_angle_rad: Option<f64>,
     pub counterbore: Option<[f64; 2]>,
 }
 #[non_exhaustive]

@@ -4,7 +4,7 @@ A hole uses an existing support, a point or point pattern, and a diameter. Suppl
 
 ```ebnf
 hole(support, at: pointOrPattern, d: length [, depth: length] [, entry])
-entry = countersink_d: length | counterbore_d: length, counterbore_depth: length
+entry = countersink_d: length [, countersink_angle: angle] | counterbore_d: length, counterbore_depth: length
 frame name = place(origin: triple, z: triple [, x: triple])
 frame name = place(face, at: pair|triple [, x: triple])
 frame name = axis(holeName, at: face)
@@ -18,7 +18,7 @@ A hole accepts a local pair, a world triple on a principal cap or a list. Use lo
 
 ## Through holes and countersinks
 
-`at` accepts a pair, a list or a placement pattern. The larger entry diameter defines a 90 degree countersink. The frame set has one axis per station.
+`at` accepts a pair, a list or a placement pattern. The larger entry diameter defines a countersink that defaults to a 90 degree included angle (overridable via `countersink_angle: <angle>` strictly between 0 and 180 degrees). The frame set has one axis per station.
 
 **`holes.part`**
 

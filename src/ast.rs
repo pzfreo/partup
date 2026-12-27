@@ -385,6 +385,7 @@ pub enum Statement {
         diameter: Expr,
         depth: Option<Expr>,
         sink: Option<Expr>,
+        sink_angle: Option<Expr>,
         bore: Option<Coord>,
     },
     Mirror {
