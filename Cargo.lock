@@ -277,7 +277,7 @@ dependencies = [
 
 [[package]]
 name = "partup"
-version = "0.2.13"
+version = "0.2.14"
 dependencies = [
  "base64",
  "crc32fast",
@@ -292,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "partup-ir"
-version = "0.2.13"
+version = "0.2.14"
 
 [[package]]
 name = "proc-macro2"

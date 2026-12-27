@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.14
+
+Patch release from main through dab8215. See CHANGELOG.md for gating non-standard `union`/`difference`/`intersection` and sketch `*` behind `--features experimental` (`#196`), additive sibling `import(...)` on non-empty stock (`#193`), regularized sibling `cut(import: ...)` on face contact/gaps and explicit empty `outside: true` diagnostics (`#194`), and raising the flat sibling dependency read limit to 1,024 with batched imported cuts (`#195`, `#197`). The 0.3.0 milestone remains separate.
+
 ## Sibling import read limit & batched imported cuts (#195, post-0.2.13)
 
 - **Raised flat sibling dependency read budget (`src/eval/imports.rs`, `#195`)**: Raised `MAX_SIBLING_READS` from `64` to `1024` (matching `HISTORY_LIMIT`) while retaining the `16`-level nesting depth guard, cycle detection, and `1 MiB` per-`.part` cap, and split the diagnostic into explicit `"part dependency depth limit exceeded (maximum 16)"` and `"part dependency limit exceeded (maximum 1024 sibling reads)"` messages.

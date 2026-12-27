@@ -1,5 +1,14 @@
 # PartUp releases
 
+## 0.2.14
+
+- Gated non-standard PartUp extensions — explicit binary Booleans (`union(a, b)`, `difference(a, b)`, `intersection(a, b)`, `R076`) and `*` between sketch shapes (`R054`; standard Partdown uses `&`) — behind `--features experimental` in both parser and backend IR execution, rejecting them with `ErrorKind::FeatureDisabled` in default builds ([#196](https://github.com/pzfreo/partup/pull/196)).
+- Supported additive sibling `import("b.part")`, `import(alias)`, and `import("b.step")` (with optional `origin:` / `scale:`) on non-empty stock, extended `cavity::write` to `cut(import: ...)`, `reseamed_drill` to standard tube and imported-tube cuts, and `reseamed_cylinder_union` to single-cylinder imported parts, and refreshed the Partdown 2 reference guide (`123` examples) ([#193](https://github.com/pzfreo/partup/issues/193), [#196](https://github.com/pzfreo/partup/pull/196)).
+- Aligned sibling `cut(import: ...)` with regularized Boolean semantics so subtracting a disjoint or face-touching imported tool leaves stock unchanged, while terminal empty `cut(import: ..., outside: true)` intersections report `boolean removed all material` ([#194](https://github.com/pzfreo/partup/issues/194), [#196](https://github.com/pzfreo/partup/pull/196)).
+- Raised the flat sibling dependency read budget from `64` to `1,024` (matching `HISTORY_LIMIT`) while preserving the `16`-level nesting depth guard with distinct diagnostics, and batched consecutive pairwise-apart imported cuts (`cut(import: ...)`) with an `O(N)` fallback watermark ([#195](https://github.com/pzfreo/partup/issues/195), [#197](https://github.com/pzfreo/partup/pull/197)).
+
+The default CLI includes AP242 and `survey` (`quiddity` `0.7.4`) and keeps experimental features off.
+
 ## 0.2.13
 
 - Added exact Euler-Poincaré topology reporting (`solids`, `shells`, `genus`, `voids`, `per_solid`) in `partup info`, `partup check`, `partup audit`, and direct-STEP `partup render` (additive JSON `"topology"` object + compact text summary), plus top-level `"hole_summary"` (`through_count`, `blind_count`, `unknown_count`, grouped diameters/axes) in `partup survey` ([#192](https://github.com/pzfreo/partup/pull/192)).
