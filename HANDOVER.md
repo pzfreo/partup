@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.22
+
+Patch release from main through 1e23675. See CHANGELOG.md for curved-junction `audit`/`verify`/fillet performance optimizations and elliptical `along_path` sweeps (`#268`, PR `#275`) and unmasked vs masked-side `offset` reference documentation (`#270`, PR `#272`). The 0.3.0 milestone remains separate.
+
 ## Curved-junction audit/verify/fillet performance & elliptical path sweeps (#268, post-0.2.21)
 
 - **Lazy `haecceity` gap check gating (`src/audit.rs`, `src/lib.rs`, `src/assembly.rs`, `src/inspect.rs`, `src/heal.rs`, `#268`)**: Added `audit_brep_with_lazy_step`, `brep_has_tolerance_above` (non-finite safe), and unified `import_needs_gap_audit` so clean solids already verified by `springrep::check::check` (0 issues, 0 crossings), `springrep::mesh` (watertight fine/standard mesh with 0 fatal mesh errors), and `<= 1e-3 mm` edge/vertex tolerances (plus `<= 1e-3 mm` compound import healing+tolerance on `LoadedStep` / `verify_step_roundtrip`) skip re-exporting STEP and running `haecceity::step::read_step` + `part.solid_gaps()` NURBS curve projection. Cuts `audit` on curved-junction rolling-ball NURBS fillets from `21.7s` to `0.38s` (`57×`), `verify_step_roundtrip` from `22.6s` to `0.92s` (`24×`), and full `compile + audit + export + verify + sheet render` to `4.67s` while preserving full `haecceity` gap/open-mesh diagnostics on dirty, gapped (`> 1e-3 mm`), invalid, or unmeshable STEPs.

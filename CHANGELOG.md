@@ -1,5 +1,12 @@
 # PartUp releases
 
+## 0.2.22
+
+- Cut curved-junction rolling-ball NURBS `audit` (`21.7s -> 0.38s`) and `verify_step_roundtrip` (`22.6s -> 0.92s`) latency by gating `haecceity` STEP re-parse and gap projection lazily behind B-rep/mesh validity and `> 1e-3 mm` tolerance/healing checks, added closed-cycle and interior rolling-ball fallback bailouts (`8×–24×` faster failure bailout while preserving `RimOther::Extend` on rim-spill loops), and added `Segment::Ellipse` support to `along_path` polyline+bend sweeps ([#268](https://github.com/pzfreo/partup/issues/268), [#275](https://github.com/pzfreo/partup/pull/275)).
+- Clarified Partdown 2 reference documentation (`drilling.md`, `examples.zip`) to scope `within:` masks strictly to `offset(feature.side(...), by: d, within: mask)` and separately document unmasked `offset(feature.near(point)|named, by: d)` with runnable example `face-offset.part` ([#270](https://github.com/pzfreo/partup/issues/270), [#272](https://github.com/pzfreo/partup/pull/272)).
+
+The default CLI includes AP242 and `survey` (`quiddity` `0.7.4`) and keeps experimental features off.
+
 ## 0.2.21
 
 - Added section sweeps along spatial splines (`sweep(section, along: spline([...]))`) with `C²` natural cubic interpolation, straight normal-span lowering to exact analytic `extrude` prisms, and collinear self-reversal rejection on both `sweep` and `tube` ([#264](https://github.com/pzfreo/partup/issues/264), [#265](https://github.com/pzfreo/partup/pull/265)).
