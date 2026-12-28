@@ -457,6 +457,118 @@ fn finite_floor(ops: &[Operation], feature: &str) -> bool {
 }
 type EvaluatedSketch<'a> = (&'a Sketch, Plane, f64, f64, Option<String>, Section);
 
+fn collect_profile_svgs<'a>(
+    p: &'a Profile,
+    formulas: &Formulas<'a>,
+    visited: &mut BTreeSet<&'a str>,
+    out: &mut BTreeSet<String>,
+) {
+    match p {
+        Profile::Import { file, .. } => {
+            out.insert(file.clone());
+        }
+        Profile::Combine(a, _, b) => {
+            collect_profile_svgs(a, formulas, visited, out);
+            collect_profile_svgs(b, formulas, visited, out);
+        }
+        Profile::Offset(a, _) | Profile::Round(a, _) => {
+            collect_profile_svgs(a, formulas, visited, out);
+        }
+        Profile::Transform(a, t) => {
+            collect_profile_svgs(a, formulas, visited, out);
+            if let Transform::Spread { field, .. } = t.as_ref() {
+                collect_profile_svgs(field, formulas, visited, out);
+            }
+        }
+        Profile::Formula(id, _) => {
+            if visited.insert(id.as_str())
+                && let Some((_, body, _)) = formulas.get(id)
+            {
+                collect_profile_svgs(body, formulas, visited, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_sculpt_svgs<'a>(
+    item: &'a SculptItem,
+    formulas: &Formulas<'a>,
+    visited: &mut BTreeSet<&'a str>,
+    out: &mut BTreeSet<String>,
+) {
+    match item {
+        SculptItem::Slab(slab) => {
+            for (_, p) in &slab.outline.profiles {
+                collect_profile_svgs(p, formulas, visited, out);
+            }
+        }
+        SculptItem::Group(items, ..) => {
+            for child in items {
+                collect_sculpt_svgs(child, formulas, visited, out);
+            }
+        }
+        SculptItem::Call(id, _) => {
+            if visited.insert(id.as_str())
+                && let Some((_, Profile::SculptGroup(group), _)) = formulas.get(id)
+            {
+                collect_sculpt_svgs(group, formulas, visited, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn load_sculpt_svgs<'a>(
+    item: &'a SculptItem,
+    formulas: &Formulas<'a>,
+    loader: &mut Option<&mut imports::Loader>,
+    svg_files: &mut BTreeMap<String, String>,
+) -> Result<()> {
+    let mut needed = BTreeSet::new();
+    let mut visited = BTreeSet::new();
+    collect_sculpt_svgs(item, formulas, &mut visited, &mut needed);
+    for file in needed {
+        if svg_files.contains_key(&file) {
+            continue;
+        }
+        let Some(ldr) = loader.as_deref_mut() else {
+            return Err(Error::io(format!(
+                "SVG import '{file}' requires a source file path"
+            )));
+        };
+        let text = ldr.svg_file(&file)?;
+        svg_files.insert(file, text);
+    }
+    Ok(())
+}
+
+fn load_sketch_svgs<'a>(
+    sketch: &'a Sketch,
+    formulas: &Formulas<'a>,
+    loader: &mut Option<&mut imports::Loader>,
+    svg_files: &mut BTreeMap<String, String>,
+) -> Result<()> {
+    let mut needed = BTreeSet::new();
+    let mut visited = BTreeSet::new();
+    for (_, p) in &sketch.profiles {
+        collect_profile_svgs(p, formulas, &mut visited, &mut needed);
+    }
+    for file in needed {
+        if svg_files.contains_key(&file) {
+            continue;
+        }
+        let Some(ldr) = loader.as_deref_mut() else {
+            return Err(Error::io(format!(
+                "SVG import '{file}' requires a source file path"
+            )));
+        };
+        let text = ldr.svg_file(&file)?;
+        svg_files.insert(file, text);
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn resolve_face_group<'a>(
     g: &FaceGroup,
@@ -467,6 +579,7 @@ fn resolve_face_group<'a>(
     reversed: &BTreeSet<String>,
     sketches: &BTreeMap<String, EvaluatedSketch<'a>>,
     sketch_supports: &BTreeMap<String, Section>,
+    svg_files: &BTreeMap<String, String>,
     formulas: &Formulas<'a>,
 ) -> Result<FaceGroup> {
     let mut out = Vec::with_capacity(g.0.len());
@@ -508,6 +621,7 @@ fn resolve_face_group<'a>(
                 env,
                 formulas,
                 sketch_supports.get(&f.sketch),
+                svg_files,
                 &f.section,
                 profile,
                 member,
@@ -565,6 +679,7 @@ fn eval_edge_set<'a>(
     reversed: &BTreeSet<String>,
     sketches: &BTreeMap<String, EvaluatedSketch<'a>>,
     sketch_supports: &BTreeMap<String, Section>,
+    svg_files: &BTreeMap<String, String>,
     formulas: &Formulas<'a>,
 ) -> Result<EdgeSet<[f64; 3]>> {
     let resolve = |g: &FaceGroup| {
@@ -577,6 +692,7 @@ fn eval_edge_set<'a>(
             reversed,
             sketches,
             sketch_supports,
+            svg_files,
             formulas,
         )
     };
@@ -786,6 +902,7 @@ fn history<'a, 'c>(
     }
     let mut sketches = BTreeMap::new();
     let mut sketch_supports = BTreeMap::new();
+    let mut svg_files = BTreeMap::new();
     let mut placed = BTreeMap::new();
     let mut features = BTreeMap::<String, (Plane, f64, f64)>::new();
     let mut names = std::collections::BTreeSet::new();
@@ -973,6 +1090,7 @@ fn history<'a, 'c>(
                                     &reversed,
                                     &sketches,
                                     &sketch_supports,
+                                    &svg_files,
                                     &special.formulas,
                                 )?);
                             }
@@ -1112,6 +1230,7 @@ fn history<'a, 'c>(
                                     &reversed,
                                     &sketches,
                                     &sketch_supports,
+                                    &svg_files,
                                     &special.formulas,
                                 )?);
                             }
@@ -1221,6 +1340,7 @@ fn history<'a, 'c>(
                                     &reversed,
                                     &sketches,
                                     &sketch_supports,
+                                    &svg_files,
                                     &special.formulas,
                                 )?);
                             }
@@ -1400,11 +1520,12 @@ fn history<'a, 'c>(
                     {
                         return Err(Error::model("invalid sculpt dimensions or placement"));
                     }
+                    load_sketch_svgs(&d.outline, &special.formulas, &mut loader, &mut svg_files)?;
                     first = Some(SweepFeature {
                         feature: name.clone(),
                         sketch: d.outline.name.clone(),
                         profile: name.clone(),
-                        section: planar::section(&d.outline, env, &special.formulas)?,
+                        section: planar::section(&d.outline, env, &special.formulas, &svg_files)?,
                         plane: Plane::Xy,
                         base: origin[2] - height * 0.5,
                         height,
@@ -1494,7 +1615,13 @@ fn history<'a, 'c>(
                         let empty = seed.is_none() && out.is_empty();
                         let op = match item {
                             SculptItem::Slab(slab) => {
-                                let g = slab_geometry(slab, env, &special.formulas)?;
+                                load_sketch_svgs(
+                                    &slab.outline,
+                                    &special.formulas,
+                                    &mut loader,
+                                    &mut svg_files,
+                                )?;
+                                let g = slab_geometry(slab, env, &special.formulas, &svg_files)?;
                                 let blend = g.blend.unwrap_or(default);
                                 if g.turn == [0.; 3] && g.at == [0.; 3] && !g.pair {
                                     SculptOp::Slab {
@@ -1547,10 +1674,17 @@ fn history<'a, 'c>(
                                 SculptOp::Cut(boxes, blend)
                             }
                             _ => {
+                                load_sculpt_svgs(
+                                    item,
+                                    &special.formulas,
+                                    &mut loader,
+                                    &mut svg_files,
+                                )?;
                                 let b = resolve_brush(
                                     item,
                                     env,
                                     &special.formulas,
+                                    &svg_files,
                                     default,
                                     0,
                                     &mut budget,
@@ -1564,7 +1698,13 @@ fn history<'a, 'c>(
                         out.push(op);
                     }
                     let (section, height, round, plane) = if let Some(slab) = seed {
-                        let g = slab_geometry(slab, env, &special.formulas)?;
+                        load_sketch_svgs(
+                            &slab.outline,
+                            &special.formulas,
+                            &mut loader,
+                            &mut svg_files,
+                        )?;
+                        let g = slab_geometry(slab, env, &special.formulas, &svg_files)?;
                         (g.section, g.height, Some(g.radius), g.plane)
                     } else {
                         (Section::Contours(vec![]), 0., None, Plane::Xy)
@@ -2174,8 +2314,14 @@ fn history<'a, 'c>(
                     } else {
                         boundary
                     };
-                    let mut section =
-                        planar::supported_section(s, env, &special.formulas, effective_boundary)?;
+                    load_sketch_svgs(s, &special.formulas, &mut loader, &mut svg_files)?;
+                    let mut section = planar::supported_section(
+                        s,
+                        env,
+                        &special.formulas,
+                        effective_boundary,
+                        &svg_files,
+                    )?;
                     if mirror_face {
                         section = mirror_section(section, flip_x);
                     }
@@ -2859,6 +3005,7 @@ fn history<'a, 'c>(
                                     &reversed,
                                     &sketches,
                                     &sketch_supports,
+                                    &svg_files,
                                     &special.formulas,
                                 )?);
                             }
@@ -2875,6 +3022,7 @@ fn history<'a, 'c>(
                             &reversed,
                             &sketches,
                             &sketch_supports,
+                            &svg_files,
                             &special.formulas,
                         )?;
                         let [(owner, role)] = faces.0.as_slice() else {

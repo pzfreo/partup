@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, fs, path::Path};
 /// Options controlling file-backed Partdown compilation.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct CompileOptions {
-    /// Optional maximum byte size for imported STEP/STL files (`None` = unlimited).
+    /// Optional maximum byte size for imported STEP, STL, and SVG files (`None` = unlimited).
     pub max_import_bytes: Option<u64>,
 }
 
@@ -118,6 +118,32 @@ pub(crate) fn compile_component(
 const MAX_DEPENDENCY_DEPTH: usize = 16;
 const MAX_SIBLING_READS: usize = 1024;
 
+fn profile_has_svg_import(p: &Profile) -> bool {
+    match p {
+        Profile::Import { .. } => true,
+        Profile::Combine(a, _, b) => profile_has_svg_import(a) || profile_has_svg_import(b),
+        Profile::Offset(a, _) | Profile::Round(a, _) => profile_has_svg_import(a),
+        Profile::Transform(a, t) => {
+            profile_has_svg_import(a)
+                || matches!(t.as_ref(), Transform::Spread { field, .. } if profile_has_svg_import(field))
+        }
+        Profile::SculptGroup(item) => sculpt_item_has_svg_import(item),
+        _ => false,
+    }
+}
+
+fn sculpt_item_has_svg_import(item: &SculptItem) -> bool {
+    match item {
+        SculptItem::Slab(slab) => slab
+            .outline
+            .profiles
+            .iter()
+            .any(|(_, p)| profile_has_svg_import(p)),
+        SculptItem::Group(items, ..) => items.iter().any(sculpt_item_has_svg_import),
+        _ => false,
+    }
+}
+
 fn compile_component_inner(
     part: &Part,
     overrides: &Overrides,
@@ -126,7 +152,11 @@ fn compile_component_inner(
     max_import_bytes: Option<u64>,
     incremental: Option<&mut crate::cache::IncrementalCache>,
 ) -> Result<crate::Compiled> {
+    let has_formula_svg = part.bindings.iter().any(
+        |b| matches!(&b.value.kind, ExprKind::Formula(_, body) if profile_has_svg_import(body)),
+    );
     if part.imports.is_empty()
+        && !has_formula_svg
         && !part.history.iter().any(|s| match s {
             Statement::Tool(..)
             | Statement::Mesh { .. }
@@ -139,6 +169,24 @@ fn compile_component_inner(
                 source: PartRef::File(_),
                 ..
             } => true,
+            Statement::Sketch(sk) => sk.profiles.iter().any(|(_, p)| profile_has_svg_import(p)),
+            Statement::Let(_, expr) => {
+                matches!(&expr.kind, ExprKind::Formula(_, body) if profile_has_svg_import(body))
+            }
+            Statement::Sculpt(_, d) => d
+                .outline
+                .profiles
+                .iter()
+                .any(|(_, p)| profile_has_svg_import(p)),
+            Statement::Limbs(_, items, _, seed) => {
+                items.iter().any(sculpt_item_has_svg_import)
+                    || seed.as_ref().is_some_and(|slab| {
+                        slab.outline
+                            .profiles
+                            .iter()
+                            .any(|(_, p)| profile_has_svg_import(p))
+                    })
+            }
             #[cfg(feature = "experimental")]
             Statement::StepFile(..) => true,
             _ => false,
@@ -257,6 +305,23 @@ impl Loader<'_> {
             incremental,
             allow_empty,
         )
+    }
+
+    pub(super) fn svg_file(&mut self, file: &str) -> Result<String> {
+        if self.remaining == 0 {
+            return Err(Error::model(format!(
+                "part dependency limit exceeded (maximum {MAX_SIBLING_READS} sibling reads)"
+            )));
+        }
+        self.remaining -= 1;
+        if !validate_sibling_name(file, &[".svg", ".SVG"]) {
+            return Err(Error::io(format!("expected sibling .svg file: {file}")));
+        }
+        let invalid = format!("invalid SVG dependency {file}");
+        let (path, _) =
+            resolve_sibling_file(self.root, file, false, self.max_import_bytes, &invalid)?;
+        let text = fs::read_to_string(&path)?;
+        Ok(text)
     }
 
     pub(super) fn geometry(

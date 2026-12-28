@@ -3,6 +3,7 @@
 mod ellipse;
 mod gear;
 mod lettering;
+mod svg;
 use super::math::*;
 use crate::{
     Error, Result as R,
@@ -498,56 +499,156 @@ fn capsule(a: V, b: V, r: f64, s: f64) -> R<Region> {
         },
     ])
 }
-// The anchor fixes the phase of a square lattice, even outside the field.
-// Clip by distance to finite segments so concave vertices work too.
-fn anchored_spread(
+fn region_bbox(field: &Region) -> Option<(V, V)> {
+    let mut lo = V::new(f64::INFINITY, f64::INFINITY);
+    let mut hi = V::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let mut add = |p: V| {
+        lo.x = lo.x.min(p.x);
+        lo.y = lo.y.min(p.y);
+        hi.x = hi.x.max(p.x);
+        hi.y = hi.y.max(p.y);
+    };
+    for s in field.segs() {
+        match s.geom {
+            Geom::Line { a, b } => {
+                add(a);
+                add(b);
+            }
+            Geom::Arc { c, r, a0, sweep } => {
+                add(s.geom.start());
+                add(s.geom.end());
+                let lo_a = a0.min(a0 + sweep);
+                let hi_a = a0.max(a0 + sweep);
+                for k in 0..4 {
+                    let base = k as f64 * std::f64::consts::FRAC_PI_2;
+                    let t = lo_a + (base - lo_a).rem_euclid(TAU);
+                    if t <= hi_a + 1e-12 {
+                        add(c + polar(base) * r);
+                    }
+                }
+            }
+        }
+    }
+    (lo.x <= hi.x && lo.y <= hi.y).then_some((lo, hi))
+}
+
+// Generate lattice centres clipped to any closed planar region by boundary clearance.
+// When `anchor` is given, the lattice phase is locked to `anchor`; otherwise the
+// lattice is centred inside the region's bounding box.
+fn spread_region(
     field: &Region,
-    anchor: V,
     step: f64,
     margin: f64,
+    stagger: bool,
+    anchor: Option<V>,
     mut add: impl FnMut(V) -> R<()>,
 ) -> R<()> {
-    let [boundary] = field.loops.as_slice() else {
-        return Err(Error::model("center spread requires one polygon"));
-    };
     if margin < 0. {
         return Err(Error::model("invalid spread margin"));
     }
-    let mut lo = V::new(f64::INFINITY, f64::INFINITY);
-    let mut hi = -lo;
-    for seg in &boundary.segs {
-        let Geom::Line { a, .. } = seg.geom else {
-            return Err(Error::model("center spread requires straight edges"));
-        };
-        lo.x = lo.x.min(a.x);
-        lo.y = lo.y.min(a.y);
-        hi.x = hi.x.max(a.x);
-        hi.y = hi.y.max(a.y);
-    }
-    let range = |min: f64, max: f64, origin: f64| -> R<_> {
-        let start = ((min + margin - origin) / step).ceil();
-        let end = ((max - margin - origin) / step).floor();
-        if start > end {
-            return Err(Error::model("empty spread"));
+    let (lo, hi) = region_bbox(field).ok_or_else(|| Error::model("empty spread"))?;
+    let seg_count = field.segs().count();
+    let accept = |p: V| {
+        let distance = field
+            .segs()
+            .map(|s| s.geom.closest(p).0)
+            .fold(f64::INFINITY, f64::min);
+        if margin == 0. {
+            distance <= 1e-9 || field.contains(p)
+        } else {
+            distance + 1e-9 >= margin && field.contains(p)
         }
-        if start.abs().max(end.abs()) >= (1u64 << 52) as f64 || end - start >= 1024. {
+    };
+    let pitch = if stagger {
+        step * 3_f64.sqrt() / 2.
+    } else {
+        step
+    };
+    if let Some(anchor) = anchor {
+        let range = |min: f64,
+                     max: f64,
+                     origin: f64,
+                     spacing: f64|
+         -> R<Option<std::ops::RangeInclusive<i64>>> {
+            let start = ((min + margin - origin) / spacing).ceil();
+            let end = ((max - margin - origin) / spacing).floor();
+            if !start.is_finite() || !end.is_finite() {
+                return Err(Error::model("pattern expansion limit"));
+            }
+            if start > end {
+                return Ok(None);
+            }
+            if start.abs().max(end.abs()) >= (1u64 << 52) as f64 || end - start >= 1024. {
+                return Err(Error::model("pattern expansion limit"));
+            }
+            Ok(Some(start as i64..=end as i64))
+        };
+        let ys = range(lo.y, hi.y, anchor.y, pitch)?.ok_or_else(|| Error::model("empty spread"))?;
+        let x_span = (hi.x - lo.x - 2. * margin) / step;
+        if !x_span.is_finite() || x_span >= 1024. {
             return Err(Error::model("pattern expansion limit"));
         }
-        Ok(start as i64..=end as i64)
+        let xs_est = x_span.floor().max(0.) as usize + 2;
+        if ys
+            .clone()
+            .count()
+            .saturating_mul(xs_est)
+            .saturating_mul(seg_count)
+            > 1024 * 1024
+        {
+            return Err(Error::model("pattern expansion limit"));
+        }
+        for y in ys {
+            let x_origin = anchor.x
+                + if stagger && y.rem_euclid(2) != 0 {
+                    0.5 * step
+                } else {
+                    0.
+                };
+            let Some(xs) = range(lo.x, hi.x, x_origin, step)? else {
+                continue;
+            };
+            for x in xs {
+                let p = V::new(x_origin + x as f64 * step, anchor.y + y as f64 * pitch);
+                if accept(p) {
+                    add(p)?;
+                }
+            }
+        }
+        return Ok(());
+    }
+    let center = (lo + hi) * 0.5;
+    let half = (hi - lo) * 0.5;
+    if margin > half.x.min(half.y) {
+        return Err(Error::model("invalid spread margin"));
+    }
+    let columns = (2. * (half.x - margin) / step).floor() + 1.;
+    // Staggered rows grow in pairs about a row at the field centre.
+    let rows = if stagger {
+        2. * ((half.y - margin) / pitch).floor() + 1.
+    } else {
+        (2. * (half.y - margin) / pitch).floor() + 1.
     };
-    let xs = range(lo.x, hi.x, anchor.x)?;
-    let ys = range(lo.y, hi.y, anchor.y)?;
-    if xs.clone().count() * ys.clone().count() * boundary.segs.len() > 1024 * 1024 {
+    // With a single column every second staggered row is empty.
+    let max_rows = if stagger && columns == 1. {
+        2. * 1024. - 1.
+    } else {
+        1024.
+    };
+    if !(1. ..=1024.).contains(&columns) || !(1. ..=max_rows).contains(&rows) {
         return Err(Error::model("pattern expansion limit"));
     }
-    for y in ys {
-        for x in xs.clone() {
-            let p = anchor + V::new(x as f64, y as f64) * step;
-            let distance = field
-                .segs()
-                .map(|s| s.geom.closest(p).0)
-                .fold(f64::INFINITY, f64::min);
-            if distance >= margin && (distance == 0. || field.contains(p)) {
+    let (nx, ny) = (columns as usize, rows as usize);
+    if nx.saturating_mul(ny).saturating_mul(seg_count) > 1024 * 1024 {
+        return Err(Error::model("pattern expansion limit"));
+    }
+    for j in 0..ny {
+        let n = nx - usize::from(stagger && j % 2 == 1);
+        let y = (j as f64 - (rows - 1.) / 2.) * pitch;
+        for i in 0..n {
+            let x = (i as f64 - (n as f64 - 1.) / 2.) * step;
+            let p = center + V::new(x, y);
+            if accept(p) {
                 add(p)?;
             }
         }
@@ -934,10 +1035,8 @@ fn profile_inputs<'a>(p: &'a Profile, used: &mut BTreeSet<&'a str>) {
             profile_inputs(b, used);
         }
         Profile::Transform(p, t) => {
-            if let Transform::Spread { field, .. } | Transform::AnchoredSpread { field, .. } =
-                t.as_ref()
-            {
-                used.insert(field);
+            if let Transform::Spread { field, .. } = t.as_ref() {
+                profile_inputs(field, used);
             }
             profile_inputs(p, used);
         }
@@ -954,6 +1053,7 @@ struct SketchEval<'a> {
     budget: &'a std::cell::Cell<usize>,
     names: BTreeMap<String, Region>,
     side_track: Option<&'a SideTrack>,
+    svg_files: &'a BTreeMap<String, String>,
 }
 impl SketchEval<'_> {
     fn p(&self, c: &[Expr; 2]) -> R<V> {
@@ -1070,7 +1170,13 @@ impl SketchEval<'_> {
         };
         Ok(Geom::Arc { c, r, a0, sweep })
     }
-    fn path(&self, start: &[Expr; 2], steps: &[Step], width: Option<&Expr>) -> R<Region> {
+    fn path(
+        &self,
+        start: &[Expr; 2],
+        steps: &[Step],
+        width: Option<&Expr>,
+        depth: usize,
+    ) -> R<Region> {
         let first = self.p(start)?;
         let mut p = first;
         let mut edges = vec![];
@@ -1083,7 +1189,7 @@ impl SketchEval<'_> {
                 Step::Spline(list, false, false) => {
                     // With chord parametrization, collinear samples advancing
                     // strictly along the chord interpolate the exact line.
-                    let pts = self.positions(list)?;
+                    let pts = self.positions_at(list, depth + 1)?;
                     let end = *pts.last().ok_or_else(|| Error::model("empty spline"))?;
                     let chord = end - p;
                     let mut last = p;
@@ -1159,7 +1265,7 @@ impl SketchEval<'_> {
             None
         })
     }
-    fn pattern(&self, r: Region, t: &Transform) -> R<Region> {
+    fn pattern(&self, r: Region, t: &Transform, depth: usize) -> R<Region> {
         use Transform::*;
         let mut copies = vec![];
         let mut add = |p: V, a: f64| -> R<()> {
@@ -1185,7 +1291,7 @@ impl SketchEval<'_> {
                 }
             }
             _ => {
-                for p in self.positions(t)? {
+                for p in self.positions_at(t, depth + 1)? {
                     add(p, 0.)?;
                 }
             }
@@ -1201,6 +1307,12 @@ impl SketchEval<'_> {
         union(copies)
     }
     fn positions(&self, t: &Transform) -> R<Vec<V>> {
+        self.positions_at(t, 0)
+    }
+    fn positions_at(&self, t: &Transform, depth: usize) -> R<Vec<V>> {
+        if depth > 64 {
+            return Err(Error::model("sketch nesting limit"));
+        }
         use Transform::*;
         let mut points = vec![];
         let mut add = |p| -> R<()> {
@@ -1216,14 +1328,15 @@ impl SketchEval<'_> {
                 if index < 0. {
                     return Err(Error::model("invalid pattern index"));
                 }
-                return self.positions(
+                return self.positions_at(
                     items
                         .get(index as usize)
                         .ok_or_else(|| Error::model("invalid pattern index"))?,
+                    depth + 1,
                 );
             }
             Mirrored(list, axis) => {
-                for p in self.positions(list)? {
+                for p in self.positions_at(list, depth + 1)? {
                     add(p)?;
                     if axis != "x" && p.x != 0. {
                         add(V::new(-p.x, p.y))?;
@@ -1271,104 +1384,34 @@ impl SketchEval<'_> {
                     add(self.p(pt)?)?;
                 }
             }
-            AnchoredSpread {
-                field,
-                step,
-                margin,
-                center,
-            } => {
-                let region = self
-                    .names
-                    .get(field)
-                    .ok_or_else(|| Error::model(format!("unknown spread field {field}")))?;
-                anchored_spread(
-                    region,
-                    self.p(center)?,
-                    self.positive(step)?,
-                    length(margin, self.env)?,
-                    add,
-                )?;
-            }
             Spread {
                 field,
                 step,
                 margin,
                 stagger,
+                center,
             } => {
-                // Require an earlier construction region, even when a later
-                // declaration has a matching name.
-                if !self.names.contains_key(field) {
-                    return Err(Error::model(format!("unknown spread field {field}")));
-                }
-                let Some((_, Profile::Rect(w, h, options))) =
-                    self.profiles.iter().find(|(name, _)| name == field)
-                else {
-                    return Err(Error::model("spread requires a rectangular field"));
+                // Evaluate the field without side-provenance counting so a named construction
+                // region used as both a spread field and an outer outline keeps single-copy identity.
+                let field_ctx = SketchEval {
+                    support: self.support,
+                    profiles: self.profiles,
+                    env: self.env,
+                    formulas: self.formulas,
+                    budget: self.budget,
+                    names: self.names.clone(),
+                    side_track: None,
+                    svg_files: self.svg_files,
                 };
-                if options.turn.is_some() || options.corners.len() > 1 {
-                    return Err(Error::model(
-                        "spread requires an axis-aligned field with uniform corners",
-                    ));
-                }
-                let center = options
-                    .center
+                let region = field_ctx.region(field, depth + 1)?;
+                let step = self.positive(step)?;
+                let margin = margin
                     .as_ref()
-                    .map(|p| self.p(p))
-                    .transpose()?
-                    .unwrap_or(V::ZERO);
-                let radius = options
-                    .corners
-                    .first()
                     .map(|e| length(e, self.env))
                     .transpose()?
                     .unwrap_or(0.);
-                let half = V::new(self.positive(w)? / 2., self.positive(h)? / 2.);
-                let step = self.positive(step)?;
-                let margin = length(margin, self.env)?;
-                if margin < 0. || margin > half.x.min(half.y) {
-                    return Err(Error::model("invalid spread margin"));
-                }
-                let pitch = if *stagger {
-                    step * 3_f64.sqrt() / 2.
-                } else {
-                    step
-                };
-                let columns = (2. * (half.x - margin) / step).floor() + 1.;
-                // Staggered rows grow in pairs about a row at the field centre.
-                let rows = if *stagger {
-                    2. * ((half.y - margin) / pitch).floor() + 1.
-                } else {
-                    (2. * (half.y - margin) / pitch).floor() + 1.
-                };
-                // With a single column every second staggered row is empty.
-                let max_rows = if *stagger && columns == 1. {
-                    2. * 1024. - 1.
-                } else {
-                    1024.
-                };
-                if !(1. ..=1024.).contains(&columns) || !(1. ..=max_rows).contains(&rows) {
-                    return Err(Error::model("pattern expansion limit"));
-                }
-                let (nx, ny) = (columns as usize, rows as usize);
-                let inset_radius = (radius - margin).max(0.);
-                let inner = half - V::new(margin + inset_radius, margin + inset_radius);
-                for j in 0..ny {
-                    let n = nx - usize::from(*stagger && j % 2 == 1);
-                    let y = (j as f64 - (rows - 1.) / 2.) * pitch;
-                    for i in 0..n {
-                        let x = (i as f64 - (n as f64 - 1.) / 2.) * step;
-                        // The count already clips straight edges. Test only the rounded corners.
-                        if inset_radius > 0.
-                            && (x.abs() - inner.x)
-                                .max(0.)
-                                .hypot((y.abs() - inner.y).max(0.))
-                                > inset_radius
-                        {
-                            continue;
-                        }
-                        add(center + V::new(x, y))?;
-                    }
-                }
+                let anchor = center.as_ref().map(|c| self.p(c)).transpose()?;
+                spread_region(&region, step, margin, *stagger, anchor, add)?;
             }
             Row(a, b, n) => {
                 let (a, b, n) = (self.p(a)?, self.p(b)?, self.count(n)?);
@@ -1427,6 +1470,31 @@ impl SketchEval<'_> {
                 font,
                 at,
             } => lettering::region(value, font, self.positive(height)?, self.p(at)?),
+            Profile::Import {
+                file,
+                width,
+                height,
+                at,
+                turn,
+            } => {
+                let xml = self
+                    .svg_files
+                    .get(file)
+                    .ok_or_else(|| Error::model(format!("missing SVG import {file}")))?;
+                let w = width.as_ref().map(|e| self.positive(e)).transpose()?;
+                let h = height.as_ref().map(|e| self.positive(e)).transpose()?;
+                let pos = at
+                    .as_ref()
+                    .map(|c| self.p(c))
+                    .transpose()?
+                    .unwrap_or(V::ZERO);
+                let ang = turn
+                    .as_ref()
+                    .map(|e| self.radians(e))
+                    .transpose()?
+                    .unwrap_or(0.);
+                svg::import_svg(xml, w, h, pos, ang)
+            }
             Profile::Formula(id, args) => {
                 let (params, body, captured) = self
                     .formulas
@@ -1448,6 +1516,7 @@ impl SketchEval<'_> {
                     formulas: self.formulas,
                     budget: self.budget,
                     side_track: None,
+                    svg_files: self.svg_files,
                 }
                 .region(body, depth + 1)
             }
@@ -1534,10 +1603,10 @@ impl SketchEval<'_> {
                 ))
                 .map_err(error)
             }
-            Profile::BoundPolygon(key, o) => self.poly(&self.positions(key)?, o),
+            Profile::BoundPolygon(key, o) => self.poly(&self.positions_at(key, depth + 1)?, o),
             Profile::BoundStroke(path, width) => {
                 let w = self.positive(width)?;
-                let pts = self.positions(path)?;
+                let pts = self.positions_at(path, depth + 1)?;
                 stroke_polyline(&pts, w)
             }
             Profile::Ellipse(..) => Err(Error::model("ellipse requires a standalone outline")),
@@ -1630,7 +1699,7 @@ impl SketchEval<'_> {
                     },
                 )
             }
-            Profile::Path(a, steps, w) => self.path(a, steps, w.as_ref()),
+            Profile::Path(a, steps, w) => self.path(a, steps, w.as_ref(), depth),
             Profile::Combine(a, op, b) => {
                 let ra = child(a)?;
                 let rb = child(b)?;
@@ -1669,7 +1738,7 @@ impl SketchEval<'_> {
                 }
                 combine(ra, rb, bool_op)
             }
-            Profile::Transform(a, t) => self.pattern(child(a)?, t),
+            Profile::Transform(a, t) => self.pattern(child(a)?, t, depth),
         }
     }
 }
@@ -1725,8 +1794,13 @@ fn touching_islands(points: &[V], radii: &[f64]) -> R<Option<Section>> {
     contours(Region { loops }).map(Some)
 }
 
-pub(super) fn section(sketch: &Sketch, env: &Env, formulas: &super::Formulas) -> R<Section> {
-    supported_section(sketch, env, formulas, None)
+pub(super) fn section(
+    sketch: &Sketch,
+    env: &Env,
+    formulas: &super::Formulas,
+    svg_files: &BTreeMap<String, String>,
+) -> R<Section> {
+    supported_section(sketch, env, formulas, None, svg_files)
 }
 
 pub(super) fn supported_section(
@@ -1734,6 +1808,7 @@ pub(super) fn supported_section(
     env: &Env,
     formulas: &super::Formulas,
     support: Option<&Section>,
+    svg_files: &BTreeMap<String, String>,
 ) -> R<Section> {
     let budget = std::cell::Cell::new(1024);
     let mut ctx = SketchEval {
@@ -1744,6 +1819,7 @@ pub(super) fn supported_section(
         env,
         names: BTreeMap::new(),
         side_track: None,
+        svg_files,
     };
     let plain = |o: &Options| o == &Options::default();
     if let [(_, p)] = sketch.profiles.as_slice() {
@@ -1885,7 +1961,7 @@ pub(super) fn supported_section(
                 // A strictly advancing unconstrained spline on a line has
                 // affine chord-length interpolation. Merge adjacent spans
                 // before drafting or revolving, just as for literal lines.
-                if let Ok(region) = ctx.path(start, steps, None) {
+                if let Ok(region) = ctx.path(start, steps, None, 0) {
                     return contours(region.merged());
                 }
                 return Ok(Section::SplinePath(runs));
@@ -2008,6 +2084,7 @@ fn contours(region: Region) -> R<Section> {
 }
 
 pub(super) fn centers(t: &Transform, env: &Env) -> R<Vec<[f64; 2]>> {
+    let empty_svgs = BTreeMap::new();
     let ctx = SketchEval {
         support: None,
         profiles: &[],
@@ -2016,6 +2093,7 @@ pub(super) fn centers(t: &Transform, env: &Env) -> R<Vec<[f64; 2]>> {
         formulas: &Default::default(),
         budget: &std::cell::Cell::new(0),
         side_track: None,
+        svg_files: &empty_svgs,
     };
     Ok(ctx.positions(t)?.into_iter().map(array).collect())
 }
@@ -2059,6 +2137,7 @@ pub(super) fn named_sides(
     env: &Env,
     formulas: &super::Formulas,
     support: Option<&Section>,
+    svg_files: &BTreeMap<String, String>,
     section: &Section,
     target_profile: &str,
     member: &str,
@@ -2124,6 +2203,7 @@ pub(super) fn named_sides(
         env,
         names: BTreeMap::new(),
         side_track: Some(&track),
+        svg_files,
     };
     let mut used = BTreeSet::new();
     let key = label.to_string();
@@ -2205,6 +2285,7 @@ fn boundary_index(
     label: usize,
     mirror: Option<bool>,
 ) -> R<usize> {
+    let empty_svgs = BTreeMap::new();
     let ctx = SketchEval {
         support: None,
         profiles: &sketch.profiles,
@@ -2213,6 +2294,7 @@ fn boundary_index(
         env,
         names: BTreeMap::new(),
         side_track: None,
+        svg_files: &empty_svgs,
     };
     let region = ctx.region(profile, 0)?;
     let expected = match mirror {

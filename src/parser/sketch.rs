@@ -488,6 +488,32 @@ impl Reader<'_> {
                     turn,
                 }
             }
+            "import" => {
+                let file = self.string()?;
+                let (mut width, mut height, mut at, mut turn) = (None, None, None, None);
+                while self.take(",") {
+                    let key = self.ident()?;
+                    self.expect(":")?;
+                    match key {
+                        "width" if width.is_none() => width = Some(self.expr()?),
+                        "height" if height.is_none() => height = Some(self.expr()?),
+                        "at" if at.is_none() => at = Some(self.coord()?),
+                        "turn" if turn.is_none() => turn = Some(self.expr()?),
+                        _ => {
+                            return Err(
+                                self.error(&format!("invalid or duplicate import option {key}"))
+                            );
+                        }
+                    }
+                }
+                Profile::Import {
+                    file,
+                    width,
+                    height,
+                    at,
+                    turn,
+                }
+            }
             "outline" => Profile::Outline,
             "rect" => {
                 let w = self.expr()?;
@@ -609,36 +635,42 @@ impl Reader<'_> {
                         self.arg("at")?;
                         let mark = self.snapshot();
                         if self.take("spread") && self.take("(") {
-                            let field = self.ident()?.to_owned();
-                            self.arg("step")?;
-                            let step = self.expr()?;
-                            self.arg("margin")?;
-                            let margin = self.expr()?;
-                            self.expect(",")?;
-                            let pattern = if self.take("center") {
+                            let field = Box::new(self.shape(depth + 1, 0)?);
+                            let (mut step, mut margin, mut stagger, mut center) =
+                                (None, None, None, None);
+                            while self.take(",") {
+                                let key = self.ident()?;
                                 self.expect(":")?;
-                                Transform::AnchoredSpread {
-                                    field,
-                                    step,
-                                    margin,
-                                    center: self.coord()?,
+                                match key {
+                                    "step" if step.is_none() => step = Some(self.expr()?),
+                                    "margin" if margin.is_none() => margin = Some(self.expr()?),
+                                    "stagger" if stagger.is_none() => {
+                                        let val = self.take("true");
+                                        if !val {
+                                            self.expect("false")?;
+                                        }
+                                        stagger = Some(val);
+                                    }
+                                    "center" if center.is_none() => center = Some(self.coord()?),
+                                    "jitter" => {
+                                        return Err(self.error("unsupported spread option jitter"));
+                                    }
+                                    _ => {
+                                        return Err(self.error(&format!(
+                                            "invalid or duplicate spread option {key}"
+                                        )));
+                                    }
                                 }
-                            } else {
-                                self.expect("stagger")?;
-                                self.expect(":")?;
-                                let stagger = self.take("true");
-                                if !stagger {
-                                    self.expect("false")?;
-                                }
-                                Transform::Spread {
-                                    field,
-                                    step,
-                                    margin,
-                                    stagger,
-                                }
-                            };
+                            }
                             self.expect(")")?;
-                            pattern
+                            let step = step.ok_or_else(|| self.error("spread requires step"))?;
+                            Transform::Spread {
+                                field,
+                                step,
+                                margin,
+                                stagger: stagger.unwrap_or(false),
+                                center,
+                            }
                         } else {
                             self.restore(mark);
                             self.placements()?
