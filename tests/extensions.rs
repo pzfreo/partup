@@ -119,3 +119,58 @@ fn explicit_binary_booleans_work_under_experimental() {
         32.,
     );
 }
+
+#[test]
+fn experimental_offset_slab_and_closed_rim_variable_fillet_controls() {
+    // Rounded outward offset on a 10x20x30 box:
+    // V(d) = 10*20*30 + 2*(10*20+20*30+30*10)*d + pi*(10+20+30)*d^2 + (4/3)*pi*d^3
+    let d = 1.0_f64;
+    let expected_v = 6000.0
+        + 2200.0 * d
+        + std::f64::consts::PI * 60.0 * d * d
+        + (4.0 / 3.0) * std::f64::consts::PI * d.powi(3);
+    volume(
+        "sketch s on xy { p = rect(10,20) } stock = extrude(s,30) grown = directEdit(offset,at:[],values:[1])",
+        expected_v,
+    );
+
+    // Flat-bottomed bicubic height-field slab with an interior clamped knot at 0.5.
+    let u_knots = "[0,0,0,0,0.5,1,1,1,1]";
+    let v_knots = "[0,0,0,0,1,1,1,1]";
+    let row = "[4,4,4,4]";
+    volume(
+        &format!(
+            "part1 = precisionSweep(slab,origin:[0,0,0],z:[0,0,1],x:[1,0,0],[10,8],{u_knots},{v_knots},[{row},{row},{row},{row},{row}])"
+        ),
+        320.0,
+    );
+
+    // Closed circular rim with directEdit(fillet_variable, ...):
+    // unequal radii on a closed chain are refused; equal radii succeed.
+    let cyl = "stock = tube(along: [[0,0,0],[0,0,10]], d: 12)";
+    assert!(
+        build(&format!(
+            "{cyl} f = directEdit(fillet_variable,at:[[6,0,10],[0,6,10]],values:[1,2])"
+        ))
+        .is_err()
+    );
+    let equal_model = build(&format!(
+        "{cyl} f = directEdit(fillet_variable,at:[[6,0,10],[0,6,10]],values:[1,1])"
+    ))
+    .unwrap();
+    let equal_step = export_step(&equal_model).unwrap();
+    assert!(equal_step.contains("TOROIDAL_SURFACE"));
+    let equal_brep = common::read_valid_step(&equal_step);
+    assert_eq!(equal_brep.solid_ids().count(), 1);
+    // Exact filleted cylinder volume: integral_0^r pi * (c + sqrt(r^2 - z^2))^2 dz
+    // over the top fillet band plus pi * R^2 * (H - r) below it.
+    let r_cyl = 6.0_f64;
+    let r_fil = 1.0_f64;
+    let c = r_cyl - r_fil;
+    let v_top = std::f64::consts::PI
+        * (c * c * r_fil
+            + 2.0 * c * (std::f64::consts::FRAC_PI_4 * r_fil * r_fil)
+            + (2.0 / 3.0) * r_fil.powi(3));
+    let expected_cyl = std::f64::consts::PI * r_cyl * r_cyl * (10.0 - r_fil) + v_top;
+    common::assert_close(springrep::measure::volume(&equal_brep), expected_cyl, 1e-4);
+}
