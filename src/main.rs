@@ -23,7 +23,7 @@ Usage: partup <command> [options]
   render   Write a PNG preview (.part, .asm, .step)
   session  Persistent JSONL session worker (stdio or --socket to a daemon)
   daemon   Local Unix-socket daemon keeping warm incremental B-rep/STEP caches
-  mcp      Native stdio MCP server (build_verify_render, inspect, diff, docs)
+  mcp      Native stdio MCP server (build_verify_render, inspect, diff, docs, assembly_contract, assembly_integrate)
   docs     Show canonical Partdown 2/3 syntax reference by topic
 
 Quick start
@@ -68,7 +68,7 @@ fn help(cmd: &str) -> Result<(), String> {
             partup::DEFAULT_SLICE_COUNT
         ),
         "inspect" => println!(
-            "Usage: partup inspect FILE [--planes] [--cylinders] [--cones] [--tori] [--edges] [--stacks] [--blends] [--cavities] [--near X,Y,Z --radius R] [--set NAME=VALUE]... [--json] [--compact]\n\nSummarize analytic B-rep surfaces, edges, and structural geometry (planes, cylinders, cones, tori, edges, coaxial stacks, blend chains, cavity pairings) for a .step, .part, or .asm file.\n  --planes             Include grouped planar faces\n  --cylinders          Include cylindrical faces with axial span and convex/concave sense\n  --cones              Include conical faces\n  --tori               Include toroidal faces\n  --edges              Include B-rep feature edges (midpoints, lengths, curve kinds, radii, dihedral angles, sharp/smooth)\n  --stacks             Include coaxial stepped-bore and shaft stacks\n  --blends             Include tangent constant-radius fillet/round chains\n  --cavities           Include boss/wall over interior pocket/cavity pairings\n  --near X,Y,Z         Filter faces/edges/structures within --radius R of [X,Y,Z]\n  --radius R           Search radius in mm (requires --near)\n  --compact            With --json, emit token-lean structured output"
+            "Usage: partup inspect FILE [--planes] [--cylinders] [--cones] [--tori] [--edges] [--stacks] [--blends] [--cavities] [--contract] [--near X,Y,Z --radius R] [--set NAME=VALUE]... [--json] [--compact]\n\nSummarize analytic B-rep surfaces, edges, and structural geometry (planes, cylinders, cones, tori, edges, coaxial stacks, blend chains, cavity pairings) for a .step, .part, or .asm file, or extract an assembly's published/required interface contract.\n  --planes             Include grouped planar faces\n  --cylinders          Include cylindrical faces with axial span and convex/concave sense\n  --cones              Include conical faces\n  --tori               Include toroidal faces\n  --edges              Include B-rep feature edges (midpoints, lengths, curve kinds, radii, dihedral angles, sharp/smooth)\n  --stacks             Include coaxial stepped-bore and shaft stacks\n  --blends             Include tangent constant-radius fillet/round chains\n  --cavities           Include boss/wall over interior pocket/cavity pairings\n  --contract           Extract an assembly's published/required frames, parameters, joints, and check contract without building 3D geometry\n  --near X,Y,Z         Filter faces/edges/structures within --radius R of [X,Y,Z]\n  --radius R           Search radius in mm (requires --near)\n  --compact            With --json, emit token-lean structured output"
         ),
         "survey" => println!(
             "Usage: partup survey FILE [--part N] [--set NAME=VALUE]... [--json] [--compact]\n\nRecognize holes, bosses, pockets, slots, fillets, chamfers, repeated patterns and AP242 semantic PMI in plain terms for a .step, .part, or .asm file.\n  --part N             Select 0-based part definition in a multi-part STEP file\n  --compact            With --json, emit token-lean structured output"
@@ -93,13 +93,13 @@ fn help(cmd: &str) -> Result<(), String> {
         }
         "mcp" => {
             println!(
-                "Usage: partup mcp [--max-cache-mb N] [--max-import-bytes N]\n\nRun a native zero-dependency stdio MCP server exposing build_verify_render, inspect, diff, and docs over JSON-RPC 2.0 with persistent in-memory incremental B-rep and STEP caches.\n  --max-cache-mb N       Maximum in-memory cache budget in MiB (default 64)\n  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (unlimited by default)"
+                "Usage: partup mcp [--max-cache-mb N] [--max-import-bytes N]\n\nRun a native zero-dependency stdio MCP server exposing build_verify_render, inspect, diff, docs, assembly_contract, and assembly_integrate over JSON-RPC 2.0 with persistent in-memory incremental B-rep, component, and STEP caches.\n  --max-cache-mb N       Maximum in-memory cache budget in MiB (default 64)\n  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (unlimited by default)"
             );
             return Ok(());
         }
         "session" => {
             println!(
-                "Usage: partup session [--socket PATH] [--max-cache-mb N] [--max-import-bytes N]\n\nRun a persistent newline-delimited JSON session over stdin/stdout (operations: build_verify_render, inspect, diff, docs, status, clear_cache, shutdown). Pass --socket PATH to forward requests to a running `partup daemon`.\n  --socket PATH          Forward JSONL requests to a running daemon Unix socket\n  --max-cache-mb N       Maximum in-memory cache budget in MiB (default 64; local stdio mode only)\n  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (local stdio mode only)"
+                "Usage: partup session [--socket PATH] [--max-cache-mb N] [--max-import-bytes N]\n\nRun a persistent newline-delimited JSON session over stdin/stdout (operations: build_verify_render, inspect, diff, docs, revisions, assembly_contract, assembly_integrate, status, clear_cache, shutdown). Pass --socket PATH to forward requests to a running `partup daemon`.\n  --socket PATH          Forward JSONL requests to a running daemon Unix socket\n  --max-cache-mb N       Maximum in-memory cache budget in MiB (default 64; local stdio mode only)\n  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (local stdio mode only)"
             );
             return Ok(());
         }
@@ -141,6 +141,7 @@ struct Options {
     render_output: Option<PathBuf>,
     slices: Option<(partup::ClipAxis, usize)>,
     inspect: partup::InspectOptions,
+    inspect_contract: bool,
     near_point: Option<[f64; 3]>,
     near_radius: Option<f64>,
     part_index: Option<usize>,
@@ -294,6 +295,9 @@ fn options() -> Result<Option<Options>, String> {
             "--blends" if o.cmd == "inspect" && !o.inspect.blends => o.inspect.blends = true,
             "--cavities" if o.cmd == "inspect" && !o.inspect.cavities => o.inspect.cavities = true,
             "--edges" if o.cmd == "inspect" && !o.inspect.edges => o.inspect.edges = true,
+            "--contract" if o.cmd == "inspect" && !o.inspect_contract => {
+                o.inspect_contract = true;
+            }
             "--focus"
                 if matches!(o.cmd.as_str(), "render" | "build" | "diff")
                     && o.focus_point.is_none() =>
@@ -654,6 +658,23 @@ fn options() -> Result<Option<Options>, String> {
         return Err(format!("render options on {} require --render PATH", o.cmd));
     }
     if o.cmd == "inspect" {
+        if o.inspect_contract
+            && (o.inspect.planes
+                || o.inspect.cylinders
+                || o.inspect.cones
+                || o.inspect.tori
+                || o.inspect.edges
+                || o.inspect.stacks
+                || o.inspect.blends
+                || o.inspect.cavities
+                || o.near_point.is_some()
+                || o.near_radius.is_some())
+        {
+            return Err(
+                "--contract cannot be combined with B-rep geometry filters (--planes, --cylinders, --cones, --tori, --edges, --stacks, --blends, --cavities, --near, --radius)"
+                    .into(),
+            );
+        }
         match (o.near_point, o.near_radius) {
             (Some(pt), Some(r)) => o.inspect.near = Some((pt, r)),
             (Some(_), None) => return Err("--near requires --radius R".into()),
@@ -1703,7 +1724,7 @@ fn print_diff(v: &DiffView<'_>) {
 }
 
 enum LoadedInput {
-    Part(Box<partup::Compiled>),
+    Part(std::sync::Arc<partup::Compiled>),
     Assembly(Box<partup::Assembly>),
     Step(Box<partup::LoadedStep>),
 }
@@ -1827,7 +1848,7 @@ fn load_any(
         for w in compiled.warnings() {
             emit_warn(&diagnostics::format_warning(path, &source, w));
         }
-        Ok(LoadedInput::Part(Box::new(compiled)))
+        Ok(LoadedInput::Part(std::sync::Arc::new(compiled)))
     }
 }
 
@@ -2113,6 +2134,60 @@ fn run(o: &Options) -> Result<bool, Failure> {
         return Ok(true);
     }
     if o.cmd == "inspect" {
+        if o.inspect_contract {
+            if is_step_path(&o.input) {
+                return Err(diagnostic(
+                    &o.input,
+                    "E_INPUT",
+                    "inspect --contract requires a Partdown assembly file (.asm or .part)",
+                ));
+            }
+            let src =
+                fs::read_to_string(&o.input).map_err(|e| diagnostic(&o.input, "E_INPUT", e))?;
+            let contract = partup::inspect_assembly_contract(
+                &src,
+                &o.input,
+                &o.overrides,
+                &BTreeMap::new(),
+                compile_opts,
+            )
+            .map_err(|e| diagnostics::model(&o.input, &src, &e))?;
+            if o.json {
+                let mut payload = cli_session::contract_to_json(&contract, o.compact);
+                if let Some(map) = payload.as_object_mut() {
+                    map.insert("ok".into(), serde_json::json!(true));
+                    map.insert("command".into(), serde_json::json!("inspect"));
+                    map.insert(
+                        "file".into(),
+                        serde_json::json!(o.input.display().to_string()),
+                    );
+                }
+                println!("{payload}");
+            } else {
+                println!(
+                    "Assembly contract: {} ({} components, {} joints, {} checks)",
+                    contract.name,
+                    contract.components.len(),
+                    contract.joints.len(),
+                    contract.checks.len()
+                );
+                for c in &contract.components {
+                    println!(
+                        "  {} ({}): required=[{}] published=[{}]{}",
+                        c.id,
+                        c.file,
+                        c.required_frames.join(", "),
+                        c.published_frames.join(", "),
+                        if c.missing_required_frames.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" MISSING=[{}]", c.missing_required_frames.join(", "))
+                        }
+                    );
+                }
+            }
+            return Ok(true);
+        }
         let mut warnings = Vec::new();
         let loaded = load_any(&o.input, &o.overrides, compile_opts, &mut warnings, o.json)?;
         let g = loaded.measurements();

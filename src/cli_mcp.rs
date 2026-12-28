@@ -192,7 +192,7 @@ fn tool_definitions() -> Value {
                 "renders": {
                     "type": "array",
                     "description": "Zero or more diagnostic PNG views rendered from one shared tessellation.",
-                    "items": render_item_schema
+                    "items": render_item_schema.clone()
                 },
                 "diff_against": { "type": "string", "description": "Optional reference .step or .part path to diff against." },
                 "diff_against_result": { "type": "string", "description": "Optional immutable revision ID (e.g. 'rev-1' or 'last_good') to diff against in memory." },
@@ -259,7 +259,60 @@ fn tool_definitions() -> Value {
             }
         }
     });
-    Value::Array(vec![build_verify_render, inspect, diff, docs])
+    let assembly_contract = json!({
+        "name": "assembly_contract",
+        "description": "Extract a Partdown assembly's machine-readable interface contract without building 3D geometry: published parameters, required frames per component (from joints and pin_slots), published frames, missing required frames, joint graph, and collision/clearance check bindings.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": { "type": "string", "description": "Optional session identifier (default 'default') used when resolving 'last_good' inside component_results." },
+                "request_id": { "type": "string", "description": "Optional caller correlation ID echoed back in the response." },
+                "path": { "type": "string", "description": "Path to a Partdown assembly file (.asm or .part)." },
+                "source": { "type": "string", "description": "Optional inline Partdown assembly source." },
+                "base_dir": { "type": "string", "description": "Optional directory for sibling components when using inline 'source'." },
+                "overrides": { "type": "object", "additionalProperties": { "type": "number" }, "description": "Optional assembly parameter overrides." },
+                "component_results": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Map of component id or sibling filename to an immutable stored result_id (cross-session)." },
+                "component_sources": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Map of component id or sibling filename to candidate inline Partdown source." },
+                "compact": { "type": "boolean", "default": true }
+            }
+        }
+    });
+    let assembly_integrate = json!({
+        "name": "assembly_integrate",
+        "description": "Integrate a Partdown assembly against pinned in-memory component revisions (result_id or inline source) using cached component B-reps and selective pairwise collision/clearance validation. Reports reused vs changed/moved components, interface frame drift, spatially affected pairs (even when mounting frames do not move), all 3D collision locations, affected components to notify, and stores an immutable integrated result_id.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": { "type": "string", "description": "Optional coordinator session identifier (default 'default')." },
+                "input_revision": { "type": "integer", "minimum": 0, "description": "Optional monotonic caller revision counter (rejects stale edits with E_STALE)." },
+                "request_id": { "type": "string", "description": "Optional caller correlation ID echoed back in the response." },
+                "path": { "type": "string", "description": "Path to a Partdown assembly file (.asm or .part)." },
+                "source": { "type": "string", "description": "Optional inline Partdown assembly source." },
+                "base_dir": { "type": "string", "description": "Optional directory for sibling components when using inline 'source'." },
+                "overrides": { "type": "object", "additionalProperties": { "type": "number" } },
+                "component_results": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Map of component id or sibling filename to an immutable stored result_id from any session." },
+                "component_sources": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Map of component id or sibling filename to inline candidate Partdown source." },
+                "baseline_result_id": { "type": "string", "description": "Optional previous integrated assembly result_id (or 'last_good') for selective validation and interface drift diffing." },
+                "output_step": { "type": "string", "description": "Optional path to write the integrated AP214 assembly STEP." },
+                "renders": {
+                    "type": "array",
+                    "description": "Optional diagnostic PNG views rendered from the integrated assembly.",
+                    "items": render_item_schema
+                },
+                "force": { "type": "boolean", "default": false },
+                "compact": { "type": "boolean", "default": true },
+                "clear_cache": { "type": "boolean", "default": false }
+            }
+        }
+    });
+    Value::Array(vec![
+        build_verify_render,
+        inspect,
+        diff,
+        docs,
+        assembly_contract,
+        assembly_integrate,
+    ])
 }
 
 fn jsonrpc_result(id: Value, result: Value) -> Value {
@@ -355,7 +408,7 @@ fn handle_mcp_request(engine: &mut SessionEngine, raw: &str) -> Option<Value> {
                         "name": "partup",
                         "version": env!("CARGO_PKG_VERSION")
                     },
-                    "instructions": "PartUp native Partdown 2/3 CAD server with persistent B-rep prefix caching. Use `build_verify_render` to compile, audit, export STEP, and render diagnostic PNGs in one call; `inspect` for analytic surfaces, edges, stacks/blends/cavities, and survey; `diff` to compare revisions; `docs` for canonical Partdown 2/3 syntax."
+                    "instructions": "PartUp native Partdown 2/3 CAD server with persistent B-rep prefix and component caches. Use `build_verify_render` to compile, audit, export STEP, and render diagnostic PNGs in one call; `inspect` for analytic surfaces, edges, stacks/blends/cavities, and survey; `diff` to compare revisions; `docs` for canonical Partdown 2/3 syntax; `assembly_contract` to inspect required/published component interfaces; and `assembly_integrate` to selectively validate multi-agent component revisions."
                 }),
             ))
         }
@@ -381,7 +434,12 @@ fn handle_mcp_request(engine: &mut SessionEngine, raw: &str) -> Option<Value> {
             };
             if !matches!(
                 tool_name,
-                "build_verify_render" | "inspect" | "diff" | "docs"
+                "build_verify_render"
+                    | "inspect"
+                    | "diff"
+                    | "docs"
+                    | "assembly_contract"
+                    | "assembly_integrate"
             ) {
                 return Some(jsonrpc_error(
                     req_id,

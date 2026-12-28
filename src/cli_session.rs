@@ -164,6 +164,7 @@ struct SessionState {
     latest_input_revision: Option<u64>,
     last_good_id: Option<String>,
     revision_ids: Vec<String>,
+    good_revision_ids: Vec<String>,
 }
 
 /// Long-lived stateful compilation, inspection, diff, and rendering engine.
@@ -177,6 +178,8 @@ struct SessionState {
 ///   `last_good_id`).
 pub struct SessionEngine {
     cache: partup::IncrementalCache,
+    component_cache: partup::ComponentCache,
+    assembly_baselines: BTreeMap<String, Arc<partup::AssemblyBaseline>>,
     step_cache: Vec<CachedStep>,
     step_cache_bytes: usize,
     max_step_cache_bytes: usize,
@@ -193,12 +196,17 @@ pub struct SessionEngine {
 impl SessionEngine {
     pub fn new(max_cache_bytes: usize, max_import_bytes: Option<u64>) -> Self {
         let bounded = max_cache_bytes.max(1024 * 1024);
-        let brep_budget = (bounded / 2).max(512 * 1024);
-        let remaining = bounded.saturating_sub(brep_budget);
-        let step_budget = (remaining / 2).max(256 * 1024);
-        let rev_budget = remaining.saturating_sub(step_budget).max(256 * 1024);
+        let brep_budget = (bounded * 3 / 8).max(384 * 1024);
+        let comp_budget = (bounded / 4).max(256 * 1024);
+        let remaining = bounded
+            .saturating_sub(brep_budget)
+            .saturating_sub(comp_budget);
+        let step_budget = (remaining / 2).max(192 * 1024);
+        let rev_budget = remaining.saturating_sub(step_budget).max(192 * 1024);
         Self {
             cache: partup::IncrementalCache::with_limits(partup::DEFAULT_MAX_ENTRIES, brep_budget),
+            component_cache: partup::ComponentCache::with_limits(64, comp_budget),
+            assembly_baselines: BTreeMap::new(),
             step_cache: Vec::new(),
             step_cache_bytes: 0,
             max_step_cache_bytes: step_budget,
@@ -221,6 +229,8 @@ impl SessionEngine {
             "diff" => self.op_diff(params),
             "docs" => self.op_docs(params),
             "revisions" => self.op_revisions(params),
+            "assembly_contract" => self.op_assembly_contract(params),
+            "assembly_integrate" => self.op_assembly_integrate(params),
             "status" => SessionReply {
                 payload: json!({
                     "ok": true,
@@ -229,6 +239,8 @@ impl SessionEngine {
                     "requests": self.requests,
                     "cache_entries": self.cache.entries(),
                     "retained_bytes": self.cache.retained_bytes(),
+                    "component_cache_entries": self.component_cache.len(),
+                    "component_cache_bytes": self.component_cache.approx_bytes(),
                     "step_cache_entries": self.step_cache.len(),
                     "step_cache_bytes": self.step_cache_bytes,
                     "stored_revisions": self.revisions.len(),
@@ -244,6 +256,7 @@ impl SessionEngine {
                         "ok": true,
                         "op": "clear_cache",
                         "cache_entries": 0,
+                        "component_cache_entries": 0,
                         "step_cache_entries": 0,
                         "stored_revisions": 0,
                     }),
@@ -253,7 +266,7 @@ impl SessionEngine {
             other => usage_error(
                 other,
                 format!(
-                    "unknown session operation '{other}'; expected build_verify_render, inspect, diff, docs, revisions, status, or clear_cache"
+                    "unknown session operation '{other}'; expected build_verify_render, inspect, diff, docs, revisions, assembly_contract, assembly_integrate, status, or clear_cache"
                 ),
             ),
         }
@@ -261,6 +274,8 @@ impl SessionEngine {
 
     fn clear_all_caches(&mut self) {
         self.cache.clear();
+        self.component_cache.clear();
+        self.assembly_baselines.clear();
         self.step_cache.clear();
         self.step_cache_bytes = 0;
         self.revisions.clear();
@@ -268,6 +283,7 @@ impl SessionEngine {
         for st in self.sessions.values_mut() {
             st.last_good_id = None;
             st.revision_ids.clear();
+            st.good_revision_ids.clear();
         }
     }
 
@@ -309,6 +325,14 @@ impl SessionEngine {
     }
 
     fn store_revision(&mut self, rev: StoredRevision) -> Option<String> {
+        self.store_revision_with_flag(rev, true)
+    }
+
+    fn store_revision_with_flag(
+        &mut self,
+        rev: StoredRevision,
+        update_last_good: bool,
+    ) -> Option<String> {
         let id = rev.result_id.clone();
         let approx = rev.approx_bytes;
         let session_id = rev.session_id.clone();
@@ -323,17 +347,22 @@ impl SessionEngine {
         {
             let evicted = self.revisions.remove(0);
             self.revision_bytes = self.revision_bytes.saturating_sub(evicted.approx_bytes);
+            self.assembly_baselines.remove(&evicted.result_id);
             if let Some(st) = self.sessions.get_mut(&evicted.session_id) {
                 st.revision_ids.retain(|rid| rid != &evicted.result_id);
+                st.good_revision_ids.retain(|rid| rid != &evicted.result_id);
                 if st.last_good_id.as_deref() == Some(evicted.result_id.as_str()) {
-                    st.last_good_id = st.revision_ids.last().cloned();
+                    st.last_good_id = st.good_revision_ids.last().cloned();
                 }
             }
         }
         self.revision_bytes = self.revision_bytes.saturating_add(approx);
         self.revisions.push(Arc::new(rev));
         let st = self.sessions.entry(session_id).or_default();
-        st.last_good_id = Some(id.clone());
+        if update_last_good {
+            st.last_good_id = Some(id.clone());
+            st.good_revision_ids.push(id.clone());
+        }
         st.revision_ids.push(id.clone());
         Some(id)
     }
@@ -463,7 +492,7 @@ impl SessionEngine {
             warnings.push(diagnostics::format_warning(display_path, source, w));
         }
         let imports = collect_part_imports(&part, anchor_path, self.max_import_bytes);
-        Ok((CompiledDocument::Part(Box::new(compiled)), imports))
+        Ok((CompiledDocument::Part(Arc::new(compiled)), imports))
     }
 
     fn load_input_cached(
@@ -2236,6 +2265,826 @@ impl SessionEngine {
         }
     }
 
+    fn parse_component_overrides(
+        &mut self,
+        obj: &Map<String, Value>,
+        session_id: &str,
+    ) -> Result<BTreeMap<String, partup::ComponentOverride>, String> {
+        let mut out: BTreeMap<String, partup::ComponentOverride> = BTreeMap::new();
+        if let Some(val) = obj.get("component_results").filter(|v| !v.is_null()) {
+            let Some(map) = val.as_object() else {
+                return Err(
+                    "'component_results' must be an object mapping component id/file to result_id"
+                        .into(),
+                );
+            };
+            for (key, v) in map {
+                partup::validate_override_key(key).map_err(|e| e.to_string())?;
+                let Some(rid_raw) = v.as_str() else {
+                    return Err(format!(
+                        "component_results['{key}'] must be a string result_id"
+                    ));
+                };
+                let rev = self.get_revision(session_id, rid_raw)?;
+                let (compiled, is_assembly) = match &rev.loaded {
+                    LoadedInput::Part(arc) => {
+                        // Only reuse a pre-compiled Arc<Compiled> directly when the revision had no
+                        // external sibling file dependencies (which could have changed on disk).
+                        let reusable = rev.dependencies.imports.is_empty().then(|| Arc::clone(arc));
+                        (reusable, false)
+                    }
+                    LoadedInput::Assembly(_) => (None, true),
+                    LoadedInput::Step(_) => {
+                        return Err(format!(
+                            "component_results['{key}'] refers to a STEP revision, not a Partdown component"
+                        ));
+                    }
+                };
+                out.insert(
+                    key.clone(),
+                    partup::ComponentOverride {
+                        source: rev.source.clone(),
+                        compiled,
+                        compiled_overrides: rev.overrides.clone(),
+                        is_assembly,
+                        result_id: Some(rev.result_id.clone()),
+                    },
+                );
+            }
+        }
+        if let Some(val) = obj.get("component_sources").filter(|v| !v.is_null()) {
+            let Some(map) = val.as_object() else {
+                return Err("'component_sources' must be an object mapping component id/file to Partdown source".into());
+            };
+            for (key, v) in map {
+                partup::validate_override_key(key).map_err(|e| e.to_string())?;
+                if out.contains_key(key) {
+                    return Err(format!(
+                        "component '{key}' cannot appear in both 'component_results' and 'component_sources'"
+                    ));
+                }
+                let Some(src) = v.as_str() else {
+                    return Err(format!("component_sources['{key}'] must be a string"));
+                };
+                let is_assembly = partup::is_assembly(src);
+                out.insert(
+                    key.clone(),
+                    partup::ComponentOverride {
+                        source: src.to_owned(),
+                        compiled: None,
+                        compiled_overrides: BTreeMap::new(),
+                        is_assembly,
+                        result_id: None,
+                    },
+                );
+            }
+        }
+        Ok(out)
+    }
+
+    fn op_assembly_contract(&mut self, params: &Value) -> SessionReply {
+        let Some(obj) = params.as_object() else {
+            return usage_error("assembly_contract", "params must be a JSON object");
+        };
+        let session_id = match parse_opt_str(obj, "session_id") {
+            Ok(Some(s)) if !s.trim().is_empty() => s.trim().to_owned(),
+            Ok(Some(_)) => {
+                return usage_error("assembly_contract", "'session_id' must be non-empty");
+            }
+            Ok(None) => DEFAULT_SESSION_ID.to_owned(),
+            Err(e) => return usage_error("assembly_contract", e),
+        };
+        let request_id = match parse_opt_str(obj, "request_id") {
+            Ok(v) => v.map(str::to_owned),
+            Err(e) => return usage_error("assembly_contract", e),
+        };
+        let compact = match parse_opt_bool(obj, "compact") {
+            Ok(v) => v.unwrap_or(true),
+            Err(e) => return usage_error("assembly_contract", e),
+        };
+        let path_buf = match parse_opt_str(obj, "path") {
+            Ok(v) => v.map(PathBuf::from),
+            Err(e) => return usage_error("assembly_contract", e),
+        };
+        let base_dir = match parse_opt_str(obj, "base_dir") {
+            Ok(v) => v.map(PathBuf::from),
+            Err(e) => return usage_error("assembly_contract", e),
+        };
+        let source_inline = match parse_opt_str(obj, "source") {
+            Ok(v) => v.map(str::to_owned),
+            Err(e) => return usage_error("assembly_contract", e),
+        };
+        let overrides = match parse_overrides(obj.get("overrides")) {
+            Ok(v) => v,
+            Err(e) => return usage_error("assembly_contract", e),
+        };
+        let component_overrides = match self.parse_component_overrides(obj, &session_id) {
+            Ok(v) => v,
+            Err(e) => return usage_error("assembly_contract", e),
+        };
+        let (anchor, src) = match (path_buf.as_deref(), source_inline) {
+            (Some(p), Some(src)) => (p.to_path_buf(), src),
+            (None, Some(src)) => {
+                let Some(dir) = base_dir else {
+                    return usage_error(
+                        "assembly_contract",
+                        "inline assembly 'source' requires 'path' or 'base_dir' to resolve components",
+                    );
+                };
+                if !dir.is_dir() {
+                    return usage_error(
+                        "assembly_contract",
+                        format!("'base_dir' is not an existing directory: {}", dir.display()),
+                    );
+                }
+                (dir, src)
+            }
+            (Some(p), None) => match fs::read_to_string(p) {
+                Ok(src) => (p.to_path_buf(), src),
+                Err(e) => {
+                    return session_error_reply(
+                        "assembly_contract",
+                        p,
+                        diagnostics::diagnostic(p, "E_INPUT", e),
+                        Vec::new(),
+                        &session_id,
+                        None,
+                        request_id.as_deref(),
+                        None,
+                    );
+                }
+            },
+            (None, None) => {
+                return usage_error("assembly_contract", "expected 'path' or 'source'");
+            }
+        };
+        let display_path = if anchor.is_dir() {
+            Path::new("<inline.asm>")
+        } else {
+            anchor.as_path()
+        };
+        match partup::inspect_assembly_contract(
+            &src,
+            &anchor,
+            &overrides,
+            &component_overrides,
+            self.compile_opts(),
+        ) {
+            Ok(contract) => {
+                let mut payload = contract_to_json(&contract, compact);
+                if let Some(map) = payload.as_object_mut() {
+                    map.insert("ok".into(), json!(true));
+                    map.insert("op".into(), json!("assembly_contract"));
+                    map.insert("session_id".into(), json!(session_id));
+                    if let Some(ref req) = request_id {
+                        map.insert("request_id".into(), json!(req));
+                    }
+                }
+                SessionReply {
+                    payload,
+                    images: Vec::new(),
+                }
+            }
+            Err(e) => session_error_reply(
+                "assembly_contract",
+                display_path,
+                diagnostics::model(display_path, &src, &e),
+                Vec::new(),
+                &session_id,
+                None,
+                request_id.as_deref(),
+                None,
+            ),
+        }
+    }
+
+    fn op_assembly_integrate(&mut self, params: &Value) -> SessionReply {
+        let t0 = Instant::now();
+        let Some(obj) = params.as_object() else {
+            return usage_error("assembly_integrate", "params must be a JSON object");
+        };
+        let session_id = match parse_opt_str(obj, "session_id") {
+            Ok(Some(s)) if !s.trim().is_empty() => s.trim().to_owned(),
+            Ok(Some(_)) => {
+                return usage_error("assembly_integrate", "'session_id' must be non-empty");
+            }
+            Ok(None) => DEFAULT_SESSION_ID.to_owned(),
+            Err(e) => return usage_error("assembly_integrate", e),
+        };
+        let input_revision = match parse_opt_u64(obj, "input_revision") {
+            Ok(v) => v,
+            Err(e) => return usage_error("assembly_integrate", e),
+        };
+        let request_id = match parse_opt_str(obj, "request_id") {
+            Ok(v) => v.map(str::to_owned),
+            Err(e) => return usage_error("assembly_integrate", e),
+        };
+        let compact = match parse_opt_bool(obj, "compact") {
+            Ok(v) => v.unwrap_or(true),
+            Err(e) => return usage_error("assembly_integrate", e),
+        };
+        let force = match parse_opt_bool(obj, "force") {
+            Ok(v) => v.unwrap_or(false),
+            Err(e) => return usage_error("assembly_integrate", e),
+        };
+        let clear_cache = match parse_opt_bool(obj, "clear_cache") {
+            Ok(v) => v.unwrap_or(false),
+            Err(e) => return usage_error("assembly_integrate", e),
+        };
+        let path_buf = match parse_opt_str(obj, "path") {
+            Ok(v) => v.map(PathBuf::from),
+            Err(e) => return usage_error("assembly_integrate", e),
+        };
+        let base_dir = match parse_opt_str(obj, "base_dir") {
+            Ok(v) => v.map(PathBuf::from),
+            Err(e) => return usage_error("assembly_integrate", e),
+        };
+        let source_inline = match parse_opt_str(obj, "source") {
+            Ok(v) => v.map(str::to_owned),
+            Err(e) => return usage_error("assembly_integrate", e),
+        };
+        let output_step = match parse_opt_str(obj, "output_step") {
+            Ok(v) => v.map(PathBuf::from),
+            Err(e) => return usage_error("assembly_integrate", e),
+        };
+        let baseline_req = match parse_opt_str(obj, "baseline_result_id") {
+            Ok(v) => v.map(str::to_owned),
+            Err(e) => return usage_error("assembly_integrate", e),
+        };
+        let overrides = match parse_overrides(obj.get("overrides")) {
+            Ok(v) => v,
+            Err(e) => return usage_error("assembly_integrate", e),
+        };
+        let render_specs = match parse_render_specs(obj.get("renders"), force) {
+            Ok(v) => v,
+            Err(e) => return usage_error("assembly_integrate", e),
+        };
+
+        let mut prior_last_good_id = self
+            .sessions
+            .get(&session_id)
+            .and_then(|s| s.last_good_id.clone());
+
+        if let Some(rev_num) = input_revision
+            && let Some(latest) = self
+                .sessions
+                .get(&session_id)
+                .and_then(|s| s.latest_input_revision)
+            && rev_num < latest
+        {
+            let mut payload = json!({
+                "ok": false,
+                "op": "assembly_integrate",
+                "session_id": session_id,
+                "input_revision": rev_num,
+                "superseded_by_revision": latest,
+                "stale": true,
+                "warnings": [],
+                "errors": [{
+                    "code": "E_STALE",
+                    "message": format!(
+                        "input_revision {rev_num} is older than session '{session_id}' latest revision {latest}"
+                    ),
+                }],
+            });
+            if let Some(ref req) = request_id {
+                payload
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("request_id".into(), json!(req));
+            }
+            if let Some(ref lg) = prior_last_good_id {
+                payload
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("last_good_id".into(), json!(lg));
+            }
+            return SessionReply {
+                payload,
+                images: Vec::new(),
+            };
+        }
+
+        // Resolve component overrides and baseline before any clear_cache wipes stored revisions.
+        let component_overrides = match self.parse_component_overrides(obj, &session_id) {
+            Ok(v) => v,
+            Err(e) => return usage_error("assembly_integrate", e),
+        };
+        let mut baseline: Option<Arc<partup::AssemblyBaseline>> = if let Some(ref bid) =
+            baseline_req
+        {
+            let resolved = match self.resolve_revision_id(&session_id, bid) {
+                Ok(r) => r,
+                Err(e) => return usage_error("assembly_integrate", e),
+            };
+            match self.assembly_baselines.get(&resolved) {
+                Some(b) => Some(Arc::clone(b)),
+                None => {
+                    return usage_error(
+                        "assembly_integrate",
+                        format!(
+                            "baseline_result_id '{resolved}' is not a stored assembly integration"
+                        ),
+                    );
+                }
+            }
+        } else {
+            prior_last_good_id
+                .as_deref()
+                .and_then(|id| self.assembly_baselines.get(id).cloned())
+        };
+
+        let (anchor, src) = match (path_buf.as_deref(), source_inline) {
+            (Some(p), Some(src)) => (p.to_path_buf(), src),
+            (None, Some(src)) => {
+                let Some(dir) = base_dir else {
+                    return usage_error(
+                        "assembly_integrate",
+                        "inline assembly 'source' requires 'path' or 'base_dir' to resolve components",
+                    );
+                };
+                if !dir.is_dir() {
+                    return usage_error(
+                        "assembly_integrate",
+                        format!("'base_dir' is not an existing directory: {}", dir.display()),
+                    );
+                }
+                (dir, src)
+            }
+            (Some(p), None) => match fs::read_to_string(p) {
+                Ok(src) => (p.to_path_buf(), src),
+                Err(e) => {
+                    return session_error_reply(
+                        "assembly_integrate",
+                        p,
+                        diagnostics::diagnostic(p, "E_INPUT", e),
+                        Vec::new(),
+                        &session_id,
+                        input_revision,
+                        request_id.as_deref(),
+                        prior_last_good_id.as_deref(),
+                    );
+                }
+            },
+            (None, None) => {
+                return usage_error("assembly_integrate", "expected 'path' or 'source'");
+            }
+        };
+        let display_path = if anchor.is_dir() {
+            Path::new("<inline.asm>")
+        } else {
+            anchor.as_path()
+        };
+
+        // Protect the assembly file AND every referenced sibling component file against
+        // accidental overwrite by output_step or disk render paths.
+        let mut protected_owned: Vec<PathBuf> = Vec::new();
+        if let Some(ref p) = path_buf {
+            protected_owned.push(p.clone());
+        }
+        if let Some(root) = resolve_anchor_root(Some(&anchor)) {
+            for (name, _) in scan_assembly_import_names(&src) {
+                let candidate = root.join(&name);
+                if candidate.symlink_metadata().is_ok() {
+                    protected_owned.push(candidate);
+                }
+            }
+        }
+        let protected_inputs: Vec<&Path> = protected_owned.iter().map(PathBuf::as_path).collect();
+        let mut requested_outputs: Vec<(&Path, bool)> = Vec::new();
+        if let Some(ref out_p) = output_step {
+            requested_outputs.push((out_p.as_path(), force));
+        }
+        for spec in &render_specs {
+            if let Some(ref out_p) = spec.output {
+                requested_outputs.push((out_p.as_path(), spec.force));
+            }
+        }
+        if let Err((code, path, msg)) = validate_output_paths(&requested_outputs, &protected_inputs)
+        {
+            if let Some(p) = path {
+                return session_error_reply(
+                    "assembly_integrate",
+                    display_path,
+                    diagnostics::diagnostic(p, code, msg),
+                    Vec::new(),
+                    &session_id,
+                    input_revision,
+                    request_id.as_deref(),
+                    prior_last_good_id.as_deref(),
+                );
+            }
+            return usage_error("assembly_integrate", msg);
+        }
+
+        // Advance latest_input_revision only after all request arguments and paths validate cleanly.
+        if let Some(rev_num) = input_revision {
+            self.sessions
+                .entry(session_id.clone())
+                .or_default()
+                .latest_input_revision = Some(rev_num);
+        }
+
+        if clear_cache {
+            self.clear_all_caches();
+            prior_last_good_id = None;
+            if baseline_req.is_none() {
+                baseline = None;
+            }
+        }
+
+        let compile_opts = self.compile_opts();
+        let report = match partup::integrate_assembly(
+            &src,
+            &anchor,
+            &overrides,
+            &component_overrides,
+            baseline.as_deref(),
+            &mut self.component_cache,
+            compile_opts,
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                return session_error_reply(
+                    "assembly_integrate",
+                    display_path,
+                    diagnostics::model(display_path, &src, &e),
+                    Vec::new(),
+                    &session_id,
+                    input_revision,
+                    request_id.as_deref(),
+                    prior_last_good_id.as_deref(),
+                );
+            }
+        };
+
+        let mut warnings = Vec::new();
+        let mut images = Vec::new();
+        let mut staged: Vec<output::Pending<'_>> = Vec::new();
+
+        if let Some(ref out_path) = output_step {
+            let mut pending = match output::Pending::new(out_path, display_path, force) {
+                Ok(p) => p,
+                Err(errs) => {
+                    return session_error_reply(
+                        "assembly_integrate",
+                        display_path,
+                        errs,
+                        warnings,
+                        &session_id,
+                        input_revision,
+                        request_id.as_deref(),
+                        prior_last_good_id.as_deref(),
+                    );
+                }
+            };
+            let data = match report.assembly.export_step() {
+                Ok(s) => s,
+                Err(e) => {
+                    return session_error_reply(
+                        "assembly_integrate",
+                        display_path,
+                        diagnostics::diagnostic(display_path, "E_EXPORT", e),
+                        warnings,
+                        &session_id,
+                        input_revision,
+                        request_id.as_deref(),
+                        prior_last_good_id.as_deref(),
+                    );
+                }
+            };
+            if let Err(errs) = pending.stage(data.as_bytes()) {
+                return session_error_reply(
+                    "assembly_integrate",
+                    display_path,
+                    errs,
+                    warnings,
+                    &session_id,
+                    input_revision,
+                    request_id.as_deref(),
+                    prior_last_good_id.as_deref(),
+                );
+            }
+            staged.push(pending);
+        }
+
+        let mut render_results = Vec::new();
+        if !render_specs.is_empty() {
+            let preview = match report.assembly.prepare_preview() {
+                Ok(p) => p,
+                Err(e) => {
+                    return session_error_reply(
+                        "assembly_integrate",
+                        display_path,
+                        diagnostics::diagnostic(display_path, "E_RENDER", e),
+                        warnings,
+                        &session_id,
+                        input_revision,
+                        request_id.as_deref(),
+                        prior_last_good_id.as_deref(),
+                    );
+                }
+            };
+            for spec in &render_specs {
+                match render_from_preview(
+                    &preview,
+                    spec,
+                    display_path,
+                    &mut warnings,
+                    &mut images,
+                    &mut staged,
+                ) {
+                    Ok(meta) => render_results.push(meta),
+                    Err(errs) => {
+                        return session_error_reply(
+                            "assembly_integrate",
+                            display_path,
+                            errs,
+                            warnings,
+                            &session_id,
+                            input_revision,
+                            request_id.as_deref(),
+                            prior_last_good_id.as_deref(),
+                        );
+                    }
+                }
+            }
+        }
+
+        // Commit disk outputs atomically only when all declared assembly checks pass;
+        // when checks fail, drop staged disk files (leaving inline PNG renders intact).
+        let committed_disk_outputs = report.passed;
+        if committed_disk_outputs {
+            for pending in staged {
+                if let Err(errs) = pending.commit() {
+                    return session_error_reply(
+                        "assembly_integrate",
+                        display_path,
+                        errs,
+                        warnings,
+                        &session_id,
+                        input_revision,
+                        request_id.as_deref(),
+                        prior_last_good_id.as_deref(),
+                    );
+                }
+            }
+        } else {
+            drop(staged);
+            for item in &mut render_results {
+                if let Some(m) = item.as_object_mut() {
+                    m.remove("output");
+                }
+            }
+        }
+
+        let g = report.assembly.measurements.clone();
+        let topology = report.assembly.topology();
+        let faces = report.assembly.faces;
+        let name = report.assembly.name.clone();
+        let checks_json: Vec<Value> = report
+            .assembly
+            .checks
+            .iter()
+            .map(|c| {
+                let mut m = Map::new();
+                m.insert("name".into(), json!(c.name));
+                m.insert("kind".into(), json!(c.kind));
+                m.insert("passed".into(), json!(c.passed));
+                if let Some(v) = c.measured {
+                    m.insert("measured".into(), json!(v));
+                }
+                if let Some(v) = c.limit {
+                    m.insert("limit".into(), json!(v));
+                }
+                if let Some(ref u) = c.unit {
+                    m.insert("unit".into(), json!(u));
+                }
+                m.insert("detail".into(), json!(c.detail));
+                if let Some(loc) = c.location_mm {
+                    m.insert("location_mm".into(), json!(loc));
+                }
+                Value::Object(m)
+            })
+            .collect();
+
+        let overridden_files: BTreeSet<&str> = report
+            .components
+            .iter()
+            .filter(|c| c.overridden)
+            .map(|c| c.file.as_str())
+            .collect();
+        let mut imports: Vec<RevisionImportDep> =
+            collect_assembly_imports(&src, Some(&anchor), self.max_import_bytes)
+                .into_iter()
+                .filter(|d| !overridden_files.contains(d.file.as_str()))
+                .collect();
+        for c in &report.components {
+            if c.overridden && !imports.iter().any(|d| d.file == c.file) {
+                imports.push(RevisionImportDep {
+                    file: c.file.clone(),
+                    bytes: 0,
+                    content_hash: c.source_hash.clone(),
+                });
+            }
+        }
+        let deps = RevisionDependencies {
+            parameters: report
+                .assembly
+                .parameters
+                .iter()
+                .map(|p| {
+                    let overridden = overrides.contains_key(&p.name);
+                    RevisionParamDep {
+                        name: p.name.clone(),
+                        value: overrides.get(&p.name).copied().unwrap_or(p.default),
+                        default: p.default,
+                        overridden,
+                    }
+                })
+                .collect(),
+            frames: report
+                .assembly
+                .frames
+                .iter()
+                .map(|(fnm, fr)| RevisionFrameDep {
+                    name: fnm.clone(),
+                    origin_mm: fr.origin,
+                    x: fr.x,
+                    z: fr.z,
+                })
+                .collect(),
+            imports,
+        };
+
+        let passed = report.passed;
+        let snapshot_fingerprint = report.snapshot_fingerprint;
+        let baseline_arc = Arc::new(report.baseline);
+        let components_json: Vec<Value> = report
+            .components
+            .iter()
+            .map(|c| {
+                if compact {
+                    json!({
+                        "id": c.id,
+                        "file": c.file,
+                        "bbox_min_mm": c.bbox_min_mm,
+                        "bbox_max_mm": c.bbox_max_mm,
+                        "source_hash": c.source_hash,
+                        "result_id": c.result_id,
+                        "reused_from_cache": c.reused_from_cache,
+                        "overridden": c.overridden,
+                    })
+                } else {
+                    json!({
+                        "id": c.id,
+                        "file": c.file,
+                        "bbox_min_mm": c.bbox_min_mm,
+                        "bbox_max_mm": c.bbox_max_mm,
+                        "source_hash": c.source_hash,
+                        "result_id": c.result_id,
+                        "reused_from_cache": c.reused_from_cache,
+                        "overridden": c.overridden,
+                        "frames": c.world_frames.keys().collect::<Vec<_>>(),
+                    })
+                }
+            })
+            .collect();
+
+        let interface_changes_json: Vec<Value> = report
+            .interface_changes
+            .iter()
+            .map(|ic| {
+                let moved: Vec<Value> = ic
+                    .moved_frames
+                    .iter()
+                    .map(|d| {
+                        json!({
+                            "name": d.name,
+                            "origin_delta_mm": d.origin_delta_mm,
+                            "axis_angle_deg": d.axis_angle_deg,
+                            "required": d.required,
+                        })
+                    })
+                    .collect();
+                json!({
+                    "component": ic.component,
+                    "added_frames": ic.added_frames,
+                    "removed_frames": ic.removed_frames,
+                    "moved_frames": moved,
+                    "required_frames_unchanged": ic.required_frames_unchanged,
+                })
+            })
+            .collect();
+
+        let collisions_json: Vec<Value> = report
+            .collisions
+            .iter()
+            .map(|c| {
+                json!({
+                    "a": c.a,
+                    "b": c.b,
+                    "overlap_bbox_min_mm": c.overlap_bbox_min_mm,
+                    "overlap_bbox_max_mm": c.overlap_bbox_max_mm,
+                    "location_mm": c.location_mm,
+                })
+            })
+            .collect();
+
+        // Store the integrated assembly revision so agents can inspect/render/diff it;
+        // only advance `last_good_id` when all declared assembly checks passed.
+        self.next_rev_seq += 1;
+        let rid = format!("rev-{}", self.next_rev_seq);
+        let approx_bytes = src
+            .len()
+            .saturating_add(faces.saturating_mul(2048))
+            .max(8192);
+        let stored_id = self.store_revision_with_flag(
+            StoredRevision {
+                result_id: rid,
+                session_id: session_id.clone(),
+                input_revision,
+                name: name.clone(),
+                source: src,
+                anchor_path: Some(anchor),
+                overrides,
+                measurements: g.clone(),
+                topology: topology.clone(),
+                mass: MassInfo::default(),
+                faces,
+                dependencies: deps,
+                loaded: LoadedInput::Assembly(Box::new(report.assembly)),
+                approx_bytes,
+            },
+            passed,
+        );
+        if let Some(ref sid) = stored_id {
+            self.assembly_baselines
+                .insert(sid.clone(), Arc::clone(&baseline_arc));
+        } else {
+            warnings.push(format!(
+                "integrated assembly revision exceeded revision store budget ({} bytes); result_id omitted",
+                self.max_revision_bytes
+            ));
+        }
+        let last_good_id = self
+            .sessions
+            .get(&session_id)
+            .and_then(|s| s.last_good_id.clone());
+
+        let mut payload = json!({
+            "ok": true,
+            "op": "assembly_integrate",
+            "passed": passed,
+            "session_id": session_id,
+            "result_id": stored_id,
+            "last_good_id": last_good_id,
+            "snapshot_fingerprint": snapshot_fingerprint,
+            "name": name,
+            "elapsed_ms": t0.elapsed().as_secs_f64() * 1000.0,
+            "components": components_json,
+            "changed_components": report.changed_components,
+            "moved_components": report.moved_components,
+            "reused_components": report.reused_components,
+            "interface_changes": interface_changes_json,
+            "spatially_affected_pairs": report.spatially_affected_pairs,
+            "collisions": collisions_json,
+            "checks": checks_json,
+            "rechecked_pairs": report.rechecked_pairs,
+            "reused_clean_pairs": report.reused_clean_pairs,
+            "affected_components": report.affected_components,
+            "measurements": {
+                "dimensions_mm": g.dimensions,
+                "bbox_min_mm": g.bbox_min,
+                "bbox_max_mm": g.bbox_max,
+                "volume_mm3": g.volume,
+                "centroid_mm": g.centroid,
+                "solids": g.solids,
+                "faces": faces,
+            },
+            "topology": {
+                "solids": topology.solids,
+                "genus": topology.genus,
+                "voids": topology.voids,
+            },
+            "warnings": warnings,
+        });
+        let map = payload.as_object_mut().unwrap();
+        if let Some(rev_num) = input_revision {
+            map.insert("input_revision".into(), json!(rev_num));
+        }
+        if let Some(ref req) = request_id {
+            map.insert("request_id".into(), json!(req));
+        }
+        if committed_disk_outputs && let Some(ref out_p) = output_step {
+            map.insert("output_step".into(), json!(out_p.display().to_string()));
+        }
+        if !render_results.is_empty() {
+            map.insert("renders".into(), Value::Array(render_results));
+        }
+        SessionReply { payload, images }
+    }
+
     fn as_solid_ref<'a>(&self, solid: &'a SessionSolid) -> partup::SolidRef<'a> {
         match solid {
             SessionSolid::Owned(l) => l.as_solid_ref(),
@@ -2255,8 +3104,126 @@ impl SessionEngine {
 }
 
 enum CompiledDocument {
-    Part(Box<partup::Compiled>),
+    Part(Arc<partup::Compiled>),
     Assembly(Box<partup::Assembly>),
+}
+
+pub(crate) fn contract_to_json(c: &partup::AssemblyContract, compact: bool) -> Value {
+    let params: Vec<Value> = c
+        .parameters
+        .iter()
+        .map(|p| {
+            json!({
+                "name": p.name,
+                "default": p.default,
+                "label": p.label,
+            })
+        })
+        .collect();
+    let components: Vec<Value> = c
+        .components
+        .iter()
+        .map(|comp| {
+            let pub_params: Vec<Value> = comp
+                .published_parameters
+                .iter()
+                .map(|p| {
+                    if compact {
+                        json!(p.name)
+                    } else {
+                        json!({
+                            "name": p.name,
+                            "type": format!("{:?}", p.kind),
+                            "label": p.label,
+                        })
+                    }
+                })
+                .collect();
+            let mut m = Map::new();
+            m.insert("id".into(), json!(comp.id));
+            m.insert("file".into(), json!(comp.file));
+            if !compact || comp.nested {
+                m.insert("nested".into(), json!(comp.nested));
+            }
+            if !compact || comp.copies != 1 {
+                m.insert("copies".into(), json!(comp.copies));
+            }
+            if let Some(ref mir) = comp.mirror {
+                m.insert("mirror".into(), json!(mir));
+            }
+            if let Some(ref h) = comp.source_hash {
+                m.insert("source_hash".into(), json!(h));
+            }
+            if comp.overridden {
+                m.insert("overridden".into(), json!(true));
+            }
+            m.insert("passed_parameters".into(), json!(comp.passed_parameters));
+            m.insert("published_parameters".into(), Value::Array(pub_params));
+            m.insert("required_frames".into(), json!(comp.required_frames));
+            m.insert("published_frames".into(), json!(comp.published_frames));
+            m.insert(
+                "missing_required_frames".into(),
+                json!(comp.missing_required_frames),
+            );
+            m.insert("connected_joints".into(), json!(comp.connected_joints));
+            m.insert(
+                "referenced_by_checks".into(),
+                json!(comp.referenced_by_checks),
+            );
+            if let Some(ref err) = comp.error {
+                m.insert("error".into(), json!(err));
+            }
+            Value::Object(m)
+        })
+        .collect();
+    let joints: Vec<Value> = c
+        .joints
+        .iter()
+        .map(|j| {
+            json!({
+                "name": j.name,
+                "kind": j.kind,
+                "parent": j.parent,
+                "child": j.child,
+                "parent_component": j.parent_component,
+                "parent_frame": j.parent_frame,
+                "child_component": j.child_component,
+                "child_frame": j.child_frame,
+                "same_way": j.same_way,
+                "angle_deg": j.angle_deg,
+                "travel_mm": j.travel_mm,
+            })
+        })
+        .collect();
+    let checks: Vec<Value> = c
+        .checks
+        .iter()
+        .map(|chk| {
+            json!({
+                "kind": chk.kind,
+                "components": chk.components,
+                "min_mm": chk.min_mm,
+            })
+        })
+        .collect();
+    let missing_total: usize = c
+        .components
+        .iter()
+        .map(|comp| comp.missing_required_frames.len())
+        .sum();
+    json!({
+        "name": c.name,
+        "version": match c.version {
+            partup::LanguageVersion::V2 => 2,
+            partup::LanguageVersion::V3 => 3,
+        },
+        "parameters": params,
+        "assembly_frames": c.assembly_frames,
+        "components": components,
+        "joints": joints,
+        "checks": checks,
+        "missing_required_frames_total": missing_total,
+    })
 }
 
 enum SessionSolid {

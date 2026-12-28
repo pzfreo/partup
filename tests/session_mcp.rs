@@ -138,7 +138,14 @@ part "Bracket" {
         .collect();
     assert_eq!(
         names,
-        vec!["build_verify_render", "inspect", "diff", "docs"]
+        vec![
+            "build_verify_render",
+            "inspect",
+            "diff",
+            "docs",
+            "assembly_contract",
+            "assembly_integrate",
+        ]
     );
 
     // 5. docs tool

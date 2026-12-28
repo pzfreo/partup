@@ -1,5 +1,6 @@
 //! Static poses. A joint maps a child attachment frame onto an already
 //! positioned parent frame. Solids are never fused at a joint.
+mod coordinate;
 mod pin_slot;
 use crate::parser::{DocumentKind, Reader, binding, document, document_header};
 use crate::{
@@ -9,6 +10,12 @@ use crate::{
         validate_sibling_name,
     },
     ir::{Frame, Measurements, Parameter, ParameterType, Plane},
+};
+pub use coordinate::{
+    AssemblyBaseline, AssemblyContract, AssemblyIntegrationReport, CheckContract, CollisionPair,
+    ComponentCache, ComponentContract, ComponentOverride, ContractParameter, FrameDrift,
+    InterfaceChange, JointContract, PlacedComponentInfo, inspect_assembly_contract,
+    integrate_assembly, validate_override_key,
 };
 use springrep::{geom::Surface, math::Vec3, measure, topo::Brep};
 use std::{
@@ -141,6 +148,8 @@ struct Use {
     span: usize,
 }
 struct Joint {
+    name: String,
+    kind: &'static str,
     motor: Option<String>,
     offset_a: Option<Frame>,
     offset_b: Option<Frame>,
@@ -314,13 +323,15 @@ fn joint(
     let mut pitch = None;
     let mut travel = 0.;
     let mut axial_limit = None;
-    let turn = if axial {
-        true
-    } else if slide || r.take("fixed") {
-        false
+    let (turn, kind) = if axial {
+        (true, "cylindrical")
+    } else if slide {
+        (false, "prismatic")
+    } else if r.take("fixed") {
+        (false, "fixed")
     } else {
         r.expect("revolute")?;
-        true
+        (true, "revolute")
     };
     r.expect("(")?;
     let parent = endpoint(r)?;
@@ -452,6 +463,8 @@ fn joint(
             .with_kind(ErrorKind::Model));
     }
     Ok(Joint {
+        name: id.to_owned(),
+        kind,
         motor,
         offset_a,
         offset_b,
