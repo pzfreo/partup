@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.16
+
+Patch release from main through 69d1446. See CHANGELOG.md for rounded `edges(near:)` witnesses (`#201`), transverse start-cap drilling orientation (`#202`), optional `countersink_angle:` (`#203`), arc-closed path sliver tolerance (`#205`), compact multi-turn circular helical sweeps and sibling `Brep` caching (`#206`), and coaxial spheroid double-cover `project_near` matching with coedge-UV off-seam revolution guards (`#200`). The 0.3.0 milestone remains separate.
+
 ## Coaxial spheroid double-cover matching & off-seam revolution guard (#200, post-0.2.15)
 
 - **Double-cover `project_near` matching & UV-based off-seam revolution guard (`src/step/revolve.rs`, `src/step.rs`, `#200`)**: On untrimmed `Surface::Revolution` faces of axis-crossing curves (such as oblate spheroids built from `ellipse(...) & rect(...)`), `Surface::project(p)` can land on the `(u + π, v_mirror)` mirror branch with flipped `surface.normal`, which caused `coaxial_congruent_boolean` to return `None` and fall through to `springrep::boolean`, emitting off-seam `SEAM_CURVE` entities (`u != 0 / 2π`) rejected by external STEP readers. `faces_geometrically_equal` now projects via `Surface::project_near(p, hint)` using an off-axis interior UV hint from `measure::face_uv_bounds` so double-covered surfaces always project onto the face's trimmed sheet with exact positive normal alignment (`na·nb >= 1 - 1e-5`). Added `revolve::has_off_seam_revolution` (inspecting coedge UVs via `body.coedge_uvs` strictly on `u`-seams where `|Δu| ≈ 2π`, ignoring parallel-circle `v`-seams and slits while catching `u = π` and general shifts) wired into `boolean_result_inner`, `recover_revolution_boolean`, `coaxial_congruent_boolean`, and `try_difference_all`. Verified in `src/step/revolve.rs` and `tests/public_forms.rs` (including `haecceity::step::read_step` mass verification).

@@ -1,5 +1,16 @@
 # PartUp releases
 
+## 0.2.16
+
+- Fixed `edges(near: [x, y, z])` to accept unambiguous rounded 3D witnesses within `1e-3 mm` (with `10×` disambiguation against ties and near-vertex points, rejecting points `> 1e-3 mm` cleanly) ([#201](https://github.com/pzfreo/partup/issues/201), [#207](https://github.com/pzfreo/partup/pull/207)).
+- Unified lower-cap local coordinate negation across `Statement::Drill`, `circular_floors`, and `Placement::Face` so holes on transverse `xz`/`yz` start and reversed end caps orient consistently with `back`, `left`, `bottom`, and `floor` ([#202](https://github.com/pzfreo/partup/issues/202), [#207](https://github.com/pzfreo/partup/pull/207)).
+- Added optional `countersink_angle: <angle>` (strictly in `(0, 180) deg`, defaulting to `90 deg`, requiring `countersink_d:`, mutually exclusive with counterbores) on `hole(...)` with exact cone depth and blind-depth validation ([#203](https://github.com/pzfreo/partup/issues/203), [#207](https://github.com/pzfreo/partup/pull/207)).
+- Eliminated closing sliver line segments on `path(...)` ending with `arc(end, center: ...)` within `1e-7 mm` radius tolerance via perpendicular-bisector center projection and aligned implicit closing threshold ([#205](https://github.com/pzfreo/partup/issues/205), [#209](https://github.com/pzfreo/partup/pull/209)).
+- Added compact C⁶ degree-`(7, 2)` rational NURBS helical sweeps (`helix::try_circle_helix`) for multi-turn single-circle profiles (~12× smaller STEP and control-point count on 128-turn coils, with coil self-intersection guards and cap frame parity) and per-compile `SiblingSolids` caching so imported `.part` solids are built once ([#206](https://github.com/pzfreo/partup/issues/206), [#209](https://github.com/pzfreo/partup/pull/209)).
+- Fixed double-cover `Surface::Revolution` projection normal flips in `coaxial_congruent_boolean` via `Surface::project_near` with off-axis interior UV hints, and added coedge-UV `has_off_seam_revolution` guards across `boolean_result_inner`, `recover_revolution_boolean`, `coaxial_congruent_boolean`, and `try_difference_all` so coincident tilted spheroid unions/intersections export valid aligned seams ([#200](https://github.com/pzfreo/partup/issues/200), [#210](https://github.com/pzfreo/partup/pull/210)).
+
+The default CLI includes AP242 and `survey` (`quiddity` `0.7.4`) and keeps experimental features off.
+
 ## 0.2.15
 
 - Added analytic degree-`(5, 2)` rational NURBS rolling-ball fillets on extruded elliptic-wall-to-plane loops (boss foot, through-hole rim, boss top rim, blind pocket floor, simultaneous multi-loop and opposing-end blends, non-XY/placed frames, and periodic or seam-split walls) preserving analytic elliptic extrusion walls and enforcing strict wall-height, inward minimum-curvature-radius, and adaptive 2D clearance checks ([#198](https://github.com/pzfreo/partup/issues/198), [#204](https://github.com/pzfreo/partup/pull/204)).
