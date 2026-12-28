@@ -552,6 +552,41 @@ fn hash_motion(h: &mut Fnv64, motion: &Motion) {
             h.write_bytes(&thick_back.to_bits().to_le_bytes());
             let _ = write!(h, ";{frame:?};{scale:?};");
         }
+        Motion::CurvedSkin {
+            rows,
+            thick_front,
+            thick_back,
+        } => {
+            h.write_bytes(b"CurvedSkin:");
+            h.write_bytes(&(rows.len() as u64).to_le_bytes());
+            for row in rows {
+                h.write_bytes(&(row.len() as u64).to_le_bytes());
+                for pt in row {
+                    for v in pt {
+                        h.write_bytes(&v.to_bits().to_le_bytes());
+                    }
+                }
+            }
+            h.write_bytes(&thick_front.to_bits().to_le_bytes());
+            h.write_bytes(&thick_back.to_bits().to_le_bytes());
+            h.write_bytes(b";");
+        }
+        Motion::CurvedSurfaceCut { rows, toward } => {
+            h.write_bytes(b"CurvedSurfaceCut:");
+            h.write_bytes(&(rows.len() as u64).to_le_bytes());
+            for row in rows {
+                h.write_bytes(&(row.len() as u64).to_le_bytes());
+                for pt in row {
+                    for v in pt {
+                        h.write_bytes(&v.to_bits().to_le_bytes());
+                    }
+                }
+            }
+            for v in toward {
+                h.write_bytes(&v.to_bits().to_le_bytes());
+            }
+            h.write_bytes(b";");
+        }
         Motion::StepFile(bytes, placement) => {
             h.write_bytes(b"StepFile:");
             h.write_bytes(&(bytes.len() as u64).to_le_bytes());
@@ -721,6 +756,9 @@ fn estimate_motion_bytes(motion: &Motion) -> usize {
         | Motion::StepSheet { data: bytes, .. }
         | Motion::StepFile(bytes, _) => bytes.len(),
         Motion::Mesh(facets) => facets.len() * std::mem::size_of::<[[f64; 3]; 3]>(),
+        Motion::CurvedSkin { rows, .. } | Motion::CurvedSurfaceCut { rows, .. } => {
+            rows.iter().map(|r| r.len()).sum::<usize>() * std::mem::size_of::<[f64; 3]>()
+        }
         Motion::Imported(m) | Motion::ImportedScaled { model: m, .. } => estimate_model_ir_bytes(m),
         _ => 256,
     }

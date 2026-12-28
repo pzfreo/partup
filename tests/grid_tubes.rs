@@ -52,11 +52,7 @@ fn cut_direction() {
     for bad in ["0,0,0", "3,0,1", "0,1,0"] {
         assert!(read(2, &src.replace("0,0,1", bad)).is_err());
     }
-    for (a, b) in [
-        ("4+3*u", "4+3*u*u"),
-        ("count:4", "count:4+v"),
-        ("9*u,6*v,4", "9*u,0,4"),
-    ] {
+    for (a, b) in [("count:4", "count:4+v"), ("9*u,6*v,4", "9*u,0,4")] {
         assert!(read(2, &src.replace(a, b)).is_err());
     }
 }
@@ -119,8 +115,6 @@ fn nonuniform_panel_preserves_skew_and_normal_thickness() {
         }
     }
     for bad in [
-        grid.replace("[6,6,8]", "[9,6,12]"),
-        grid.replace("[6,6,8]", "[6,6,8.01]"),
         grid.replace("[3,0,4]", "[0,0,0]"),
         grid.replace("[3,0,4]", "[15,0,20]"),
     ] {
@@ -196,7 +190,7 @@ fn v3_skin_keeps_samples_on_one_face_and_offsets_along_the_normal() {
         assert!(read(2, &inline).is_err());
         let old = read(2, &src).unwrap();
         assert!(measure::mass_properties(&old).centre.dist(centre) < LINEAR);
-        assert!(read(3, &src.replace("[12, 2, 16]", "[12, 2, 17]")).is_err());
+        assert!(read(3, &src.replace("[12, 2, 16]", "[12, 0, 16]")).is_err());
     }
 }
 
@@ -510,4 +504,160 @@ fn reordered_grid_zero_bend_straight_tube_and_flexible_helix_tubes() {
             .contains("incompatible piecewise helix"),
         "{mismatched}"
     );
+}
+
+#[test]
+fn curved_skin_and_surface_cut_match_analytic_quadratic_graph() {
+    // Analytic quadratic graph z(x, y) = 3 - (x/15)^2 sampled on a 5x5 uniform plot grid.
+    // Over the 20x20 square [-10, 10]^2, integral of (3 - (x/15)^2) dx dy = 400 * (3 - 100/675).
+    let expected_below = 400.0 * (3.0 - 100.0 / 675.0);
+    let cut_pos = r#"
+let grid1 = plot(v, from: -1, to: 1, count: 5, at: plot(u, from: -1, to: 1, count: 5, at: [15 mm * u, 15 mm * v, 3 mm - u * u * 1 mm]))
+sketch plan on xy { outline = rect(20, 20) }
+base = extrude(plan, 5)
+trim = cut(surface: grid1, toward: [0, 0, 1])
+"#;
+    let b_pos = read(3, cut_pos).unwrap();
+    assert!(
+        (measure::volume(&b_pos) - expected_below).abs() < 1e-5,
+        "got {} vs expected {expected_below}",
+        measure::volume(&b_pos)
+    );
+    for x in [-9.0_f64, -4.5, 0.0, 4.5, 9.0] {
+        let z = 3.0 - (x / 15.0).powi(2);
+        surface(&b_pos, [x, 0.0, z]);
+        surface(&b_pos, [x, 6.0, z]);
+    }
+
+    // Cutting toward -Z leaves the exact complementary top volume 20*20*5 - expected_below.
+    let b_neg = read(3, &cut_pos.replace("[0, 0, 1]", "[0, 0, -1]")).unwrap();
+    let expected_above = 2000.0 - expected_below;
+    assert!(
+        (measure::volume(&b_neg) - expected_above).abs() < 1e-5,
+        "got {} vs expected {expected_above}",
+        measure::volume(&b_neg)
+    );
+
+    // Curved `skin(grid1, thick: 0.5 mm)` in Partdown 3 offsets strictly along +normal (inner x outer = +Z here).
+    let skin_v3 = r#"
+let grid1 = plot(v, from: -1, to: 1, count: 5, at: plot(u, from: -1, to: 1, count: 5, at: [15 mm * u, 15 mm * v, 3 mm - u * u * 1 mm]))
+sheet = skin(grid1, thick: 0.5 mm)
+"#;
+    let bs_v3 = read(3, skin_v3).unwrap();
+    // Exact Steiner volume for parabolic cylinder z = 3 - (x/15)^2 (K = 0, integral kappa ds = 2 atan(2/15)
+    // curving away from +Z so offsetting along +Z expands arc length by +t * kappa):
+    //   V_v3 = area * t + width_y * (t^2 / 2) * (2 * atan(2/15)) = area * 0.5 + 30 * 0.25 * atan(2/15)
+    //   V_v2 = symmetric [-0.25, +0.25] cancels the t^2 curvature term -> exact area * 0.5.
+    let f = |x: f64| (1.0 + (2.0 * x / 225.0).powi(2)).sqrt();
+    let area: f64 = (0..100)
+        .map(|i| {
+            let a = -15.0 + 0.3 * i as f64;
+            let b = a + 0.3;
+            30.0 * (b - a) / 6.0 * (f(a) + 4.0 * f(0.5 * (a + b)) + f(b))
+        })
+        .sum();
+    let expected_v3_vol = area * 0.5 + 30.0 * 0.25 * (2.0_f64 / 15.0).atan();
+    let expected_v2_vol = area * 0.5;
+    assert!(
+        (measure::volume(&bs_v3) - expected_v3_vol).abs() < 1e-2,
+        "v3 curved skin vol {} vs exact Steiner {expected_v3_vol}",
+        measure::volume(&bs_v3)
+    );
+    // At the apex (0, 0), normal is exact +Z so the original face lies at z = 3.0 and offset face at z = 3.5.
+    surface(&bs_v3, [0.0, 0.0, 3.0]);
+    surface(&bs_v3, [0.0, 0.0, 3.5]);
+
+    // Partdown 2 centers thickness [-0.25, +0.25] across the curved surface.
+    let skin_v2 = r#"
+let grid1 = plot(v, from: -1, to: 1, count: 5, at: plot(u, from: -1, to: 1, count: 5, at: [15 * u, 15 * v, 3 mm - u * u * 1 mm]))
+sheet = skin(grid1, thick: 0.5)
+"#;
+    let bs_v2 = read(2, skin_v2).unwrap();
+    surface(&bs_v2, [0.0, 0.0, 2.75]);
+    surface(&bs_v2, [0.0, 0.0, 3.25]);
+    assert!(
+        (measure::volume(&bs_v2) - expected_v2_vol).abs() < 1e-2,
+        "v2 curved skin vol {} vs exact Steiner {expected_v2_vol}",
+        measure::volume(&bs_v2)
+    );
+
+    // Reversed grid orientation (`from: 1, to: -1`) on curved `cut(surface: ...)` produces identical volume.
+    let rev_cut = cut_pos.replacen("from: -1, to: 1", "from: 1, to: -1", 1);
+    let b_rev = read(3, &rev_cut).unwrap();
+    assert!((measure::volume(&b_rev) - expected_below).abs() < 1e-5);
+
+    // Non-Z oblique `toward: [0, 1, 2]` on a curved surface cut over the 20x20x5 block.
+    let oblique = read(3, &cut_pos.replace("[0, 0, 1]", "[0, 1, 2]")).unwrap();
+    assert!(measure::volume(&oblique) > 800.0 && measure::volume(&oblique) < 1500.0);
+
+    // Partial curved pocket (surface narrower than stock: [-6, 6]^2 inside 20x20x5 block).
+    // Integral of (5 - (3 - (x/6)^2)) over [-6, 6]^2 = 12 * integral_{-6}^6 (2 + (x/6)^2) dx = 12 * (24 + 4) = 336.
+    let partial_pocket = r#"
+let grid1 = plot(v, from: -1, to: 1, count: 5, at: plot(u, from: -1, to: 1, count: 5, at: [6 mm * u, 6 mm * v, 3 mm - u * u * 1 mm]))
+sketch plan on xy { outline = rect(20, 20) }
+base = extrude(plan, 5)
+pocket = cut(surface: grid1, toward: [0, 0, 1])
+"#;
+    let b_partial = read(3, partial_pocket).unwrap();
+    assert!(
+        (measure::volume(&b_partial) - (2000.0 - 336.0)).abs() < 1e-4,
+        "partial curved pocket {} vs 1664.0",
+        measure::volume(&b_partial)
+    );
+
+    // Subtractive curved `cut(skin: grid1, thick: 0.5 mm)` through a 10x10x5 block.
+    let skin_cut = r#"
+let grid1 = plot(v, from: -1, to: 1, count: 5, at: plot(u, from: -1, to: 1, count: 5, at: [15 mm * u, 15 mm * v, 3 mm - u * u * 1 mm]))
+sketch plan on xy { outline = rect(10, 10) }
+base = extrude(plan, 5)
+slot = cut(skin: grid1, thick: 0.5 mm)
+"#;
+    let slot_model = evaluate(
+        &parse(&format!("partdown 3 part \"Slot\" {{ {skin_cut} }}")).unwrap(),
+        &Default::default(),
+    )
+    .unwrap();
+    let slot_brep = step::read_part(export_step(&slot_model).unwrap().as_bytes(), "slot").unwrap();
+    assert!(check::check(&slot_brep).is_empty());
+    assert_eq!(slot_brep.solid_ids().count(), 2);
+    assert!(measure::volume(&slot_brep) < 500.0 - 45.0 && measure::volume(&slot_brep) > 440.0);
+
+    // Strongly non-uniform spacing (1:3 ratio with out-of-plane bump) exercises averaged_chord_params fallback.
+    let nonuniform_curved = r#"
+let net = [
+  [[0 mm, 0 mm, 0 mm], [3 mm, 0 mm, 4 mm], [12 mm, 0 mm, 16 mm]],
+  [[0.75 mm, 1.5 mm, 1 mm], [3.75 mm, 1.5 mm, 5 mm], [12.75 mm, 1.5 mm, 17 mm]],
+  [[3 mm, 6 mm, 4 mm], [6 mm, 6 mm, 8.2 mm], [15 mm, 6 mm, 20 mm]]
+]
+sheet = skin(net, thick: 1 mm)
+"#;
+    let b_nonu = read(3, nonuniform_curved).unwrap();
+    assert!((measure::volume(&b_nonu) - 120.0).abs() < 2.0);
+
+    // IncrementalCache reuse & invalidation on CurvedSurfaceCut.
+    let mut cache = partup::IncrementalCache::default();
+    let ast1 = parse(&format!("partdown 3 part \"Cache\" {{ {cut_pos} }}")).unwrap();
+    let ast2 = parse(&format!(
+        "partdown 3 part \"Cache\" {{ {} }}",
+        cut_pos.replace("3 mm - u * u * 1 mm", "3.5 mm - u * u * 1 mm")
+    ))
+    .unwrap();
+    let c1 = cache.compile(&ast1, &Default::default()).unwrap();
+    let c1_again = cache.compile(&ast1, &Default::default()).unwrap();
+    let c2 = cache.compile(&ast2, &Default::default()).unwrap();
+    assert!(
+        (c1.model().measurements().volume - c1_again.model().measurements().volume).abs() < 1e-9
+    );
+    assert!(
+        (c2.model().measurements().volume - c1.model().measurements().volume - 200.0).abs() < 1e-4
+    );
+
+    // Negative controls: curved surface cut turning vertical/overhanging against `toward` must fail.
+    let tangent_cut = r#"
+let grid1 = plot(v, from: -1, to: 1, count: 5, at: plot(u, from: -1, to: 1, count: 5, at: [15 mm * u, 15 mm * v, 3 mm - u * u * 1 mm]))
+sketch plan on xy { outline = rect(20, 20) }
+base = extrude(plan, 5)
+trim = cut(surface: grid1, toward: [1, 0, 0])
+"#;
+    assert!(read(3, tangent_cut).is_err());
 }

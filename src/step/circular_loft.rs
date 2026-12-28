@@ -32,7 +32,7 @@ struct CircleStation {
 }
 
 /// Evaluate all B-spline basis functions of `degree` on clamped `knots` at `t`.
-fn bspline_basis(degree: usize, knots: &[f64], t: f64) -> Vec<f64> {
+pub(super) fn bspline_basis(degree: usize, knots: &[f64], t: f64) -> Vec<f64> {
     let n = knots.len() - degree - 1;
     let end = knots[n];
     let mut b: Vec<f64> = (0..knots.len() - 1)
@@ -64,7 +64,7 @@ fn bspline_basis(degree: usize, knots: &[f64], t: f64) -> Vec<f64> {
 }
 
 /// Clamped not-a-knot knot vector on `params` (strictly increasing in `[0, 1]`).
-fn not_a_knot_vector(params: &[f64]) -> (usize, Vec<f64>) {
+pub(super) fn not_a_knot_vector(params: &[f64]) -> (usize, Vec<f64>) {
     let n = params.len();
     let p = (n - 1).min(3);
     let mut knots = vec![params[0]; p + 1];
@@ -76,14 +76,14 @@ fn not_a_knot_vector(params: &[f64]) -> (usize, Vec<f64>) {
 }
 
 /// Dense LU factorization with partial pivoting for small collocation systems.
-struct DenseLu {
+pub(super) struct DenseLu {
     n: usize,
     lu: Vec<f64>,
     piv: Vec<usize>,
 }
 
 impl DenseLu {
-    fn factor(mut a: Vec<f64>, n: usize) -> Option<Self> {
+    pub(super) fn factor(mut a: Vec<f64>, n: usize) -> Option<Self> {
         let mut piv: Vec<usize> = (0..n).collect();
         for k in 0..n {
             let mut best = k;
@@ -133,7 +133,7 @@ impl DenseLu {
         x
     }
 
-    fn solve_vec3(&self, rhs: &[Vec3]) -> Vec<Vec3> {
+    pub(super) fn solve_vec3(&self, rhs: &[Vec3]) -> Vec<Vec3> {
         let xs = self.solve_scalar(&rhs.iter().map(|p| p.x).collect::<Vec<_>>());
         let ys = self.solve_scalar(&rhs.iter().map(|p| p.y).collect::<Vec<_>>());
         let zs = self.solve_scalar(&rhs.iter().map(|p| p.z).collect::<Vec<_>>());

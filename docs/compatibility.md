@@ -712,7 +712,7 @@ A witness must lie on a unique surviving edge. Rounding adjacent edges can short
 
 ### Mixed sculpt brushes
 
-XY, XZ and YZ slabs can interleave with limb and ball brushes in the outer list. Each slab’s midplane is at zero and its round radius may be at most half the thickness. PartUp samples the slab and brushes on the same grid. Reduce `detail` to study sampling error. A formula may return nested groups of slabs, balls and limbs. Arguments evaluate in the caller and the group body uses its captured bindings. A group translation `at:[x,y,z]` applies to the combined children before any group reflection. Nested translations add. For example, `let pad=formula(z,is:group([slab(rect(6,4),2,on:xy,round:0)],at:[0,0,z]))` places a 48 mm³ pad with `pad(3)`. See tests/mixed_sculpt.rs for the volume and first moments of translated groups. Each group folds the smooth union in source order with its blend as the child default. Explicit child blends override it. The group joins its parent with its own blend. PartUp interprets `pair:true` as the union of the entire brush or group and its reflection through YZ before blending into the parent. These are inferred conventions. Only zero blend guarantees order independence. Nested pairing and grouped raises remain unsupported.
+XY, XZ and YZ slabs can interleave with limb and ball brushes in the outer list, and `sculpt([...], detail: ...)` may omit `blend:` (defaulting to `0`, an inferred sharp union that preserves nominal dimensions) or supply `blend:` and `detail:` in either order. Each slab’s midplane is at zero before optional `turn: [rx, ry, rz]` (fixed-axis X, then Y, then Z rotation, inferred to match sculpt cut tools) and `at: [x, y, z]` translation, with optional `round:` (default `0`, at most half the thickness), `pair:`, and `blend:`, including exact 2D signed distance on elliptic slabs. PartUp samples the slab and brushes on the same grid. Reduce `detail` to study sampling error. A formula may return nested groups of slabs, balls and limbs. Arguments evaluate in the caller and the group body uses its captured bindings. A group translation `at:[x,y,z]` applies to the combined children before any group reflection. Nested translations add. For example, `let pad=formula(z,is:group([slab(rect(6,4),2,on:xy,round:0)],at:[0,0,z]))` places a 48 mm³ pad with `pad(3)`. See tests/mixed_sculpt.rs for the volume and first moments of translated groups. Each group folds the smooth union in source order with its blend as the child default. Explicit child blends override it. The group joins its parent with its own blend. PartUp interprets `pair:true` as the union of the entire brush or group and its reflection through YZ before blending into the parent. These are inferred conventions. Only zero blend guarantees order independence. Nested pairing and grouped raises remain unsupported.
 
 An outer sculpt cut subtracts rectangular slabs in list order. PartUp interprets each XY box as centred at the local origin, rotated about fixed X, Y and Z in that order, then translated to `at`. Pairing reflects the placed tool across YZ. The cut blend smooths the difference against the running field. These transform and smoothing rules are inferred. They do not establish how a slab could be rounded beyond half its thickness. The torso example in #52 requests 3 mm on a 5 mm slab and still fails that check. The numerical grid limit remains in effect. The arms and jaw designs in #52 build. After a brush sculpt, independent linear extrusions on XY, XZ and YZ extend the sampling grid in all three dimensions. They are added in source order with no smoothing at the join. As with other sampled operations, inspect small details at the chosen spacing. A slab with no interior grid sample is an error.
 
@@ -732,9 +732,9 @@ A path made entirely of lines and unconstrained spline runs whose samples advanc
 
 PartUp can finish a witnessed cap rim split across two parabolic loft faces on a centred cut with parallel side planes. The join requires aligned rulings and matching quadratic sections over the full clipped width. PartUp checks the reconstructed stock, retains the original face names, and resolves the witness again. A shared tangent alone is insufficient. Other lofts still use the existing finish operations.
 
-### Planar surface cuts and Partdown 3 tubes
+### Surface cuts, curved skins, and Partdown 3 tubes
 
-`cut(surface: net, toward: [0,0,1])` takes a named literal or nested plot grid with the same planar restrictions as `skin`. PartUp removes the side indicated by the sign of the dot product with the plane normal. Zero and tangent directions fail. Nonplanar bicubic surfaces remain unsupported.
+`cut(surface: net, toward: [0,0,1])` and `skin(net, thick: ...)` accept both planar parallelogram grids (lowered to exact analytic planes) and smooth non-planar rectangular grids (interpolated with an inferred clamped not-a-knot tensor-product B-spline surface of degree `min(3, n-1)` per axis, exact for polynomials up to degree 3, with averaged chord-length fallback for strongly non-uniform sample spacing). `cut(surface: ...)` removes the side indicated by `toward` and rejects zero, tangent, or turning-back cut directions, while degenerate or folded grids remain errors. Partdown 3 `skin` offsets from the sampled surface along `−t normalize(U × V)` (matching `side: inside`), and Partdown 2 centres the thickness symmetrically across the surface.
 
 Partdown 3 supports both positional and named spatial spline paths for `tube`. Partdown 2 still requires `along:`. The existing chord-based interpolant and inward wall calculation are unchanged.
 
@@ -796,13 +796,13 @@ A shell point on the immediately preceding edge finish selects from its finished
 | --- | --- |
 | Cut floor against stock sides | A blind groove open at both ends exposes straight floor edges at the stock boundary in either direction. See `tests/public_forms.rs`. |
 | Track frame | A circle on a principal plane supplies a world-space locus. See `tests/public_forms.rs`. |
-| Solid repeat | Explicit world offsets translate the seed. See `tests/solid_offsets.rs`. |
+| Solid repeat | Explicit inline or `let`-named 3D world offsets translate the seed. See `tests/solid_offsets.rs`. |
 | Spread | Anchored placements respect polygon edge clearance. See `tests/spread.rs`. |
 | Named side offset | A bounded mask can pad a planar loft side. See `tests/named_sides.rs`. |
 | Draft cut | One-sided finite circular cuts follow the frustum volume law. See `tests/public_forms.rs`. |
 | Symmetric through cut | A stock-spanning cut works from an off-centre or tilted plane. See `tests/public_forms.rs`. |
 | Quoted import tool | A sibling part can cut stock. Parent traversal fails. See `tests/public_forms.rs`. |
-| Skin | A planar parallelogram may have unequal station spacing. See `tests/grid_tubes.rs`. |
+| Skin | Planar parallelograms (including unequal station spacing) lower to exact planes; smooth non-planar grids use clamped not-a-knot B-spline interpolation. See `tests/grid_tubes.rs`. |
 | Face colour | The IR preserves the feature and evaluated world point. See `tests/m7.rs`. |
 
 The [read-only follow-up](../PROVENANCE.md#public-evidence-recheck-2026-12-26) confirmed that the linked V2 face plate has a warped grid. The planar control does not cover it. The following forms still need evidence before the compiler can give them a reliable meaning.
@@ -840,7 +840,7 @@ For a 9 mm post radius, bore bottom 1 mm above the plate and 2 mm foot radius, t
 
 ### Partdown 3 skin placement
 
-[The preview guide](guide/partdown-3/index.md#skin-samples-and-thickness) describes the version-specific placement. A supported Partdown 3 planar grid lies on the exposed face. With increasing outer and inner directions U and V, the opposite corners move by −t normalize(U × V). An independent corner check corroborates this index order for one published Partdown 3 design. Partdown 2 continues to centre the panel on the grid. Neither version supports general bicubic skin construction.
+[The preview guide](guide/partdown-3/index.md#skin-samples-and-thickness) describes the version-specific placement. A supported Partdown 3 grid lies on the exposed face. With increasing outer and inner directions U and V, the opposite surface moves by −t normalize(U × V). An independent corner check corroborates this index order for one published Partdown 3 design. Partdown 2 continues to centre the panel symmetrically across the grid. Non-planar rectangular grids use inferred clamped not-a-knot tensor-product B-spline interpolation (`src/step/skin.rs`) while planar parallelograms keep exact analytic faces.
 
 ### Rigid placement of imported STEP in Partdown 2
 

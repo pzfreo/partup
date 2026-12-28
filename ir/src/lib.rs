@@ -256,6 +256,17 @@ pub enum Motion {
         thick_front: f64,
         thick_back: f64,
     },
+    /// Smooth interpolating B-spline sheet thickened along its normal.
+    CurvedSkin {
+        rows: Vec<Vec<[f64; 3]>>,
+        thick_front: f64,
+        thick_back: f64,
+    },
+    /// Smooth interpolating B-spline surface cutting stock along `toward`.
+    CurvedSurfaceCut {
+        rows: Vec<Vec<[f64; 3]>>,
+        toward: [f64; 3],
+    },
     StepFile(std::sync::Arc<[u8]>, Option<f64>),
     Precision(Box<precise::Precision>),
     /// Brushes, sampling interval and optional rounding of the seed slab.

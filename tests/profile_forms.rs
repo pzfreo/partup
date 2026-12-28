@@ -100,7 +100,10 @@ fn inline_spline_interpolates_like_a_named_list() {
 fn rectangular_skin() {
     let grid = "let h=3 let net=[[[1,2,4],[4,2,4],[7,2,4]],[[1,2,9],[4,2,9],[7,2,9]]] panel=skin(net,thick:h)";
     check(&model(grid).unwrap(), 6. * 5. * 3., [4., 2., 6.5]);
-    for change in ["[4,3,9]", "[5,2,9]", "[4,2]"] {
+    // Lifting a middle station builds a valid curved B-spline skin with larger surface area.
+    let arched = model(&grid.replace("[4,2,9]", "[4,3,9]")).unwrap();
+    assert!(arched.measurements().volume > 90.0);
+    for change in ["[1,2,9]", "[9,2,9]", "[4,2]"] {
         assert!(model(&grid.replace("[4,2,9]", change)).is_err());
     }
     assert!(model(&grid.replace("thick:h", "thick:0")).is_err());

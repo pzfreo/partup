@@ -1217,22 +1217,41 @@ fn history<'a, 'c>(
                         scalar(&toward[1], env)?,
                         scalar(&toward[2], env)?,
                     ])?;
-                    let (frame, section) = grid_section(points, Some(dir))
-                        .map_err(|e| Error::model(e.message().replace("skin", "surface cut")))?;
-                    // A blind cutter with its floor at the datum extends from
-                    // that plane past the entire stock along the chosen normal.
-                    following.push(Operation::Sweep(Box::new(SweepFeature {
-                        feature: name.clone(),
-                        sketch: grid.clone(),
-                        profile: grid.clone(),
-                        section,
-                        plane: Plane::Xy,
-                        base: 0.,
-                        height: 0.,
-                        motion: Motion::PlacedBore(frame),
-                        op: Boolean::Cut,
-                        support: None,
-                    })));
+                    if grid_section(points, None).is_ok() {
+                        let (frame, section) = grid_section(points, Some(dir)).map_err(|e| {
+                            Error::model(e.message().replace("skin", "surface cut"))
+                        })?;
+                        // A blind cutter with its floor at the datum extends from
+                        // that plane past the entire stock along the chosen normal.
+                        following.push(Operation::Sweep(Box::new(SweepFeature {
+                            feature: name.clone(),
+                            sketch: grid.clone(),
+                            profile: grid.clone(),
+                            section,
+                            plane: Plane::Xy,
+                            base: 0.,
+                            height: 0.,
+                            motion: Motion::PlacedBore(frame),
+                            op: Boolean::Cut,
+                            support: None,
+                        })));
+                    } else {
+                        following.push(Operation::Sweep(Box::new(SweepFeature {
+                            feature: name.clone(),
+                            sketch: grid.clone(),
+                            profile: grid.clone(),
+                            section: Section::Contours(vec![]),
+                            plane: Plane::Xy,
+                            base: 0.,
+                            height: 0.,
+                            motion: Motion::CurvedSurfaceCut {
+                                rows: points.clone(),
+                                toward: dir,
+                            },
+                            op: Boolean::Cut,
+                            support: None,
+                        })));
+                    }
                 }
                 Statement::Skin {
                     name,
@@ -1252,24 +1271,48 @@ fn history<'a, 'c>(
                     if height <= 0. || !names.insert(name.clone()) {
                         return Err(Error::model("invalid skin feature or thickness"));
                     }
-                    let (frame, section) = grid_section(points, None)?;
-                    let f = SweepFeature {
-                        feature: name.clone(),
-                        sketch: grid.clone(),
-                        profile: grid.clone(),
-                        section,
-                        plane: Plane::Xy,
-                        // grid_section points along inner × outer, the negative
-                        // normal for the grid's outer-then-inner parameter order.
-                        base: if *inside || part.version == crate::LanguageVersion::V3 {
-                            0.
-                        } else {
-                            -height / 2.
-                        },
-                        height,
-                        motion: Motion::Placed(frame),
-                        op: if *cut { Boolean::Cut } else { Boolean::Add },
-                        support: None,
+                    let f = if let Ok((frame, section)) = grid_section(points, None) {
+                        SweepFeature {
+                            feature: name.clone(),
+                            sketch: grid.clone(),
+                            profile: grid.clone(),
+                            section,
+                            plane: Plane::Xy,
+                            // grid_section points along inner × outer, the negative
+                            // normal for the grid's outer-then-inner parameter order.
+                            base: if *inside || part.version == crate::LanguageVersion::V3 {
+                                0.
+                            } else {
+                                -height / 2.
+                            },
+                            height,
+                            motion: Motion::Placed(frame),
+                            op: if *cut { Boolean::Cut } else { Boolean::Add },
+                            support: None,
+                        }
+                    } else {
+                        let (thick_front, thick_back) =
+                            if *inside || part.version == crate::LanguageVersion::V3 {
+                                (height, 0.)
+                            } else {
+                                (height / 2., height / 2.)
+                            };
+                        SweepFeature {
+                            feature: name.clone(),
+                            sketch: grid.clone(),
+                            profile: grid.clone(),
+                            section: Section::Contours(vec![]),
+                            plane: Plane::Xy,
+                            base: 0.,
+                            height,
+                            motion: Motion::CurvedSkin {
+                                rows: points.clone(),
+                                thick_front,
+                                thick_back,
+                            },
+                            op: if *cut { Boolean::Cut } else { Boolean::Add },
+                            support: None,
+                        }
                     };
                     if first.is_none() {
                         first = Some(f)
@@ -1396,14 +1439,32 @@ fn history<'a, 'c>(
                         let empty = seed.is_none() && out.is_empty();
                         let op = match item {
                             SculptItem::Slab(slab) => {
-                                let (section, height, radius, plane) =
-                                    slab_geometry(slab, env, &special.formulas)?;
-                                SculptOp::Slab {
-                                    section: Box::new(section),
-                                    height,
-                                    radius,
-                                    plane,
-                                    blend: default,
+                                let g = slab_geometry(slab, env, &special.formulas)?;
+                                let blend = g.blend.unwrap_or(default);
+                                if g.turn == [0.; 3] && g.at == [0.; 3] && !g.pair {
+                                    SculptOp::Slab {
+                                        section: Box::new(g.section),
+                                        height: g.height,
+                                        radius: g.radius,
+                                        plane: g.plane,
+                                        blend,
+                                    }
+                                } else {
+                                    SculptOp::Paint(crate::ir::Brush {
+                                        origin: g.at,
+                                        slab: Some(Box::new(BrushSlab {
+                                            section: g.section,
+                                            plane: g.plane,
+                                            height: g.height,
+                                            radius: g.radius,
+                                        })),
+                                        pair: g.pair,
+                                        children: vec![],
+                                        stations: vec![],
+                                        turn: g.turn,
+                                        by: None,
+                                        blend,
+                                    })
                                 }
                             }
                             SculptItem::Cut(tools, blend) => {
@@ -1448,8 +1509,8 @@ fn history<'a, 'c>(
                         out.push(op);
                     }
                     let (section, height, round, plane) = if let Some(slab) = seed {
-                        let (section, h, r, p) = slab_geometry(slab, env, &special.formulas)?;
-                        (section, h, Some(r), p)
+                        let g = slab_geometry(slab, env, &special.formulas)?;
+                        (g.section, g.height, Some(g.radius), g.plane)
                     } else {
                         (Section::Contours(vec![]), 0., None, Plane::Xy)
                     };
@@ -2486,9 +2547,22 @@ fn history<'a, 'c>(
                     }
                     // The source is already present in the operation history.
                     // Permit one explicit identity without duplicating the seed.
+                    let raw: Vec<[f64; 3]> = match offsets {
+                        SolidOffsets::Inline(list) => list
+                            .iter()
+                            .map(|offset| xyz(offset, env))
+                            .collect::<Result<Vec<_>>>()?,
+                        SolidOffsets::Named(id) => special
+                            .world
+                            .get(id)
+                            .ok_or_else(|| Error::model(format!("unknown world point list {id}")))?
+                            .clone(),
+                    };
+                    if raw.len() > 256 {
+                        return Err(Error::model("solid pattern limit"));
+                    }
                     let mut copies = Vec::new();
-                    for offset in offsets {
-                        let p = xyz(offset, env)?;
+                    for p in raw {
                         if copies.contains(&p) {
                             return Err(Error::model("duplicate solid offset"));
                         }

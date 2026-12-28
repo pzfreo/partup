@@ -3,35 +3,214 @@
 use super::*;
 use crate::ir::{BoxTool, Plane, SculptOp};
 use springrep::profile::region::Region;
-fn regions(s: &Section) -> StepResult<Vec<Region>> {
-    profiles_for(s)?
+enum SculptShape {
+    Regions(Vec<Region>),
+    Ellipses(Vec<(Vec2, [f64; 2], f64)>),
+}
+
+fn ellipse_signed_distance(p: Vec2, center: Vec2, radii: [f64; 2], turn: f64) -> f64 {
+    let d = p - center;
+    let (s, c) = turn.sin_cos();
+    let lx = d.x * c + d.y * s;
+    let ly = -d.x * s + d.y * c;
+    let (mut qx, mut qy) = (lx.abs(), ly.abs());
+    let (mut a, mut b) = (radii[0], radii[1]);
+    if (a - b).abs() <= 1e-12 * a.max(b).max(1.0) {
+        return qx.hypot(qy) - a;
+    }
+    if b > a {
+        std::mem::swap(&mut a, &mut b);
+        std::mem::swap(&mut qx, &mut qy);
+    }
+    let (ex, ey) = if qy <= 1e-15 * b.max(1.0) {
+        let a2_minus_b2 = a * a - b * b;
+        let focus_x = a2_minus_b2 / a;
+        if qx < focus_x {
+            let ex = a * a * qx / a2_minus_b2;
+            let u = (ex / a).clamp(-1.0, 1.0);
+            (ex, b * (1.0 - u * u).max(0.0).sqrt())
+        } else {
+            (a, 0.0)
+        }
+    } else {
+        // Solve g(s) = (a*qx / (s + (a^2 - b^2)))^2 + (b*qy / s)^2 - 1 = 0 in s = t + b^2 > 0
+        // so both denominators are strictly positive and free of catastrophic cancellation.
+        let a2 = a * a;
+        let b2 = b * b;
+        let a2_minus_b2 = a2 - b2;
+        let mut lo = b * qy;
+        let mut hi = (a * qx).hypot(b * qy);
+        let mut s = 0.5 * (lo + hi);
+        for _ in 0..48 {
+            if (hi - lo) <= 1e-14 * hi {
+                break;
+            }
+            let da = s + a2_minus_b2;
+            let db = s;
+            let rx = a * qx / da;
+            let ry = b * qy / db;
+            let g = rx * rx + ry * ry - 1.0;
+            if g.abs() <= 1e-15 {
+                break;
+            }
+            if g > 0.0 {
+                lo = s;
+            } else {
+                hi = s;
+            }
+            let dg = -2.0 * (rx * rx / da + ry * ry / db);
+            let next = s - g / dg;
+            s = if next > lo && next < hi {
+                next
+            } else {
+                0.5 * (lo + hi)
+            };
+        }
+        (a2 * qx / (s + a2_minus_b2), b2 * qy / s)
+    };
+    let dist = (qx - ex).hypot(qy - ey);
+    if (qx / a).powi(2) + (qy / b).powi(2) < 1.0 {
+        -dist
+    } else {
+        dist
+    }
+}
+
+fn approximate_ellipses(profile: &springrep::profile::Profile) -> springrep::profile::Profile {
+    use springrep::profile::{NamedSegment, Profile, ProfileLoop, Segment};
+    let mut has_ellipse = false;
+    for lp in &profile.loops {
+        if lp
+            .segments
+            .iter()
+            .any(|seg| matches!(seg.segment, Segment::Ellipse { .. }))
+        {
+            has_ellipse = true;
+            break;
+        }
+    }
+    if !has_ellipse {
+        return profile.clone();
+    }
+    let loops = profile
+        .loops
         .iter()
-        .map(|p| Ok(Region::of(p)?))
-        .collect()
+        .map(|lp| {
+            let mut segments = Vec::with_capacity(lp.segments.len());
+            for ns in &lp.segments {
+                if let Segment::Ellipse {
+                    center,
+                    major,
+                    minor,
+                    rotation,
+                    start,
+                    sweep,
+                } = ns.segment
+                {
+                    let closed = (sweep.abs() - std::f64::consts::TAU).abs() < 1e-12;
+                    let approx_len = sweep.abs() * 0.5 * (major + minor);
+                    let max_steps = ((approx_len / (10.0 * springrep::tol::LINEAR)).floor()
+                        as usize)
+                        .clamp(1, 128);
+                    let min_steps = if closed { 12.min(max_steps) } else { 1 };
+                    let steps = ((sweep.abs() / std::f64::consts::TAU * 96.0).ceil() as usize)
+                        .clamp(min_steps, max_steps);
+                    let (sa, ca) = rotation.sin_cos();
+                    let eval = |th: f64| {
+                        let lx = major * th.cos();
+                        let ly = minor * th.sin();
+                        Vec2::new(center.x + lx * ca - ly * sa, center.y + lx * sa + ly * ca)
+                    };
+                    let start_pt = eval(start);
+                    let mut prev = start_pt;
+                    for i in 1..=steps {
+                        let next = if closed && i == steps {
+                            start_pt
+                        } else {
+                            eval(start + sweep * (i as f64 / steps as f64))
+                        };
+                        segments.push(NamedSegment::line(prev, next, "ellipse"));
+                        prev = next;
+                    }
+                } else {
+                    segments.push(ns.clone());
+                }
+            }
+            ProfileLoop { segments }
+        })
+        .collect();
+    Profile { loops }
+}
+
+fn regions(s: &Section) -> StepResult<SculptShape> {
+    if let Section::Ellipse { center, radii } = *s {
+        return Ok(SculptShape::Ellipses(vec![(
+            Vec2::new(center[0], center[1]),
+            radii,
+            0.0,
+        )]));
+    }
+    if let Section::OrientedEllipses(items) = s
+        && !items.is_empty()
+    {
+        return Ok(SculptShape::Ellipses(
+            items
+                .iter()
+                .map(|(o, angle)| (Vec2::new(o.center[0], o.center[1]), o.radii, *angle))
+                .collect(),
+        ));
+    }
+    Ok(SculptShape::Regions(
+        profiles_for(s)?
+            .iter()
+            .map(|p| Ok(Region::of(&approximate_ellipses(p))?))
+            .collect::<StepResult<Vec<_>>>()?,
+    ))
 }
 // Include the entire supporting circle for arcs so no extremum is lost.
-fn extent_points(shapes: &[Region]) -> impl Iterator<Item = Vec2> + '_ {
-    shapes
-        .iter()
-        .flat_map(|region| region.segs())
-        .flat_map(|seg| match seg.geom {
-            springrep::profile::region::Geom::Line { a, b } => [a, b],
-            springrep::profile::region::Geom::Arc { c, r, .. } => {
-                [c - Vec2::new(r, r), c + Vec2::new(r, r)]
-            }
-        })
+fn extent_points(shape: &SculptShape) -> Vec<Vec2> {
+    match shape {
+        SculptShape::Ellipses(items) => items
+            .iter()
+            .flat_map(|&(center, radii, turn)| {
+                let (s, c) = turn.sin_cos();
+                let ex = (radii[0] * c).hypot(radii[1] * s);
+                let ey = (radii[0] * s).hypot(radii[1] * c);
+                [
+                    Vec2::new(center.x - ex, center.y - ey),
+                    Vec2::new(center.x + ex, center.y + ey),
+                ]
+            })
+            .collect(),
+        SculptShape::Regions(shapes) => shapes
+            .iter()
+            .flat_map(|region| region.segs())
+            .flat_map(|seg| match seg.geom {
+                springrep::profile::region::Geom::Line { a, b } => [a, b],
+                springrep::profile::region::Geom::Arc { c, r, .. } => {
+                    [c - Vec2::new(r, r), c + Vec2::new(r, r)]
+                }
+            })
+            .collect(),
+    }
 }
-fn distance(shapes: &[Region], p: Vec2) -> f64 {
-    shapes
-        .iter()
-        .map(|r| {
-            let d = r
-                .segs()
-                .map(|s| s.geom.closest(p).0)
-                .fold(f64::INFINITY, f64::min);
-            if r.contains(p) { -d } else { d }
-        })
-        .fold(f64::INFINITY, f64::min)
+fn distance(shape: &SculptShape, p: Vec2) -> f64 {
+    match shape {
+        SculptShape::Ellipses(items) => items
+            .iter()
+            .map(|&(center, radii, turn)| ellipse_signed_distance(p, center, radii, turn))
+            .fold(f64::INFINITY, f64::min),
+        SculptShape::Regions(shapes) => shapes
+            .iter()
+            .map(|r| {
+                let d = r
+                    .segs()
+                    .map(|s| s.geom.closest(p).0)
+                    .fold(f64::INFINITY, f64::min);
+                if r.contains(p) { -d } else { d }
+            })
+            .fold(f64::INFINITY, f64::min),
+    }
 }
 fn box_distance(a: f64, b: f64) -> f64 {
     a.max(0.).hypot(b.max(0.)) + a.max(b).min(0.)
@@ -65,14 +244,17 @@ pub(super) fn build(m: &Model) -> StepResult<Brep> {
     for sign in [-1., 1.] {
         extend(std::array::from_fn(|k| center[k] + sign * radii[k]));
     }
-    let mut bounds =
-        |regions: &[Region], plane: crate::ir::Plane, base: f64, height: f64, shift: [f64; 3]| {
-            for p in extent_points(regions) {
-                for w in [base, base + height] {
-                    extend(array(vector(shift) + vector(plane.world([p.x, p.y], w))));
-                }
+    let mut bounds = |regions: &SculptShape,
+                      plane: crate::ir::Plane,
+                      base: f64,
+                      height: f64,
+                      shift: [f64; 3]| {
+        for p in extent_points(regions) {
+            for w in [base, base + height] {
+                extend(array(vector(shift) + vector(plane.world([p.x, p.y], w))));
             }
-        };
+        }
+    };
     bounds(
         &slab,
         m.first.plane,
@@ -285,6 +467,15 @@ fn local_point(mut p: P, turn: P) -> P {
 
     p
 }
+// Apply X, then Y, then Z rotations about the tool centre (exact inverse of `local_point`).
+fn world_point(mut p: P, turn: P) -> P {
+    for (k, &angle) in turn.iter().enumerate() {
+        let (s, t) = angle.sin_cos();
+        let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+        (p[i], p[j]) = (p[i] * t - p[j] * s, p[j] * t + p[i] * s);
+    }
+    p
+}
 fn single(node: &Prepared, mut p: P) -> f64 {
     let b = node.source;
     if !node.children.is_empty() {
@@ -296,9 +487,13 @@ fn single(node: &Prepared, mut p: P) -> f64 {
         });
     }
     if let Some(s) = &node.slab {
+        for (x, t) in p.iter_mut().zip(b.origin) {
+            *x -= t;
+        }
+        let q = local_point(p, b.turn);
         let [u, v, w] = s.axes;
-        let d = distance(&s.shapes, Vec2::new(p[u], p[v])) + s.radius;
-        let field = box_distance(d, p[w].abs() - s.half + s.radius) - s.radius;
+        let d = distance(&s.shapes, Vec2::new(q[u], q[v])) + s.radius;
+        let field = box_distance(d, q[w].abs() - s.half + s.radius) - s.radius;
         if field < 0. {
             node.sampled.set(true);
         }
@@ -355,7 +550,7 @@ fn bounds(node: &Prepared) -> (P, P) {
         }
     }
     if let Some(s) = &node.slab {
-        s.extend(&mut low, &mut high);
+        s.extend_turned(b.turn, &mut low, &mut high);
     }
     for child in &node.children {
         let (a, c) = bounds(child);
@@ -375,7 +570,7 @@ fn bounds(node: &Prepared) -> (P, P) {
     (low, high)
 }
 struct SlabField {
-    shapes: Vec<Region>,
+    shapes: SculptShape,
     axes: [usize; 3],
     middle: f64,
     half: f64,
@@ -406,15 +601,38 @@ impl SlabField {
         })
     }
     fn extend(&self, a: &mut P, c: &mut P) {
+        self.extend_turned([0.; 3], a, c);
+    }
+    fn extend_turned(&self, turn: P, a: &mut P, c: &mut P) {
         let [u, v, w] = self.axes;
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
         for p in extent_points(&self.shapes) {
-            a[u] = a[u].min(p.x - self.blend);
-            a[v] = a[v].min(p.y - self.blend);
-            c[u] = c[u].max(p.x + self.blend);
-            c[v] = c[v].max(p.y + self.blend);
+            lo[u] = lo[u].min(p.x);
+            lo[v] = lo[v].min(p.y);
+            hi[u] = hi[u].max(p.x);
+            hi[v] = hi[v].max(p.y);
         }
-        a[w] = a[w].min(self.middle - self.half - self.blend);
-        c[w] = c[w].max(self.middle + self.half + self.blend);
+        lo[w] = self.middle - self.half;
+        hi[w] = self.middle + self.half;
+        if turn == [0.; 3] {
+            for k in 0..3 {
+                a[k] = a[k].min(lo[k] - self.blend);
+                c[k] = c[k].max(hi[k] + self.blend);
+            }
+            return;
+        }
+        for &x in &[lo[0], hi[0]] {
+            for &y in &[lo[1], hi[1]] {
+                for &z in &[lo[2], hi[2]] {
+                    let q = world_point([x, y, z], turn);
+                    for k in 0..3 {
+                        a[k] = a[k].min(q[k] - self.blend);
+                        c[k] = c[k].max(q[k] + self.blend);
+                    }
+                }
+            }
+        }
     }
     fn paint(&self, grid: &mut Grid) -> StepResult<()> {
         let mut sampled = false;
@@ -475,9 +693,16 @@ impl Grid {
         (((a - self.lo[k]) / self.h) as usize)
             ..(((b - self.lo[k]) / self.h + 2.) as usize).min(self.size[k])
     }
-    fn paint(&mut self, node: &Prepared) -> StepResult<()> {
+    fn paint(&mut self, node: &Prepared, halo: f64) -> StepResult<()> {
         let b = node.source;
-        let (a, c) = bounds(node);
+        let (mut a, mut c) = bounds(node);
+        let extra = (halo - b.blend).max(0.);
+        if extra > 0. {
+            for k in 0..3 {
+                a[k] -= extra;
+                c[k] += extra;
+            }
+        }
         let [nx, ny, _] = self.size;
         for z in self.range(2, a[2], c[2]) {
             for y in self.range(1, a[1], c[1]) {
@@ -663,6 +888,22 @@ pub(super) fn sample(m: &Model) -> StepResult<Brep> {
                     additions.insert(i, field);
                 }
             }
+            let mut max_blend = 0.0_f64;
+            fn brush_max_blend(b: &crate::ir::Brush) -> f64 {
+                b.children
+                    .iter()
+                    .map(brush_max_blend)
+                    .fold(b.blend, f64::max)
+            }
+            for op in ops {
+                match op {
+                    SculptOp::Paint(b) => max_blend = max_blend.max(brush_max_blend(b)),
+                    SculptOp::Slab { blend, .. } | SculptOp::Cut(_, blend) => {
+                        max_blend = max_blend.max(*blend);
+                    }
+                    _ => {}
+                }
+            }
             let mut grid = Grid::new(a, c, *h)?;
             if let Some(s) = seed {
                 s.paint(&mut grid)?;
@@ -672,7 +913,7 @@ pub(super) fn sample(m: &Model) -> StepResult<Brep> {
             for op in ops {
                 match op {
                     SculptOp::Paint(_) => {
-                        grid.paint(&brushes.next().ok_or("missing brush field")?)?
+                        grid.paint(&brushes.next().ok_or("missing brush field")?, max_blend)?
                     }
                     SculptOp::Slab { .. } => fields
                         .next()
@@ -903,5 +1144,44 @@ mod tests {
         let center = grid.v[(nx / 2) + nx * ((ny / 2) + ny * (nz / 2))];
         assert!(center < 0., "center sample should be inside: {center}");
         assert!(grid.v[0] > 0., "corner sample should be outside");
+    }
+
+    #[test]
+    fn ellipse_signed_distance_is_exact_near_axes_evolute_and_large_radii() {
+        // Large ellipse (a=100, b=50) with sub-ULP qy = 2e-15 must never divide by zero or lose accuracy.
+        let d_axis = ellipse_signed_distance(Vec2::new(0.0, 2e-15), Vec2::ZERO, [100.0, 50.0], 0.0);
+        assert!(
+            d_axis.is_finite() && (d_axis - (-50.0)).abs() < 1e-11,
+            "d_axis={d_axis}"
+        );
+        // Inside evolute (qx = 10 < (100^2 - 50^2)/100 = 75): exact closest point has
+        // ex = 100^2 * 10 / 7500 = 40/3, ey = 50 * sqrt(1 - (40/300)^2).
+        let ex_want: f64 = 10000.0 * 10.0 / 7500.0;
+        let ey_want = 50.0 * (1.0 - (ex_want / 100.0).powi(2)).sqrt();
+        let want_evolute = -(10.0 - ex_want).hypot(0.0 - ey_want);
+        let d_evolute =
+            ellipse_signed_distance(Vec2::new(10.0, 2e-15), Vec2::ZERO, [100.0, 50.0], 0.0);
+        assert!(
+            d_evolute.is_finite() && (d_evolute - want_evolute).abs() < 1e-10,
+            "d_evolute={d_evolute} vs {want_evolute}"
+        );
+        // Outside evolute along major axis (qx = 85 > 75): closest point is (100, 0), dist = -15.
+        let d_out_ev =
+            ellipse_signed_distance(Vec2::new(85.0, 0.0), Vec2::ZERO, [100.0, 50.0], 0.0);
+        assert!((d_out_ev - (-15.0)).abs() < 1e-12, "d_out_ev={d_out_ev}");
+
+        // b > a swap and rotated ellipse (90 deg turn swaps axes back to [10, 4]).
+        let d_tall = ellipse_signed_distance(Vec2::new(6.0, 0.0), Vec2::ZERO, [4.0, 10.0], 0.0);
+        assert!((d_tall - 2.0).abs() < 1e-12, "d_tall={d_tall}");
+        let d_rot = ellipse_signed_distance(
+            Vec2::new(0.0, 12.0),
+            Vec2::ZERO,
+            [10.0, 4.0],
+            std::f64::consts::FRAC_PI_2,
+        );
+        assert!((d_rot - 2.0).abs() < 1e-12, "d_rot={d_rot}");
+        // Circle fast path.
+        let d_circ = ellipse_signed_distance(Vec2::new(3.0, 4.0), Vec2::ZERO, [2.0, 2.0], 0.5);
+        assert!((d_circ - 3.0).abs() < 1e-12, "d_circ={d_circ}");
     }
 }

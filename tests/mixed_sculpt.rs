@@ -261,3 +261,203 @@ fn grouped_slab_blend_stays_local() {
         assert!((actual - want).abs() < 0.01);
     }
 }
+
+#[test]
+fn omitted_blend_and_turned_placed_slabs() {
+    // Partdown 3: sculpt with omitted `blend:` defaults to sharp union (blend = 0),
+    // preserving exact nominal radius-2 paired balls at x = +-5 mm.
+    let balls_src = r#"
+partdown 3
+part "OmittedBlendBalls" {
+  lumps = sculpt([ball([5 mm, 0, 0], d: 4 mm, pair: true)], detail: 0.16 mm)
+}
+"#;
+    let balls = evaluate(&parse(balls_src).unwrap(), &Default::default()).unwrap();
+    let bm = balls.measurements();
+    let expected_balls_vol = 2. * (4. / 3.) * PI * 8.;
+    assert_eq!(bm.solids, 1);
+    assert!(
+        (bm.volume / expected_balls_vol - 1.).abs() < 0.015,
+        "{} vs {expected_balls_vol}",
+        bm.volume
+    );
+    for (got, want) in bm.dimensions.into_iter().zip([14., 4., 4.]) {
+        assert!((got - want).abs() < 0.15, "{got} vs {want}");
+    }
+    let brep = common::read_valid_step(&export_step(&balls).unwrap());
+    // Origin lies in the 6 mm air gap midway between the two radius-2 balls at x = +-5 mm.
+    let gap = springrep::measure::face_at(&brep, springrep::math::Vec3::ZERO)
+        .unwrap()
+        .1;
+    assert!((gap - 3.0).abs() < 0.15, "center gap {gap} vs 3.0");
+
+    // Partdown 2: single slab with omitted `blend:`, `turn: [0, 0, 90 deg]`, and `at: [0, 0, 0]`
+    // swaps the 10 mm and 8 mm in-plane extents of the elliptical slab while preserving volume.
+    let base_src = r#"
+partdown 2
+part "UnturnedSlab" {
+  body = sculpt([slab(ellipse(10, 8), 4, on: xy, round: 0.5)], detail: 0.25)
+}
+"#;
+    let turned_src = r#"
+partdown 2
+part "TurnedSlab" {
+  body = sculpt([slab(ellipse(10, 8), 4, on: xy, round: 0.5, turn: [0, 0, 90 deg], at: [0, 0, 0])], detail: 0.25)
+}
+"#;
+    let base_m = evaluate(&parse(base_src).unwrap(), &Default::default())
+        .unwrap()
+        .measurements();
+    let turned_m = evaluate(&parse(turned_src).unwrap(), &Default::default())
+        .unwrap()
+        .measurements();
+    assert_eq!(turned_m.solids, 1);
+    assert!(
+        (turned_m.volume / base_m.volume - 1.).abs() < 0.005,
+        "turned {} vs base {}",
+        turned_m.volume,
+        base_m.volume
+    );
+    assert!(
+        (base_m.dimensions[0] - 10.).abs() < 0.15 && (base_m.dimensions[1] - 8.).abs() < 0.15,
+        "base dims {:?}",
+        base_m.dimensions
+    );
+    assert!(
+        (turned_m.dimensions[0] - 8.).abs() < 0.15
+            && (turned_m.dimensions[1] - 10.).abs() < 0.15
+            && (turned_m.dimensions[2] - 4.).abs() < 0.15,
+        "turned dims {:?}",
+        turned_m.dimensions
+    );
+
+    // Translated + rotated slab with omitted `round:` and `detail:` before `blend:`.
+    let shifted_src = r#"
+partdown 2
+part "ShiftedTurnedSlab" {
+  body = sculpt([slab(rect(6, 4), 2, on: xy, turn: [90 deg, 0, 0], at: [3, -2, 5])], detail: 0.2, blend: 0)
+}
+"#;
+    let shifted = evaluate(&parse(shifted_src).unwrap(), &Default::default())
+        .unwrap()
+        .measurements();
+    assert_eq!(shifted.solids, 1);
+    assert!(
+        (shifted.volume / 48. - 1.).abs() < 0.02,
+        "{}",
+        shifted.volume
+    );
+    // Rotating 6(X) x 4(Y) x 2(Z) by +90 deg about X gives 6(X) x 2(Y) x 4(Z) centered at [3, -2, 5].
+    for (got, want) in shifted.dimensions.into_iter().zip([6., 2., 4.]) {
+        assert!((got - want).abs() < 0.15, "{got} vs {want}");
+    }
+    for (got, want) in shifted.centroid.into_iter().zip([3., -2., 5.]) {
+        assert!((got - want).abs() < 0.05, "{got} vs {want}");
+    }
+
+    // Trailing comma on a single unturned slab, paired slab, rotated ellipse, compound ellipse-minus-rect,
+    // and turned blend:0 slab blended into a larger-blend ball (verifying halo expansion).
+    let trailing = evaluate(
+        &parse(
+            "partdown 2 part \"Trail\" { b = sculpt([slab(rect(4,4), 2, on: xy),], detail: 0.15) }",
+        )
+        .unwrap(),
+        &Default::default(),
+    )
+    .unwrap()
+    .measurements();
+    let untrailing = evaluate(
+        &parse(
+            "partdown 2 part \"NoTrail\" { b = sculpt([slab(rect(4,4), 2, on: xy)], detail: 0.15) }",
+        )
+        .unwrap(),
+        &Default::default(),
+    )
+    .unwrap()
+    .measurements();
+    assert!((trailing.volume - untrailing.volume).abs() < 1e-9);
+    assert!(
+        (trailing.volume / 32. - 1.).abs() < 0.02,
+        "{}",
+        trailing.volume
+    );
+
+    let paired_slab = evaluate(
+        &parse("partdown 2 part \"PairSlab\" { b = sculpt([slab(rect(2, 4), 2, on: xy, at: [4, 0, 0], pair: true)], detail: 0.12) }")
+            .unwrap(),
+        &Default::default(),
+    )
+    .unwrap()
+    .measurements();
+    assert!(
+        (paired_slab.volume / 32. - 1.).abs() < 0.03,
+        "paired_slab vol {}",
+        paired_slab.volume
+    );
+    assert!(paired_slab.centroid.iter().all(|c| c.abs() < 0.02));
+
+    // Rotated ellipse (`Section::OrientedEllipses` exact SDF) and `ellipse + rect` (`Section::RectUnion`
+    // exercising `approximate_ellipses`).
+    let rot_ellipse = evaluate(
+        &parse("partdown 2 part \"RotEll\" { b = sculpt([slab(turn(ellipse(10, 6), 90 deg), 2, on: xy, round: 0)], detail: 0.2) }")
+            .unwrap(),
+        &Default::default(),
+    )
+    .unwrap()
+    .measurements();
+    assert!(
+        (rot_ellipse.dimensions[0] - 6.).abs() < 0.2
+            && (rot_ellipse.dimensions[1] - 10.).abs() < 0.2
+    );
+    assert!((rot_ellipse.volume / (PI * 5. * 3. * 2.) - 1.).abs() < 0.02);
+
+    let compound_ellipse = evaluate(
+        &parse("partdown 2 part \"CompEll\" { b = sculpt([slab(ellipse(10, 6) + rect(4, 10), 2, on: xy, round: 0)], detail: 0.2) }")
+            .unwrap(),
+        &Default::default(),
+    )
+    .unwrap()
+    .measurements();
+    assert!(
+        compound_ellipse.volume > PI * 5. * 3. * 2. + 10.0,
+        "compound ellipse+rect vol {}",
+        compound_ellipse.volume
+    );
+
+    // Turned slab with blend:0 followed by a ball with blend:2 must smoothly fillet across the slab AABB.
+    let blended_turned = evaluate(
+        &parse("partdown 2 part \"Halo\" { b = sculpt([slab(rect(6, 4), 2, on: xy, turn: [0, 0, 90 deg], blend: 0), ball([2.5, 0, 0], d: 3, blend: 2)], detail: 0.2) }")
+            .unwrap(),
+        &Default::default(),
+    )
+    .unwrap()
+    .measurements();
+    let sharp_turned = evaluate(
+        &parse("partdown 2 part \"Sharp\" { b = sculpt([slab(rect(6, 4), 2, on: xy, turn: [0, 0, 90 deg], blend: 0), ball([2.5, 0, 0], d: 3, blend: 0)], detail: 0.2) }")
+            .unwrap(),
+        &Default::default(),
+    )
+    .unwrap()
+    .measurements();
+    assert!(
+        blended_turned.volume > sharp_turned.volume + 1.0,
+        "expected smooth fillet halo volume {} > sharp {}",
+        blended_turned.volume,
+        sharp_turned.volume
+    );
+
+    // Negative controls: missing detail, duplicate option, negative blend on slab.
+    for bad in [
+        "partdown 3 part \"Bad\" { b = sculpt([ball([0,0,0], d: 4)], blend: 0) }",
+        "partdown 2 part \"Bad\" { b = sculpt([ball([0,0,0], d: 4)], detail: 0.5, detail: 0.5) }",
+        "partdown 2 part \"Bad\" { b = sculpt([slab(rect(4,4), 2, on: xy, turn: [0,0,0], turn: [0,0,0])], detail: 0.5) }",
+        "partdown 2 part \"Bad\" { b = sculpt([slab(rect(4,4), 2, on: xy, blend: -1)], detail: 0.5) }",
+    ] {
+        assert!(
+            parse(bad)
+                .and_then(|p| evaluate(&p, &Default::default()))
+                .is_err(),
+            "{bad}"
+        );
+    }
+}
