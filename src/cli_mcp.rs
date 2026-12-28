@@ -251,11 +251,63 @@ fn tool_definitions() -> Value {
     });
     let docs = json!({
         "name": "docs",
-        "description": "Look up built-in canonical Partdown 2/3 syntax cards and examples by topic (omit topic to list all 25 topics).",
+        "description": "Look up built-in canonical Partdown 2/3 syntax cards and examples by topic. Pass `topic: \"cheatsheet\"` for the full single-call reference, `topics: [\"fillet\", \"edges\", ...]` to fetch multiple cards in one call, or omit both to list all topics.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "topic": { "type": "string", "description": "Optional topic name e.g. 'fillet', 'shell', 'loft', 'path', 'edges', 'faces', 'place'." }
+                "topic": { "type": "string", "description": "Optional single topic name e.g. 'cheatsheet', 'fillet', 'shell', 'loft', 'path', 'edges', 'faces', 'place'." },
+                "topics": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "minItems": 1,
+                    "maxItems": 32,
+                    "description": "Optional list of topic names to fetch in a single call (mutually exclusive with 'topic')."
+                }
+            }
+        }
+    });
+    let crop_image = json!({
+        "name": "crop_image",
+        "description": "Pure-Rust image cropping, upscaling, and normalized coordinate grid overlay for inspecting dense engineering drawings, PDF-exported page images, and diagnostic renders (PNG, JPEG, WebP). Returns an inline PNG image block and crop metadata without external dependencies.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["path"],
+            "properties": {
+                "path": { "type": "string", "description": "Path to a PNG, JPEG, or WebP image file." },
+                "box_norm": {
+                    "type": "array",
+                    "items": { "type": "number" },
+                    "minItems": 4,
+                    "maxItems": 4,
+                    "description": "Normalized crop box [x0, y0, x1, y1] in 0.0..=1.0 (top-left origin; mutually exclusive with box_px and quadrant)."
+                },
+                "box_px": {
+                    "type": "array",
+                    "items": { "type": "integer", "minimum": 0 },
+                    "minItems": 4,
+                    "maxItems": 4,
+                    "description": "Pixel crop box [x0, y0, x1, y1] (top-left origin; mutually exclusive with box_norm and quadrant)."
+                },
+                "quadrant": {
+                    "type": "string",
+                    "enum": ["top_left", "top_right", "bottom_left", "bottom_right", "center"],
+                    "description": "Named quadrant preset (mutually exclusive with box_norm and box_px)."
+                },
+                "grid_overlay": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Draw a calibrated 0.0-1.0 normalized coordinate grid with tick labels over the output image."
+                },
+                "scale": {
+                    "type": "number",
+                    "minimum": 0.25,
+                    "maximum": 4.0,
+                    "default": 1.0,
+                    "description": "Output scale factor (0.25..=4.0) for zooming into fine dimensions/callouts."
+                },
+                "output": { "type": "string", "description": "Optional path to save the cropped PNG." },
+                "force": { "type": "boolean", "default": false, "description": "Allow replacing an existing regular output file." },
+                "inline_base64": { "type": "boolean", "description": "Return PNG as an inline MCP image content block (defaults true when output is omitted)." }
             }
         }
     });
@@ -310,6 +362,7 @@ fn tool_definitions() -> Value {
         inspect,
         diff,
         docs,
+        crop_image,
         assembly_contract,
         assembly_integrate,
     ])
@@ -408,7 +461,7 @@ fn handle_mcp_request(engine: &mut SessionEngine, raw: &str) -> Option<Value> {
                         "name": "partup",
                         "version": env!("CARGO_PKG_VERSION")
                     },
-                    "instructions": "PartUp native Partdown 2/3 CAD server with persistent B-rep prefix and component caches. Use `build_verify_render` to compile, audit, export STEP, and render diagnostic PNGs in one call; `inspect` for analytic surfaces, edges, stacks/blends/cavities, and survey; `diff` to compare revisions; `docs` for canonical Partdown 2/3 syntax; `assembly_contract` to inspect required/published component interfaces; and `assembly_integrate` to selectively validate multi-agent component revisions."
+                    "instructions": crate::cli_docs::MCP_QUICK_REFERENCE
                 }),
             ))
         }
@@ -438,6 +491,7 @@ fn handle_mcp_request(engine: &mut SessionEngine, raw: &str) -> Option<Value> {
                     | "inspect"
                     | "diff"
                     | "docs"
+                    | "crop_image"
                     | "assembly_contract"
                     | "assembly_integrate"
             ) {

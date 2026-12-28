@@ -10,7 +10,141 @@ pub struct DocTopic {
     pub notes: &'static str,
 }
 
+pub const MAX_DOCS_BATCH_TOPICS: usize = 32;
+
+/// Compact canonical Partdown 2/3 quick-reference embedded in MCP `initialize.result.instructions` (#267).
+pub const MCP_QUICK_REFERENCE: &str = "\
+PartUp native Partdown 2/3 CAD MCP server (persistent B-rep prefix, component & STEP caches).
+Tools: build_verify_render | inspect | diff | docs | crop_image | assembly_contract | assembly_integrate.
+Full reference: docs(topic: \"cheatsheet\") or batch docs(topics: [\"fillet\", \"edges\", \"shell\"]).
+
+STRUCTURE & METADATA (comments use `//`)
+  partdown 2   // or `partdown 3` (unit-inferred params, `inch`, inline `skin(..., side: inside)`)
+  part \"Name\" {
+    param w: length = 40 in 10..200   let r = w / 4   // units: mm,cm,m,deg,rad,g,kg (V3: inch)
+    material \"6061-T6\" (density: 2.7 g/cm3, yield: 276 MPa)
+    check size.x <= 100 mm   check min_wall >= 1.5 mm
+  }
+
+SKETCH & 2D PATHS
+  sketch s on xy|xz|yz(off)|feat.top|place(origin:[x,y,z], z:[nx,ny,nz][, x:[...]]) {
+    a = rect(40, 20)  b = circle(d: 12)  c = ellipse(20, 10)  d = ngon(6, across: 14)
+    e = slot(from: [-6, 0], to: [6, 0], width: 6)
+    p = path([0,0], line([20,0]), arc([20,10], radius: 5, way: ccw), arc([0,10], through: [10,14]))
+    out = (a + b) - c & d    // + union, - diff, & intersection; move/turn/mirror/repeat
+  }
+
+3D OPERATIONS & FINISHES
+  extrude(s, h[, from: z0][, down: true|both: true][, draft: 3 deg])
+  cut(s[, depth: d][, from: z0][, down: true|both: true][, outside: true])  // omit depth = through
+  revolve(s, axis: x|y[, at: pos][, angle: a])   loft([s0, s1, ...])
+  sweep(s, along: [[x,y,z],...]|spline([...])[, bend: r])  tube(along: ..., d: D[, bend: r][, wall: t])
+  hole(feat.top, at: [x,y]|ring(...)|grid(...)|row(...), d: D[, depth: H][, counterbore_d: ..., counterbore_depth: ...])
+  shell([open: feat.top + ..., ]wall: t)   draft(feat.near([...]), angle: a, from: frame_name)
+  fillet(edges(sel), r)   chamfer(edges(sel), d)   repeat/spin/mirror(feat, ...)   import(\"a.part\"|\"a.step\")
+
+SELECTORS
+  Faces: feat.top|bottom|start|end|sides|walls|floor | feat.near([x,y,z]) | feat.side(prof.top|edge[0])
+  Edges: edges(feat.top | feat | feat, circular | feat_a, feat_b[, convex|concave] | near: [x,y,z])
+
+TOP 5 SYNTAX GOTCHAS
+  1. 3-point arcs use `through:` (NOT `via:`); `radius:` and `center:` require `way: cw|ccw`.
+  2. 2D intersection is `&` (NOT `*`); comments are `//` (NOT `#`).
+  3. Omit `depth:` for through-cuts/holes; use positive heights with `down: true` or `both: true`.
+  4. `.near([x,y,z])` must lie strictly inside one face; use inspect(edges:true, near:...) for edge midpoints.
+  5. Use `crop_image` with `box_norm` + `grid_overlay: true` to zoom into dense drawings/renders.";
+
 const TOPICS: &[DocTopic] = &[
+    DocTopic {
+        topic: "cheatsheet",
+        summary: "Compact canonical Partdown 2/3 syntax cheatsheet (~95% of everyday modeling)",
+        syntax: "\
+// 1. DOCUMENT HEADER, PARAMETERS & METADATA
+partdown 2                          // or `partdown 3` (adds unit-inferred params, `inch`, inline skin/cut(skin:), tube(spline))
+part \"PartName\" {
+  param w: length = 60 in 20..200   // Partdown 2: typed param with optional `in min..max`
+  // Partdown 3 also accepts: param w = 60 mm in 20..200 mm (units: mm, cm, m, inch, deg, rad, g, kg)
+  let half = w / 2                  // local binding (math: +, -, *, /, sin, cos, sqrt, abs, min, max)
+  material \"6061-T6\" (density: 2.7 g/cm3, modulus: 69 GPa, yield: 276 MPa)
+  made by machine                   // or: made by laser_cut then bend then weld or made by stamp then coat
+  check size.x <= 120 mm            // inline design assertions verified by check/audit/MCP
+  check min_wall >= 1.5 mm
+}
+
+// 2. FRAMES & SKETCH PLANES
+frame f = place(origin: [0, 0, 10], z: [0, 0, 1], x: [1, 0, 0])
+frame g = place(body.top, at: [10, 0])
+sketch s on xy { ... }              // planes: xy, xz, yz, xy(15), body.top, f, place(...)
+
+// 3. 2D SKETCH PRIMITIVES, PATHS & TRANSFORMS
+rect(w, h[, corner: r])             circle(d: 20)  |  circle(r: 10)
+ellipse(w, h)                       ngon(6, across: 16)
+slot(from: [-6, 0], to: [6, 0], width: 6)
+polygon([[0,0], [20,0], [10,15]])   stroke([[0,0], [20,0], [20,10]], width: 3)
+text(\"A1\", height: 8, font: sans, at: [0, 0], align: center)
+import(\"logo.svg\", width: 20, at: [0, 0], turn: 0 deg)
+path([x0, y0],
+  line([x1, y1]),
+  arc([x2, y2], through: [mx, my]),             // 3-point arc (use `through:`, NOT `via:`)
+  arc([x3, y3], radius: 6, way: ccw),           // radius arc (requires `way: cw|ccw`)
+  arc([x4, y4], center: [cx, cy], way: cw),     // center arc (equal start/end radius)
+  spline([[x5, y5], [x6, y6]])
+)
+move(p, by: [dx, dy])   turn(p, 45 deg)   mirror(p, across: x|y)
+repeat(p, at: row(from: [0,0], to: [30,0], count: 4))
+repeat(p, at: grid(center: [0,0], count: [3,2], step: [12,10]))
+repeat(p, at: ring(center: [0,0], d: 40, count: 6, start: 0 deg))
+repeat(p, at: spread(boundary, step: 8, margin: 2, stagger: true))
+out = (a + b) - c & d               // + union, - difference, & intersection (NOT *)
+
+// 4. 3D SOLID FEATURES & CUTS
+body  = extrude(s, 12[, from: 2][, down: true | both: true][, draft: 5 deg])
+pock  = cut(s[, depth: 5][, from: 0][, down: true | both: true][, draft: 3 deg][, outside: true])
+hub   = revolve(s, axis: x|y|[dx,dy][, at: 0][, angle: 360 deg])
+taper = loft([s0, s1, s2])          // 2 coaxial circles = exact cone/cyl; 3+ = smooth C2 NURBS
+rail  = sweep(s, along: [[0,0,0], [0,0,20], [20,0,20]], bend: 6)
+curve = sweep(s, along: spline([[0,0,0], [0,5,15], [10,0,30]]))
+pipe  = tube(along: [[0,0,0], [0,0,25], [20,0,25]], d: 8, bend: 6, wall: 1.5)
+coil  = tube(along: helix(d: 20, pitch: 5, turns: 4), d: 2)
+bolts = hole(body.top, at: ring(center: [0,0], d: 36, count: 6), d: 4.5,
+             depth: 10, counterbore_d: 8, counterbore_depth: 4)
+cup   = shell(open: body.top, wall: 2)          // omit `open:` for closed internal cavity
+panel = skin(grid_3d, thick: 2 mm)              // Partdown 3 also accepts `, side: inside`
+stock = import(\"blank.step\"[, scale: 1][, origin: ...])
+sub   = cut(import: \"tool.part\"[, outside: true])
+
+// 5. FINISHES, DRAFT & 3D PATTERNS
+f1 = fillet(edges(body.top), 1.5)
+f2 = fillet(edges(near: [10, 0, 12]), [1, 2], at: [[10, -5, 12], [10, 5, 12]])
+f3 = fillet(between: [f_left, f_right], full: f_top)
+c1 = chamfer(edges(body.bottom), 1)             // or [d1, d2], along: face | d, angle: A, along: face
+d1 = draft(body.near([20, 0, 6]), angle: 3 deg, from: f)
+p1 = repeat(fin, count: 4, by: [10, 0, 0])
+p2 = spin(fin, count: 6, about: z[, step: 60 deg])
+p3 = mirror(lug, across: yz)
+
+// 6. FACE & EDGE SELECTORS
+Faces: feat.top | .bottom | .start | .end | .right | .left | .front | .back | .sides | .walls | .floor
+       feat.near([x, y, z])   (point strictly inside one face)    feat.side(profile.top | profile.edge[0])
+Edges: edges(feat.top) | edges(feat) | edges(feat, circular) | edges(a, b, convex|concave)
+       edges(near: [x, y, z])   |   combine with `+`: edges(a.top) + edges(b.top)
+
+// 7. ASSEMBLIES
+assembly \"Unit\" {
+  use base = part(\"base.part\", w: 60)
+  use lid  = part(\"lid.part\", mirror: yz)       // add `copies: N` with a frame set (e.g. `base.mounts`)
+  joint j1 = fixed(base.mount, lid.foot, same_way: true)
+}
+
+// 8. COMMON GOTCHAS
+- 3-point arc uses `through:` (not `via:`); `radius:` / `center:` require `way: cw|ccw`.
+- 2D intersection is `&` (not `*`); comments are `//` (not `#`).
+- Omit `depth:` on `cut(...)` and `hole(...)` for through features.
+- `.near([x,y,z])` must avoid edges/vertices; query `inspect --edges --near X,Y,Z --radius R`.
+- Batch multiple cards: `partup docs fillet edges shell` or MCP `docs(topics: [\"fillet\", \"edges\"])`.",
+        example: "partdown 2\npart \"Bracket\" {\n  param w: length = 50 in 30..100\n  material \"6061-T6\" (density: 2.7 g/cm3)\n  sketch base on xy {\n    outer = rect(w, 30)\n    slot_cut = slot(from: [-6, 0], to: [6, 0], width: 6)\n    prof = outer - slot_cut\n  }\n  body = extrude(base, 10)\n  bolts = hole(body.top, at: row(from: [-18, 0], to: [18, 0], count: 2), d: 5)\n  r1 = fillet(edges(body.top), 1.5)\n  check size.x <= 100 mm\n  check min_wall >= 2 mm\n}",
+        notes: "Use `partup docs <TOPIC>` or MCP `docs(topics: [...])` for detailed examples of any individual feature.",
+    },
     DocTopic {
         topic: "sketch",
         summary: "2D sketches on principal planes, named faces, or explicit frames",
@@ -226,28 +360,72 @@ pub fn docs_payload_json(topic: Option<&str>) -> Result<serde_json::Value, Strin
     }))
 }
 
-pub fn print_docs(topic: Option<&str>, as_json: bool) -> Result<(), String> {
-    if as_json {
-        let payload = docs_payload_json(topic)?;
-        println!("{payload}");
-        return Ok(());
+pub fn resolve_topics(names: &[&str]) -> Result<Vec<&'static DocTopic>, String> {
+    if names.len() > MAX_DOCS_BATCH_TOPICS {
+        return Err(format!(
+            "too many docs topics requested ({}; max {MAX_DOCS_BATCH_TOPICS})",
+            names.len()
+        ));
     }
-    if let Some(name) = topic {
-        let Some(entry) = find_topic(name) else {
+    let mut entries = Vec::with_capacity(names.len());
+    for &raw in names {
+        let Some(entry) = find_topic(raw) else {
             return Err(format!(
-                "unknown docs topic '{name}'. Available topics: {}",
+                "unknown docs topic '{raw}'. Available topics: {}",
                 topic_names().join(", ")
             ));
         };
+        if !entries.iter().any(|e: &&DocTopic| e.topic == entry.topic) {
+            entries.push(entry);
+        }
+    }
+    Ok(entries)
+}
+
+pub fn docs_batch_payload_json(topics: &[&str]) -> Result<serde_json::Value, String> {
+    if topics.is_empty() {
+        return docs_payload_json(None);
+    }
+    let entries = resolve_topics(topics)?;
+    Ok(json!({
+        "ok": true,
+        "command": "docs",
+        "topics": entries.iter().map(|entry| json!({
+            "topic": entry.topic,
+            "summary": entry.summary,
+            "syntax": entry.syntax,
+            "example": entry.example,
+            "notes": entry.notes,
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+pub fn print_docs(topics: &[&str], as_json: bool) -> Result<(), String> {
+    if as_json {
+        let payload = match topics {
+            [] => docs_payload_json(None)?,
+            [single] => docs_payload_json(Some(single))?,
+            many => docs_batch_payload_json(many)?,
+        };
+        println!("{payload}");
+        return Ok(());
+    }
+    if topics.is_empty() {
+        println!("PartUp canonical Partdown 2/3 syntax topics (run `partup docs <TOPIC>...`):\n");
+        for t in TOPICS {
+            println!("  {:<12} {}", t.topic, t.summary);
+        }
+        return Ok(());
+    }
+    let entries = resolve_topics(topics)?;
+    for (idx, entry) in entries.iter().enumerate() {
+        if idx > 0 {
+            println!("\n{}\n", "─".repeat(60));
+        }
         println!("{} — {}\n", entry.topic, entry.summary);
         println!("Syntax:\n  {}\n", entry.syntax.replace('\n', "\n  "));
         println!("Example:\n  {}\n", entry.example.replace('\n', "\n  "));
         println!("Notes:\n  {}", entry.notes);
-        return Ok(());
-    }
-    println!("PartUp canonical Partdown 2/3 syntax topics (run `partup docs <TOPIC>`):\n");
-    for t in TOPICS {
-        println!("  {:<10} {}", t.topic, t.summary);
     }
     Ok(())
 }
@@ -255,6 +433,49 @@ pub fn print_docs(topic: Option<&str>, as_json: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_quick_reference_is_compact_and_complete() {
+        assert!(
+            MCP_QUICK_REFERENCE.len() >= 1000 && MCP_QUICK_REFERENCE.len() < 2500,
+            "expected MCP_QUICK_REFERENCE between 1000 and 2500 bytes, got {}",
+            MCP_QUICK_REFERENCE.len()
+        );
+        for needle in [
+            "partdown 2",
+            "cheatsheet",
+            "through:",
+            "way: cw|ccw",
+            "crop_image",
+            "edges(",
+            ".near(",
+            "check min_wall",
+        ] {
+            assert!(
+                MCP_QUICK_REFERENCE.contains(needle),
+                "MCP_QUICK_REFERENCE missing '{needle}'"
+            );
+        }
+    }
+
+    #[test]
+    fn docs_batch_and_cheatsheet_resolve_cleanly() {
+        let sheet = docs_payload_json(Some("cheatsheet")).expect("cheatsheet topic");
+        assert_eq!(sheet["topic"], "cheatsheet");
+        assert!(sheet["syntax"].as_str().unwrap().lines().count() >= 50);
+
+        let batch =
+            docs_batch_payload_json(&["fillet", "edges", "FILLET", "shell"]).expect("batch docs");
+        let arr = batch["topics"].as_array().unwrap();
+        assert_eq!(arr.len(), 3, "duplicates should be collapsed in order");
+        assert_eq!(arr[0]["topic"], "fillet");
+        assert_eq!(arr[1]["topic"], "edges");
+        assert_eq!(arr[2]["topic"], "shell");
+        assert!(arr[0]["syntax"].is_string());
+
+        let err = docs_batch_payload_json(&["fillet", "nope"]).unwrap_err();
+        assert!(err.contains("unknown docs topic 'nope'"));
+    }
 
     #[test]
     fn all_partdown_doc_examples_parse_and_compile_cleanly() {
