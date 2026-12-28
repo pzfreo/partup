@@ -21,6 +21,7 @@ Usage: partup <command> [options]
   diff     Compare geometry, ranked features and PMI of two files
   build    Write a STEP file (and optional PNG preview)
   render   Write a PNG preview (.part, .asm, .step)
+  docs     Show canonical Partdown 2/3 syntax reference by topic
 
 Quick start
   partup example jig > jig.part
@@ -48,10 +49,10 @@ const EXAMPLES: &[(&str, &str)] = &[
 fn help(cmd: &str) -> Result<(), String> {
     match cmd {
         "check" => println!(
-            "Usage: partup check FILE [--min-wall MM] [--max-solids N] [--audit] [--min-fillet MM] [--json] [--set NAME=VALUE]...\n\nBuild the model in memory, evaluate all declared and CLI checks, and print dimensions in mm. No file is written.\n  --min-wall MM        Require minimum wall thickness >= MM\n  --max-solids N       Require at most N disconnected solids\n  --audit              Also run geometric quality audit and include warnings\n  --min-fillet MM      Minimum fillet radius threshold when --audit is set (default 0.15)"
+            "Usage: partup check FILE [--min-wall MM] [--max-solids N] [--audit] [--min-fillet MM] [--json] [--compact] [--set NAME=VALUE]...\n\nBuild the model in memory, evaluate all declared and CLI checks, and print dimensions in mm. No file is written.\n  --min-wall MM        Require minimum wall thickness >= MM\n  --max-solids N       Require at most N disconnected solids\n  --audit              Also run geometric quality audit and include warnings\n  --min-fillet MM      Minimum fillet radius threshold when --audit is set (default 0.15)\n  --compact            With --json, emit token-lean structured output"
         ),
         "audit" => println!(
-            "Usage: partup audit FILE [--min-wall MM] [--min-fillet MM] [--max-solids N] [--strict] [--json] [--set NAME=VALUE]...\n\nAudit a .part, .asm, or .step solid for B-rep/mesh validity, thin walls, tiny/suspect fillets, sliver faces, and vanished finishes.\n  --min-wall MM        Warn when minimum wall thickness < MM (default 0.8; 0 disables)\n  --min-fillet MM      Warn when fillet/blend radius < MM (default 0.15; 0 disables)\n  --max-solids N       Warn when solid count exceeds N (default 1)\n  --strict             Exit non-zero if any audit warning or check failure is found"
+            "Usage: partup audit FILE [--min-wall MM] [--min-fillet MM] [--max-solids N] [--strict] [--json] [--compact] [--set NAME=VALUE]...\n\nAudit a .part, .asm, or .step solid for B-rep/mesh validity, thin walls, tiny/suspect fillets, sliver faces, and vanished finishes.\n  --min-wall MM        Warn when minimum wall thickness < MM (default 0.8; 0 disables)\n  --min-fillet MM      Warn when fillet/blend radius < MM (default 0.15; 0 disables)\n  --max-solids N       Warn when solid count exceeds N (default 1)\n  --strict             Exit non-zero if any audit warning or check failure is found\n  --compact            With --json, emit token-lean structured output"
         ),
         "heal" => println!(
             "Usage: partup heal INPUT.step -o OUTPUT.step [--force] [--json] [--tolerance MM] [--max-move MM] [--strict] [--max-import-bytes N]\n\nRun opt-in geometric/topological STEP repair passes, write a healed AP214 STEP file, and report before/after audit results.\n  -o, --output PATH      Destination path for the healed AP214 STEP file (required)\n  --force                Replace an existing regular output file after success\n  --tolerance MM         Initial sewing tolerance for open-shell fallback (default 0.001 mm)\n  --max-move MM          Maximum allowed geometric displacement in mm (default 0.5 mm)\n  --strict               Exit non-zero if post-export round-trip audit still finds fatal defects"
@@ -60,24 +61,30 @@ fn help(cmd: &str) -> Result<(), String> {
             "Usage: partup render FILE [-o OUTPUT.png] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--line-art] [--grid] [--mm-per-px VAL] [--json] [--force] [--set NAME=VALUE]...\n\nWrite a 768 × 768 orthographic preview for a .part, .asm, or .step file. Use --force to replace an existing output.\n  --view VIEW          Camera preset: iso (default), iso-back, iso-bottom, front, back, right, left, top, bottom, sheet\n  --clip SPEC          Section half-space clip [+-]x|y|z[=<mm>] (repeatable; defaults to keeping <= offset)\n  --focus X,Y,Z        Frame tightly around [X,Y,Z] within --radius R (with ~15% padding)\n  --radius R           Half-extent radius in mm for --focus (positive)\n  --box X0,Y0,Z0,X1,Y1,Z1\n                       Frame tightly around an explicit 3D bounding box (with ~15% padding)\n  --edges / --no-edges Show or hide visible B-rep feature-edge overlays (default on for orthographic/sheet/line-art/hidden-lines views)\n  --hidden-lines       Draw occluded B-rep feature edges as dashed hidden lines\n  --line-art           White-background technical line-art mode (silhouettes and feature edges without shaded fill)\n  --grid               Draw calibrated world-space orthographic grid and scale bar\n  --mm-per-px VAL      Lock exact orthographic scale in mm per output pixel (and draw scale bar)"
         ),
         "info" => println!(
-            "Usage: partup info FILE [--slices AXIS[:COUNT]] [--set NAME=VALUE]... [--json]\n\nShow the resolved dimensions, bounding box, volume, solid count, parameters and ranges for a .part, .asm, or .step file.\n  --slices AXIS[:COUNT]  Sample cross-section areas along x, y, or z (default {} stations)\n  --json                 Emit machine-readable output.",
+            "Usage: partup info FILE [--slices AXIS[:COUNT]] [--set NAME=VALUE]... [--json] [--compact]\n\nShow the resolved dimensions, bounding box, volume, mass (when material density is declared), solid count, parameters and ranges for a .part, .asm, or .step file.\n  --slices AXIS[:COUNT]  Sample cross-section areas along x, y, or z (default {} stations)\n  --json                 Emit machine-readable output.\n  --compact              With --json, emit token-lean structured output.",
             partup::DEFAULT_SLICE_COUNT
         ),
         "inspect" => println!(
-            "Usage: partup inspect FILE [--planes] [--cylinders] [--cones] [--tori] [--stacks] [--blends] [--cavities] [--near X,Y,Z --radius R] [--set NAME=VALUE]... [--json]\n\nSummarize analytic B-rep surfaces and structural geometry (planes, cylinders, cones, tori, coaxial stacks, blend chains, cavity pairings) for a .step, .part, or .asm file.\n  --planes             Include grouped planar faces\n  --cylinders          Include cylindrical faces with axial span and convex/concave sense\n  --cones              Include conical faces\n  --tori               Include toroidal faces\n  --stacks             Include coaxial stepped-bore and shaft stacks\n  --blends             Include tangent constant-radius fillet/round chains\n  --cavities           Include boss/wall over interior pocket/cavity pairings\n  --near X,Y,Z         Filter faces/structures whose bounding box lies within --radius R of [X,Y,Z]\n  --radius R           Search radius in mm (requires --near)"
+            "Usage: partup inspect FILE [--planes] [--cylinders] [--cones] [--tori] [--edges] [--stacks] [--blends] [--cavities] [--near X,Y,Z --radius R] [--set NAME=VALUE]... [--json] [--compact]\n\nSummarize analytic B-rep surfaces, edges, and structural geometry (planes, cylinders, cones, tori, edges, coaxial stacks, blend chains, cavity pairings) for a .step, .part, or .asm file.\n  --planes             Include grouped planar faces\n  --cylinders          Include cylindrical faces with axial span and convex/concave sense\n  --cones              Include conical faces\n  --tori               Include toroidal faces\n  --edges              Include B-rep feature edges (midpoints, lengths, curve kinds, radii, dihedral angles, sharp/smooth)\n  --stacks             Include coaxial stepped-bore and shaft stacks\n  --blends             Include tangent constant-radius fillet/round chains\n  --cavities           Include boss/wall over interior pocket/cavity pairings\n  --near X,Y,Z         Filter faces/edges/structures within --radius R of [X,Y,Z]\n  --radius R           Search radius in mm (requires --near)\n  --compact            With --json, emit token-lean structured output"
         ),
         "survey" => println!(
-            "Usage: partup survey FILE [--part N] [--set NAME=VALUE]... [--json]\n\nRecognize holes, bosses, pockets, slots, fillets, chamfers, repeated patterns and AP242 semantic PMI in plain terms for a .step, .part, or .asm file.\n  --part N             Select 0-based part definition in a multi-part STEP file"
+            "Usage: partup survey FILE [--part N] [--set NAME=VALUE]... [--json] [--compact]\n\nRecognize holes, bosses, pockets, slots, fillets, chamfers, repeated patterns and AP242 semantic PMI in plain terms for a .step, .part, or .asm file.\n  --part N             Select 0-based part definition in a multi-part STEP file\n  --compact            With --json, emit token-lean structured output"
         ),
         "diff" => println!(
-            "Usage: partup diff FILE_A FILE_B [--render OUTPUT.png] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--grid] [--mm-per-px VAL] [--force] [--set NAME=VALUE]... [--json]\n\nCompare volume, bounding box, analytic surfaces, ranked feature/spatial differences (largest first), and AP242 PMI between two .step, .part, or .asm files.\n  --render PATH        Write a visual geometric diff PNG (unchanged gray, added green, removed red)\n  --view VIEW          Camera preset for --render (default: iso; supports sheet, front, top, right, etc.)\n  --clip SPEC          Section clip for --render (repeatable)\n  --focus X,Y,Z        Close-up focus center for --render (requires --radius R)\n  --radius R           Half-extent radius in mm for --focus\n  --box X0,Y0,Z0,X1,Y1,Z1\n                       Close-up 3D bounding box for --render\n  --edges / --no-edges Toggle B-rep feature-edge overlay for --render\n  --hidden-lines       Draw occluded B-rep feature edges as dashed hidden lines in --render\n  --grid               Draw calibrated orthographic grid and scale bar in --render\n  --mm-per-px VAL      Lock exact orthographic scale in mm/px for --render\n  --force              Replace an existing regular --render output file"
+            "Usage: partup diff FILE_A FILE_B [--render OUTPUT.png] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--grid] [--mm-per-px VAL] [--force] [--set NAME=VALUE]... [--json] [--compact]\n\nCompare volume, bounding box, analytic surfaces, ranked feature/spatial differences (largest first), and AP242 PMI between two .step, .part, or .asm files.\n  --render PATH        Write a visual geometric diff PNG (unchanged gray, added green, removed red)\n  --view VIEW          Camera preset for --render (default: iso; supports sheet, front, top, right, etc.)\n  --clip SPEC          Section clip for --render (repeatable)\n  --focus X,Y,Z        Close-up focus center for --render (requires --radius R)\n  --radius R           Half-extent radius in mm for --focus\n  --box X0,Y0,Z0,X1,Y1,Z1\n                       Close-up 3D bounding box for --render\n  --edges / --no-edges Toggle B-rep feature-edge overlay for --render\n  --hidden-lines       Draw occluded B-rep feature edges as dashed hidden lines in --render\n  --grid               Draw calibrated orthographic grid and scale bar in --render\n  --mm-per-px VAL      Lock exact orthographic scale in mm/px for --render\n  --force              Replace an existing regular --render output file\n  --compact            With --json, emit token-lean structured output"
         ),
         "build" => println!(
-            "Usage: partup build FILE [--json] [--force] [-o OUTPUT.step] [--verify] [--render OUTPUT.png] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--line-art] [--grid] [--mm-per-px VAL] [--max-import-bytes N] [--set NAME=VALUE]... [--ap242] [--no-uuids | --uuid-namespace UUID]\n\n  -o, --output PATH      Write STEP to PATH (default: FILE with .step extension)\n  --verify               Round-trip readback and strict B-rep/mesh validity audit of the exported STEP\n  --render PATH          Also write a PNG preview from the same built B-rep\n  --view VIEW            Camera preset for --render\n  --clip SPEC            Section clip for --render (repeatable)\n  --focus X,Y,Z          Close-up focus center for --render (requires --radius R)\n  --radius R             Half-extent radius in mm for --focus\n  --box X0,Y0,Z0,X1,Y1,Z1\n                         Close-up 3D bounding box for --render\n  --edges / --no-edges   Toggle B-rep feature-edge overlay for --render\n  --hidden-lines         Draw occluded B-rep feature edges as dashed hidden lines in --render\n  --line-art             White-background technical line-art mode for --render\n  --grid                 Draw calibrated orthographic grid and scale bar in --render\n  --mm-per-px VAL        Lock exact orthographic scale in mm/px for --render\n  --ap242                Request AP242 even without manufacturing data\n  --no-uuids             Omit stable AP242 identifiers\n  --uuid-namespace UUID  Use this part namespace and select AP242\n\nUse --force to replace an existing output after success. Geometry defaults to AP214. PMI selects AP242.\nAssembly files produce a flat AP214 snapshot of the declared pose."
+            "Usage: partup build FILE [--json] [--compact] [--force] [-o OUTPUT.step] [--verify] [--render OUTPUT.png] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--line-art] [--grid] [--mm-per-px VAL] [--max-import-bytes N] [--set NAME=VALUE]... [--ap242] [--no-uuids | --uuid-namespace UUID]\n\n  -o, --output PATH      Write STEP to PATH (default: FILE with .step extension)\n  --verify               Round-trip readback and strict B-rep/mesh validity audit of the exported STEP\n  --render PATH          Also write a PNG preview from the same built B-rep\n  --view VIEW            Camera preset for --render\n  --clip SPEC            Section clip for --render (repeatable)\n  --focus X,Y,Z          Close-up focus center for --render (requires --radius R)\n  --radius R             Half-extent radius in mm for --focus\n  --box X0,Y0,Z0,X1,Y1,Z1\n                         Close-up 3D bounding box for --render\n  --edges / --no-edges   Toggle B-rep feature-edge overlay for --render\n  --hidden-lines         Draw occluded B-rep feature edges as dashed hidden lines in --render\n  --line-art             White-background technical line-art mode for --render\n  --grid                 Draw calibrated orthographic grid and scale bar in --render\n  --mm-per-px VAL        Lock exact orthographic scale in mm/px for --render\n  --ap242                Request AP242 even without manufacturing data\n  --no-uuids             Omit stable AP242 identifiers\n  --uuid-namespace UUID  Use this part namespace and select AP242\n  --compact              With --json, emit token-lean structured output\n\nUse --force to replace an existing output after success. Geometry defaults to AP214. PMI selects AP242.\nAssembly files produce a flat AP214 snapshot of the declared pose."
         ),
         "example" => {
             println!(
                 "Usage: partup example [NAME]\n\nList examples or write one to stdout.\n  partup example bearing > plate.part"
+            );
+            return Ok(());
+        }
+        "docs" => {
+            println!(
+                "Usage: partup docs [TOPIC] [--json]\n\nList built-in canonical Partdown 2/3 syntax topics or print one topic.\n  partup docs\n  partup docs fillet\n  partup docs edges --json"
             );
             return Ok(());
         }
@@ -98,6 +105,7 @@ struct Options {
     ap242: bool,
     uuids: partup::UuidPolicy,
     json: bool,
+    compact: bool,
     force: bool,
     view: Option<partup::RenderView>,
     clips: Vec<partup::ClipPlane>,
@@ -189,8 +197,8 @@ fn options() -> Result<Option<Options>, String> {
             }
             return Ok(None);
         }
-        "example" | "render" | "build" | "check" | "audit" | "heal" | "info" | "inspect"
-        | "survey" | "diff" => {}
+        "example" | "docs" | "render" | "build" | "check" | "audit" | "heal" | "info"
+        | "inspect" | "survey" | "diff" => {}
         _ => return Err(format!("unknown command '{cmd}'")),
     }
     let mut o = Options {
@@ -261,6 +269,7 @@ fn options() -> Result<Option<Options>, String> {
             "--stacks" if o.cmd == "inspect" && !o.inspect.stacks => o.inspect.stacks = true,
             "--blends" if o.cmd == "inspect" && !o.inspect.blends => o.inspect.blends = true,
             "--cavities" if o.cmd == "inspect" && !o.inspect.cavities => o.inspect.cavities = true,
+            "--edges" if o.cmd == "inspect" && !o.inspect.edges => o.inspect.edges = true,
             "--focus"
                 if matches!(o.cmd.as_str(), "render" | "build" | "diff")
                     && o.focus_point.is_none() =>
@@ -386,7 +395,10 @@ fn options() -> Result<Option<Options>, String> {
                 o.heal_max_move = Some(v);
             }
             "--verify" if o.cmd == "build" && !o.verify => o.verify = true,
-            "--max-import-bytes" if o.cmd != "example" && o.max_import_bytes.is_none() => {
+            "--max-import-bytes"
+                if !matches!(o.cmd.as_str(), "example" | "docs")
+                    && o.max_import_bytes.is_none() =>
+            {
                 let value = args
                     .next()
                     .ok_or("expected positive byte count after --max-import-bytes")?;
@@ -456,12 +468,20 @@ fn options() -> Result<Option<Options>, String> {
                 o.max_solids = Some(n);
             }
             "--json" if o.cmd != "example" && !o.json => o.json = true,
+            "--compact"
+                if matches!(
+                    o.cmd.as_str(),
+                    "check" | "info" | "build" | "audit" | "inspect" | "survey" | "diff"
+                ) && !o.compact =>
+            {
+                o.compact = true;
+            }
             "-o" | "--output"
                 if matches!(o.cmd.as_str(), "build" | "render" | "heal") && o.output.is_none() =>
             {
                 o.output = Some(args.next().ok_or("expected an output path")?.into())
             }
-            "--set" if !matches!(o.cmd.as_str(), "example" | "heal") => {
+            "--set" if !matches!(o.cmd.as_str(), "example" | "docs" | "heal") => {
                 let pair = args.next().ok_or("expected NAME=VALUE after --set")?;
                 let (name, n) = pair
                     .to_str()
@@ -497,6 +517,18 @@ fn options() -> Result<Option<Options>, String> {
             print!("{source}");
         }
         return Ok(None);
+    }
+    if o.cmd == "docs" {
+        let topic = if o.input.as_os_str().is_empty() {
+            None
+        } else {
+            Some(o.input.to_str().ok_or("invalid docs topic")?)
+        };
+        cli_docs::print_docs(topic, o.json)?;
+        return Ok(None);
+    }
+    if o.compact && !o.json {
+        return Err("--compact requires --json".into());
     }
     if o.input.as_os_str().is_empty() {
         return Err(format!("missing input file for {}", o.cmd));
@@ -620,49 +652,144 @@ impl Options {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct MassInfo {
+    density_kg_m3: Option<f64>,
+    mass_g: Option<f64>,
+    mass_lb: Option<f64>,
+}
+
+const GRAMS_PER_LB: f64 = 453.592_37;
+
+fn mass_from_model(model: &partup::Model, volume_mm3: f64) -> MassInfo {
+    if let Some(density_g_mm3) = model
+        .metadata
+        .material
+        .as_ref()
+        .and_then(|m| m.density_g_mm3)
+        && density_g_mm3.is_finite()
+        && density_g_mm3 > 0.0
+        && volume_mm3.is_finite()
+        && volume_mm3 >= 0.0
+    {
+        let density_kg_m3 = density_g_mm3 * 1e6;
+        let mass_g = volume_mm3 * density_g_mm3;
+        let mass_lb = mass_g / GRAMS_PER_LB;
+        if density_kg_m3.is_finite() && mass_g.is_finite() && mass_lb.is_finite() {
+            return MassInfo {
+                density_kg_m3: Some(density_kg_m3),
+                mass_g: Some(mass_g),
+                mass_lb: Some(mass_lb),
+            };
+        }
+    }
+    if let Some(declared_g) = model.metadata.mass_g
+        && declared_g.is_finite()
+        && declared_g >= 0.0
+    {
+        let mass_lb = declared_g / GRAMS_PER_LB;
+        if mass_lb.is_finite() {
+            return MassInfo {
+                density_kg_m3: None,
+                mass_g: Some(declared_g),
+                mass_lb: Some(mass_lb),
+            };
+        }
+    }
+    MassInfo::default()
+}
+
+fn insert_mass_json(map: &mut serde_json::Map<String, serde_json::Value>, mass: MassInfo) {
+    if let Some(rho) = mass.density_kg_m3 {
+        map.insert("density_kg_m3".into(), json!(rho));
+    }
+    if let Some(g) = mass.mass_g {
+        map.insert("mass_g".into(), json!(g));
+    }
+    if let Some(lb) = mass.mass_lb {
+        map.insert("mass_lb".into(), json!(lb));
+    }
+}
+
 struct InfoReport<'a> {
     version: Option<partup::LanguageVersion>,
     name: &'a str,
     measurements: &'a Measurements,
+    mass: MassInfo,
     faces: usize,
     topology: &'a partup::TopologySummary,
     parameters: &'a [Parameter],
     pmi: bool,
     slices: Option<(partup::ClipAxis, &'a [partup::CrossSection])>,
     as_json: bool,
+    compact: bool,
 }
 
 fn info(r: InfoReport<'_>) {
     let g = r.measurements;
     if r.as_json {
-        let parameters = r
-            .parameters
-            .iter()
-            .map(|p| {
-                json!({
-                    "name": p.name,
-                    "label": p.label,
-                    "kind": p.kind.as_str(),
-                    "default": p.default,
-                    "value": p.value,
-                    "range": p.bounded.then_some(p.range),
+        let mut payload = if r.compact {
+            let parameters = r
+                .parameters
+                .iter()
+                .map(|p| {
+                    let mut entry = json!({
+                        "name": p.name,
+                        "kind": p.kind.as_str(),
+                        "value": p.value,
+                    });
+                    if p.bounded {
+                        entry
+                            .as_object_mut()
+                            .unwrap()
+                            .insert("range".into(), json!(p.range));
+                    }
+                    entry
                 })
+                .collect::<Vec<_>>();
+            json!({
+                "name": r.name,
+                "dimensions_mm": g.dimensions,
+                "bbox_min_mm": g.bbox_min,
+                "bbox_max_mm": g.bbox_max,
+                "volume_mm3": g.volume,
+                "solids": g.solids,
+                "faces": r.faces,
+                "topology": cli_audit::topology_compact_json(r.topology),
+                "parameters": parameters,
+                "has_pmi": r.pmi,
             })
-            .collect::<Vec<_>>();
-        let mut payload = json!({
-            "partdown_version": r.version.map(|v| v as u8),
-            "name": r.name,
-            "dimensions_mm": g.dimensions,
-            "bbox_min_mm": g.bbox_min,
-            "bbox_max_mm": g.bbox_max,
-            "volume_mm3": g.volume,
-            "centroid_mm": g.centroid,
-            "solids": g.solids,
-            "faces": r.faces,
-            "topology": cli_audit::topology_json(r.topology),
-            "parameters": parameters,
-            "has_pmi": r.pmi,
-        });
+        } else {
+            let parameters = r
+                .parameters
+                .iter()
+                .map(|p| {
+                    json!({
+                        "name": p.name,
+                        "label": p.label,
+                        "kind": p.kind.as_str(),
+                        "default": p.default,
+                        "value": p.value,
+                        "range": p.bounded.then_some(p.range),
+                    })
+                })
+                .collect::<Vec<_>>();
+            json!({
+                "partdown_version": r.version.map(|v| v as u8),
+                "name": r.name,
+                "dimensions_mm": g.dimensions,
+                "bbox_min_mm": g.bbox_min,
+                "bbox_max_mm": g.bbox_max,
+                "volume_mm3": g.volume,
+                "centroid_mm": g.centroid,
+                "solids": g.solids,
+                "faces": r.faces,
+                "topology": cli_audit::topology_json(r.topology),
+                "parameters": parameters,
+                "has_pmi": r.pmi,
+            })
+        };
+        insert_mass_json(payload.as_object_mut().unwrap(), r.mass);
         if let Some((axis, sections)) = r.slices {
             let map = payload.as_object_mut().unwrap();
             map.insert("slice_axis".into(), json!(axis.as_str()));
@@ -694,6 +821,13 @@ fn info(r: InfoReport<'_>) {
         r.faces,
         r.topology.format_short()
     );
+    if let (Some(mass_g), Some(mass_lb)) = (r.mass.mass_g, r.mass.mass_lb) {
+        if let Some(rho) = r.mass.density_kg_m3 {
+            println!("  Mass     {mass_g:.3} g ({mass_lb:.4} lb) @ {rho:.1} kg/m³");
+        } else {
+            println!("  Mass     {mass_g:.3} g ({mass_lb:.4} lb)");
+        }
+    }
     if let Some((axis, sections)) = r.slices {
         let [u_ax, v_ax] = axis.plane_axes();
         println!(
@@ -733,132 +867,311 @@ fn print_inspect(
     report: &partup::InspectReport,
     warnings: &[String],
     as_json: bool,
+    compact: bool,
 ) {
     if as_json {
-        let mut payload = json!({
-            "ok": true,
-            "command": "inspect",
-            "file": file.to_string_lossy(),
-            "name": name,
-            "dimensions_mm": g.dimensions,
-            "bbox_min_mm": g.bbox_min,
-            "bbox_max_mm": g.bbox_max,
-            "volume_mm3": g.volume,
-            "centroid_mm": g.centroid,
-            "solids": g.solids,
-            "total_faces": report.total_faces,
-            "matched_faces": report.matched_faces,
-            "counts": {
-                "planes": report.counts.planes,
-                "cylinders": report.counts.cylinders,
-                "cones": report.counts.cones,
-                "tori": report.counts.tori,
-                "spheres": report.counts.spheres,
-                "other": report.counts.other,
-            },
-            "warnings": warnings,
-            "errors": [],
-        });
+        let mut payload = if compact {
+            json!({
+                "ok": true,
+                "command": "inspect",
+                "file": file.to_string_lossy(),
+                "name": name,
+                "dimensions_mm": g.dimensions,
+                "total_faces": report.total_faces,
+                "matched_faces": report.matched_faces,
+                "total_edges": report.total_edges,
+                "counts": {
+                    "planes": report.counts.planes,
+                    "cylinders": report.counts.cylinders,
+                    "cones": report.counts.cones,
+                    "tori": report.counts.tori,
+                    "spheres": report.counts.spheres,
+                    "other": report.counts.other,
+                },
+                "warnings": warnings.iter().take(10).collect::<Vec<_>>(),
+                "errors": [],
+            })
+        } else {
+            json!({
+                "ok": true,
+                "command": "inspect",
+                "file": file.to_string_lossy(),
+                "name": name,
+                "dimensions_mm": g.dimensions,
+                "bbox_min_mm": g.bbox_min,
+                "bbox_max_mm": g.bbox_max,
+                "volume_mm3": g.volume,
+                "centroid_mm": g.centroid,
+                "solids": g.solids,
+                "total_faces": report.total_faces,
+                "matched_faces": report.matched_faces,
+                "total_edges": report.total_edges,
+                "counts": {
+                    "planes": report.counts.planes,
+                    "cylinders": report.counts.cylinders,
+                    "cones": report.counts.cones,
+                    "tori": report.counts.tori,
+                    "spheres": report.counts.spheres,
+                    "other": report.counts.other,
+                },
+                "warnings": warnings,
+                "errors": [],
+            })
+        };
         let map = payload.as_object_mut().unwrap();
         if let Some(planes) = &report.planes {
             map.insert(
                 "planes".into(),
-                json!(
-                    planes
-                        .iter()
-                        .map(|p| json!({
-                            "normal": p.normal,
-                            "offset_mm": p.offset_mm,
-                            "face_count": p.face_count,
-                            "face_ids": p.face_ids,
-                            "total_area_mm2": p.total_area_mm2,
-                            "bbox_min_mm": p.bbox_min_mm,
-                            "bbox_max_mm": p.bbox_max_mm,
-                        }))
-                        .collect::<Vec<_>>()
-                ),
+                if compact {
+                    json!(
+                        planes
+                            .iter()
+                            .map(|p| json!({
+                                "normal": p.normal,
+                                "offset_mm": p.offset_mm,
+                                "face_count": p.face_count,
+                                "total_area_mm2": p.total_area_mm2,
+                            }))
+                            .collect::<Vec<_>>()
+                    )
+                } else {
+                    json!(
+                        planes
+                            .iter()
+                            .map(|p| json!({
+                                "normal": p.normal,
+                                "offset_mm": p.offset_mm,
+                                "face_count": p.face_count,
+                                "face_ids": p.face_ids,
+                                "total_area_mm2": p.total_area_mm2,
+                                "bbox_min_mm": p.bbox_min_mm,
+                                "bbox_max_mm": p.bbox_max_mm,
+                            }))
+                            .collect::<Vec<_>>()
+                    )
+                },
             );
         }
         if let Some(cylinders) = &report.cylinders {
             map.insert(
                 "cylinders".into(),
-                json!(
-                    cylinders
-                        .iter()
-                        .map(|c| json!({
-                            "face_id": c.face_id,
-                            "center_mm": c.center_mm,
-                            "axis": c.axis,
-                            "radius_mm": c.radius_mm,
-                            "axial_span_mm": c.axial_span_mm,
-                            "area_mm2": c.area_mm2,
-                            "bbox_min_mm": c.bbox_min_mm,
-                            "bbox_max_mm": c.bbox_max_mm,
-                            "sense": c.sense,
-                        }))
-                        .collect::<Vec<_>>()
-                ),
+                if compact {
+                    json!(
+                        cylinders
+                            .iter()
+                            .map(|c| json!({
+                                "face_id": c.face_id,
+                                "center_mm": c.center_mm,
+                                "axis": c.axis,
+                                "radius_mm": c.radius_mm,
+                                "axial_span_mm": c.axial_span_mm,
+                                "sense": c.sense,
+                            }))
+                            .collect::<Vec<_>>()
+                    )
+                } else {
+                    json!(
+                        cylinders
+                            .iter()
+                            .map(|c| json!({
+                                "face_id": c.face_id,
+                                "center_mm": c.center_mm,
+                                "axis": c.axis,
+                                "radius_mm": c.radius_mm,
+                                "axial_span_mm": c.axial_span_mm,
+                                "area_mm2": c.area_mm2,
+                                "bbox_min_mm": c.bbox_min_mm,
+                                "bbox_max_mm": c.bbox_max_mm,
+                                "sense": c.sense,
+                            }))
+                            .collect::<Vec<_>>()
+                    )
+                },
             );
         }
         if let Some(cones) = &report.cones {
             map.insert(
                 "cones".into(),
-                json!(
-                    cones
-                        .iter()
-                        .map(|c| json!({
-                            "face_id": c.face_id,
-                            "origin_mm": c.origin_mm,
-                            "axis": c.axis,
-                            "radius_mm": c.radius_mm,
-                            "half_angle_deg": c.half_angle_deg,
-                            "axial_span_mm": c.axial_span_mm,
-                            "area_mm2": c.area_mm2,
-                            "bbox_min_mm": c.bbox_min_mm,
-                            "bbox_max_mm": c.bbox_max_mm,
-                            "sense": c.sense,
-                        }))
-                        .collect::<Vec<_>>()
-                ),
+                if compact {
+                    json!(
+                        cones
+                            .iter()
+                            .map(|c| json!({
+                                "face_id": c.face_id,
+                                "origin_mm": c.origin_mm,
+                                "axis": c.axis,
+                                "radius_mm": c.radius_mm,
+                                "half_angle_deg": c.half_angle_deg,
+                                "sense": c.sense,
+                            }))
+                            .collect::<Vec<_>>()
+                    )
+                } else {
+                    json!(
+                        cones
+                            .iter()
+                            .map(|c| json!({
+                                "face_id": c.face_id,
+                                "origin_mm": c.origin_mm,
+                                "axis": c.axis,
+                                "radius_mm": c.radius_mm,
+                                "half_angle_deg": c.half_angle_deg,
+                                "axial_span_mm": c.axial_span_mm,
+                                "area_mm2": c.area_mm2,
+                                "bbox_min_mm": c.bbox_min_mm,
+                                "bbox_max_mm": c.bbox_max_mm,
+                                "sense": c.sense,
+                            }))
+                            .collect::<Vec<_>>()
+                    )
+                },
             );
         }
         if let Some(tori) = &report.tori {
             map.insert(
                 "tori".into(),
-                json!(
-                    tori.iter()
-                        .map(|t| json!({
-                            "face_id": t.face_id,
-                            "center_mm": t.center_mm,
-                            "axis": t.axis,
-                            "major_radius_mm": t.major_radius_mm,
-                            "minor_radius_mm": t.minor_radius_mm,
-                            "axial_span_mm": t.axial_span_mm,
-                            "area_mm2": t.area_mm2,
-                            "bbox_min_mm": t.bbox_min_mm,
-                            "bbox_max_mm": t.bbox_max_mm,
-                            "sense": t.sense,
-                        }))
-                        .collect::<Vec<_>>()
-                ),
+                if compact {
+                    json!(
+                        tori.iter()
+                            .map(|t| json!({
+                                "face_id": t.face_id,
+                                "center_mm": t.center_mm,
+                                "major_radius_mm": t.major_radius_mm,
+                                "minor_radius_mm": t.minor_radius_mm,
+                                "sense": t.sense,
+                            }))
+                            .collect::<Vec<_>>()
+                    )
+                } else {
+                    json!(
+                        tori.iter()
+                            .map(|t| json!({
+                                "face_id": t.face_id,
+                                "center_mm": t.center_mm,
+                                "axis": t.axis,
+                                "major_radius_mm": t.major_radius_mm,
+                                "minor_radius_mm": t.minor_radius_mm,
+                                "axial_span_mm": t.axial_span_mm,
+                                "area_mm2": t.area_mm2,
+                                "bbox_min_mm": t.bbox_min_mm,
+                                "bbox_max_mm": t.bbox_max_mm,
+                                "sense": t.sense,
+                            }))
+                            .collect::<Vec<_>>()
+                    )
+                },
+            );
+        }
+        if let Some(edges) = &report.edges {
+            map.insert(
+                "edges".into(),
+                if compact {
+                    json!(
+                        edges
+                            .iter()
+                            .map(|e| json!({
+                                "edge_id": e.edge_id,
+                                "midpoint_mm": e.midpoint_mm,
+                                "length_mm": e.length_mm,
+                                "curve_kind": e.curve_kind,
+                                "radius_mm": e.radius_mm,
+                                "dihedral_deg": e.dihedral_deg,
+                                "sharp": e.sharp,
+                            }))
+                            .collect::<Vec<_>>()
+                    )
+                } else {
+                    json!(
+                        edges
+                            .iter()
+                            .map(|e| json!({
+                                "edge_id": e.edge_id,
+                                "midpoint_mm": e.midpoint_mm,
+                                "start_mm": e.start_mm,
+                                "end_mm": e.end_mm,
+                                "length_mm": e.length_mm,
+                                "curve_kind": e.curve_kind,
+                                "radius_mm": e.radius_mm,
+                                "dihedral_deg": e.dihedral_deg,
+                                "sharp": e.sharp,
+                                "adjacent_face_ids": e.adjacent_face_ids,
+                                "adjacent_normals": e.adjacent_normals,
+                            }))
+                            .collect::<Vec<_>>()
+                    )
+                },
             );
         }
         if let Some(stacks) = &report.coaxial_stacks {
-            map.insert("coaxial_stacks".into(), coaxial_stacks_json(stacks));
+            map.insert(
+                "coaxial_stacks".into(),
+                if compact {
+                    json!(
+                        stacks
+                            .iter()
+                            .map(|s| json!({
+                                "axis_origin_mm": s.axis_origin_mm,
+                                "axis": s.axis,
+                                "kind": s.kind,
+                                "through": s.through,
+                                "axial_span_mm": s.axial_span_mm,
+                                "segment_count": s.segments.len(),
+                            }))
+                            .collect::<Vec<_>>()
+                    )
+                } else {
+                    coaxial_stacks_json(stacks)
+                },
+            );
         }
         if let Some(blends) = &report.blend_chains {
-            map.insert("blend_chains".into(), blend_chains_json(blends));
+            map.insert(
+                "blend_chains".into(),
+                if compact {
+                    json!(
+                        blends
+                            .iter()
+                            .map(|c| json!({
+                                "radius_mm": c.radius_mm,
+                                "sense": c.sense,
+                                "face_count": c.face_ids.len(),
+                                "centroid_mm": c.centroid_mm,
+                            }))
+                            .collect::<Vec<_>>()
+                    )
+                } else {
+                    blend_chains_json(blends)
+                },
+            );
         }
         if let Some(cavities) = &report.cavity_pairings {
-            map.insert("cavity_pairings".into(), cavity_pairings_json(cavities));
+            map.insert(
+                "cavity_pairings".into(),
+                if compact {
+                    json!(
+                        cavities
+                            .iter()
+                            .map(|p| json!({
+                                "axis_normal": p.axis_normal,
+                                "cap_thickness_mm": p.cap_thickness_mm,
+                                "outer_kind": p.outer_kind,
+                                "inner_kind": p.inner_kind,
+                            }))
+                            .collect::<Vec<_>>()
+                    )
+                } else {
+                    cavity_pairings_json(cavities)
+                },
+            );
         }
         println!("{payload}");
         return;
     }
     println!(
-        "{name} ({} matched / {} total faces: {} planes, {} cylinders, {} cones, {} tori, {} spheres, {} other)",
+        "{name} ({} matched / {} total faces, {} edges: {} planes, {} cylinders, {} cones, {} tori, {} spheres, {} other)",
         report.matched_faces,
         report.total_faces,
+        report.total_edges,
         report.counts.planes,
         report.counts.cylinders,
         report.counts.cones,
@@ -928,6 +1241,29 @@ fn print_inspect(
                 t.center_mm[0],
                 t.center_mm[1],
                 t.center_mm[2],
+            );
+        }
+    }
+    if let Some(edges) = &report.edges
+        && !edges.is_empty()
+    {
+        println!("\nEdges ({})", edges.len());
+        for e in edges {
+            let rad = e.radius_mm.map_or(String::new(), |r| format!(" r={r:.3}"));
+            let dih = e
+                .dihedral_deg
+                .map_or(String::new(), |d| format!(" dihedral={d:.1}°"));
+            let kind_tag = if e.sharp { "sharp" } else { "smooth" };
+            println!(
+                "  #{} {}{} {kind_tag} len={:.3} mm  mid=[{:.3},{:.3},{:.3}]{dih}  faces={:?}",
+                e.edge_id,
+                e.curve_kind,
+                rad,
+                e.length_mm,
+                e.midpoint_mm[0],
+                e.midpoint_mm[1],
+                e.midpoint_mm[2],
+                e.adjacent_face_ids,
             );
         }
     }
@@ -1099,15 +1435,30 @@ fn surface_change_json(c: &partup::SurfaceChange) -> serde_json::Value {
     })
 }
 
-fn print_diff(
-    file_a: &Path,
-    file_b: &Path,
-    diff: &partup::DiffReport,
-    #[cfg(feature = "survey")] ranked: Option<&partup::RankedDiffReport>,
-    render_output: Option<(&Path, &partup::RenderOptions)>,
-    warnings: &[String],
+struct DiffView<'a> {
+    file_a: &'a Path,
+    file_b: &'a Path,
+    diff: &'a partup::DiffReport,
+    #[cfg(feature = "survey")]
+    ranked: Option<&'a partup::RankedDiffReport>,
+    render_output: Option<(&'a Path, &'a partup::RenderOptions)>,
+    warnings: &'a [String],
     as_json: bool,
-) {
+    compact: bool,
+}
+
+fn print_diff(v: &DiffView<'_>) {
+    let DiffView {
+        file_a,
+        file_b,
+        diff,
+        #[cfg(feature = "survey")]
+        ranked,
+        render_output,
+        warnings,
+        as_json,
+        compact,
+    } = *v;
     #[cfg(feature = "survey")]
     let unchanged = diff.unchanged
         && !ranked.is_some_and(|r| r.verdict == "changed" || r.pmi_diff.has_pmi_changes);
@@ -1115,27 +1466,56 @@ fn print_diff(
     let unchanged = diff.unchanged;
 
     if as_json {
-        let mut payload = json!({
-            "ok": true,
-            "command": "diff",
-            "file_a": file_a.to_string_lossy(),
-            "file_b": file_b.to_string_lossy(),
-            "unchanged": unchanged,
-            "delta_volume_mm3": diff.delta_volume_mm3,
-            "delta_bbox_min_mm": diff.delta_bbox_min_mm,
-            "delta_bbox_max_mm": diff.delta_bbox_max_mm,
-            "delta_faces": diff.delta_faces,
-            "delta_solids": diff.delta_solids,
-            "changed_region_bbox_mm": diff.changed_region_bbox_mm,
-            "added_surfaces": diff.added_surfaces.iter().map(surface_change_json).collect::<Vec<_>>(),
-            "removed_surfaces": diff.removed_surfaces.iter().map(surface_change_json).collect::<Vec<_>>(),
-            "warnings": warnings,
-            "errors": [],
-        });
+        let mut payload = if compact {
+            json!({
+                "ok": true,
+                "command": "diff",
+                "file_a": file_a.to_string_lossy(),
+                "file_b": file_b.to_string_lossy(),
+                "unchanged": unchanged,
+                "delta_volume_mm3": diff.delta_volume_mm3,
+                "delta_bbox_min_mm": diff.delta_bbox_min_mm,
+                "delta_bbox_max_mm": diff.delta_bbox_max_mm,
+                "delta_faces": diff.delta_faces,
+                "delta_solids": diff.delta_solids,
+                "changed_region_bbox_mm": diff.changed_region_bbox_mm,
+                "added_surface_count": diff.added_surfaces.len(),
+                "removed_surface_count": diff.removed_surfaces.len(),
+                "added_surfaces": diff.added_surfaces.iter().take(10).map(|s| &s.summary).collect::<Vec<_>>(),
+                "removed_surfaces": diff.removed_surfaces.iter().take(10).map(|s| &s.summary).collect::<Vec<_>>(),
+                "warnings": warnings.iter().take(10).collect::<Vec<_>>(),
+                "errors": [],
+            })
+        } else {
+            json!({
+                "ok": true,
+                "command": "diff",
+                "file_a": file_a.to_string_lossy(),
+                "file_b": file_b.to_string_lossy(),
+                "unchanged": unchanged,
+                "delta_volume_mm3": diff.delta_volume_mm3,
+                "delta_bbox_min_mm": diff.delta_bbox_min_mm,
+                "delta_bbox_max_mm": diff.delta_bbox_max_mm,
+                "delta_faces": diff.delta_faces,
+                "delta_solids": diff.delta_solids,
+                "changed_region_bbox_mm": diff.changed_region_bbox_mm,
+                "added_surfaces": diff.added_surfaces.iter().map(surface_change_json).collect::<Vec<_>>(),
+                "removed_surfaces": diff.removed_surfaces.iter().map(surface_change_json).collect::<Vec<_>>(),
+                "warnings": warnings,
+                "errors": [],
+            })
+        };
         let map = payload.as_object_mut().unwrap();
         #[cfg(feature = "survey")]
         if let Some(r) = ranked {
-            map.insert("analysis".into(), cli_survey::ranked_diff_json(r));
+            map.insert(
+                "analysis".into(),
+                if compact {
+                    cli_survey::ranked_diff_compact_json(r)
+                } else {
+                    cli_survey::ranked_diff_json(r)
+                },
+            );
         }
         if let Some((path, ro)) = render_output {
             map.insert("render_output".into(), json!(path.to_string_lossy()));
@@ -1325,6 +1705,7 @@ fn load_any(
 }
 
 mod cli_audit;
+mod cli_docs;
 #[cfg(feature = "survey")]
 mod cli_survey;
 mod diagnostics;
@@ -1451,6 +1832,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 load_warnings: &load_warnings,
                 strict: o.strict,
                 as_json: o.json,
+                compact: o.compact,
             }));
         }
         let source =
@@ -1477,6 +1859,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 load_warnings: &load_warnings,
                 strict: o.strict,
                 as_json: o.json,
+                compact: o.compact,
             }));
         }
         let ao = audit_options_from(o, false);
@@ -1505,6 +1888,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
             load_warnings: &load_warnings,
             strict: o.strict,
             as_json: o.json,
+            compact: o.compact,
         }));
     }
     if o.cmd == "survey" {
@@ -1536,7 +1920,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 partup::survey_step_bytes_part(&bytes, loaded.name(), o.part_index)
                     .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?
             };
-            cli_survey::print_survey(&o.input, &report, &warnings, o.json);
+            cli_survey::print_survey(&o.input, &report, &warnings, o.json, o.compact);
             return Ok(true);
         }
     }
@@ -1586,16 +1970,17 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 None
             }
         };
-        print_diff(
-            &o.input,
-            b_path,
-            &diff,
+        print_diff(&DiffView {
+            file_a: &o.input,
+            file_b: b_path,
+            diff: &diff,
             #[cfg(feature = "survey")]
-            ranked.as_ref(),
-            o.render_output.as_deref().map(|p| (p, &ro)),
-            &warnings,
-            o.json,
-        );
+            ranked: ranked.as_ref(),
+            render_output: o.render_output.as_deref().map(|p| (p, &ro)),
+            warnings: &warnings,
+            as_json: o.json,
+            compact: o.compact,
+        });
         return Ok(true);
     }
     if o.cmd == "inspect" {
@@ -1603,7 +1988,15 @@ fn run(o: &Options) -> Result<bool, Failure> {
         let loaded = load_any(&o.input, &o.overrides, compile_opts, &mut warnings, o.json)?;
         let g = loaded.measurements();
         let report = loaded.inspect(&o.inspect);
-        print_inspect(&o.input, loaded.name(), &g, &report, &warnings, o.json);
+        print_inspect(
+            &o.input,
+            loaded.name(),
+            &g,
+            &report,
+            &warnings,
+            o.json,
+            o.compact,
+        );
         return Ok(true);
     }
     if is_step_path(&o.input) && !matches!(o.cmd.as_str(), "info" | "render") {
@@ -1668,12 +2061,14 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 version: None,
                 name: loaded.name(),
                 measurements: &g,
+                mass: MassInfo::default(),
                 faces: loaded.faces(),
                 topology: &topology,
                 parameters: &[],
                 pmi: false,
                 slices: sliced.as_ref().map(|(ax, s)| (*ax, s.as_slice())),
                 as_json: o.json,
+                compact: o.compact,
             });
             return Ok(true);
         }
@@ -1736,7 +2131,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
     let mut valid_step: Option<bool> = None;
     let mut verify_errors: Vec<serde_json::Value> = Vec::new();
 
-    let (name, g, faces, version, topology) = if doc.kind == partup::DocumentKind::Assembly {
+    let (name, g, mass, faces, version, topology) = if doc.kind == partup::DocumentKind::Assembly {
         if ap242 {
             return Err(diagnostic(
                 &o.input,
@@ -1803,12 +2198,14 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 version: Some(a.version),
                 name: &a.name,
                 measurements: &a.measurements,
+                mass: MassInfo::default(),
                 faces: a.faces,
                 topology: &topology,
                 parameters: &a.parameters,
                 pmi: false,
                 slices: sliced.as_ref().map(|(ax, s)| (*ax, s.as_slice())),
                 as_json: o.json,
+                compact: o.compact,
             });
             return Ok(true);
         }
@@ -1854,7 +2251,14 @@ fn run(o: &Options) -> Result<bool, Failure> {
             }
         }
         let topology = a.topology();
-        (a.name, a.measurements, a.faces, a.version, topology)
+        (
+            a.name,
+            a.measurements,
+            MassInfo::default(),
+            a.faces,
+            a.version,
+            topology,
+        )
     } else {
         let part =
             partup::parse(&source).map_err(|e| diagnostics::syntax(&o.input, &source, &e, true))?;
@@ -1916,17 +2320,20 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 .transpose()
                 .map_err(geometry)?;
             let measurements = model.measurements();
+            let mass = mass_from_model(model, measurements.volume);
             let topology = compiled.topology();
             info(InfoReport {
                 version: Some(part.version),
                 name: &model.name,
                 measurements: &measurements,
+                mass,
                 faces: model.topology.face_count,
                 topology: &topology,
                 parameters: &model.parameters,
                 pmi: !model.pmi.is_empty(),
                 slices: sliced.as_ref().map(|(ax, s)| (*ax, s.as_slice())),
                 as_json: o.json,
+                compact: o.compact,
             });
             return Ok(true);
         }
@@ -1982,10 +2389,12 @@ fn run(o: &Options) -> Result<bool, Failure> {
             }
         }
         let g = model.measurements();
+        let mass = mass_from_model(model, g.volume);
         let topology = compiled.topology();
         (
             model.name.clone(),
             g,
+            mass,
             model.topology.face_count,
             part.version,
             topology,
@@ -1996,41 +2405,79 @@ fn run(o: &Options) -> Result<bool, Failure> {
     all_errors.extend(verify_errors);
     let checks_ok = all_errors.is_empty() && valid_step.unwrap_or(true);
     if o.json {
-        let mut payload = json!({
-            "ok": checks_ok,
-            "command": o.cmd,
-            "file": o.input.to_string_lossy(),
-            "partdown_version": version as u8,
-            "name": name,
-            "dimensions_mm": g.dimensions,
-            "bbox_min_mm": g.bbox_min,
-            "bbox_max_mm": g.bbox_max,
-            "centroid_mm": g.centroid,
-            "volume_mm3": g.volume,
-            "solids": g.solids,
-            "faces": faces,
-            "topology": cli_audit::topology_json(&topology),
-            "output": o.output.as_ref().map(|p| p.to_string_lossy()),
-            "warnings": warnings,
-            "errors": all_errors,
-        });
+        let mut payload = if o.compact {
+            json!({
+                "ok": checks_ok,
+                "command": o.cmd,
+                "file": o.input.to_string_lossy(),
+                "name": name,
+                "dimensions_mm": g.dimensions,
+                "bbox_min_mm": g.bbox_min,
+                "bbox_max_mm": g.bbox_max,
+                "volume_mm3": g.volume,
+                "solids": g.solids,
+                "faces": faces,
+                "topology": cli_audit::topology_compact_json(&topology),
+                "output": o.output.as_ref().map(|p| p.to_string_lossy()),
+                "warning_count": warnings.len(),
+                "error_count": all_errors.len(),
+                "warnings": warnings.iter().take(10).collect::<Vec<_>>(),
+                "errors": all_errors.iter().take(10).collect::<Vec<_>>(),
+            })
+        } else {
+            json!({
+                "ok": checks_ok,
+                "command": o.cmd,
+                "file": o.input.to_string_lossy(),
+                "partdown_version": version as u8,
+                "name": name,
+                "dimensions_mm": g.dimensions,
+                "bbox_min_mm": g.bbox_min,
+                "bbox_max_mm": g.bbox_max,
+                "centroid_mm": g.centroid,
+                "volume_mm3": g.volume,
+                "solids": g.solids,
+                "faces": faces,
+                "topology": cli_audit::topology_json(&topology),
+                "output": o.output.as_ref().map(|p| p.to_string_lossy()),
+                "warnings": warnings,
+                "errors": all_errors,
+            })
+        };
         let map = payload.as_object_mut().unwrap();
+        insert_mass_json(map, mass);
         if let Some(vs) = valid_step {
             map.insert("valid_step".into(), json!(vs));
         }
         if !design_checks.is_empty() {
             map.insert(
                 "checks".into(),
-                json!(
-                    design_checks
-                        .iter()
-                        .map(|c| cli_audit::check_result_json(c, Some(&source)))
-                        .collect::<Vec<_>>()
-                ),
+                if o.compact {
+                    json!(
+                        design_checks
+                            .iter()
+                            .map(cli_audit::check_result_compact_json)
+                            .collect::<Vec<_>>()
+                    )
+                } else {
+                    json!(
+                        design_checks
+                            .iter()
+                            .map(|c| cli_audit::check_result_json(c, Some(&source)))
+                            .collect::<Vec<_>>()
+                    )
+                },
             );
         }
         if let Some(ref rep) = audit_report {
-            map.insert("audit".into(), cli_audit::audit_report_json(rep));
+            map.insert(
+                "audit".into(),
+                if o.compact {
+                    cli_audit::audit_report_compact_json(rep)
+                } else {
+                    cli_audit::audit_report_json(rep)
+                },
+            );
         }
         if o.cmd == "render" || o.render_output.is_some() {
             if let Some(rp) = &o.render_output {
@@ -2075,16 +2522,13 @@ fn run(o: &Options) -> Result<bool, Failure> {
         let [w, d, h] = g.dimensions;
         println!("{name}: {w} x {d} x {h} mm");
         println!("topology: {}", topology.format_short());
+        if let (Some(mass_g), Some(mass_lb)) = (mass.mass_g, mass.mass_lb) {
+            println!("mass: {mass_g:.3} g ({mass_lb:.4} lb)");
+        }
         cli_audit::print_checks_human(&design_checks, Some(&source));
         if !checks_ok {
             for d in &all_errors {
-                let file = d["file"].as_str().unwrap_or_default();
-                let message = d["message"].as_str().unwrap_or_default();
-                if d["line"].is_null() {
-                    eprintln!("error: {file}: {message}");
-                } else {
-                    eprintln!("error: {file}:{}:{}: {message}", d["line"], d["column"]);
-                }
+                diagnostics::print_error_human(d);
             }
         }
     }
@@ -2100,7 +2544,15 @@ fn main() -> ExitCode {
             if matches!(
                 cmd.to_str(),
                 Some(
-                    "check" | "audit" | "heal" | "build" | "render" | "inspect" | "survey" | "diff"
+                    "check"
+                        | "audit"
+                        | "heal"
+                        | "build"
+                        | "render"
+                        | "inspect"
+                        | "survey"
+                        | "diff"
+                        | "docs"
                 )
             ) && env::args_os()
                 .skip(2)
@@ -2128,13 +2580,7 @@ fn main() -> ExitCode {
                 );
             } else {
                 for d in errors {
-                    let file = d["file"].as_str().unwrap_or_default();
-                    let message = d["message"].as_str().unwrap_or_default();
-                    if d["line"].is_null() {
-                        eprintln!("error: {file}: {message}")
-                    } else {
-                        eprintln!("error: {file}:{}:{}: {message}", d["line"], d["column"])
-                    }
+                    diagnostics::print_error_human(&d);
                 }
             }
             ExitCode::FAILURE

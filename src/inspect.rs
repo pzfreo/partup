@@ -253,6 +253,7 @@ pub struct InspectOptions {
     pub stacks: bool,
     pub blends: bool,
     pub cavities: bool,
+    pub edges: bool,
     /// Optional spatial sphere filter `(center_mm, radius_mm)`.
     pub near: Option<([f64; 3], f64)>,
 }
@@ -266,6 +267,7 @@ impl InspectOptions {
             && !self.stacks
             && !self.blends
             && !self.cavities
+            && !self.edges
     }
 
     pub fn wants_planes(&self) -> bool {
@@ -294,6 +296,10 @@ impl InspectOptions {
 
     pub fn wants_cavities(&self) -> bool {
         self.include_all() || self.cavities
+    }
+
+    pub fn wants_edges(&self) -> bool {
+        self.edges
     }
 }
 
@@ -360,14 +366,31 @@ pub struct TorusInfo {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct EdgeInfo {
+    pub edge_id: usize,
+    pub midpoint_mm: [f64; 3],
+    pub start_mm: [f64; 3],
+    pub end_mm: [f64; 3],
+    pub length_mm: f64,
+    pub curve_kind: &'static str,
+    pub radius_mm: Option<f64>,
+    pub dihedral_deg: Option<f64>,
+    pub sharp: bool,
+    pub adjacent_face_ids: Vec<usize>,
+    pub adjacent_normals: Vec<[f64; 3]>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct InspectReport {
     pub total_faces: usize,
     pub matched_faces: usize,
+    pub total_edges: usize,
     pub counts: SurfaceCounts,
     pub planes: Option<Vec<PlaneGroup>>,
     pub cylinders: Option<Vec<CylinderInfo>>,
     pub cones: Option<Vec<ConeInfo>>,
     pub tori: Option<Vec<TorusInfo>>,
+    pub edges: Option<Vec<EdgeInfo>>,
     pub coaxial_stacks: Option<Vec<crate::CoaxialStack>>,
     pub blend_chains: Option<Vec<crate::BlendChain>>,
     pub cavity_pairings: Option<Vec<crate::CavityPairing>>,
@@ -612,19 +635,540 @@ pub(crate) fn inspect_brep(body: &Brep, options: &InspectOptions) -> InspectRepo
         options.wants_cavities(),
         options.near,
     );
+    let (total_edges, edges) = inspect_edges(body, options.wants_edges(), options.near);
 
     InspectReport {
         total_faces,
         matched_faces,
+        total_edges,
         counts,
         planes: options.wants_planes().then_some(planes),
         cylinders: options.wants_cylinders().then_some(cylinders),
         cones: options.wants_cones().then_some(cones),
         tori: options.wants_tori().then_some(tori),
+        edges,
         coaxial_stacks: options.wants_stacks().then_some(analysis.coaxial_stacks),
         blend_chains: options.wants_blends().then_some(analysis.blend_chains),
         cavity_pairings: options.wants_cavities().then_some(analysis.cavity_pairings),
     }
+}
+
+fn is_valid_edge_range(range: (f64, f64)) -> bool {
+    range.0.is_finite() && range.1.is_finite()
+}
+
+fn curve_kind_and_radius(curve: &springrep::geom::Curve) -> (&'static str, Option<f64>) {
+    use springrep::geom::Curve;
+    match curve {
+        Curve::Line(_) => ("line", None),
+        Curve::Circle(c) => ("circle", Some(c.radius)),
+        Curve::Ellipse(_) => ("ellipse", None),
+        Curve::BSpline(_) => ("bspline", None),
+        Curve::Nurbs(_) => ("nurbs", None),
+        Curve::Intersection(_) => ("intersection", None),
+    }
+}
+
+fn edge_arc_length(curve: &springrep::geom::Curve, range: (f64, f64)) -> f64 {
+    use springrep::geom::Curve;
+    if !is_valid_edge_range(range) {
+        return 0.0;
+    }
+    let (a, b) = range;
+    let len = match curve {
+        Curve::Line(_) => curve.eval(a).dist(curve.eval(b)),
+        Curve::Circle(c) => c.radius * (b - a).abs(),
+        _ => {
+            let spans = match curve {
+                Curve::BSpline(s) => s.knots().len().saturating_sub(1),
+                Curve::Nurbs(n) => n.knots().len().saturating_sub(1),
+                Curve::Intersection(c) => c.approx.knots().len().saturating_sub(1),
+                _ => 4,
+            };
+            let steps = spans.saturating_mul(8).clamp(32, 1024);
+            let mut prev = curve.eval(a);
+            let mut sum = 0.0;
+            for i in 1..=steps {
+                let u = a + (b - a) * (i as f64 / steps as f64);
+                let cur = curve.eval(u);
+                let d = prev.dist(cur);
+                if d.is_finite() {
+                    sum += d;
+                }
+                prev = cur;
+            }
+            sum
+        }
+    };
+    if len.is_finite() {
+        clean_zero(len)
+    } else {
+        0.0
+    }
+}
+
+fn outward_face_normal_at(body: &Brep, face_id: springrep::topo::FaceId, pt: Vec3) -> Option<Vec3> {
+    let face = body.face(face_id);
+    let n = match &face.surface {
+        Surface::Plane(p) => {
+            if face.reversed {
+                -p.frame.z
+            } else {
+                p.frame.z
+            }
+        }
+        Surface::Revolution(_) => {
+            let (lo, hi) = measure::face_uv_bounds(body, face_id);
+            let uv = if lo.x.is_finite() && hi.x.is_finite() && lo.y.is_finite() && hi.y.is_finite()
+            {
+                face.surface.project_near(
+                    pt,
+                    springrep::math::Vec2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y)),
+                )
+            } else {
+                face.surface.project(pt)
+            };
+            let raw = face.surface.normal(uv.x, uv.y);
+            if face.reversed { -raw } else { raw }
+        }
+        s => {
+            let uv = s.project(pt);
+            let raw = s.normal(uv.x, uv.y);
+            if face.reversed { -raw } else { raw }
+        }
+    };
+    let u = n.unit()?;
+    if u.x.is_finite() && u.y.is_finite() && u.z.is_finite() {
+        Some(u)
+    } else {
+        None
+    }
+}
+
+fn vec3_finite(v: Vec3) -> bool {
+    v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
+}
+
+fn describe_edge(
+    body: &Brep,
+    face_index: &std::collections::BTreeMap<springrep::topo::FaceId, usize>,
+    edge_idx: usize,
+    edge_id: springrep::topo::EdgeId,
+) -> Option<EdgeInfo> {
+    let edge = body.edge(edge_id);
+    if edge.is_degenerate() || !is_valid_edge_range(edge.range) {
+        return None;
+    }
+    let curve = edge.curve.as_ref()?;
+    let uses = body.edge_uses(edge_id);
+    let mut adj = std::collections::BTreeMap::new();
+    for &co in uses {
+        let fid = body.coedge_face(co);
+        if let Some(&fidx) = face_index.get(&fid) {
+            adj.insert(fidx, fid);
+        }
+    }
+    // Skip internal UV seam edges where both coedges belong to the same face.
+    if uses.len() >= 2 && adj.len() <= 1 {
+        return None;
+    }
+    let (a, b_end) = edge.range;
+    let start = curve.eval(a);
+    let end = curve.eval(b_end);
+    let mid = curve.eval(0.5 * (a + b_end));
+    if !vec3_finite(start) || !vec3_finite(end) || !vec3_finite(mid) {
+        return None;
+    }
+    let (curve_kind, radius_mm) = curve_kind_and_radius(curve);
+    let length_mm = edge_arc_length(curve, edge.range);
+    let mut adjacent_face_ids = Vec::with_capacity(adj.len());
+    let mut adjacent_normals = Vec::with_capacity(adj.len());
+    let mut unit_normals = Vec::with_capacity(adj.len());
+    let mut all_normals_valid = true;
+    for (fidx, fid) in adj {
+        adjacent_face_ids.push(fidx);
+        if let Some(n) = outward_face_normal_at(body, fid, mid) {
+            unit_normals.push(n);
+            adjacent_normals.push(arr(n).map(clean_zero));
+        } else {
+            all_normals_valid = false;
+        }
+    }
+    if !all_normals_valid {
+        adjacent_normals.clear();
+    }
+    let dihedral_deg = if unit_normals.len() >= 2 {
+        let mut max_angle = 0.0_f64;
+        for i in 0..unit_normals.len() {
+            for j in (i + 1)..unit_normals.len() {
+                let ang = unit_normals[i]
+                    .dot(unit_normals[j])
+                    .clamp(-1.0, 1.0)
+                    .acos()
+                    .to_degrees();
+                if ang.is_finite() {
+                    max_angle = max_angle.max(ang);
+                }
+            }
+        }
+        Some(clean_zero(max_angle))
+    } else {
+        None
+    };
+    let sharp = adjacent_face_ids.len() != 2 || dihedral_deg.is_none_or(|d| d > 1.0);
+    Some(EdgeInfo {
+        edge_id: edge_idx,
+        midpoint_mm: arr(mid).map(clean_zero),
+        start_mm: arr(start).map(clean_zero),
+        end_mm: arr(end).map(clean_zero),
+        length_mm,
+        curve_kind,
+        radius_mm,
+        dihedral_deg,
+        sharp,
+        adjacent_face_ids,
+        adjacent_normals,
+    })
+}
+
+fn inspect_edges(
+    body: &Brep,
+    collect: bool,
+    near: Option<([f64; 3], f64)>,
+) -> (usize, Option<Vec<EdgeInfo>>) {
+    let face_index: std::collections::BTreeMap<_, _> = body
+        .face_ids()
+        .enumerate()
+        .map(|(i, fid)| (fid, i))
+        .collect();
+    let mut total_edges = 0usize;
+    let mut entries: Vec<(f64, EdgeInfo)> = Vec::new();
+    for (edge_idx, edge_id) in body.edge_ids().enumerate() {
+        let edge = body.edge(edge_id);
+        if edge.is_degenerate() || !is_valid_edge_range(edge.range) {
+            continue;
+        }
+        let Some(curve) = edge.curve.as_ref() else {
+            continue;
+        };
+        let uses = body.edge_uses(edge_id);
+        let mut adj_count = 0usize;
+        let mut first_face = None;
+        for &co in uses {
+            let fid = body.coedge_face(co);
+            if face_index.contains_key(&fid) {
+                match first_face {
+                    None => {
+                        first_face = Some(fid);
+                        adj_count = 1;
+                    }
+                    Some(prev) if prev != fid => {
+                        adj_count = 2;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if uses.len() >= 2 && adj_count <= 1 {
+            continue;
+        }
+        let (a, b_end) = edge.range;
+        if !vec3_finite(curve.eval(a))
+            || !vec3_finite(curve.eval(b_end))
+            || !vec3_finite(curve.eval(0.5 * (a + b_end)))
+        {
+            continue;
+        }
+        total_edges += 1;
+        if !collect {
+            continue;
+        }
+        let dist = if let Some((pt, radius)) = near {
+            if !pt.iter().all(|v| v.is_finite()) || !radius.is_finite() || radius < 0.0 {
+                continue;
+            }
+            let p = vec3(pt);
+            let t = curve.project(p, a.min(b_end), a.max(b_end));
+            let d = curve.eval(t).dist(p);
+            if !d.is_finite() || d > radius + 1e-9 {
+                continue;
+            }
+            d
+        } else {
+            0.0
+        };
+        if let Some(info) = describe_edge(body, &face_index, edge_idx, edge_id) {
+            entries.push((dist, info));
+        }
+    }
+    if !collect {
+        return (total_edges, None);
+    }
+    if near.is_some() {
+        entries.sort_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then_with(|| a.1.edge_id.cmp(&b.1.edge_id))
+        });
+    } else {
+        entries.sort_by_key(|(_, info)| info.edge_id);
+    }
+    (
+        total_edges,
+        Some(entries.into_iter().map(|(_, info)| info).collect()),
+    )
+}
+
+pub(crate) fn nearest_edges(
+    body: &Brep,
+    point: [f64; 3],
+    limit: usize,
+) -> Vec<crate::SelectorCandidate> {
+    if limit == 0 || !point.iter().all(|v| v.is_finite()) {
+        return Vec::new();
+    }
+    let p = vec3(point);
+    let face_index: std::collections::BTreeMap<_, _> = body
+        .face_ids()
+        .enumerate()
+        .map(|(i, fid)| (fid, i))
+        .collect();
+    let mut manifold: Vec<(f64, crate::NearestEdge)> = Vec::new();
+    let mut fallback: Vec<(f64, crate::NearestEdge)> = Vec::new();
+    for (edge_idx, edge_id) in body.edge_ids().enumerate() {
+        let Some(info) = describe_edge(body, &face_index, edge_idx, edge_id) else {
+            continue;
+        };
+        let edge = body.edge(edge_id);
+        let Some(curve) = edge.curve.as_ref() else {
+            continue;
+        };
+        let (a, b_end) = edge.range;
+        let t = curve.project(p, a.min(b_end), a.max(b_end));
+        let d = curve.eval(t).dist(p);
+        if !d.is_finite() {
+            continue;
+        }
+        let is_selectable = body.edge_uses(edge_id).len() == 2 && info.adjacent_face_ids.len() == 2;
+        let cand = crate::NearestEdge {
+            edge_id: info.edge_id,
+            distance_mm: clean_zero(d),
+            midpoint_mm: info.midpoint_mm,
+            start_mm: info.start_mm,
+            end_mm: info.end_mm,
+            length_mm: info.length_mm,
+            curve_kind: info.curve_kind,
+            radius_mm: info.radius_mm,
+            dihedral_deg: info.dihedral_deg,
+            sharp: info.sharp,
+            adjacent_face_ids: info.adjacent_face_ids,
+        };
+        if is_selectable {
+            manifold.push((d, cand));
+        } else {
+            fallback.push((d, cand));
+        }
+    }
+    let mut ranked = if manifold.is_empty() {
+        fallback
+    } else {
+        manifold
+    };
+    ranked.sort_by(|a, b| {
+        a.0.total_cmp(&b.0)
+            .then_with(|| a.1.edge_id.cmp(&b.1.edge_id))
+    });
+    ranked
+        .into_iter()
+        .take(limit)
+        .map(|(_, e)| crate::SelectorCandidate::Edge(e))
+        .collect()
+}
+
+fn min_face_loop_edge_dist(body: &Brep, face_id: springrep::topo::FaceId, pt: Vec3) -> f64 {
+    let mut best = f64::INFINITY;
+    for &lp in &body.face(face_id).loops {
+        for &co in &body.lp(lp).coedges {
+            let eid = body.coedge(co).edge;
+            let edge = body.edge(eid);
+            if edge.is_degenerate() || !is_valid_edge_range(edge.range) {
+                continue;
+            }
+            let Some(curve) = edge.curve.as_ref() else {
+                continue;
+            };
+            let (a, b_end) = edge.range;
+            let t = curve.project(pt, a.min(b_end), a.max(b_end));
+            let ep = curve.eval(t);
+            if vec3_finite(ep) {
+                let d = ep.dist(pt);
+                if d.is_finite() {
+                    best = best.min(d);
+                }
+            }
+        }
+    }
+    best
+}
+
+pub(crate) fn nearest_faces(
+    body: &Brep,
+    point: [f64; 3],
+    feature_filter: Option<&str>,
+    limit: usize,
+) -> Vec<crate::SelectorCandidate> {
+    if limit == 0 || !point.iter().all(|v| v.is_finite()) {
+        return Vec::new();
+    }
+    let p = vec3(point);
+    let all_faces: Vec<(usize, springrep::topo::FaceId)> = body.face_ids().enumerate().collect();
+    let filtered: Vec<(usize, springrep::topo::FaceId)> = match feature_filter {
+        Some(feat) => {
+            let matching: Vec<_> = all_faces
+                .iter()
+                .copied()
+                .filter(|&(_, fid)| body.face(fid).names.iter().any(|n| n.feature == feat))
+                .collect();
+            if matching.is_empty() {
+                all_faces
+            } else {
+                matching
+            }
+        }
+        None => all_faces,
+    };
+
+    // Rank by fast AABB lower bound first so large B-reps prune distant faces in O(F log F)
+    // instead of running O(F^2) trimmed-face queries across the entire model.
+    let mut candidates: Vec<(f64, usize, springrep::topo::FaceId)> = filtered
+        .into_iter()
+        .map(|(idx, fid)| {
+            let bb = measure::face_bbox(body, fid);
+            let lb = aabb_distance_to_point(&bb, p);
+            (if lb.is_finite() { lb } else { f64::INFINITY }, idx, fid)
+        })
+        .collect();
+    candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+    // (distance_mm, face_idx, face_id, sample_point)
+    let mut ranked: Vec<(f64, usize, springrep::topo::FaceId, Vec3)> = Vec::new();
+    for (aabb_lb, face_idx, face_id) in candidates {
+        if ranked.len() >= limit && aabb_lb > ranked[limit - 1].0 + 1e-9 {
+            break;
+        }
+        let face = body.face(face_id);
+        let mut best_dist = f64::INFINITY;
+        let mut interior_hit: Option<Vec3> = None;
+
+        // 1. Exact orthogonal projection onto the face if it lands strictly inside the trimmed face.
+        let uv = face.surface.project(p);
+        let q = face.surface.eval(uv.x, uv.y);
+        if vec3_finite(q)
+            && matches!(
+                measure::face_at(body, q),
+                Some((hit, gap)) if hit == face_id && gap <= springrep::tol::LINEAR
+            )
+        {
+            let d = q.dist(p);
+            if d.is_finite() {
+                best_dist = best_dist.min(d);
+                if min_face_loop_edge_dist(body, face_id, q) > springrep::tol::LINEAR {
+                    interior_hit = Some(q);
+                }
+            }
+        }
+
+        // 2. Closest point along the face's own boundary loops.
+        let loop_dist = min_face_loop_edge_dist(body, face_id, p);
+        if loop_dist.is_finite() {
+            best_dist = best_dist.min(loop_dist);
+        }
+
+        // 3. Pick a verified strictly interior witness sample so callers can safely reuse it.
+        let samples = measure::face_samples(body, face_id, 5);
+        let mut best_verified_sample: Option<(f64, Vec3)> = None;
+        let mut best_fallback_sample: Option<(f64, Vec3)> = None;
+        for &(sp, _) in &samples {
+            if !vec3_finite(sp) {
+                continue;
+            }
+            let d = sp.dist(p);
+            if !d.is_finite() {
+                continue;
+            }
+            let on_face = matches!(
+                measure::face_at(body, sp),
+                Some((hit, gap)) if hit == face_id && gap <= springrep::tol::LINEAR
+            );
+            if on_face {
+                best_dist = best_dist.min(d);
+                if min_face_loop_edge_dist(body, face_id, sp) > springrep::tol::LINEAR {
+                    if best_verified_sample.is_none_or(|(bd, _)| d < bd) {
+                        best_verified_sample = Some((d, sp));
+                    }
+                    continue;
+                }
+            }
+            if best_fallback_sample.is_none_or(|(bd, _)| d < bd) {
+                best_fallback_sample = Some((d, sp));
+            }
+        }
+
+        let sample_pt = if let Some(hit) = interior_hit {
+            hit
+        } else if let Some((_, sp)) = best_verified_sample {
+            sp
+        } else if let Some((_, sp)) = best_fallback_sample {
+            sp
+        } else {
+            // Never update `best_dist` from an unverified centroid (which may lie in a hole).
+            let c = measure::face_centroid(body, face_id);
+            if vec3_finite(c) {
+                c
+            } else {
+                continue;
+            }
+        };
+        if !best_dist.is_finite() {
+            continue;
+        }
+        ranked.push((best_dist, face_idx, face_id, sample_pt));
+        ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        if ranked.len() > limit {
+            ranked.truncate(limit);
+        }
+    }
+
+    // Compute normals, areas, and labels only for the final top-K winners.
+    ranked
+        .into_iter()
+        .map(|(best_dist, face_idx, face_id, sample_pt)| {
+            let face = body.face(face_id);
+            let normal =
+                outward_face_normal_at(body, face_id, sample_pt).map(|n| arr(n).map(clean_zero));
+            let area_mm2 = measure::face_area(body, face_id).max(0.0);
+            let mut labels: Vec<String> = face
+                .names
+                .iter()
+                .map(|n| format!("{}.{}", n.feature, n.face))
+                .collect();
+            labels.sort();
+            labels.dedup();
+            crate::SelectorCandidate::Face(crate::NearestFace {
+                face_id: face_idx,
+                distance_mm: clean_zero(best_dist),
+                sample_point_mm: arr(sample_pt).map(clean_zero),
+                surface_kind: face.surface.kind(),
+                normal,
+                area_mm2: if area_mm2.is_finite() {
+                    clean_zero(area_mm2)
+                } else {
+                    0.0
+                },
+                labels,
+            })
+        })
+        .collect()
 }
 
 /// Summary of one added or removed face in a geometric diff.

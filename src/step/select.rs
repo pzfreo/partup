@@ -11,10 +11,17 @@ pub(super) fn resolve_face(
     match target {
         FaceTarget::Near { feature, point } => {
             let p = vector(*point);
-            let (id, dist) = measure::face_at(b, p)
-                .ok_or_else(|| format!("{name}: no trimmed face at {point:?}"))?;
+            let feature_filter = (feature != current_body).then_some(feature.as_str());
+            let (id, dist) = measure::face_at(b, p).ok_or_else(|| {
+                Error::kernel(format!("{name}: no trimmed face at {point:?}"))
+                    .with_nearest(crate::inspect::nearest_faces(b, *point, feature_filter, 5))
+            })?;
             if dist > springrep::tol::LINEAR {
-                return Err(format!("{name}: no trimmed face at {point:?}").into());
+                return Err(
+                    Error::kernel(format!("{name}: no trimmed face at {point:?}"))
+                        .with_nearest(crate::inspect::nearest_faces(b, *point, feature_filter, 5))
+                        .into(),
+                );
             }
             let on_boundary_edge = b.edge_ids().any(|eid| {
                 let edge = b.edge(eid);
@@ -44,14 +51,18 @@ pub(super) fn resolve_face(
                 curve.eval(t).dist(p) <= springrep::tol::LINEAR
             });
             if on_boundary_edge {
-                return Err(
-                    format!("{name}: ambiguous face selection on edge at {point:?}").into(),
-                );
+                return Err(Error::kernel(format!(
+                    "{name}: ambiguous face selection on edge at {point:?}"
+                ))
+                .with_nearest(crate::inspect::nearest_faces(b, *point, feature_filter, 5))
+                .into());
             }
             if feature != current_body && !b.face(id).names.iter().any(|n| n.feature == *feature) {
-                return Err(
-                    format!("{name}: face at {point:?} does not belong to {feature}").into(),
-                );
+                return Err(Error::kernel(format!(
+                    "{name}: face at {point:?} does not belong to {feature}"
+                ))
+                .with_nearest(crate::inspect::nearest_faces(b, *point, Some(feature), 5))
+                .into());
             }
             Ok(id)
         }
@@ -146,13 +157,21 @@ pub(super) fn edge(b: &Brep, name: &str, point: [f64; 3]) -> StepResult<EdgeId> 
         }
     }
     let Some((id, d)) = best else {
-        return Err(format!("{name}: no edge at {point:?}").into());
+        return Err(Error::kernel(format!("{name}: no edge at {point:?}"))
+            .with_nearest(crate::inspect::nearest_edges(b, point, 5))
+            .into());
     };
     if !d.is_finite() || d > NEAR_EDGE_TOL {
-        return Err(format!("{name}: no edge at {point:?}").into());
+        return Err(Error::kernel(format!("{name}: no edge at {point:?}"))
+            .with_nearest(crate::inspect::nearest_edges(b, point, 5))
+            .into());
     }
     if second <= d * 10. + springrep::tol::LINEAR {
-        return Err(format!("{name}: ambiguous edge at {point:?}").into());
+        return Err(
+            Error::kernel(format!("{name}: ambiguous edge at {point:?}"))
+                .with_nearest(crate::inspect::nearest_edges(b, point, 5))
+                .into(),
+        );
     }
     Ok(id)
 }
@@ -355,7 +374,9 @@ pub(super) fn shell_face(
                     _ => continue 'face,
                 };
                 if geom.closest(Vec2::ZERO).0 <= springrep::tol::LINEAR {
-                    return Err("shell witness on boundary".into());
+                    return Err(Error::kernel("shell witness on boundary")
+                        .with_nearest(crate::inspect::nearest_faces(b, array(p), feature, 5))
+                        .into());
                 }
                 segs.push(Seg {
                     geom,
@@ -365,10 +386,16 @@ pub(super) fn shell_face(
             region.loops.push(Loop { segs });
         }
         if region.contains(Vec2::ZERO) && selected.replace(id).is_some() {
-            return Err("ambiguous shell witness".into());
+            return Err(Error::kernel("ambiguous shell witness")
+                .with_nearest(crate::inspect::nearest_faces(b, array(p), feature, 5))
+                .into());
         }
     }
-    selected.ok_or_else(|| "missing planar shell opening at witness".into())
+    selected.ok_or_else(|| {
+        Error::kernel("missing planar shell opening at witness")
+            .with_nearest(crate::inspect::nearest_faces(b, array(p), feature, 5))
+            .into()
+    })
 }
 
 // The native finish can extend along a tangent or shallow turn. Only pass
