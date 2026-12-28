@@ -1430,3 +1430,18 @@ Source-only placement observations and CLI usability diagnostics tracked in Part
 - **#236**: Nonfatal CLI/library build warning (`BuildWarning`) naming the feature and source `file:line:col` when an ordinary subtractive sketch cut (`cut(...)`) is strictly disjoint from stock and leaves it unchanged, while keeping exit code `0`, preserving intentional no-op cuts, and staying silent on real cuts (including tiny corner nicks).
 
 Verified with 36 six-face hole/cut/addition controls, asymmetric arc/spline/`outline()` checks, and CLI/cache warning tests in `tests/face_frames_and_warnings.rs` and `tests/support_outline.rs`.
+
+### General `spread(...)` fields and SVG 2D profile import (#53, 2026-12-28)
+
+Source-only syntax observations pinned in PartUp issue [#53](https://github.com/pzfreo/partup/issues/53) (accessed 2026-12-28 UTC, no STEP pairing asserted and no external design text or SVG assets copied):
+
+| Partdown link | Published STEP link | Commit | Access date | Licence | Observation and limits |
+| --- | --- | --- | --- | --- | --- |
+| [123avihai-collab/House-3d/drain_grate.part.txt](https://github.com/123avihai-collab/House-3d/blob/13a70e0ba16016213d6ffe520227f8871219bc84/tools/design/poolcover-3d/drain_grate.part.txt#L9) | none (source-only) | `13a70e0ba16016213d6ffe520227f8871219bc84` | 2026-12-28 | Unconfirmed | Inline `circle(...)` field in `spread(circle(...), step:, margin:, stagger: true)`. |
+| [kutaydemir07/car-claude-3d-builds/ex_brick.part.txt](https://github.com/kutaydemir07/car-claude-3d-builds/blob/a505db62cf0fb5c7b1d8cb281a6d998dabd00e0c/source/24-exhaust/ex_brick.part.txt#L12) | none (source-only) | `a505db62cf0fb5c7b1d8cb281a6d998dabd00e0c` | 2026-12-28 | Unconfirmed | Omitted `stagger:` option in `spread(outer_part, step:, margin:)` (inferred default `false`). |
+| [askcloudarchitech/mini-rack/case_fan_plate.part.txt](https://github.com/askcloudarchitech/mini-rack/blob/b178325c5265735af9cd878230c4d959f2a00cff/design/project/case_fan_plate.part.txt#L34) | none (source-only) | `b178325c5265735af9cd878230c4d959f2a00cff` | 2026-12-28 | Unconfirmed | Inline `circle(...)` field with omitted `margin:` (inferred default `0`) and `stagger: true`. |
+| [jonjin/christmas-tree-2026-h2d/backdrop.part.txt](https://github.com/jonjin/christmas-tree-2026-h2d/blob/81a266cecc50bf2cb956a06935ede7cf98df114b/relief-tree/design/backdrop.part.txt#L34) | none (source-only) | `81a266cecc50bf2cb956a06935ede7cf98df114b` | 2026-12-28 | Unconfirmed | Arbitrary profile expression in `spread(...)` and reordered options; `jitter:` remains unconfirmed and explicitly rejected. |
+| [alialyami90/Pomodoro/label.part.txt](https://github.com/alialyami90/Pomodoro/blob/e5038de896426f33d7a92225d25fad880cfde4bc/enclosure/source/label.part.txt#L15-L21) | none (source-only) | `e5038de896426f33d7a92225d25fad880cfde4bc` | 2026-12-28 | Unconfirmed | Sketch `import("file.svg", width:, at:)` placing centred artwork on a named face; `viewBox` scaling, Y-down flip, and SVG fill rules are inferred from SVG 1.1 and verified with original geometric controls. |
+| [alialyami90/Pomodoro/lid_pages.part.txt](https://github.com/alialyami90/Pomodoro/blob/e5038de896426f33d7a92225d25fad880cfde4bc/enclosure/source/lid_pages.part.txt#L84) | none (source-only) | `e5038de896426f33d7a92225d25fad880cfde4bc` | 2026-12-28 | Unconfirmed | Sketch `import("caption.svg", width:, at:)` engraved on `block.bottom`. |
+
+All lattice counts, boundary-clearance clipping, SVG coordinate transforms, compound-path fill rules, and negative security/unsupported-element controls are derived independently and verified in `tests/spread.rs` and `tests/svg_import.rs`.

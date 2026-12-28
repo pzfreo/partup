@@ -101,7 +101,12 @@ pub(super) struct SlabGeom {
     pub blend: Option<f64>,
 }
 
-pub(super) fn slab_geometry(slab: &Slab, env: &Env, formulas: &Formulas) -> Result<SlabGeom> {
+pub(super) fn slab_geometry(
+    slab: &Slab,
+    env: &Env,
+    formulas: &Formulas,
+    svg_files: &BTreeMap<String, String>,
+) -> Result<SlabGeom> {
     let h = length(&slab.thickness, env)?;
     let r = length(&slab.radius, env)?;
     if h <= 0. || r < 0. {
@@ -133,7 +138,7 @@ pub(super) fn slab_geometry(slab: &Slab, env: &Env, formulas: &Formulas) -> Resu
         return Err(Error::model("invalid slab blend"));
     }
     Ok(SlabGeom {
-        section: planar::section(&slab.outline, env, formulas)?,
+        section: planar::section(&slab.outline, env, formulas, svg_files)?,
         height: h,
         radius: r,
         plane,
@@ -147,6 +152,7 @@ pub(super) fn resolve_brush(
     item: &SculptItem,
     env: &Env,
     formulas: &Formulas,
+    svg_files: &BTreeMap<String, String>,
     default: f64,
     depth: usize,
     budget: &mut usize,
@@ -158,7 +164,7 @@ pub(super) fn resolve_brush(
     let b = match item {
         SculptItem::Cut(..) => return Err(Error::model("cuts require the outer sculpt list")),
         SculptItem::Slab(slab) => {
-            let g = slab_geometry(slab, env, formulas)?;
+            let g = slab_geometry(slab, env, formulas, svg_files)?;
             return Ok(crate::ir::Brush {
                 slab: Some(Box::new(BrushSlab {
                     section: g.section,
@@ -186,7 +192,15 @@ pub(super) fn resolve_brush(
             for (param, arg) in params.iter().zip(args) {
                 local.insert(param.clone(), eval(arg, env)?);
             }
-            return resolve_brush(group, &local, formulas, default, depth + 1, budget);
+            return resolve_brush(
+                group,
+                &local,
+                formulas,
+                svg_files,
+                default,
+                depth + 1,
+                budget,
+            );
         }
         SculptItem::Group(items, pair, value, at) => {
             let blend = value
@@ -199,7 +213,9 @@ pub(super) fn resolve_brush(
             }
             let children = items
                 .iter()
-                .map(|child| resolve_brush(child, env, formulas, blend, depth + 1, budget))
+                .map(|child| {
+                    resolve_brush(child, env, formulas, svg_files, blend, depth + 1, budget)
+                })
                 .collect::<Result<Vec<_>>>()?;
             if *pair && children.iter().any(has_pair) {
                 return Err(Error::model("nested sculpt pairs unsupported"));

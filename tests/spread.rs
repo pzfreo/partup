@@ -79,10 +79,115 @@ fn spread_rejects_bad_fields_and_excessive_counts() {
         GRID.replace("margin:1", "margin:-1"),
         GRID.replace("margin:1", "margin:7"),
         GRID.replace("true", "1"),
-        GRID.replace("rect(16,12,center:[2,1],corner:2)", "circle(d:12)"),
+        GRID.replace("stagger:true", "jitter:2"),
+        GRID.replace("step:4,", ""),
     ] {
         assert!(model(&format!("{PANEL} {grid}")).is_err(), "{grid}");
     }
+
+    // Recursive spread formula must terminate cleanly with an expansion/nesting error, never overflow stack.
+    let recursive = r#"
+        let f = formula(x, is: repeat(circle(d: 2), at: spread(f(x), step: 4)))
+        sketch s on xy { p = f(1) }
+        b = extrude(s, 2)
+    "#;
+    assert!(model(recursive).is_err());
+
+    // Anchored spread must not overflow on tiny step or silently drop rows at the 1024-column limit.
+    let tiny_step = r#"
+        sketch s on xy {
+            outline = rect(30, 30) - repeat(circle(d: 1), at: spread(rect(10, 1), step: 1e-20, margin: 0, center: [0, 0]))
+        }
+        b = extrude(s, 2)
+    "#;
+    assert!(
+        model(tiny_step)
+            .unwrap_err()
+            .to_string()
+            .contains("pattern expansion limit")
+    );
+    let over_col_limit = r#"
+        sketch s on xy {
+            outline = rect(2000, 20) - repeat(circle(d: 0.4), at: spread(rect(1024, 10), step: 1, margin: 0, stagger: true, center: [0, 0]))
+        }
+        b = extrude(s, 2)
+    "#;
+    assert!(
+        model(over_col_limit)
+            .unwrap_err()
+            .to_string()
+            .contains("pattern expansion limit")
+    );
+}
+
+#[test]
+fn inline_and_curved_spread_fields_match_analytic_geometry() {
+    // Issue #53 control: inline rect field with omitted `stagger:` defaults to unstaggered
+    // 3 x 3 centred lattice at {-6, 0, 6} x {-6, 0, 6}, removing 9 * 3*pi mm^3.
+    let inline_rect = r#"
+        sketch plan on xy {
+            outline = rect(30, 30) - repeat(circle(d: 2), at: spread(rect(20, 20), step: 6, margin: 2))
+        }
+        base = extrude(plan, 3)
+    "#;
+    verify(&model(inline_rect).unwrap(), 30. * 30. * 3. - 9. * 3. * PI);
+
+    // Inline circular field with staggered hex lattice (step 14, margin 6 on d=100 -> r_eff=44).
+    // Lattice rows at dy = k * 7*sqrt(3) for k in -3..=3:
+    //   k = ±3 (|dy|=36.373): n=7 -> x in {-42,-28,-14,0,14,28,42} -> |x| <= sqrt(44^2-36.373^2)=24.76 -> 3 pts
+    //   k = ±2 (|dy|=24.249): n=6 -> x in {-35,-21,-7,7,21,35} -> |x| <= 36.72 -> 6 pts
+    //   k = ±1 (|dy|=12.124): n=7 -> x in {-42,-28,-14,0,14,28,42} -> |x| <= 42.30 -> 7 pts
+    //   k =  0 (dy=0):        n=6 -> x in {-35,-21,-7,7,21,35} -> |x| <= 44 -> 6 pts
+    // Total = 2*(3 + 6 + 7) + 6 = 38 circles of radius 4.5 mm.
+    let circle_grate = r#"
+        sketch plan on xy {
+            disc = circle(d: 110)
+            holes = repeat(circle(d: 9), at: spread(circle(d: 100), step: 14, margin: 6, stagger: true))
+            outline = disc - holes
+        }
+        plate = extrude(plan, 4)
+    "#;
+    let m_grate = model(circle_grate).unwrap();
+    let expected_grate = PI * (55. * 55. - 38. * 4.5 * 4.5) * 4.;
+    verify(&m_grate, expected_grate);
+
+    // Omitted `margin:` defaults to 0 on an inline circular field with arbitrary option order.
+    let no_margin = r#"
+        sketch plan on xy {
+            outline = rect(30, 30) - repeat(circle(d: 2), at: spread(circle(d: 12), stagger: false, step: 6))
+        }
+        base = extrude(plan, 2)
+    "#;
+    // half = 6, columns = 3 (x in {-6, 0, 6}), rows = 3 (y in {-6, 0, 6}):
+    // Corners (±6, ±6) are outside r=6; 5 points (0,0), (±6,0), (0,±6) are inside/on boundary.
+    verify(&model(no_margin).unwrap(), 30. * 30. * 2. - 5. * 2. * PI);
+
+    // Boolean holed field `rect(24, 24) - circle(d: 10)`: half = 12, margin = 1, step = 6 gives a
+    // 4 x 4 lattice at {-9, -3, 3, 9}; the 4 inner points (±3, ±3) lie inside the r = 5 hole
+    // (hypot = 3*sqrt(2) < 5), leaving the 12 outer points (distance >= 3 to outer, >= 4.49 to hole).
+    let holed_field = r#"
+        sketch plan on xy {
+            outline = rect(30, 30) - repeat(circle(d: 2), at: spread(rect(24, 24) - circle(d: 10), step: 6, margin: 1))
+        }
+        base = extrude(plan, 2)
+    "#;
+    verify(&model(holed_field).unwrap(), 30. * 30. * 2. - 12. * 2. * PI);
+
+    // `outline()` inside a sketch intersection (`&`) on a rounded polygon face (#53).
+    let warning_bands = r#"
+        sketch plan on xz { outline = polygon([[0, 0], [30, 0], [0, 30]], corner: 2) }
+        plate = extrude(plan, 3)
+        sketch stripes_s on plate.front {
+            band = rect(40, 6, center: [15, 10])
+            stripes = band & outline()
+        }
+        stripes = extrude(stripes_s, 1)
+    "#;
+    let m_warn = model(warning_bands).unwrap();
+    assert!(m_warn.measurements().volume > 0.);
+    let step = export_step(&m_warn).unwrap();
+    let brep = springrep::step::read_part(step.as_bytes(), "warn").unwrap();
+    assert!(springrep::check::check(&brep).is_empty());
 }
 
 #[test]
@@ -162,11 +267,15 @@ fn anchored_spread_clips_by_perpendicular_distance() {
             assert!((*c - (13. / 3.) * removed / (7200. - removed)).abs() < 1e-8);
         }
     }
+    // Anchored spread also supports circular fields: lattice (1+4i, 1+4j) within r <= 8 - 1.5 = 6.5.
+    // Valid points: (-3,-3), (1,-3), (5,-3), (-3,1), (1,1), (5,1), (-3,5), (1,5) -> 8 points.
+    let circle_anchored = body.replace("field=triangle()", "field=circle(r:8)");
+    verify(&model(&circle_anchored).unwrap(), 7200. - 8. * 2. * PI);
+
     for bad in [
         body.replace("step:4", "step:0.0001"),
         body.replace("margin:1.5", "margin:-1"),
         body.replace("margin:1.5", "margin:20"),
-        body.replace("field=triangle()", "field=circle(r:8)"),
     ] {
         assert!(model(&bad).is_err());
     }

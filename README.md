@@ -247,7 +247,7 @@ Our clean-room approach used **public design files as language evidence**. Some 
 3. **Implement the general rule in Rust.** Parse into a typed syntax tree, check dimensions and lower the design into a kernel-independent model. SpringRep builds the solid. Haecceity handles semantic AP242 data.
 4. **Run the unchanged designs again.** Identify each file’s first failure, add support for the next common feature and raise the per-file minimum in CI once the result is verified.
 
-PartUp defaults to a 90° included angle for countersinks and accepts an optional `countersink_angle:` strictly between `0 deg` and `180 deg` (matching public MIT-licensed usage in `YiannisBourkelis/autoptis` `R104`). The [public hub geometry](PROVENANCE.md#additional-public-pairs) supports the 90° default for through holes. [Analytic tests](tests/spread.rs) check the volume removed, custom countersink cone angles, ring and row placement, drilling repeated circular seats and both staggered and polygonal `spread` fields.
+PartUp defaults to a 90° included angle for countersinks and accepts an optional `countersink_angle:` strictly between `0 deg` and `180 deg` (matching public MIT-licensed usage in `YiannisBourkelis/autoptis` `R104`). The [public hub geometry](PROVENANCE.md#additional-public-pairs) supports the 90° default for through holes. [Analytic tests](tests/spread.rs) check the volume removed, custom countersink cone angles, ring and row placement, drilling repeated circular seats, general `spread` fields (inline/named rects, circles, polygons, and holed booleans with optional `margin`, `stagger`, and `center`), and [SVG 2D profile import](tests/svg_import.rs) (`import("file.svg", width:, height:, at:, turn:)`).
 
 ## The 100-design corpus
 

@@ -768,9 +768,11 @@ For `edges(feature)`, a straight seam between planar, cylindrical or conical fac
 
 Simple turning rims and trihedral corners have independent tests in tests/finish_controls.rs. They do not cover these compound cases.
 
-### Polygon spread (#53)
+### General `spread(...)` fields and SVG 2D profile import (#53)
 
-The `center` form fixes the phase of a square lattice over a single polygon. Curved edges and holes are unsupported in this form. PartUp limits each axis to 1,024 candidate positions, the product of candidate count and edge count to 1,048,576 and the final pattern to 1,024 positions. The separate `stagger` form retains its centred rectangular layout.
+`spread(field, step: S[, margin: M][, stagger: true|false][, center: [x, y]])` accepts any closed planar sketch profile expression (named construction region, inline `rect`/`circle`/`polygon`, formula call, or boolean region with holes), with options in any order (`margin` defaults to `0`, `stagger` defaults to `false`; **inferred** for general shapes and omitted options). Candidates are clipped by exact boundary clearance `>= margin` (`distance <= 1e-9 || contains(p)` when `margin == 0`). When `center:` is given, the lattice phase locks to that anchor; otherwise the lattice centres on the field's exact bounding box using the existing column/staggered-row rules. PartUp caps each axis at 1,024 candidate positions, candidate × segment count at 1,048,576, and output count at 1,024. The unconfirmed `jitter:` option is rejected explicitly. See `tests/spread.rs`.
+
+Sketch `import("file.svg"[, width: W][, height: H][, at: [x, y]][, turn: A])` (**inferred** for `viewBox`/Y-flip/fill-rule semantics) imports closed geometric SVG elements (`<rect>` with optional `rx`/`ry`, `<circle>`, `<ellipse>`, `<polygon>`, closed `<polyline>`, and `<path>` with `M/L/H/V/C/S/Q/T/A/Z`, nested `<g transform="...">`, inline `style="..."` cascading over presentation attributes, and `evenodd`/`nonzero` compound-path holes/overlaps) from a sibling `.svg` file, honouring sibling-path restrictions, `--max-import-bytes`, and XXE/complexity guards. Reference bounds use `<svg viewBox>`, then `<svg width/height>` (96 CSS px/in), then tight shape bounds; artwork is centred at `at` (default `[0, 0]`) with SVG's Y-down axis flipped to sketch `+Y` (when both `width:` and `height:` are omitted, explicit physical `mm`/`cm`/`in`/`pt`/`pc` dimensions on `<svg>` are honoured, otherwise 1 user unit = 1 mm). Lines and uniformly scaled circular arcs remain exact `Geom::Line`/`Geom::Arc`; Beziers and ellipses flatten adaptively in physical millimetres. `<style>` CSS class selectors are not evaluated, and visible unsupported elements (`<text>`, `<image>`, `<use>`, nested `<svg>`, open `<line>`/`<polyline>`) and empty SVGs fail explicitly. See `tests/svg_import.rs`.
 
 ### Two-distance bevels (Partdown 3 preview)
 
@@ -797,7 +799,8 @@ A shell point on the immediately preceding edge finish selects from its finished
 | Cut floor against stock sides | A blind groove open at both ends exposes straight floor edges at the stock boundary in either direction. See `tests/public_forms.rs`. |
 | Track frame | A circle on a principal plane supplies a world-space locus. See `tests/public_forms.rs`. |
 | Solid repeat | Explicit inline or `let`-named 3D world offsets translate the seed. See `tests/solid_offsets.rs`. |
-| Spread | Anchored placements respect polygon edge clearance. See `tests/spread.rs`. |
+| Spread | Inline or named closed planar fields (rects, circles, polygons, holed booleans), optional `margin` (default `0`) and `stagger` (default `false`), and anchored `center:` placement (`jitter:` rejected). See `tests/spread.rs`. |
+| SVG profile import | Sibling `.svg` closed shapes (`rect`, `circle`, `ellipse`, `polygon`, `path`, compound `evenodd`/`nonzero` holes, transforms) with `width:`, `height:`, `at:`, `turn:` (**inferred**). See `tests/svg_import.rs`. |
 | Named side offset | A bounded mask can pad a planar loft side. See `tests/named_sides.rs`. |
 | Draft cut | One-sided finite circular cuts follow the frustum volume law. See `tests/public_forms.rs`. |
 | Symmetric through cut | A stock-spanning cut works from an off-centre or tilted plane. See `tests/public_forms.rs`. |
@@ -811,7 +814,6 @@ The [read-only follow-up](../PROVENANCE.md#public-evidence-recheck-2026-12-26) c
 | --- | --- |
 | Clipped spline region | A verified intersection rule for a spline and a rectangle |
 | Spline in a stroke | A parallel curve with measured width through a bend and defined end caps |
-| SVG import | View-box transform and fill rule for the observed width and placement |
 | Indexed counterbore floor | Which step the index denotes and the resulting frame origin and normal |
 | Wrapped cut | Mapping and depth direction on the observed revolved support |
 | Rides closure | How the stated radius relates to contact and travel at a specified pose |
