@@ -277,18 +277,29 @@ fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value> {
             let v = eval(a, env)?;
             Ok(Value { n: v.n.abs(), ..v })
         }
-        ("min" | "max", [a, b]) => {
-            let (x, y) = (eval(a, env)?, eval(b, env)?);
-            Ok(Value {
-                n: if name == "min" {
-                    x.n.min(y.n)
-                } else {
-                    x.n.max(y.n)
-                },
-                pitch: false,
-                alternate: None,
-                dim: compatible(x, y)?,
-            })
+        ("min" | "max", [first, rest @ ..]) if !rest.is_empty() => {
+            let mut acc = eval(first, env)?;
+            for item in rest {
+                let y = eval(item, env)?;
+                let dim = compatible(acc, y)?;
+                let alternate = match (acc.dim, y.dim) {
+                    (_, None) => acc.alternate,
+                    (None, _) => y.alternate,
+                    _ if acc.alternate == y.alternate => acc.alternate,
+                    _ => None,
+                };
+                acc = Value {
+                    n: if name == "min" {
+                        acc.n.min(y.n)
+                    } else {
+                        acc.n.max(y.n)
+                    },
+                    pitch: false,
+                    alternate,
+                    dim,
+                };
+            }
+            Ok(acc)
         }
         _ => Err(Error::model(format!(
             "unknown function or wrong argument count: {name}"

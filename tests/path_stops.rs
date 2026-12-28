@@ -31,9 +31,15 @@ fn straight_stations() {
  window=rect(10,12,center:[10,3]) region=p & window } block=extrude(s,2)";
     let b = read(src).unwrap();
     assert!((measure::volume(&b) - 98.).abs() < 1e-7);
-    for pt in ["[13,4]", "[12,0.5]"] {
-        assert!(read(&src.replace("[12,4]", pt)).is_err());
-    }
+    // Curved spline in a 2D Boolean now preserves the outward bulge instead of failing or flattening to a line (#244).
+    let curved = read(&src.replace("[12,4]", "[13,4]")).unwrap();
+    assert!(
+        measure::volume(&curved) > 104.0,
+        "expected curved spline bulge > 104 mm³, got {}",
+        measure::volume(&curved)
+    );
+    // Collinear fold-back self-intersection must remain rejected.
+    assert!(read(&src.replace("[12,4]", "[12,0.5]")).is_err());
 }
 #[test]
 fn endpoint_directions() {
