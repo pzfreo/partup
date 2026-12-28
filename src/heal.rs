@@ -13,7 +13,9 @@
 //! volume, and the actual written AP214 STEP output is verified via round-trip
 //! readback + full B-rep and tessellation audit.
 
-use crate::audit::{AuditOptions, AuditReport, AuditSeverity, AuditWarning, audit_brep};
+use crate::audit::{
+    AuditOptions, AuditReport, AuditSeverity, AuditWarning, audit_brep, audit_brep_with_lazy_step,
+};
 use crate::{Error, Result};
 use springrep::{math::Vec3, measure, step, topo::Brep};
 use std::collections::HashMap;
@@ -154,6 +156,41 @@ fn collect_import_diagnostics(imp: &step::Import) -> ImportDiagnostics {
         }
     }
     diag
+}
+
+pub(crate) fn import_needs_gap_audit(imp: &step::Import) -> bool {
+    let mut max_healed = 0.0_f64;
+    let mut max_tolerant = 0.0_f64;
+    let mut max_placement = 0.0_f64;
+    let mut non_finite = false;
+    for h in &imp.healed {
+        if !h.moved.is_finite() || !h.surfaces.is_finite() {
+            non_finite = true;
+        } else {
+            max_healed = max_healed.max(h.moved).max(h.surfaces);
+        }
+    }
+    for t in &imp.tolerant {
+        if !t.largest.is_finite() {
+            non_finite = true;
+        } else {
+            max_tolerant = max_tolerant.max(t.largest);
+        }
+    }
+    for p in &imp.placement_adjustments {
+        if !p.moved.is_finite() {
+            non_finite = true;
+        } else {
+            max_placement = max_placement.max(p.moved);
+        }
+    }
+    let multi_solid_healed = !imp.healed.is_empty() && imp.brep.solid_ids().count() > 1;
+    non_finite
+        || !imp.rejected.is_empty()
+        || !imp.crossed.is_empty()
+        || multi_solid_healed
+        || (max_healed + max_tolerant) > 1e-3
+        || max_placement > 1e-3
 }
 
 /// Extract raw unhealed 3D coordinates of `VERTEX_POINT` entities (and count
@@ -608,46 +645,69 @@ pub fn verify_step_roundtrip(
     let v_opts = validity_audit_options();
     let strict_res = step::read_with(bytes, name, &step::ReadOptions::default().strict(true));
     let mut strict_notices: Vec<String> = Vec::new();
-    let (reread_brep, reread_rejected, reread_crossed, reread_tolerant, reread_healed_max_mm) =
-        match strict_res {
-            Ok(imp) if imp.brep.face_count() > 0 && imp.rejected.is_empty() => (
+    let (
+        reread_brep,
+        reread_rejected,
+        reread_crossed,
+        reread_tolerant,
+        reread_healed_max_mm,
+        reread_needs_gap_audit,
+    ) = match strict_res {
+        Ok(imp) if imp.brep.face_count() > 0 && imp.rejected.is_empty() => {
+            let needs_gap = import_needs_gap_audit(&imp);
+            (
                 Some(imp.brep),
                 imp.rejected,
                 imp.crossed.len(),
                 imp.tolerant.len(),
                 0.0_f64,
-            ),
-            Ok(imp) => {
-                strict_notices.extend(imp.rejected.iter().cloned());
-                // Tolerant read (`strict: false`) validates real-world STEP solids with local tolerances.
-                match step::read_with(bytes, name, &step::ReadOptions::default().strict(false)) {
-                    Ok(fb) => {
-                        let diag = collect_import_diagnostics(&fb);
-                        let moved = diag.healed_max_moved_mm.max(diag.healed_max_surfaces_mm);
-                        (
-                            (fb.brep.face_count() > 0).then_some(fb.brep),
-                            fb.rejected,
-                            fb.crossed.len(),
-                            fb.tolerant.len(),
-                            moved,
-                        )
-                    }
-                    Err(_) => (
+                needs_gap,
+            )
+        }
+        Ok(imp) => {
+            strict_notices.extend(imp.rejected.iter().cloned());
+            // Tolerant read (`strict: false`) validates real-world STEP solids with local tolerances.
+            match step::read_with(bytes, name, &step::ReadOptions::default().strict(false)) {
+                Ok(fb) => {
+                    let diag = collect_import_diagnostics(&fb);
+                    let moved = diag.healed_max_moved_mm.max(diag.healed_max_surfaces_mm);
+                    let needs_gap = import_needs_gap_audit(&fb);
+                    (
+                        (fb.brep.face_count() > 0).then_some(fb.brep),
+                        fb.rejected,
+                        fb.crossed.len(),
+                        fb.tolerant.len(),
+                        moved,
+                        needs_gap,
+                    )
+                }
+                Err(_) => {
+                    let needs_gap = import_needs_gap_audit(&imp);
+                    (
                         (imp.brep.face_count() > 0).then_some(imp.brep),
                         imp.rejected,
                         imp.crossed.len(),
                         imp.tolerant.len(),
                         0.0_f64,
-                    ),
+                        needs_gap,
+                    )
                 }
             }
-            Err(e) => {
-                return Err(Error::export(format!("STEP round-trip read failed: {e}")));
-            }
-        };
+        }
+        Err(e) => {
+            return Err(Error::export(format!("STEP round-trip read failed: {e}")));
+        }
+    };
 
     let mut report = if let Some(ref b) = reread_brep {
-        let mut rep = audit_brep(b, None, Some(bytes), &v_opts);
+        let mut rep = audit_brep_with_lazy_step(
+            b,
+            None,
+            Some(bytes),
+            || None,
+            reread_needs_gap_audit,
+            &v_opts,
+        );
         append_rejected_warnings(&mut rep, &reread_rejected);
         rep
     } else {
@@ -779,12 +839,16 @@ pub fn heal_step(bytes: &[u8], name: &str, options: &HealOptions) -> Result<Heal
         },
     };
 
-    let (strict_brep, strict_rejected) = match strict_res {
-        Ok(imp) => (
-            (imp.brep.face_count() > 0).then_some(imp.brep),
-            imp.rejected,
-        ),
-        Err(e) => (None, vec![e.to_string()]),
+    let (strict_brep, strict_rejected, strict_needs_gap_audit) = match strict_res {
+        Ok(imp) => {
+            let needs_gap = import_needs_gap_audit(&imp);
+            (
+                (imp.brep.face_count() > 0).then_some(imp.brep),
+                imp.rejected,
+                needs_gap,
+            )
+        }
+        Err(e) => (None, vec![e.to_string()], true),
     };
 
     let (pass1_brep, pass1_rejected) = match pass1_res {
@@ -796,7 +860,14 @@ pub fn heal_step(bytes: &[u8], name: &str, options: &HealOptions) -> Result<Heal
     };
 
     let mut defects_before = if let Some(ref sb) = strict_brep {
-        let mut rep = audit_brep(sb, None, Some(bytes), &v_opts);
+        let mut rep = audit_brep_with_lazy_step(
+            sb,
+            None,
+            Some(bytes),
+            || None,
+            strict_needs_gap_audit,
+            &v_opts,
+        );
         append_rejected_warnings(&mut rep, &strict_rejected);
         rep
     } else {

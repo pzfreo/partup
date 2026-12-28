@@ -81,6 +81,7 @@ pub struct LoadedStep {
     faces: usize,
     warnings: Vec<String>,
     rejected: Vec<String>,
+    import_needs_gap_audit: bool,
     solid: Brep,
     raw_step: Vec<u8>,
 }
@@ -137,12 +138,14 @@ pub fn load_step(bytes: &[u8], name: &str) -> Result<LoadedStep> {
             import.healed.len()
         ));
     }
+    let import_needs_gap_audit = crate::heal::import_needs_gap_audit(&import);
     Ok(LoadedStep {
         name: name.to_owned(),
         measurements,
         faces,
         warnings,
         rejected: import.rejected,
+        import_needs_gap_audit,
         solid: import.brep,
         raw_step: bytes.to_vec(),
     })
@@ -215,7 +218,14 @@ impl LoadedStep {
     /// Audit the loaded STEP solid for validity, thin walls, suspect fillets,
     /// sliver faces, and mesh/edge gaps.
     pub fn audit(&self, options: &crate::AuditOptions) -> crate::AuditReport {
-        let mut rep = crate::audit::audit_brep(&self.solid, None, Some(&self.raw_step), options);
+        let mut rep = crate::audit::audit_brep_with_lazy_step(
+            &self.solid,
+            None,
+            Some(&self.raw_step),
+            || None,
+            self.import_needs_gap_audit,
+            options,
+        );
         if !self.rejected.is_empty() {
             for msg in self.rejected.iter().take(8) {
                 rep.warnings.push(crate::AuditWarning {

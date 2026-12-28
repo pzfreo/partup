@@ -115,11 +115,14 @@ impl Assembly {
         crate::audit::topology_of(&self.solid)
     }
     pub fn audit(&self, options: &crate::AuditOptions) -> crate::AuditReport {
-        #[cfg(any(feature = "ap242", feature = "survey"))]
-        let step_bytes = self.export_step().ok().map(String::into_bytes);
-        #[cfg(not(any(feature = "ap242", feature = "survey")))]
-        let step_bytes: Option<Vec<u8>> = None;
-        crate::audit::audit_brep(&self.solid, None, step_bytes.as_deref(), options)
+        crate::audit::audit_brep_with_lazy_step(
+            &self.solid,
+            None,
+            None,
+            || self.export_step().ok().map(String::into_bytes),
+            false,
+            options,
+        )
     }
     pub(crate) fn solid(&self) -> &Brep {
         &self.solid

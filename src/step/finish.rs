@@ -756,13 +756,127 @@ fn valid_blend_result(before: &Brep, after: &Brep) -> bool {
     after.face_count() != before.face_count() || (v_after - measure::volume(before)).abs() > 1e-9
 }
 
-fn is_section_fit_failure(err: &springrep::Error) -> bool {
+fn is_interior_rolling_failure(err: &springrep::Error) -> bool {
     matches!(
         err,
         springrep::Error::Unsupported(msg)
             if msg.contains("sections do not fit within the tolerance")
                 || msg.contains("ball's centre does not settle")
+                || msg.contains("where a side changes face without an edge between them")
+                || msg.contains("whose contact changes face inside a segment")
     )
+}
+
+fn is_result_check_failure(err: &springrep::Error) -> bool {
+    matches!(
+        err,
+        springrep::Error::Unsupported(msg) if msg.contains("whose result does not check")
+    )
+}
+
+/// Unit tangent vector(s) leaving `vid` along `eid`.
+/// A self-loop (`start == end == vid`) returns both outgoing directions.
+fn edge_leaving_tangents(
+    solid: &Brep,
+    eid: springrep::topo::EdgeId,
+    vid: springrep::topo::VertexId,
+) -> Option<Vec<Vec3>> {
+    let e = solid.edge(eid);
+    let curve = e.curve.as_ref()?;
+    let (t0, t1) = e.range;
+    let mut out = Vec::with_capacity(2);
+    if e.start == vid {
+        out.push(curve.d1(t0).1.unit()?);
+    }
+    if e.end == vid {
+        out.push((-curve.d1(t1).1).unit()?);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Inspect `selected` on `solid` returning `(is_closed_cycles, has_tangent_branch)`:
+/// - `is_closed_cycles`: true iff every vertex incident to `selected` has degree 2
+///   within `selected` (self-loops `start == end` contribute degree 2, so every
+///   connected component is a closed 2-regular cycle with no open endpoints or
+///   3+-way selected branch vertices).
+/// - `has_tangent_branch`: true iff any vertex of `selected` (on closed or open
+///   edge sets alike) touches an unselected non-degenerate, non-seam edge within
+///   30° of tangent (or with an unevaluable tangent) — the cases where
+///   `chain_angle(0.0)` can change the edge set relative to default chaining.
+fn edge_set_closed_cycle_status(
+    solid: &Brep,
+    selected: &[springrep::topo::EdgeId],
+) -> (bool, bool) {
+    let mut deg: BTreeMap<springrep::topo::VertexId, usize> = BTreeMap::new();
+    let unique: BTreeSet<springrep::topo::EdgeId> = selected.iter().copied().collect();
+    for &eid in &unique {
+        let e = solid.edge(eid);
+        if e.start == e.end {
+            *deg.entry(e.start).or_default() += 2;
+        } else {
+            *deg.entry(e.start).or_default() += 1;
+            *deg.entry(e.end).or_default() += 1;
+        }
+    }
+    let is_closed_cycles = !deg.is_empty() && deg.values().all(|&d| d == 2);
+    if deg.is_empty() {
+        return (false, false);
+    }
+    // Conservative 30° cutoff (much wider than springrep's default tangent chaining angle).
+    let cos_cutoff = 30.0_f64.to_radians().cos();
+    let mut sel_at_vertex: BTreeMap<springrep::topo::VertexId, Vec<springrep::topo::EdgeId>> =
+        BTreeMap::new();
+    for &eid in &unique {
+        let e = solid.edge(eid);
+        sel_at_vertex.entry(e.start).or_default().push(eid);
+        if e.end != e.start {
+            sel_at_vertex.entry(e.end).or_default().push(eid);
+        }
+    }
+    let mut has_tangent_branch = false;
+    'edges: for other_eid in solid.edge_ids() {
+        if unique.contains(&other_eid) {
+            continue;
+        }
+        let oe = solid.edge(other_eid);
+        if oe.is_degenerate() {
+            continue;
+        }
+        let touches_start = deg.contains_key(&oe.start);
+        let touches_end = oe.end != oe.start && deg.contains_key(&oe.end);
+        if !touches_start && !touches_end {
+            continue;
+        }
+        // Internal periodic face seams (both uses on the same face) are never chained.
+        let uses = solid.edge_uses(other_eid);
+        if uses.len() == 2 && solid.coedge_face(uses[0]) == solid.coedge_face(uses[1]) {
+            continue;
+        }
+        for (touched, vid) in [(touches_start, oe.start), (touches_end, oe.end)] {
+            if !touched {
+                continue;
+            }
+            let Some(other_tans) = edge_leaving_tangents(solid, other_eid, vid) else {
+                has_tangent_branch = true;
+                break 'edges;
+            };
+            for &sel_eid in &sel_at_vertex[&vid] {
+                let Some(sel_tans) = edge_leaving_tangents(solid, sel_eid, vid) else {
+                    has_tangent_branch = true;
+                    break 'edges;
+                };
+                for &ts in &sel_tans {
+                    for &to in &other_tans {
+                        if ts.dot(to).abs() >= cos_cutoff {
+                            has_tangent_branch = true;
+                            break 'edges;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (is_closed_cycles, has_tangent_branch)
 }
 
 /// Try alternative exact-geometry `springrep::blend` options when default
@@ -770,8 +884,10 @@ fn is_section_fit_failure(err: &springrep::Error) -> bool {
 /// tangent-terminating imported STEP edges (#208).
 ///
 /// Never overrides `springrep::Error::InvalidInput` (domain-invalid radii or
-/// overlapping simultaneous blends, #253), and skips redundant end-termination
-/// retries when the primary failure is a rolling-ball section-fit error.
+/// overlapping simultaneous blends, #253), skips redundant end-termination /
+/// chaining retries on isolated closed cycles or interior rolling-ball failures
+/// (#268), and preserves `RimOther::Extend` on closed cycles when the failure
+/// is not an interior rolling-ball or check failure.
 pub(super) fn blend_options_fallback(
     solid: &Brep,
     selected: &[springrep::topo::EdgeId],
@@ -791,25 +907,35 @@ pub(super) fn blend_options_fallback(
     {
         return Fallback::NotApplicable;
     }
+    let (is_closed_cycles, has_tangent_branch) = edge_set_closed_cycle_status(solid, selected);
     if fillet {
-        if is_section_fit_failure(primary_err) {
-            // End-termination options cannot fix rolling-ball cross-section fitting.
-            // Only `chain_angle(0.0)` can change the edge set, and only if `selected`
-            // has an open endpoint where default chaining could have extended it.
-            let mut deg: BTreeMap<springrep::topo::VertexId, usize> = BTreeMap::new();
-            let unique: BTreeSet<springrep::topo::EdgeId> = selected.iter().copied().collect();
-            for eid in unique {
-                let e = solid.edge(eid);
-                if e.start == e.end {
-                    // Single-edge closed loop (full circle/ellipse/periodic spline): no open ends.
-                    continue;
-                }
-                *deg.entry(e.start).or_default() += 1;
-                *deg.entry(e.end).or_default() += 1;
-            }
-            let has_open_end = deg.values().any(|&d| d == 1);
-            if !has_open_end {
+        if stop_at_ends {
+            // Primary call already used `chain_angle(0.0)` and `stop_at_ends`
+            // forbids end-termination / rim-extension options.
+            return Fallback::NotApplicable;
+        }
+        if is_interior_rolling_failure(primary_err) {
+            // End-termination and rim-extension options cannot fix interior
+            // rolling-ball failures. Only `chain_angle(0.0)` can change the edge
+            // set, and only if `selected` has an open endpoint or a near-tangent
+            // unselected branch.
+            if !has_tangent_branch && is_closed_cycles {
                 return Fallback::NotApplicable;
+            }
+            if !has_tangent_branch {
+                let mut deg: BTreeMap<springrep::topo::VertexId, usize> = BTreeMap::new();
+                let unique: BTreeSet<springrep::topo::EdgeId> = selected.iter().copied().collect();
+                for eid in unique {
+                    let e = solid.edge(eid);
+                    if e.start == e.end {
+                        continue;
+                    }
+                    *deg.entry(e.start).or_default() += 1;
+                    *deg.entry(e.end).or_default() += 1;
+                }
+                if !deg.values().any(|&d| d == 1) {
+                    return Fallback::NotApplicable;
+                }
             }
             let opts = FilletOptions::default().chain_angle(0.0);
             if let Ok(out) = fillet_with(
@@ -825,7 +951,18 @@ pub(super) fn blend_options_fallback(
             return Fallback::NotApplicable;
         }
         let mut candidates = Vec::new();
-        if !stop_at_ends {
+        if is_closed_cycles {
+            // Closed 2-regular loops have no chain endpoints for `onto_same` or
+            // `end`, but `RimOther::Extend` can still recover a closed rim whose
+            // contact reaches an unnamed opposite-convexity rim (skipped on
+            // result-check failures where `Extend` would repeat the same blend).
+            if !is_result_check_failure(primary_err) {
+                candidates.push(FilletOptions::default().rim_other(RimOther::Extend));
+            }
+            if has_tangent_branch {
+                candidates.push(FilletOptions::default().chain_angle(0.0));
+            }
+        } else {
             candidates.push(FilletOptions::default().onto_same(OntoSame::Roll));
             candidates.push(FilletOptions::default().end(FilletEnd::Blend));
             candidates.push(
@@ -834,9 +971,7 @@ pub(super) fn blend_options_fallback(
                     .end(FilletEnd::Blend),
             );
             candidates.push(FilletOptions::default().rim_other(RimOther::Extend));
-        }
-        candidates.push(FilletOptions::default().chain_angle(0.0));
-        if !stop_at_ends {
+            candidates.push(FilletOptions::default().chain_angle(0.0));
             candidates.push(
                 FilletOptions::default()
                     .chain_angle(0.0)
@@ -861,19 +996,28 @@ pub(super) fn blend_options_fallback(
             }
         }
     } else {
-        let mut candidates = vec![
-            ChamferOptions::default().chain_angle(0.0),
-            ChamferOptions::default()
-                .chain_angle(0.0)
-                .corner(Corner::Flat),
-            ChamferOptions::default()
-                .chain_angle(0.0)
-                .corner(Corner::Point),
-        ];
-        if !stop_at_ends {
-            candidates.push(ChamferOptions::default().corner(Corner::Flat));
-            candidates.push(ChamferOptions::default().corner(Corner::Point));
-        }
+        let candidates = if is_closed_cycles {
+            if !stop_at_ends && has_tangent_branch {
+                vec![ChamferOptions::default().chain_angle(0.0)]
+            } else {
+                Vec::new()
+            }
+        } else {
+            let mut c = vec![
+                ChamferOptions::default().chain_angle(0.0),
+                ChamferOptions::default()
+                    .chain_angle(0.0)
+                    .corner(Corner::Flat),
+                ChamferOptions::default()
+                    .chain_angle(0.0)
+                    .corner(Corner::Point),
+            ];
+            if !stop_at_ends {
+                c.push(ChamferOptions::default().corner(Corner::Flat));
+                c.push(ChamferOptions::default().corner(Corner::Point));
+            }
+            c
+        };
         for opts in &candidates {
             if let Ok(out) = chamfer_with(
                 solid,
@@ -948,7 +1092,7 @@ pub(super) fn sequential_component_finish(
     primary_err: &springrep::Error,
 ) -> Fallback {
     if matches!(primary_err, springrep::Error::InvalidInput(_))
-        || (fillet && is_section_fit_failure(primary_err))
+        || (fillet && is_interior_rolling_failure(primary_err))
         || selected.len() < 2
         || solid.solid_ids().next().is_none()
     {
@@ -1475,5 +1619,93 @@ part "ValidPair" {
                 && !err.message().contains("overlapping base bevel"),
             "expected original chamfer_edges error, got: {err}"
         );
+    }
+
+    #[test]
+    fn closed_cycle_fallback_skips_redundant_retries() {
+        // Single-edge closed circular rim on a cylinder: 2-regular cycle with only
+        // an internal cylinder seam at its vertex -> no open ends, no tangent branch.
+        let cyl_src = r#"partdown 2
+part "CylRim" {
+  sketch base on xy { c = circle(d: 20) }
+  body = extrude(base, 10)
+}"#;
+        let cyl_m = crate::evaluate(&crate::parse(cyl_src).unwrap(), &Default::default()).unwrap();
+        let cyl = sweep(&cyl_m.first, None, None).unwrap();
+        let rim = select::resolve(&cyl, "r", &crate::ir::EdgeSet::Near([10., 0., 10.])).unwrap();
+        assert_eq!(edge_set_closed_cycle_status(&cyl, &rim), (true, false));
+
+        // 4-edge closed top loop on a box: every corner touches a perpendicular
+        // vertical edge at 90 deg -> still closed cycle with no tangent branch.
+        let box_src = r#"partdown 2
+part "BoxRim" {
+  sketch base on xy { outline = rect(10, 8) }
+  body = extrude(base, 6)
+}"#;
+        let box_m = crate::evaluate(&crate::parse(box_src).unwrap(), &Default::default()).unwrap();
+        let box_solid = sweep(&box_m.first, None, None).unwrap();
+        let mut top_loop = Vec::new();
+        for p in [[0., 4., 6.], [0., -4., 6.], [5., 0., 6.], [-5., 0., 6.]] {
+            top_loop
+                .extend(select::resolve(&box_solid, "r", &crate::ir::EdgeSet::Near(p)).unwrap());
+        }
+        assert_eq!(top_loop.len(), 4);
+        assert_eq!(
+            edge_set_closed_cycle_status(&box_solid, &top_loop),
+            (true, false)
+        );
+
+        // Open single edge is not a closed cycle.
+        let open_edge =
+            select::resolve(&box_solid, "r", &crate::ir::EdgeSet::Near([5., 4., 3.])).unwrap();
+        assert_eq!(
+            edge_set_closed_cycle_status(&box_solid, &open_edge),
+            (false, false)
+        );
+
+        // Even for generic Unsupported errors (like `whose result does not check`
+        // or `where a side changes face without an edge between them`), closed
+        // isolated cycles skip all end-termination & chaining retries for both
+        // fillets and chamfers.
+        for msg in [
+            "a rolling-ball fillet whose result does not check: face 3 loop 2 lies outside",
+            "a rolling-ball fillet where a side changes face without an edge between them",
+            "a rolling-ball fillet whose contact changes face inside a segment",
+        ] {
+            let err = springrep::Error::Unsupported(msg.into());
+            for is_fillet in [true, false] {
+                assert!(matches!(
+                    blend_options_fallback(&cyl, &rim, 1.0, "r", is_fillet, false, &err),
+                    Fallback::NotApplicable
+                ));
+                assert!(matches!(
+                    blend_options_fallback(&box_solid, &top_loop, 1.0, "r", is_fillet, false, &err),
+                    Fallback::NotApplicable
+                ));
+            }
+        }
+
+        // Generic non-check/non-interior rim errors on closed cycles still permit
+        // `RimOther::Extend` recovery when `stop_at_ends == false`, while
+        // `stop_at_ends == true` bails out immediately.
+        let rim_err = springrep::Error::Unsupported("reaches an opposite rim".into());
+        assert!(matches!(
+            blend_options_fallback(&cyl, &rim, 1.0, "r", true, false, &rim_err),
+            Fallback::Applied(_)
+        ));
+        assert!(matches!(
+            blend_options_fallback(&cyl, &rim, 1.0, "r", true, true, &rim_err),
+            Fallback::NotApplicable
+        ));
+
+        // Open edge with interior rolling-ball failure still permits the single
+        // `chain_angle(0.0)` retry.
+        let face_change = springrep::Error::Unsupported(
+            "a rolling-ball fillet where a side changes face without an edge between them".into(),
+        );
+        assert!(matches!(
+            blend_options_fallback(&box_solid, &open_edge, 1.0, "r", true, false, &face_change),
+            Fallback::Applied(_)
+        ));
     }
 }

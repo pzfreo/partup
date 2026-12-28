@@ -2231,6 +2231,19 @@ fn audit_step_with_haecceity(
     fatal
 }
 
+/// Returns `true` if any edge or vertex on `brep` carries a non-finite tolerance
+/// or a local tolerance strictly greater than `limit_mm`.
+#[cfg(any(feature = "ap242", feature = "survey"))]
+fn brep_has_tolerance_above(brep: &Brep, limit_mm: f64) -> bool {
+    brep.edge_ids().any(|eid| {
+        let t = brep.edge_tolerance(eid);
+        !t.is_finite() || t > limit_mm
+    }) || brep.vertex_ids().any(|vid| {
+        let t = brep.vertex_tolerance(vid);
+        !t.is_finite() || t > limit_mm
+    })
+}
+
 /// Audit a B-rep solid (and optional IR model / STEP bytes) for solid validity,
 /// mesh manifoldness, untriangulated faces, thin walls, suspect/tiny fillets,
 /// sliver faces, and vanished finishes.
@@ -2240,6 +2253,24 @@ pub(crate) fn audit_brep(
     raw_step: Option<&[u8]>,
     options: &AuditOptions,
 ) -> AuditReport {
+    audit_brep_with_lazy_step(brep, model, raw_step, || None, false, options)
+}
+
+/// Audit a B-rep solid, only evaluating `lazy_step` and running `haecceity`'s
+/// STEP gap / fallback open-mesh checks when `springrep` could not mesh, found
+/// B-rep validity issues, carries local tolerances > `1e-3 mm`, or the caller
+/// flagged significant readback healing (`force_haecceity_gaps`).
+pub(crate) fn audit_brep_with_lazy_step<F>(
+    brep: &Brep,
+    model: Option<&Model>,
+    raw_step: Option<&[u8]>,
+    lazy_step: F,
+    force_haecceity_gaps: bool,
+    options: &AuditOptions,
+) -> AuditReport
+where
+    F: FnOnce() -> Option<Vec<u8>>,
+{
     let mut warnings = Vec::new();
     let solids = brep.solid_ids().count();
     let face_ids: Vec<FaceId> = brep.face_ids().collect();
@@ -2520,22 +2551,43 @@ pub(crate) fn audit_brep(
         &mut warnings,
     );
 
-    // 3. Haecceity edge/corner gap and fallback open-mesh checks when STEP bytes are available.
+    // 3. Haecceity edge/corner gap and fallback open-mesh checks.
+    // When `springrep::check::check` passed cleanly, `springrep::mesh` verified a
+    // watertight fine/standard mesh, and all local edge/vertex tolerances (plus any
+    // caller-reported readback healing) stay <= 1e-3 mm, every edge-to-face and
+    // corner gap is already guaranteed <= 1e-3 mm — skip re-exporting and running
+    // haecceity's slow NURBS gap projection.
     #[cfg(any(feature = "ap242", feature = "survey"))]
-    if let Some(bytes) = raw_step {
-        has_fatal_mesh_errors |= audit_step_with_haecceity(
-            brep,
-            &face_index,
-            &edge_index,
-            bytes,
-            mesh_checked,
-            &mut warnings,
-        );
+    {
+        let needs_haecceity = solids == 0
+            || !mesh_checked
+            || has_fatal_mesh_errors
+            || !located_issues.is_empty()
+            || !crossing_records.is_empty()
+            || force_haecceity_gaps
+            || brep_has_tolerance_above(brep, 1e-3);
+        if needs_haecceity {
+            let owned_step: Option<Vec<u8>> = if raw_step.is_some() {
+                None
+            } else {
+                lazy_step()
+            };
+            let bytes_opt = raw_step.or(owned_step.as_deref());
+            if let Some(bytes) = bytes_opt {
+                has_fatal_mesh_errors |= audit_step_with_haecceity(
+                    brep,
+                    &face_index,
+                    &edge_index,
+                    bytes,
+                    mesh_checked,
+                    &mut warnings,
+                );
+            }
+        }
     }
     #[cfg(not(any(feature = "ap242", feature = "survey")))]
     {
-        let _ = raw_step;
-        let _ = mesh_checked;
+        let _ = (raw_step, lazy_step, force_haecceity_gaps, mesh_checked);
     }
 
     let solid_valid = solids > 0
@@ -3239,5 +3291,93 @@ mod tests {
             "expected zero error warnings, got: {:?}",
             rep.warnings
         );
+    }
+
+    #[test]
+    fn audit_skips_lazy_step_on_clean_solid_but_flags_gapped_step() {
+        let part = compile(
+            &parse(
+                r#"partdown 2 part "TightBox" {
+                    sketch s on xy { o = rect(20, 10) }
+                    b = extrude(s, 6)
+                }"#,
+            )
+            .unwrap(),
+            &Default::default(),
+        )
+        .unwrap();
+
+        let mut lazy_called = false;
+        let rep = audit_brep_with_lazy_step(
+            part.solid(),
+            Some(part.model()),
+            None,
+            || {
+                lazy_called = true;
+                part.export_step().ok().map(String::into_bytes)
+            },
+            false,
+            &AuditOptions::default(),
+        );
+        assert!(rep.passed && rep.solid_valid, "{:?}", rep.warnings);
+        assert!(
+            !lazy_called,
+            "clean exact solid should skip lazy STEP export and haecceity gap projection"
+        );
+
+        // Perturb a vertex in exported STEP by 0.005 mm (> 1e-3 mm threshold):
+        // LoadedStep::audit must still run gap checks and surface the gap warning.
+        let step_text = part.export_step().unwrap();
+        let cp_id = step_text
+            .lines()
+            .find_map(|line| {
+                let pos = line.find("VERTEX_POINT(")?;
+                let hash = line[pos..].find('#')?;
+                let rest = &line[pos + hash..];
+                let end = rest.find([')', ',', ' ']).unwrap_or(rest.len());
+                Some(rest[..end].to_owned())
+            })
+            .expect("VERTEX_POINT");
+        let prefix = format!("{cp_id}=");
+        let mut perturbed = String::with_capacity(step_text.len() + 32);
+        let mut done = false;
+        for line in step_text.lines() {
+            if !done && line.trim_start().starts_with(&prefix) && line.contains("CARTESIAN_POINT") {
+                let first = line.find('(').unwrap();
+                let second = line[first + 1..].find('(').unwrap();
+                let open = first + 1 + second + 1;
+                let close = open + line[open..].find(')').unwrap();
+                let coords: Vec<f64> = line[open..close]
+                    .split(',')
+                    .map(|s| s.trim().parse::<f64>().unwrap())
+                    .collect();
+                perturbed.push_str(&format!(
+                    "{}{:.9},{:.9},{:.9}{}\n",
+                    &line[..open],
+                    coords[0] + 0.005,
+                    coords[1],
+                    coords[2],
+                    &line[close..]
+                ));
+                done = true;
+            } else {
+                perturbed.push_str(line);
+                perturbed.push('\n');
+            }
+        }
+        assert!(done, "expected VERTEX_POINT CARTESIAN_POINT in STEP");
+        let loaded = crate::load_step(perturbed.as_bytes(), "GappedBox").unwrap();
+        let rep_gap = loaded.audit(&AuditOptions::default());
+        #[cfg(any(feature = "ap242", feature = "survey"))]
+        assert!(
+            rep_gap
+                .warnings
+                .iter()
+                .any(|w| w.code == "edge_gap" || w.code == "corner_gap"),
+            "gapped external STEP must still emit edge_gap/corner_gap warning, got: {:?}",
+            rep_gap.warnings
+        );
+        #[cfg(not(any(feature = "ap242", feature = "survey")))]
+        let _ = rep_gap;
     }
 }

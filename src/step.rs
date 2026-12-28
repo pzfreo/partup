@@ -352,7 +352,21 @@ fn along_path(
                     *start *= sign;
                     *sweep *= sign;
                 }
-                _ => return Err("path sweep needs lines and circular arcs".into()),
+                Segment::Ellipse {
+                    center,
+                    rotation,
+                    start,
+                    sweep,
+                    ..
+                } => {
+                    *center = map(*center);
+                    if sign < 0. {
+                        *rotation = -*rotation;
+                        *start = -*start;
+                        *sweep = -*sweep;
+                    }
+                }
+                _ => return Err("path sweep needs lines, arcs and ellipses".into()),
             }
         }
         profile = profile.normalized()?;
