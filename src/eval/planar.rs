@@ -10,7 +10,9 @@ use crate::{
     ast::*,
     ir::{Edge, ParameterType, Section},
 };
-use ellipse::{ellipse_instances, elliptic_section, has_ellipse};
+use ellipse::{
+    AnalyticEllipse, ellipse_biarc_region, ellipse_instances, has_ellipse, try_elliptic_section,
+};
 use gear::gear;
 use springrep::{
     math::Vec2 as V,
@@ -144,15 +146,29 @@ fn outline(edges: Vec<Geom>) -> R<Region> {
     checked_outline(edges, || None)
 }
 fn checked_outline(edges: Vec<Geom>, retrace: impl FnOnce() -> Option<V>) -> R<Region> {
-    if edges.iter().any(|g| !g.len().is_finite() || g.len() < 1e-9) {
+    let tagged = edges
+        .into_iter()
+        .enumerate()
+        .map(|(i, g)| (g, Some(i.to_string())))
+        .collect();
+    checked_outline_tagged(tagged, retrace)
+}
+
+fn checked_outline_tagged(
+    edges: Vec<(Geom, Option<String>)>,
+    retrace: impl FnOnce() -> Option<V>,
+) -> R<Region> {
+    if edges
+        .iter()
+        .any(|(g, _)| !g.len().is_finite() || g.len() < 1e-9)
+    {
         return Err(Error::model("invalid or zero-length sketch edge"));
     }
     let segs = edges
         .into_iter()
-        .enumerate()
-        .map(|(i, geom)| Seg {
+        .map(|(geom, tag)| Seg {
             geom,
-            names: [i.to_string()].into_iter().collect(),
+            names: tag.into_iter().collect(),
         })
         .collect();
     let r = Region {
@@ -1170,12 +1186,245 @@ impl SketchEval<'_> {
         };
         Ok(Geom::Arc { c, r, a0, sweep })
     }
+    fn flatten_bspline_to_lines(
+        curve: &springrep::geom::BSpline,
+        start_pt: V,
+        end_pt: V,
+        out: &mut Vec<(Geom, Option<String>)>,
+    ) {
+        let (u0, u1) = curve.domain();
+        // Collect unique interior knots inside (u0, u1) so multi-span splines split cleanly at knots.
+        let mut breaks = vec![u0];
+        for &k in curve.knots() {
+            if k > *breaks.last().unwrap() + 1e-12 && k < u1 - 1e-12 {
+                breaks.push(k);
+            }
+        }
+        breaks.push(u1);
+
+        let eval2 = |u: f64| {
+            let p = curve.eval(u);
+            V::new(p.x, p.y)
+        };
+        let tan2 = |u: f64| {
+            let d = curve.eval_ders(u, 1)[1];
+            let n = d.x.hypot(d.y);
+            if n > 1e-12 && n.is_finite() {
+                Some(V::new(d.x / n, d.y / n))
+            } else {
+                None
+            }
+        };
+
+        const MAX_DEPTH: usize = 7;
+        const CHORD_TOL: f64 = 5e-4;
+        const MAX_TURN_COS: f64 = 0.9945; // ~6 degrees
+
+        fn seg_dist(p: V, a: V, b: V) -> f64 {
+            let ab = b - a;
+            let len2 = ab.dot(ab);
+            if len2 <= 1e-24 {
+                return p.dist(a);
+            }
+            let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
+            p.dist(a + ab * t)
+        }
+
+        fn subdivide(
+            eval2: &impl Fn(f64) -> V,
+            tan2: &impl Fn(f64) -> Option<V>,
+            (a, pa): (f64, V),
+            (b, pb): (f64, V),
+            depth: usize,
+            pts: &mut Vec<V>,
+        ) {
+            let chord = pb - pa;
+            let len = chord.norm();
+            let mid_u = 0.5 * (a + b);
+            let q1_u = 0.75 * a + 0.25 * b;
+            let q3_u = 0.25 * a + 0.75 * b;
+            let pm = eval2(mid_u);
+            let pq1 = eval2(q1_u);
+            let pq3 = eval2(q3_u);
+            let dist = seg_dist(pm, pa, pb)
+                .max(seg_dist(pq1, pa, pb))
+                .max(seg_dist(pq3, pa, pb));
+            // Check endpoint-to-midpoint tangents AND chord alignment so symmetric S-curves
+            // with an inflection at mid_u (where ta == tb and pm lies on the chord) still subdivide.
+            let chord_dir = (len > 1e-12).then(|| chord * (1.0 / len));
+            let turn_ok = match (tan2(a), tan2(mid_u), tan2(b)) {
+                (Some(ta), Some(tm), Some(tb)) => {
+                    ta.dot(tm) >= MAX_TURN_COS
+                        && tm.dot(tb) >= MAX_TURN_COS
+                        && ta.dot(tb) >= MAX_TURN_COS
+                        && chord_dir.is_none_or(|cd| {
+                            ta.dot(cd) >= MAX_TURN_COS && tb.dot(cd) >= MAX_TURN_COS
+                        })
+                }
+                _ => true,
+            };
+            if depth < MAX_DEPTH && (dist > CHORD_TOL || !turn_ok) {
+                subdivide(eval2, tan2, (a, pa), (mid_u, pm), depth + 1, pts);
+                subdivide(eval2, tan2, (mid_u, pm), (b, pb), depth + 1, pts);
+            } else {
+                pts.push(pb);
+            }
+        }
+
+        let start_len = out.len();
+        let mut pts = vec![start_pt];
+        for win in breaks.windows(2) {
+            let (a, b) = (win[0], win[1]);
+            let pa = *pts.last().unwrap();
+            let pb = if (b - u1).abs() <= 1e-12 {
+                end_pt
+            } else {
+                eval2(b)
+            };
+            subdivide(&eval2, &tan2, (a, pa), (b, pb), 0, &mut pts);
+        }
+        if let Some(last) = pts.last_mut() {
+            *last = end_pt;
+        }
+        let mut cursor = start_pt;
+        for q in pts.into_iter().skip(1) {
+            if cursor.dist(q) > 1e-9 {
+                out.push((Geom::Line { a: cursor, b: q }, None));
+                cursor = q;
+            }
+        }
+        if cursor.dist(end_pt) > 1e-12 {
+            if out.len() > start_len
+                && let Some((Geom::Line { b, .. }, _)) = out.last_mut()
+            {
+                *b = end_pt;
+            } else if start_pt.dist(end_pt) > 1e-9 {
+                out.push((
+                    Geom::Line {
+                        a: start_pt,
+                        b: end_pt,
+                    },
+                    None,
+                ));
+            }
+        }
+    }
+
+    fn path_with_curved_splines(
+        &self,
+        start: &[Expr; 2],
+        steps: &[Step],
+        depth: usize,
+    ) -> R<Region> {
+        let centripetal = self.env.version == crate::LanguageVersion::V3;
+        let first = self.p(start)?;
+        let mut p = first;
+        let mut runs = Vec::with_capacity(steps.len() + 1);
+        let mut last_target = None;
+        for step in steps {
+            let mut pts = vec![p];
+            let mut arc_run = None;
+            match step {
+                Step::Line(end) => {
+                    let q = self.p(end)?;
+                    last_target = Some(q);
+                    pts.push(q);
+                }
+                Step::Spline(list, ..) => {
+                    let points = self.positions_at(list, depth + 1)?;
+                    if points.len() < 2 {
+                        return Err(Error::model("spline requires two further points"));
+                    }
+                    last_target = points.last().copied();
+                    pts.extend(points);
+                }
+                Step::Arc(to, spec) => {
+                    let target = self.p(to)?;
+                    let edge = self.arc(p, target, spec)?;
+                    let Geom::Arc { c, r, a0, sweep } = edge else {
+                        unreachable!()
+                    };
+                    let end = edge.end();
+                    last_target = Some(target);
+                    pts.push(end);
+                    arc_run = Some(crate::ir::ArcRun {
+                        center: array(c),
+                        radius: r,
+                        start: a0,
+                        sweep,
+                    });
+                }
+            }
+            if arc_run.is_none() && pts.windows(2).any(|q| q[0].dist(q[1]) < 1e-9) {
+                return Err(Error::model("repeated spline point"));
+            }
+            p = *pts.last().unwrap();
+            runs.push(crate::ir::PathRun {
+                points: pts.into_iter().map(array).collect(),
+                smooth_start: matches!(step, Step::Spline(_, true, _)),
+                smooth_end: matches!(step, Step::Spline(_, _, true)),
+                centripetal,
+                arc: arc_run,
+            });
+        }
+        let explicitly_closed = last_target.is_some_and(|t| t.dist(first) <= 1e-8);
+        if p.dist(first) > if explicitly_closed { 1e-7 } else { 1e-9 } {
+            runs.push(crate::ir::PathRun {
+                points: vec![array(p), array(first)],
+                smooth_start: false,
+                smooth_end: false,
+                centripetal,
+                arc: None,
+            });
+        } else if runs.len() == 1 {
+            return Err(Error::model(
+                "single-spline loop requires a periodic curve, but spline(samples) uses open interpolation even when its endpoints coincide. Use separate segments to specify the intended outline",
+            ));
+        }
+        // Preserve original source step indices on exact line/arc steps while leaving
+        // multi-chord spline approximations untagged so `seg[k]` never shifts onto a spline chord.
+        let mut edges: Vec<(Geom, Option<String>)> = Vec::new();
+        for (i, run) in runs.iter().enumerate() {
+            if let Some(a) = &run.arc {
+                edges.push((
+                    Geom::Arc {
+                        c: V::new(a.center[0], a.center[1]),
+                        r: a.radius,
+                        a0: a.start,
+                        sweep: a.sweep,
+                    },
+                    Some(i.to_string()),
+                ));
+            } else if let [a, b] = run.points.as_slice() {
+                edges.push((
+                    Geom::Line {
+                        a: V::new(a[0], a[1]),
+                        b: V::new(b[0], b[1]),
+                    },
+                    Some(i.to_string()),
+                ));
+            } else {
+                let curve = crate::step::smooth::interpolate_runs(&runs, i)?;
+                let p0 = run.points[0];
+                let p1 = *run.points.last().unwrap();
+                Self::flatten_bspline_to_lines(
+                    &curve,
+                    V::new(p0[0], p0[1]),
+                    V::new(p1[0], p1[1]),
+                    &mut edges,
+                );
+            }
+        }
+        checked_outline_tagged(edges, || None)
+    }
+
     fn path(
         &self,
         start: &[Expr; 2],
         steps: &[Step],
         width: Option<&Expr>,
         depth: usize,
+        allow_curved_splines: bool,
     ) -> R<Region> {
         let first = self.p(start)?;
         let mut p = first;
@@ -1196,20 +1445,31 @@ impl SketchEval<'_> {
                     if pts.len() < 2 {
                         return Err(Error::model("spline requires two further points"));
                     }
+                    let mut collinear = true;
                     for q in pts {
                         if (q - p).cross(chord) != 0.
                             || (q - last).dot(chord) <= 0.
                             || q.dist(last) < 1e-9
                         {
-                            return Err(Error::model(
-                                "nonlinear spline paths need a standalone outline",
-                            ));
+                            collinear = false;
+                            break;
                         }
                         last = q;
+                    }
+                    if !collinear {
+                        if allow_curved_splines && width.is_none() {
+                            return self.path_with_curved_splines(start, steps, depth);
+                        }
+                        return Err(Error::model(
+                            "nonlinear spline paths need a standalone outline",
+                        ));
                     }
                     (Geom::Line { a: p, b: end }, Some(end))
                 }
                 Step::Spline(..) => {
+                    if allow_curved_splines && width.is_none() {
+                        return self.path_with_curved_splines(start, steps, depth);
+                    }
                     return Err(Error::model("smooth splines need a standalone outline"));
                 }
                 Step::Line(to) => {
@@ -1609,7 +1869,14 @@ impl SketchEval<'_> {
                 let pts = self.positions_at(path, depth + 1)?;
                 stroke_polyline(&pts, w)
             }
-            Profile::Ellipse(..) => Err(Error::model("ellipse requires a standalone outline")),
+            Profile::Ellipse(w, h, c) => {
+                let center = c
+                    .as_ref()
+                    .map(|p| self.p(p))
+                    .transpose()?
+                    .unwrap_or(V::ZERO);
+                ellipse_biarc_region(center, [self.positive(w)? / 2., self.positive(h)? / 2.])
+            }
             Profile::Plot { .. } => Err(Error::model("plot requires sew")),
             Profile::Point(_) => Err(Error::model("point formula needs a vertex context")),
             Profile::Offset(p, d) => offset(child(p)?, length(d, self.env)?),
@@ -1699,7 +1966,7 @@ impl SketchEval<'_> {
                     },
                 )
             }
-            Profile::Path(a, steps, w) => self.path(a, steps, w.as_ref(), depth),
+            Profile::Path(a, steps, w) => self.path(a, steps, w.as_ref(), depth, true),
             Profile::Combine(a, op, b) => {
                 let ra = child(a)?;
                 let rb = child(b)?;
@@ -1961,7 +2228,7 @@ pub(super) fn supported_section(
                 // A strictly advancing unconstrained spline on a line has
                 // affine chord-length interpolation. Merge adjacent spans
                 // before drafting or revolving, just as for literal lines.
-                if let Ok(region) = ctx.path(start, steps, None, 0) {
+                if let Ok(region) = ctx.path(start, steps, None, 0, false) {
                     return contours(region.merged());
                 }
                 return Ok(Section::SplinePath(runs));
@@ -2004,8 +2271,10 @@ pub(super) fn supported_section(
             _ => {}
         }
     }
-    if sketch.profiles.iter().any(|(_, p)| has_ellipse(p)) {
-        return elliptic_section(sketch, &ctx);
+    if sketch.profiles.iter().any(|(_, p)| has_ellipse(p))
+        && let AnalyticEllipse::Exact(section) = try_elliptic_section(sketch, &ctx)?
+    {
+        return Ok(section);
     }
     // References are construction inputs. Keep them available to later
     // expressions, but only union the independent results (audit #58).

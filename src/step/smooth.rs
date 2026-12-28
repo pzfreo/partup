@@ -140,6 +140,10 @@ pub(super) fn outline(runs: &[PathRun], aliases: Option<&mut Aliases>) -> StepRe
     Ok(Profile::outline(edges).normalized()?)
 }
 
+pub(crate) fn interpolate_runs(runs: &[PathRun], i: usize) -> crate::Result<BSpline> {
+    interpolate(runs, i).map_err(|e| e.into_error())
+}
+
 pub(super) fn interpolate(runs: &[PathRun], i: usize) -> StepResult<BSpline> {
     let run = &runs[i];
     let pts = run

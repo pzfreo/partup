@@ -74,8 +74,24 @@ fn strip_with_two_islands_or_a_hole() {
 }
 
 #[test]
-fn reject_crossing_ellipses_and_empty_clip() {
-    assert!(model("ellipse(14,10) - ellipse(8,12)").is_err());
+fn crossing_ellipses_succeed_and_empty_clip_rejects() {
+    // Crossing ellipses (`a=7,b=5` minus `a=4,b=6`) produce 2 symmetric crescents (#244).
+    // Intersection x0 satisfies (x0/7)^2 + (y0/5)^2 = 1 and (x0/4)^2 + (y0/6)^2 = 1:
+    // x0^2 = 7^2*4^2*(6^2-5^2) / (7^2*6^2 - 4^2*5^2) = 8624 / 1364.
+    let x0 = (8624.0_f64 / 1364.0).sqrt();
+    let seg_area = |a: f64, b: f64, x: f64| {
+        let u = x / a;
+        0.5 * a * b * (u.asin() + u * (1.0 - u * u).sqrt())
+    };
+    let overlap = 4.0 * (seg_area(7.0, 5.0, x0) + (0.25 * PI * 4.0 * 6.0 - seg_area(4.0, 6.0, x0)));
+    let expected_vol = 2.0 * (PI * 7.0 * 5.0 - overlap);
+    let m = model("ellipse(14,10) - ellipse(8,12)").unwrap();
+    assert_eq!(m.measurements().solids, 2);
+    assert!(
+        (m.measurements().volume - expected_vol).abs() < 1e-3,
+        "vol={} expected={expected_vol}",
+        m.measurements().volume
+    );
     assert!(model(&format!("({BAND}) & rect(1,1)")).is_err());
 }
 
@@ -96,7 +112,11 @@ fn rectangular_polygons() {
     for poly in ["[[0,-6],[9,-6],[9,6],[0,6]]", "[[9,6],[9,-6],[0,-6],[0,6]]"] {
         verify(&format!("polygon({poly}) & ellipse(12,8)"), 24. * PI, 1);
     }
-    assert!(model("ellipse(12,8) & polygon([[0,-6],[9,-6],[9,6],[1,6]])").is_err());
+    // Non-rectangular polygon clipped against ellipse succeeds via general 2D ellipse Booleans (#244).
+    let trap = model("ellipse(12,8) & polygon([[0,-6],[9,-6],[9,6],[1,6]])").unwrap();
+    assert_eq!(trap.measurements().solids, 1);
+    // Slightly less than half-ellipse volume (24*pi) because the slanted edge x = (y+6)/12 shifts right for y > -6.
+    assert!(trap.measurements().volume > 20. * PI && trap.measurements().volume < 24. * PI);
 }
 
 #[test]

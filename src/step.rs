@@ -25,7 +25,7 @@ mod select;
 mod separated;
 mod sheet_import;
 mod skin;
-mod smooth;
+pub(crate) mod smooth;
 mod support;
 mod transition;
 mod util;

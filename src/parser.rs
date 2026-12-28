@@ -218,6 +218,32 @@ impl<'a> Reader<'a> {
         let start_body = self.snapshot();
         let head = self.ident().ok();
         self.restore(start_body);
+        if !head.is_some_and(|k| self.formulas.contains_key(k))
+            && matches!(
+                head,
+                Some(
+                    "sqrt"
+                        | "sin"
+                        | "cos"
+                        | "tan"
+                        | "asin"
+                        | "acos"
+                        | "atan"
+                        | "atan2"
+                        | "abs"
+                        | "min"
+                        | "max"
+                        | "floor"
+                )
+            )
+        {
+            let expr = self.expr()?;
+            self.expect(")")?;
+            return Ok(Expr {
+                span: start..self.offset(),
+                kind: ExprKind::Function(args, std::sync::Arc::new(expr)),
+            });
+        }
         if !self.rest.starts_with('[')
             && !matches!(
                 head,
@@ -228,7 +254,6 @@ impl<'a> Reader<'a> {
                         | "polygon"
                         | "ngon"
                         | "gear"
-                        | "round"
                         | "path"
                         | "stroke"
                         | "slot"
@@ -247,6 +272,18 @@ impl<'a> Reader<'a> {
             && !head.is_some_and(|k| self.formulas.contains_key(k))
             && let Some(expr) = self.try_parse(|r| {
                 let expr = r.expr()?;
+                // Reject profile `round(shape, r)` (2+ args) while allowing scalar `round(x)`
+                // and parameters named `round` (`formula(round, is: round + 1)`).
+                fn is_profile_round_head(e: &Expr) -> bool {
+                    match &e.kind {
+                        ExprKind::Call(n, a) if n == "round" => a.len() != 1,
+                        ExprKind::Binary(lhs, _, _) => is_profile_round_head(lhs),
+                        _ => false,
+                    }
+                }
+                if head == Some("round") && is_profile_round_head(&expr) {
+                    return Err(r.error("expected profile round"));
+                }
                 r.expect(")")?;
                 Ok(expr)
             })

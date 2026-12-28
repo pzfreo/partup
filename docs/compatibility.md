@@ -8,6 +8,12 @@ Source arguments keep their dimensions through sibling imports, imported tools a
 
 Rust callers can read `ast::Part::version` and `Assembly::version`. Code constructing a `Part` using a struct literal must now provide its language version.
 
+## General ellipse 2D Booleans, mixed arc+spline paths, and formula math (#244)
+
+- **General `ellipse(...)` 2D Booleans**: Exact analytic `ELLIPSE` STEP geometry is preserved for standalone ellipses and analytic pairs (`ellipse & rect`, `rect + ellipse`, `rect - ellipse`, strictly nested `ellipse - ellipse`, and `offset(ellipse)`). General combinations outside that narrow subset (such as `ellipse - rect`, `(ellipse & rect) + rect`, `(ellipse & rect) - (ellipse & rect)`, `ellipse - circle`, crossing `ellipse - ellipse`, `ellipse & polygon`, transformed `move`/`turn(ellipse)`, and `formula`-returned ellipses) lower cleanly to symmetric quadrant-adaptive exact-tangent `G¹` circular biarcs (`< 1e-5 mm` radial accuracy) inside the 2D region engine and support both `extrude` and `revolve`.
+- **Mixed `arc` + `spline` outlines**: Standalone closed `path(...)` sketches mixing `line`, `arc`, and `spline` preserve exact `CIRCLE` and `B_SPLINE_CURVE` geometry for both `extrude` and `revolve`; transformed (`move`/`turn`/`mirror`) and 2D Boolean-combined (`+`/`-`/`&`) mixed `arc` + `spline` paths lower cleanly through `step::smooth::interpolate_runs` with adaptive knot-span flattening.
+- **Standard math functions in `formula(...)`**: Known math built-ins (`sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `abs`, `min`, `max`, `floor`) parse directly as scalar functions inside `formula(...)`, 1-argument scalar `round(x)` is disambiguated from 2-argument profile `round(shape, r)`, and `min`/`max` accept two or more arguments.
+
 ## Partdown 3 metadata, parameter units, grid order, and helical tube arguments (#212, #213, #214, #215, #221, #222, #223, #230)
 
 - **Material modulus in `GPa` (`#212`)**: `material ... (modulus: N GPa)` converts `N * 1000` to `modulus_mpa` (preserving `N × 10⁹ Pa`).

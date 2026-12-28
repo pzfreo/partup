@@ -128,7 +128,7 @@ const TOPICS: &[DocTopic] = &[
         summary: "2D and 3D linear, circular, mirror, and grid patterns",
         syntax: "row(from: [x0, y0], to: [x1, y1], count: N)\ngrid(center: [x, y], count: [nx, ny], step: [dx, dy])\nring(center: [x, y], d: D, count: N[, start: A][, step: A])\nrepeat(<feat>, count: N, by: [dx, dy, dz])\nspin(<feat>, count: N, about: x|y|z[, step: A])\nmirror(<feat>, across: xy|xz|yz)",
         example: "partdown 2\npart \"Fins\" {\n  sketch base on xy { c = circle(d: 20) }\n  hub = extrude(base, 8)\n  sketch f on xy { fin = move(rect(8, 2), by: [12, 0]) }\n  blade = extrude(f, 8)\n  fins = spin(blade, count: 6, about: z)\n}",
-        notes: "In sketches, use `repeat(shape, at: grid(...)|row(...)|ring(...))`, `move(shape, by: [dx, dy])`, `turn(shape, by: angle)`, and `mirror(shape, across: x|y)`.",
+        notes: "In sketches, use `repeat(shape, at: grid(...)|row(...)|ring(...))`, `move(shape, by: [dx, dy])`, `turn(shape, angle)`, and `mirror(shape, across: x|y)`.",
     },
     DocTopic {
         topic: "spread",
