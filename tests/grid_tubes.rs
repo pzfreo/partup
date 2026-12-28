@@ -278,3 +278,236 @@ fn v3_named_caps_rotate_about_the_neutral_plane() {
         assert!(read(3, &bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn reordered_grid_zero_bend_straight_tube_and_flexible_helix_tubes() {
+    // #230: `grid(...)` accepts `center`, `count`, `step` in any order.
+    for args in [
+        "count: [2, 2], step: [6, 6], center: [0, 0]",
+        "step: [6, 6], center: [0, 0], count: [2, 2]",
+        "center: [0, 0], count: [2, 2], step: [6, 6]",
+    ] {
+        let p = parse(&format!(
+            "partdown 2 part \"GridOrder\" {{
+                sketch plan on xy {{ discs = repeat(circle(d: 2), at: grid({args})) }}
+                body = extrude(plan, 2)
+            }}"
+        ))
+        .unwrap();
+        let m = evaluate(&p, &Default::default()).unwrap();
+        let g = m.measurements();
+        assert_eq!(g.solids, 4);
+        assert!((g.volume - 8. * PI).abs() < 1e-6);
+        assert!((g.bbox_min[0] - (-4.)).abs() < 1e-6 && (g.bbox_max[0] - 4.).abs() < 1e-6);
+        assert!((g.bbox_min[1] - (-4.)).abs() < 1e-6 && (g.bbox_max[1] - 4.).abs() < 1e-6);
+    }
+    assert!(
+        read(
+            2,
+            "sketch p on xy { d = repeat(circle(d: 2), at: grid(count: [2,2], count: [2,2], step: [6,6])) } b = extrude(p, 2)"
+        )
+        .is_err()
+    );
+    assert!(
+        read(
+            2,
+            "sketch p on xy { d = repeat(circle(d: 2), at: grid(count: [2,2], step: [6,6])) } b = extrude(p, 2)"
+        )
+        .is_err()
+    );
+    for bad_grid in [
+        "grid(center: [0,0], step: [6,6])",
+        "grid(center: [0,0], count: [2,2])",
+        "grid(center: [0,0], count: [2,2], step: [6,6], extra: [1,1])",
+    ] {
+        assert!(
+            read(
+                2,
+                &format!("sketch p on xy {{ d = repeat(circle(d: 2), at: {bad_grid}) }} b = extrude(p, 2)")
+            )
+            .is_err(),
+            "{bad_grid}"
+        );
+    }
+    // Reordered `grid(...)` works inside `hole(..., at: grid(...))` too.
+    let drilled = read(
+        2,
+        "sketch s on xy { o = rect(30, 30) }
+         plate = extrude(s, 4)
+         bores = hole(plate.top, at: grid(step: [10, 10], count: [2, 2], center: [0, 0]), d: 2)",
+    )
+    .unwrap();
+    assert!((measure::volume(&drilled) - (3600. - 16. * PI)).abs() < 1e-5);
+
+    // #221: two-point straight tube accepts `bend: 0` (and `bend: 0 mm`), matching omitted `bend`,
+    // while three-point paths with `bend: 0`, negative bends, and spline tubes with `bend: 0` fail.
+    let straight = read(2, "pipe = tube(along: [[0,0,0],[20,0,0]], d: 4, bend: 0)").unwrap();
+    assert!((measure::volume(&straight) - 80. * PI).abs() < 1e-6);
+    let straight_mm = read(
+        2,
+        "pipe = tube(along: [[0,0,0],[20,0,0]], d: 4, bend: 0 mm)",
+    )
+    .unwrap();
+    assert!((measure::volume(&straight_mm) - 80. * PI).abs() < 1e-6);
+    assert!(read(2, "pipe = tube(along: [[0,0,0],[20,0,0]], d: 4, bend: -1)").is_err());
+    assert!(
+        read(
+            2,
+            "pipe = tube(along: [[0,0,0],[10,0,0],[10,10,0]], d: 4, bend: 0)"
+        )
+        .is_err()
+    );
+    assert!(
+        read(
+            2,
+            "pipe = tube(along: spline([[0,0,0],[20,0,0]]), d: 4, bend: 0)"
+        )
+        .is_err()
+    );
+
+    // #222: named axis (`about: x|y|z`, declared frame), `hand: left|right`, and reordered `pitch`/`turns`.
+    let expected_coil_len = 2. * (12. * PI).hypot(4.);
+    let expected_coil_vol = expected_coil_len * PI * 0.25;
+    for (ver, body, axis_idx) in [
+        (
+            2,
+            "coil = tube(along: helix(d: 12, pitch: 4, turns: 2, about: x), d: 1)",
+            0usize,
+        ),
+        (
+            2,
+            "coil = tube(along: helix(d: 12, pitch: 4, turns: 2, about: y), d: 1)",
+            1,
+        ),
+        (
+            2,
+            "coil = tube(along: helix(d: 12, pitch: 4, turns: 2, about: z), d: 1)",
+            2,
+        ),
+        (
+            2,
+            "coil = tube(along: helix(d: 12, turns: 2, pitch: 4, about: place(origin: [0,0,0], z: [0,1,0], x: [1,0,0])), d: 1)",
+            1,
+        ),
+        (
+            2,
+            "frame ax = place(origin: [0,0,0], z: [0,1,0], x: [1,0,0])
+             coil = tube(along: helix(turns: 2, d: 12, about: ax, pitch: 4), d: 1)",
+            1,
+        ),
+        // #223: piecewise constant pitch & turn lists (1-span, 2-span, scalar+list, list+scalar).
+        (
+            3,
+            "coil = tube(along: helix(d: 12, pitch: [4,4], turns: [2], about: y), d: 1)",
+            1,
+        ),
+        (
+            3,
+            "coil = tube(along: helix(d: 12, pitch: [4], turns: [2], about: y), d: 1)",
+            1,
+        ),
+        (
+            3,
+            "coil = tube(along: helix(d: 12, pitch: 4, turns: [1,1], about: y), d: 1)",
+            1,
+        ),
+        (
+            3,
+            "coil = tube(along: helix(d: 12, pitch: [4,4], turns: 2, about: y), d: 1)",
+            1,
+        ),
+        (
+            3,
+            "coil = tube(along: helix(d: 12, pitch: [4,4,4], turns: [1,1], about: place(origin: [0,0,0], z: [0,1,0], x: [1,0,0])), d: 1)",
+            1,
+        ),
+        (
+            2,
+            "coil = tube(along: helix(d: 12, pitch: [4,4,4], turns: [1,1], about: y), d: 1)",
+            1,
+        ),
+    ] {
+        let b = read(ver, body).unwrap();
+        assert!(
+            (measure::volume(&b) - expected_coil_vol).abs() < 1e-4,
+            "{body}: got {}, expected {expected_coil_vol}",
+            measure::volume(&b)
+        );
+        let bb = measure::bbox(&b);
+        let (lo, hi) = match axis_idx {
+            0 => (bb.min.x, bb.max.x),
+            1 => (bb.min.y, bb.max.y),
+            _ => (bb.min.z, bb.max.z),
+        };
+        assert!(
+            (hi - lo - 8.).abs() < 1.2,
+            "{body}: axial extent {:?}",
+            (lo, hi)
+        );
+    }
+
+    // Verify `hand: left` vs `hand: right` wind in opposite directions around +Z.
+    // For 0.25 turns starting at (+6, 0, 0): right-handed ends at (0, +6, 1), left-handed at (0, -6, 1).
+    let rh = read(
+        2,
+        "coil = tube(along: helix(d: 12, pitch: 4, turns: 0.25, about: z, hand: right), d: 1)",
+    )
+    .unwrap();
+    let lh = read(
+        2,
+        "coil = tube(along: helix(d: 12, pitch: 4, turns: 0.25, about: z, hand: left), d: 1)",
+    )
+    .unwrap();
+    let bb_rh = measure::bbox(&rh);
+    let bb_lh = measure::bbox(&lh);
+    assert!(bb_rh.max.y > 5.5 && bb_rh.min.y > -1.0, "{bb_rh:?}");
+    assert!(bb_lh.min.y < -5.5 && bb_lh.max.y < 1.0, "{bb_lh:?}");
+
+    // Helical `cut(along: helix(...))` works with named axis too.
+    let grooved = read(
+        2,
+        "sketch s on xy { o = circle(d: 14) }
+         rod = extrude(s, 10)
+         groove = cut(along: helix(d: 14, pitch: 4, turns: 1.5, about: z), d: 1.5)",
+    )
+    .unwrap();
+    assert!(measure::volume(&grooved) < 490. * PI - 5.0);
+
+    // #222/#223 negative controls: non-explicit frame, missing/duplicate keys, empty/zero/excessive
+    // turn lists, varying piecewise pitch, and mismatched list lengths.
+    for bad in [
+        "sketch s on xy { o = rect(10,10) } b = extrude(s, 4) frame f = place(b.top, at: [0,0]) c = tube(along: helix(d: 12, pitch: 4, turns: 1, about: f), d: 1)",
+        "c = tube(along: helix(d: 12, pitch: 4, turns: 1, about: unknown), d: 1)",
+        "c = tube(along: helix(pitch: 4, turns: 1), d: 1)",
+        "c = tube(along: helix(d: 12, turns: 1), d: 1)",
+        "c = tube(along: helix(d: 12, pitch: 4), d: 1)",
+        "c = tube(along: helix(d: 12, d: 12, pitch: 4, turns: 1), d: 1)",
+        "c = tube(along: helix(d: 12, pitch: [], turns: [1]), d: 1)",
+        "c = tube(along: helix(d: 12, pitch: [4, 4], turns: [0, 1]), d: 1)",
+        "c = tube(along: helix(d: 12, pitch: [4, 4], turns: [60, 60]), d: 1)",
+    ] {
+        assert!(read(3, bad).is_err(), "{bad}");
+    }
+    let varying = read(
+        3,
+        "coil = tube(along: helix(d: 12, pitch: [2, 4, 2], turns: [1, 1], about: y), d: 1)",
+    )
+    .unwrap_err();
+    assert!(
+        varying
+            .to_string()
+            .contains("varying piecewise helix pitch"),
+        "{varying}"
+    );
+    let mismatched = read(
+        3,
+        "coil = tube(along: helix(d: 12, pitch: [4, 4, 4, 4], turns: [1, 1], about: y), d: 1)",
+    )
+    .unwrap_err();
+    assert!(
+        mismatched
+            .to_string()
+            .contains("incompatible piecewise helix"),
+        "{mismatched}"
+    );
+}

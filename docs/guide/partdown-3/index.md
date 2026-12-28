@@ -44,9 +44,9 @@ Try changing `width:10` to `width:1 cm` in the holder. Both set the pad width to
 
 PartUp shares its existing [part and assembly operations](../partdown-2/reference/index.md) across versions. The preview uses the same geometry rules where no separate version rule has been established. This is a compatibility choice. It does not establish that every shared form has identical meaning in both languages.
 
-- Omit the parameter type only for a literal in `mm` or `inch`, including a signed literal. Use an explicit type for expressions, counts, angles and ratios.
+- Omit the parameter type only for a literal with a length (`mm`, `cm`, `m`, `inch`), angle (`deg`, `rad`), or mass (`g`, `kg`) unit, including a signed literal. Use an explicit type (`: length`, `: angle`, `: mass`, `: count`, `: ratio`) for bare numbers or expressions.
 - Continue to write lengths with units. PartUp still accepts contextual bare numbers in shared syntax.
-- Scaled imports on `.part` and `.step` files accept `origin:` and `scale: [sx, sy, sz]` (positive dimensionless factors). Variable-pitch helix lists and modelled threads remain unsupported. The existing gear undercut check still applies.
+- Scaled imports on `.part` and `.step` files accept `origin:` and `scale: [sx, sy, sz]` (positive dimensionless factors). Constant-pitch piecewise helix lists (`pitch: [p, ...]`, `turns: [...]`) flatten to their total turns, while varying-pitch helix lists and modelled threads remain unsupported. The existing gear undercut check still applies.
 - Unknown versions fail at the header. PartUp never retries a failed document in another language version.
 
 See the [pinned public syntax observations](https://github.com/pzfreo/partup/blob/main/PROVENANCE.md#partdown-3-source-observations) for the evidence behind this preview.

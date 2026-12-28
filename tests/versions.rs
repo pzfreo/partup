@@ -61,7 +61,7 @@ fn explicit_and_inferred_lengths_share_geometry_and_range_checks() {
     assert!(evaluate(&large, &Default::default()).is_err());
     let imperial = block
         .replace("8 mm", "0.25 inch")
-        .replace("4 mm", "0.125inch")
+        .replace("in 4..", "in 0.125inch..")
         .replace("12 mm", "0.5 inch");
     let panel = evaluate(&parse(&imperial).unwrap(), &Default::default()).unwrap();
     assert!((panel.measurements().volume - 63.5).abs() < 1e-9);
@@ -428,5 +428,242 @@ fn partdown_3_outer_rim_chamfers_after_downward_xz_pocket() {
         assert_eq!(hpart.solids.len(), 1);
         let hv = hpart.solid_inertia(0).unwrap().volume;
         assert!((hv - expected).abs() < 1e-5, "haecceity {hv} vs {expected}");
+    }
+}
+
+#[test]
+fn v3_metadata_units_piece_label_and_angle_mass_param_inference() {
+    use partup::ir::ParameterType;
+
+    // #212 (GPa modulus), #213 (explicit mm/inch layer height), #214 (piece label in print note),
+    // and #215 (v3 angle/mass literal parameter inference with range validation).
+    let src = r#"partdown 3
+part "MetaUnits" {
+  material "Polymer" (density: 1100 kg/m3, modulus: 2.5 GPa, yield: 45 MPa)
+  made by print(walls: 3, infill: 40, layer: 0.2 mm, multicolor: true, piece: "cap")
+  param tilt = 30 deg in 0..45 deg "Tilt"
+  param weight = 2 kg in 0.5 kg..5 kg "Weight"
+  param mass_g = 250 g "Small"
+  param turn = 0.5 rad "Rad"
+  sketch plan on xy { outline = rect(20, 20) }
+  base = extrude(plan, 5)
+}"#;
+    let parsed = parse(src).unwrap();
+    let m = evaluate(&parsed, &Default::default()).unwrap();
+    assert!((m.measurements().volume - 2000.).abs() < 1e-6);
+
+    // Material modulus converted from GPa -> MPa (2.5 GPa == 2500 MPa).
+    let mat = m.metadata.material.as_ref().unwrap();
+    assert!((mat.modulus_mpa.unwrap() - 2500.).abs() < 1e-9);
+    assert!((mat.yield_mpa.unwrap() - 45.).abs() < 1e-9);
+
+    // Print step retains layer_mm, multicolor, and piece label.
+    let step_meta = &m.metadata.routes[0].steps[0];
+    assert!((step_meta.layer_mm.unwrap() - 0.2).abs() < 1e-9);
+    assert_eq!(step_meta.multicolor, Some(true));
+    assert_eq!(step_meta.piece.as_deref(), Some("cap"));
+
+    // Inferred parameter types and canonical values (deg and g).
+    let find_param = |name: &str| m.parameters.iter().find(|p| p.name == name).unwrap();
+    let tilt = find_param("tilt");
+    assert_eq!(tilt.kind, ParameterType::Angle);
+    assert!((tilt.value - 30.).abs() < 1e-9);
+    assert_eq!(tilt.range, [0., 45.]);
+    let weight = find_param("weight");
+    assert_eq!(weight.kind, ParameterType::Mass);
+    assert!((weight.value - 2000.).abs() < 1e-9);
+    assert_eq!(weight.range, [500., 5000.]);
+    let small = find_param("mass_g");
+    assert_eq!(small.kind, ParameterType::Mass);
+    assert!((small.value - 250.).abs() < 1e-9);
+    let turn = find_param("turn");
+    assert_eq!(turn.kind, ParameterType::Angle);
+    assert!((turn.value - 0.5_f64.to_degrees()).abs() < 1e-9);
+
+    // V3 inch layer height converts cleanly to mm.
+    let inch_layer = r#"partdown 3 part "InchLayer" {
+      made by print(walls: 2, infill: 20, layer: 0.01 inch)
+      sketch s on xy { o = rect(10, 10) }
+      b = extrude(s, 2)
+    }"#;
+    let mi = evaluate(&parse(inch_layer).unwrap(), &Default::default()).unwrap();
+    assert!((mi.metadata.routes[0].steps[0].layer_mm.unwrap() - 0.254).abs() < 1e-9);
+
+    // Negative controls: incompatible layer unit, out-of-range angle/mass, mismatched range unit.
+    let bad_layer = parse(
+        r#"partdown 3 part "Bad" {
+          made by print(layer: 0.2 deg)
+          sketch s on xy { o = rect(10, 10) }
+          b = extrude(s, 2)
+        }"#,
+    )
+    .unwrap_err();
+    assert!(
+        bad_layer
+            .to_string()
+            .contains("unsupported layer height unit"),
+        "{bad_layer}"
+    );
+
+    let bad_range = evaluate(
+        &parse(
+            r#"partdown 3 part "BadRange" {
+              param tilt = 60 deg in 0..45 deg
+              sketch s on xy { o = rect(10, 10) }
+              b = extrude(s, 2)
+            }"#,
+        )
+        .unwrap(),
+        &Default::default(),
+    );
+    assert!(bad_range.is_err());
+
+    let bad_mass_range = evaluate(
+        &parse(
+            r#"partdown 3 part "BadMass" {
+              param w = 6 kg in 0.5 kg..5 kg
+              sketch s on xy { o = rect(10, 10) }
+              b = extrude(s, 2)
+            }"#,
+        )
+        .unwrap(),
+        &Default::default(),
+    );
+    assert!(bad_mass_range.is_err());
+
+    let bad_unit_mix = evaluate(
+        &parse(
+            r#"partdown 3 part "BadMix" {
+              param w = 2 kg in 0..5 mm
+              sketch s on xy { o = rect(10, 10) }
+              b = extrude(s, 2)
+            }"#,
+        )
+        .unwrap(),
+        &Default::default(),
+    );
+    assert!(bad_unit_mix.is_err());
+
+    // #212 extra checks: duplicate modulus, overflow, and GPa rejected on yield/ultimate.
+    for bad in [
+        r#"material "A" (modulus: 2 GPa, modulus: 3 GPa)"#,
+        r#"material "A" (modulus: 1e308 GPa)"#,
+        r#"material "A" (yield: 1 GPa)"#,
+        r#"material "A" (ultimate: 1 GPa)"#,
+    ] {
+        assert!(
+            parse(&format!(
+                "partdown 3 part \"M\" {{ {bad} sketch s on xy {{ o = rect(4,4) }} b = extrude(s,2) }}"
+            ))
+            .is_err(),
+            "{bad}"
+        );
+    }
+
+    // #213 extra checks: v2 allows mm, rejects inch; comment before comma works; unsupported
+    // units fail; missing comma reports syntax error rather than unsupported unit.
+    let v2_layer = evaluate(
+        &parse(
+            r#"partdown 2 part "V2Layer" {
+              made by print(layer: 0.15 mm // comment
+              , walls: 2)
+              sketch s on xy { o = rect(10, 10) }
+              b = extrude(s, 2)
+            }"#,
+        )
+        .unwrap(),
+        &Default::default(),
+    )
+    .unwrap();
+    assert!((v2_layer.metadata.routes[0].steps[0].layer_mm.unwrap() - 0.15).abs() < 1e-9);
+    assert_eq!(v2_layer.metadata.routes[0].steps[0].walls, Some(2));
+    for bad in [
+        r#"partdown 2 part "B" { made by print(layer: 0.01 inch) sketch s on xy { o = rect(4,4) } b = extrude(s,2) }"#,
+        r#"partdown 3 part "B" { made by print(layer: 0.2 cm) sketch s on xy { o = rect(4,4) } b = extrude(s,2) }"#,
+        r#"partdown 3 part "B" { made by print(layer: 0.2 m) sketch s on xy { o = rect(4,4) } b = extrude(s,2) }"#,
+        r#"partdown 3 part "B" { made by print(layer: 0.2 kg) sketch s on xy { o = rect(4,4) } b = extrude(s,2) }"#,
+        r#"partdown 3 part "B" { made by print(piece: "a", piece: "b") sketch s on xy { o = rect(4,4) } b = extrude(s,2) }"#,
+    ] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
+    let missing_comma = parse(
+        r#"partdown 3 part "B" { made by print(layer: 0.2 walls: 3) sketch s on xy { o = rect(4,4) } b = extrude(s,2) }"#,
+    )
+    .unwrap_err();
+    assert!(
+        !missing_comma
+            .to_string()
+            .contains("unsupported layer height unit"),
+        "{missing_comma}"
+    );
+
+    // #215 extra checks: preamble check, attached suffixes (`250g`, `2kg`), explicit `: mass`
+    // in v2/v3, bare lower bound inheriting upper bound unit (`0.5..5 kg`, `0.5..2 rad`, `0.25..1 inch`),
+    // override in grams, and single-letter `g` feature name after numeric binding.
+    partup::check_preamble(src).unwrap();
+    let attached_and_ranges = r#"partdown 3 part "Ranges" {
+      param mass_a = 250g in 100..500g
+      param mass_b: mass = 2kg in 0.5..5 kg
+      param ang = 1 rad in 0.5..2 rad
+      param len = 0.5 inch in 0.25..1 inch
+      sketch s on xy { o = rect(10, 10) }
+      b = extrude(s, 2)
+    }"#;
+    let mr = evaluate(&parse(attached_and_ranges).unwrap(), &Default::default()).unwrap();
+    let by_name = |k: &str| mr.parameters.iter().find(|p| p.name == k).unwrap();
+    assert_eq!(by_name("mass_a").range, [100., 500.]);
+    assert_eq!(by_name("mass_b").range, [500., 5000.]);
+    assert!((by_name("ang").range[0] - 0.5_f64.to_degrees()).abs() < 1e-9);
+    assert!((by_name("ang").range[1] - 2.0_f64.to_degrees()).abs() < 1e-9);
+    assert!((by_name("len").range[0] - 6.35).abs() < 1e-9);
+    assert!((by_name("len").range[1] - 25.4).abs() < 1e-9);
+
+    // Bare lower bound inheritance must reject 0.1 kg (< 0.5 kg == 500 g).
+    let mut ov = std::collections::BTreeMap::new();
+    ov.insert("mass_b".into(), 100.); // 100 g < 500 g
+    assert!(evaluate(&parse(attached_and_ranges).unwrap(), &ov).is_err());
+    ov.insert("mass_b".into(), 1500.); // 1500 g in [500, 5000]
+    let mr_ov = evaluate(&parse(attached_and_ranges).unwrap(), &ov).unwrap();
+    assert!(
+        (mr_ov
+            .parameters
+            .iter()
+            .find(|p| p.name == "mass_b")
+            .unwrap()
+            .value
+            - 1500.)
+            .abs()
+            < 1e-9
+    );
+
+    // Explicit `: mass` works in Partdown 2 too.
+    let v2_mass = evaluate(
+        &parse(
+            r#"partdown 2 part "V2Mass" {
+              param payload: mass = 1.5 kg in 0.5..3 kg
+              sketch s on xy { o = rect(10, 10) }
+              b = extrude(s, 2)
+            }"#,
+        )
+        .unwrap(),
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(v2_mass.parameters[0].kind, ParameterType::Mass);
+    assert!((v2_mass.parameters[0].value - 1500.).abs() < 1e-9);
+    assert_eq!(v2_mass.parameters[0].range, [500., 3000.]);
+
+    // A feature named `g` (or `kg` / `m`) after a bare numeric binding must not be consumed as a unit.
+    for feature in ["g", "kg", "m"] {
+        let on_newline = format!(
+            "partdown 2 part \"Ident\" {{\n  param d: length = 4\n  {feature} = tube(along: [[0,0,0],[10,0,0]], d: d)\n}}"
+        );
+        let on_same_line = format!(
+            "partdown 2 part \"Ident\" {{ let d = 4 {feature} = tube(along: [[0,0,0],[10,0,0]], d: d) }}"
+        );
+        for s in [on_newline, on_same_line] {
+            let mm = evaluate(&parse(&s).unwrap(), &Default::default()).unwrap();
+            assert!((mm.measurements().volume - 40. * std::f64::consts::PI).abs() < 1e-6);
+        }
     }
 }

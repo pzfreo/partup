@@ -1,5 +1,10 @@
 # PartUp and partdown-conformance handover
 
+## Partdown 3 metadata/units, reordered grid, and flexible tube helix (#212, #213, #214, #215, #221, #222, #223, #230, post-0.2.16)
+
+- **Metadata & parameter units (`ir/src/lib.rs`, `src/ast.rs`, `src/parser/declarations.rs`, `src/parser/version.rs`, `src/parser.rs`, `src/eval/math.rs`)**: Added `GPa` modulus conversion (`* 1000 MPa`, `#212`), explicit `mm`/`inch` units with incompatible-unit diagnostics on `print(layer: ...)` (`#213`), `piece: "<label>"` on `ir::Process` (`#214`), and `ParameterType::Mass` + `Unit::Gram`/`Unit::Kilogram` with v3 parameter inference for `deg`/`rad`/`g`/`kg` and 3-axis dimensional math (`#215`).
+- **Pattern & tube syntax (`src/parser/sketch.rs`, `src/parser.rs`, `src/ast.rs`, `src/eval.rs`)**: Made `grid(center:, count:, step:)` accept named args in any order (`#230`); accepted `bend: 0` on two-point straight tubes (`#221`); generalized `tube(along: helix(...))` to accept `d:`, `pitch:`, `turns:`, `about:` (explicit `place(...)`, declared frame, or `x`/`y`/`z` axis shorthand), and optional `hand:` in any order (`#222`), plus piecewise constant `pitch: [...]` / `turns: [...]` lists with explicit diagnostics on varying pitch (`#223`). Verified in `tests/versions.rs` and `tests/grid_tubes.rs`.
+
 ## Orthographic line-art, hidden lines, calibrated scale/grid, and visual diff rendering (#208 part 1, post-0.2.16)
 
 - **Technical line-art, hidden-line, grid, and exact-scale rendering (`src/render.rs`, `src/main.rs`, `#208`)**: Extended `RenderOptions` and `partup render` / `partup build --render` with `--line-art` (crisp white-background technical drawing silhouettes and feature edges without shaded fill), `--hidden-lines` (dashed occluded B-rep feature edges drawn before visible edges), `--grid` (world-aligned 1-2-5 mm orthographic coordinate grid + calibrated scale bar), and `--mm-per-px VAL` (exact locked pixel scale + scale bar, reported in `--json`), preserving byte-identical default `iso` output.

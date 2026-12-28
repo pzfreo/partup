@@ -87,7 +87,7 @@ fn help(cmd: &str) -> Result<(), String> {
         println!("  --json                 Write one JSON result with warnings and located errors");
     }
     println!(
-        "  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (unlimited by default)\n  --set NAME=VALUE       Override a parameter. Repeat for multiple values.\n                         Lengths use mm and angles use degrees."
+        "  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (unlimited by default)\n  --set NAME=VALUE       Override a parameter. Repeat for multiple values.\n                         Lengths use mm, angles use degrees, and masses use grams."
     );
     Ok(())
 }

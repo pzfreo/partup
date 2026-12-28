@@ -214,11 +214,17 @@ pub enum Support {
     Face(FaceRef),
 }
 #[derive(Debug, PartialEq)]
+pub enum CoilAxis {
+    Placed(Box<Placement>),
+    Named(String),
+}
+#[derive(Debug, PartialEq)]
 pub struct Coil {
     pub diameter: Expr,
     pub pitch: Expr,
     pub turns: Expr,
-    pub axis: Option<Placement>,
+    pub axis: Option<CoilAxis>,
+    pub left: bool,
 }
 #[derive(Debug, PartialEq)]
 pub enum PartRef {
@@ -526,13 +532,16 @@ pub enum RequirementKind {
     Position { within: Expr, datum: String },
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Unit {
     Mm,
     Cm,
     Metre,
+    Inch,
     Degree,
     Radian,
+    Gram,
+    Kilogram,
 }
 #[derive(Debug, PartialEq)]
 pub struct FrameDecl {

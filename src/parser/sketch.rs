@@ -326,13 +326,30 @@ impl Reader<'_> {
                 Transform::Row(a, b, self.expr()?)
             }
             "grid" => {
-                self.expect("center")?;
-                self.expect(":")?;
-                let c = self.coord()?;
-                self.arg("count")?;
-                let n = self.coord()?;
-                self.arg("step")?;
-                Transform::Grid(c, n, self.coord()?)
+                let (mut center, mut count, mut step) = (None, None, None);
+                loop {
+                    self.skip();
+                    let key_start = self.offset();
+                    let key = self.ident()?;
+                    self.expect(":")?;
+                    match key {
+                        "center" if center.is_none() => center = Some(self.coord()?),
+                        "count" if count.is_none() => count = Some(self.coord()?),
+                        "step" if step.is_none() => step = Some(self.coord()?),
+                        _ => {
+                            return Err(
+                                self.error_at(key_start, "unknown or duplicate grid option")
+                            );
+                        }
+                    }
+                    if !self.take(",") {
+                        break;
+                    }
+                }
+                let center = center.ok_or_else(|| self.error("missing grid center"))?;
+                let count = count.ok_or_else(|| self.error("missing grid count"))?;
+                let step = step.ok_or_else(|| self.error("missing grid step"))?;
+                Transform::Grid(center, count, step)
             }
             "ring" => {
                 self.expect("center")?;

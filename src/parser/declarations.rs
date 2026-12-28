@@ -40,7 +40,15 @@ impl Reader<'_> {
                         self.set(&mut m.density_g_mm3, value)?;
                     }
                     "modulus" => {
-                        self.expect("MPa")?;
+                        let value = if self.take("GPa") {
+                            value * 1000.
+                        } else {
+                            self.expect("MPa")?;
+                            value
+                        };
+                        if !value.is_finite() {
+                            return Err(self.error("modulus overflow"));
+                        }
                         self.set(&mut m.modulus_mpa, value)?;
                     }
                     "yield" => {
@@ -98,7 +106,28 @@ impl Reader<'_> {
                             self.set(&mut step.walls, n as u32)?;
                         }
                         "layer" => {
-                            let n = self.positive()?;
+                            let mut n = self.positive()?;
+                            if self.take_unit("mm") {
+                                // already in mm
+                            } else if self.version == crate::LanguageVersion::V3
+                                && self.take_unit("inch")
+                            {
+                                n *= 25.4;
+                                if !n.is_finite() {
+                                    return Err(self.error("inch length overflow"));
+                                }
+                            } else {
+                                let trimmed = self.rest.trim_start_matches([' ', '\t']);
+                                if trimmed.starts_with(|c: char| c.is_ascii_alphabetic()) {
+                                    let len = trimmed
+                                        .find(|c: char| !super::ident_char(c))
+                                        .unwrap_or(trimmed.len());
+                                    let after = trimmed[len..].trim_start_matches([' ', '\t']);
+                                    if !after.starts_with(':') {
+                                        return Err(self.error("unsupported layer height unit"));
+                                    }
+                                }
+                            }
                             self.set(&mut step.layer_mm, n)?;
                         }
                         "infill" => {
@@ -121,6 +150,10 @@ impl Reader<'_> {
                                 },
                                 value,
                             )?;
+                        }
+                        "piece" => {
+                            let value = self.string()?;
+                            self.set(&mut step.piece, value)?;
                         }
                         "process" => {
                             let value = self.string()?;
