@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.20
+
+Patch release from main through 1f1f885. See CHANGELOG.md for generalized `spread` + pure-Rust SVG 2D profile import (`#53`, PR `#248`), nearest selector hints / `inspect --edges` / `docs` / mass / `--compact` JSON (`#243`, `#245`, PR `#249`), general `ellipse` 2D Booleans + mixed `arc`/`spline` + `formula` math (`#244`, PR `#251`), `partup diff` alignment fix (`#250`, PR `#252`), overlapping fillet/chamfer guard (`#253`, PR `#254`), multi-feature/lofted shells & loft sliver cleanup (`#246`, PR `#255`), persistent `session`/`daemon` CLI + native stdio `mcp` server (`#243`, `#247`, PR `#262`), and inline indexed finish sizes / natural-cubic spatial spline tubes / closed-rim variable-fillet boundary (`#259`, `#260`, `#261`, PR `#263`). The 0.3.0 milestone remains separate.
+
 ## Inline indexed finish sizes, natural-cubic spatial spline tubes, and closed-rim variable fillet clarification (#259, #260, #261, post-0.2.19)
 
 - **Inline indexed scalar sizes in `fillet` & `chamfer` (`src/parser.rs`, `#260`)**: Disambiguated indexed list expressions (`[a, b, ...][idx]`, including 1-element, 2-element, and 3+-element lists and combinations with `, angle: ... along: ...` or `, run_on: false`) from two-distance chamfers (`[d1, d2], along: ...`) and variable-radius fillet station lists (`[r0, r1], at: [...]`) by checking for trailing `[` after `]`.
