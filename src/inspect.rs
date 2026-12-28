@@ -250,13 +250,22 @@ pub struct InspectOptions {
     pub cylinders: bool,
     pub cones: bool,
     pub tori: bool,
+    pub stacks: bool,
+    pub blends: bool,
+    pub cavities: bool,
     /// Optional spatial sphere filter `(center_mm, radius_mm)`.
     pub near: Option<([f64; 3], f64)>,
 }
 
 impl InspectOptions {
     fn include_all(&self) -> bool {
-        !self.planes && !self.cylinders && !self.cones && !self.tori
+        !self.planes
+            && !self.cylinders
+            && !self.cones
+            && !self.tori
+            && !self.stacks
+            && !self.blends
+            && !self.cavities
     }
 
     pub fn wants_planes(&self) -> bool {
@@ -273,6 +282,18 @@ impl InspectOptions {
 
     pub fn wants_tori(&self) -> bool {
         self.include_all() || self.tori
+    }
+
+    pub fn wants_stacks(&self) -> bool {
+        self.include_all() || self.stacks
+    }
+
+    pub fn wants_blends(&self) -> bool {
+        self.include_all() || self.blends
+    }
+
+    pub fn wants_cavities(&self) -> bool {
+        self.include_all() || self.cavities
     }
 }
 
@@ -347,6 +368,9 @@ pub struct InspectReport {
     pub cylinders: Option<Vec<CylinderInfo>>,
     pub cones: Option<Vec<ConeInfo>>,
     pub tori: Option<Vec<TorusInfo>>,
+    pub coaxial_stacks: Option<Vec<crate::CoaxialStack>>,
+    pub blend_chains: Option<Vec<crate::BlendChain>>,
+    pub cavity_pairings: Option<Vec<crate::CavityPairing>>,
 }
 
 fn canonical_axis(axis: Vec3) -> Vec3 {
@@ -581,6 +605,14 @@ pub(crate) fn inspect_brep(body: &Brep, options: &InspectOptions) -> InspectRepo
             .then_with(|| a.face_id.cmp(&b.face_id))
     });
 
+    let analysis = crate::brep_analysis::analyze_brep(
+        body,
+        options.wants_stacks(),
+        options.wants_blends(),
+        options.wants_cavities(),
+        options.near,
+    );
+
     InspectReport {
         total_faces,
         matched_faces,
@@ -589,6 +621,9 @@ pub(crate) fn inspect_brep(body: &Brep, options: &InspectOptions) -> InspectRepo
         cylinders: options.wants_cylinders().then_some(cylinders),
         cones: options.wants_cones().then_some(cones),
         tori: options.wants_tori().then_some(tori),
+        coaxial_stacks: options.wants_stacks().then_some(analysis.coaxial_stacks),
+        blend_chains: options.wants_blends().then_some(analysis.blend_chains),
+        cavity_pairings: options.wants_cavities().then_some(analysis.cavity_pairings),
     }
 }
 

@@ -15,6 +15,7 @@ const EXPERIMENTAL_DISABLED: &str = "PartUp extension requires the Cargo feature
 mod assembly;
 pub mod ast;
 mod audit;
+mod brep_analysis;
 mod cache;
 mod error;
 mod eval;
@@ -30,6 +31,7 @@ pub use audit::{
     AuditOptions, AuditReport, AuditSeverity, AuditWarning, SolidTopology, TopologySummary,
     WallMeasurement,
 };
+pub use brep_analysis::{BlendChain, CavityPairing, CoaxialSegment, CoaxialStack};
 pub use cache::{BuildStats, IncrementalCache};
 pub use error::{Error, ErrorKind, Location, Result};
 pub use eval::{

@@ -30,8 +30,8 @@ mod transition;
 mod util;
 use crate::{Model, Section};
 use finish::{
-    Fallback, bevel_base, circle_section, reseamed_cylinder_union, reseamed_drill, reseamed_fillet,
-    retry_meridians,
+    Fallback, bevel_base, blend_options_fallback, circle_section, reseamed_cylinder_union,
+    reseamed_drill, reseamed_fillet, retry_meridians, sequential_component_finish,
 };
 use springrep::{
     boolean::difference,
@@ -2756,6 +2756,26 @@ pub(crate) fn build_located_with_cache_opt(
                                     }
                                     fb
                                 })
+                                .or_else(|| {
+                                    blend_options_fallback(
+                                        &solid,
+                                        &selected,
+                                        *radius,
+                                        name,
+                                        true,
+                                        *stop_at_ends,
+                                    )
+                                })
+                                .or_else(|| {
+                                    sequential_component_finish(
+                                        &solid,
+                                        &selected,
+                                        *radius,
+                                        name,
+                                        true,
+                                        *stop_at_ends,
+                                    )
+                                })
                                 .finish(err)
                         },
                     )?
@@ -2784,6 +2804,26 @@ pub(crate) fn build_located_with_cache_opt(
                                         scope = CheckpointScope::TerminalOnly;
                                     }
                                     fb
+                                })
+                                .or_else(|| {
+                                    blend_options_fallback(
+                                        &solid,
+                                        &selected,
+                                        *radius,
+                                        name,
+                                        false,
+                                        *stop_at_ends,
+                                    )
+                                })
+                                .or_else(|| {
+                                    sequential_component_finish(
+                                        &solid,
+                                        &selected,
+                                        *radius,
+                                        name,
+                                        false,
+                                        *stop_at_ends,
+                                    )
                                 })
                                 .finish(err)
                         },
@@ -3559,7 +3599,16 @@ pub(crate) fn build_located_with_cache_opt(
                 let result = if *fillet {
                     match springrep::blend::fillet_edges(&solid, &selected, *radius, name) {
                         Ok(body) => body,
-                        Err(e) => ellipse::finish(&solid, &selected, *radius, name).finish(e)?,
+                        Err(e) => ellipse::finish(&solid, &selected, *radius, name)
+                            .or_else(|| {
+                                blend_options_fallback(&solid, &selected, *radius, name, true, false)
+                            })
+                            .or_else(|| {
+                                sequential_component_finish(
+                                    &solid, &selected, *radius, name, true, false,
+                                )
+                            })
+                            .finish(e)?,
                     }
                 } else {
                     match springrep::blend::chamfer_edges(&solid, &selected, *radius, name) {
@@ -3570,7 +3619,15 @@ pub(crate) fn build_located_with_cache_opt(
                                 && caps == &["end"] =>
                         {
                             scope = CheckpointScope::TerminalOnly;
-                            scallop::bevel(m, *radius, name).map_err(|_| e)?
+                            scallop::bevel(m, *radius, name).or_else(|_| {
+                                blend_options_fallback(&solid, &selected, *radius, name, false, false)
+                                    .or_else(|| {
+                                        sequential_component_finish(
+                                            &solid, &selected, *radius, name, false, false,
+                                        )
+                                    })
+                                    .finish(e)
+                            })?
                         }
                         Err(e)
                             if op_index + 1 == m.following.len()
@@ -3578,9 +3635,25 @@ pub(crate) fn build_located_with_cache_opt(
                                 && caps == &["start"] =>
                         {
                             scope = CheckpointScope::TerminalOnly;
-                            bevel_base(m, op_index, *radius).map_err(|_| e)?
+                            bevel_base(m, op_index, *radius).or_else(|_| {
+                                blend_options_fallback(&solid, &selected, *radius, name, false, false)
+                                    .or_else(|| {
+                                        sequential_component_finish(
+                                            &solid, &selected, *radius, name, false, false,
+                                        )
+                                    })
+                                    .finish(e)
+                            })?
                         }
-                        Err(e) => return Err(e.into()),
+                        Err(e) => blend_options_fallback(
+                            &solid, &selected, *radius, name, false, false,
+                        )
+                        .or_else(|| {
+                            sequential_component_finish(
+                                &solid, &selected, *radius, name, false, false,
+                            )
+                        })
+                        .finish(e)?,
                     }
                 };
                 if needed.contains(name.as_str()) {

@@ -64,7 +64,7 @@ fn help(cmd: &str) -> Result<(), String> {
             partup::DEFAULT_SLICE_COUNT
         ),
         "inspect" => println!(
-            "Usage: partup inspect FILE [--planes] [--cylinders] [--cones] [--tori] [--near X,Y,Z --radius R] [--set NAME=VALUE]... [--json]\n\nSummarize analytic B-rep surfaces (planes, cylinders, cones, tori) for a .step, .part, or .asm file.\n  --planes             Include grouped planar faces\n  --cylinders          Include cylindrical faces with axial span and convex/concave sense\n  --cones              Include conical faces\n  --tori               Include toroidal faces\n  --near X,Y,Z         Filter faces whose bounding box lies within --radius R of [X,Y,Z]\n  --radius R           Search radius in mm (requires --near)"
+            "Usage: partup inspect FILE [--planes] [--cylinders] [--cones] [--tori] [--stacks] [--blends] [--cavities] [--near X,Y,Z --radius R] [--set NAME=VALUE]... [--json]\n\nSummarize analytic B-rep surfaces and structural geometry (planes, cylinders, cones, tori, coaxial stacks, blend chains, cavity pairings) for a .step, .part, or .asm file.\n  --planes             Include grouped planar faces\n  --cylinders          Include cylindrical faces with axial span and convex/concave sense\n  --cones              Include conical faces\n  --tori               Include toroidal faces\n  --stacks             Include coaxial stepped-bore and shaft stacks\n  --blends             Include tangent constant-radius fillet/round chains\n  --cavities           Include boss/wall over interior pocket/cavity pairings\n  --near X,Y,Z         Filter faces/structures whose bounding box lies within --radius R of [X,Y,Z]\n  --radius R           Search radius in mm (requires --near)"
         ),
         "survey" => println!(
             "Usage: partup survey FILE [--part N] [--set NAME=VALUE]... [--json]\n\nRecognize holes, bosses, pockets, slots, fillets, chamfers, repeated patterns and AP242 semantic PMI in plain terms for a .step, .part, or .asm file.\n  --part N             Select 0-based part definition in a multi-part STEP file"
@@ -258,6 +258,9 @@ fn options() -> Result<Option<Options>, String> {
             }
             "--cones" if o.cmd == "inspect" && !o.inspect.cones => o.inspect.cones = true,
             "--tori" if o.cmd == "inspect" && !o.inspect.tori => o.inspect.tori = true,
+            "--stacks" if o.cmd == "inspect" && !o.inspect.stacks => o.inspect.stacks = true,
+            "--blends" if o.cmd == "inspect" && !o.inspect.blends => o.inspect.blends = true,
+            "--cavities" if o.cmd == "inspect" && !o.inspect.cavities => o.inspect.cavities = true,
             "--focus"
                 if matches!(o.cmd.as_str(), "render" | "build" | "diff")
                     && o.focus_point.is_none() =>
@@ -840,6 +843,15 @@ fn print_inspect(
                 ),
             );
         }
+        if let Some(stacks) = &report.coaxial_stacks {
+            map.insert("coaxial_stacks".into(), coaxial_stacks_json(stacks));
+        }
+        if let Some(blends) = &report.blend_chains {
+            map.insert("blend_chains".into(), blend_chains_json(blends));
+        }
+        if let Some(cavities) = &report.cavity_pairings {
+            map.insert("cavity_pairings".into(), cavity_pairings_json(cavities));
+        }
         println!("{payload}");
         return;
     }
@@ -918,6 +930,161 @@ fn print_inspect(
                 t.center_mm[2],
             );
         }
+    }
+    if let Some(stacks) = &report.coaxial_stacks
+        && !stacks.is_empty()
+    {
+        println!("\nCoaxial stacks");
+        print_coaxial_stacks_human(stacks);
+    }
+    if let Some(blends) = &report.blend_chains
+        && !blends.is_empty()
+    {
+        println!("\nBlend chains");
+        print_blend_chains_human(blends);
+    }
+    if let Some(cavities) = &report.cavity_pairings
+        && !cavities.is_empty()
+    {
+        println!("\nCavity pairings");
+        print_cavity_pairings_human(cavities);
+    }
+}
+
+pub(crate) fn coaxial_stacks_json(stacks: &[partup::CoaxialStack]) -> serde_json::Value {
+    json!(
+        stacks
+            .iter()
+            .map(|s| json!({
+                "axis_origin_mm": s.axis_origin_mm,
+                "axis": s.axis,
+                "kind": s.kind,
+                "through": s.through,
+                "axial_span_mm": s.axial_span_mm,
+                "segments": s.segments.iter().map(|seg| json!({
+                    "face_ids": seg.face_ids,
+                    "surface_kind": seg.surface_kind,
+                    "sense": seg.sense,
+                    "diameter_mm": seg.diameter_mm,
+                    "axial_span_mm": seg.axial_span_mm,
+                    "role": seg.role,
+                    "transition_to_next": seg.transition_to_next,
+                })).collect::<Vec<_>>(),
+            }))
+            .collect::<Vec<_>>()
+    )
+}
+
+pub(crate) fn blend_chains_json(chains: &[partup::BlendChain]) -> serde_json::Value {
+    json!(
+        chains
+            .iter()
+            .map(|c| json!({
+                "radius_mm": c.radius_mm,
+                "sense": c.sense,
+                "face_ids": c.face_ids,
+                "bbox_min_mm": c.bbox_min_mm,
+                "bbox_max_mm": c.bbox_max_mm,
+                "centroid_mm": c.centroid_mm,
+                "side_normal": c.side_normal,
+                "adjacent_face_ids": c.adjacent_face_ids,
+            }))
+            .collect::<Vec<_>>()
+    )
+}
+
+pub(crate) fn cavity_pairings_json(pairings: &[partup::CavityPairing]) -> serde_json::Value {
+    json!(
+        pairings
+            .iter()
+            .map(|p| json!({
+                "axis_normal": p.axis_normal,
+                "outer_face_id": p.outer_face_id,
+                "inner_face_id": p.inner_face_id,
+                "outer_offset_mm": p.outer_offset_mm,
+                "inner_offset_mm": p.inner_offset_mm,
+                "cap_thickness_mm": p.cap_thickness_mm,
+                "overlap_bbox_min_mm": p.overlap_bbox_min_mm,
+                "overlap_bbox_max_mm": p.overlap_bbox_max_mm,
+                "outer_kind": p.outer_kind,
+                "inner_kind": p.inner_kind,
+            }))
+            .collect::<Vec<_>>()
+    )
+}
+
+pub(crate) fn print_coaxial_stacks_human(stacks: &[partup::CoaxialStack]) {
+    for s in stacks {
+        let through = match s.through {
+            Some(true) => " through",
+            Some(false) => " blind",
+            None => "",
+        };
+        println!(
+            "  {}{} axis=[{:.3},{:.3},{:.3}] origin=[{:.2},{:.2},{:.2}] span=[{:.2},{:.2}] ({} segments)",
+            s.kind,
+            through,
+            s.axis[0],
+            s.axis[1],
+            s.axis[2],
+            s.axis_origin_mm[0],
+            s.axis_origin_mm[1],
+            s.axis_origin_mm[2],
+            s.axial_span_mm[0],
+            s.axial_span_mm[1],
+            s.segments.len()
+        );
+        for seg in &s.segments {
+            let tr = seg
+                .transition_to_next
+                .map_or(String::new(), |t| format!(" -> {t}"));
+            println!(
+                "    {} Ø[{:.2}..{:.2}] mm span=[{:.2},{:.2}] faces={:?}{tr}",
+                seg.role,
+                seg.diameter_mm[0],
+                seg.diameter_mm[1],
+                seg.axial_span_mm[0],
+                seg.axial_span_mm[1],
+                seg.face_ids
+            );
+        }
+    }
+}
+
+pub(crate) fn print_blend_chains_human(chains: &[partup::BlendChain]) {
+    for c in chains {
+        let side = c.side_normal.map_or(String::new(), |n| {
+            format!(" side=[{:.2},{:.2},{:.2}]", n[0], n[1], n[2])
+        });
+        println!(
+            "  {} R={:.3} mm  {} face(s) {:?}  centroid=[{:.2},{:.2},{:.2}]{side}  adj={:?}",
+            c.sense,
+            c.radius_mm,
+            c.face_ids.len(),
+            c.face_ids,
+            c.centroid_mm[0],
+            c.centroid_mm[1],
+            c.centroid_mm[2],
+            c.adjacent_face_ids
+        );
+    }
+}
+
+pub(crate) fn print_cavity_pairings_human(pairings: &[partup::CavityPairing]) {
+    for p in pairings {
+        println!(
+            "  {} #{} ({:.2}) over {} #{} ({:.2})  thickness={:.3} mm  n=[{:.2},{:.2},{:.2}]",
+            p.outer_kind,
+            p.outer_face_id,
+            p.outer_offset_mm,
+            p.inner_kind,
+            p.inner_face_id,
+            p.inner_offset_mm,
+            p.cap_thickness_mm,
+            p.axis_normal[0],
+            p.axis_normal[1],
+            p.axis_normal[2]
+        );
     }
 }
 
