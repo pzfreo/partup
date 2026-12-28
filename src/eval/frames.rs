@@ -111,6 +111,7 @@ pub(super) fn frames(
     part: &Part,
     env: &Env,
     model: &Model,
+    solid: &springrep::topo::Brep,
     reversed: &BTreeSet<String>,
 ) -> Result<Frames> {
     let mut sets = BTreeMap::new();
@@ -221,8 +222,52 @@ pub(super) fn frames(
                     sets.insert(decl.name.clone(), spin_frames(seed, count, *axis, env)?);
                     return Ok(());
                 }
-                Placement::Face { support, at, x } => {
-                    let mut f = if support.role == "floor" {
+                Placement::Face {
+                    support,
+                    near,
+                    at,
+                    x,
+                } => {
+                    let mut f = if let Some(pt) = near {
+                        let point = xyz(pt, env)?;
+                        let resolved_role = if support.role == "near" {
+                            None
+                        } else if support.role == "floor" {
+                            if let Some(positive) = model.following.iter().find_map(|o| match o {
+                                Operation::Split { name, positive, .. }
+                                    if *name == support.feature =>
+                                {
+                                    Some(*positive)
+                                }
+                                _ => None,
+                            }) {
+                                Some(if positive { "start" } else { "end" })
+                            } else if finite_floor(&model.following, &support.feature) {
+                                Some(if reversed.contains(&support.feature) {
+                                    "start"
+                                } else {
+                                    "end"
+                                })
+                            } else {
+                                return Err(Error::model(format!(
+                                    "{}.floor requires a trimming split or blind cut",
+                                    support.feature
+                                )));
+                            }
+                        } else if support.role == "start" && reversed.contains(&support.feature) {
+                            Some("end")
+                        } else if support.role == "end" && reversed.contains(&support.feature) {
+                            Some("start")
+                        } else {
+                            Some(support.role.as_str())
+                        };
+                        crate::step::witnessed_face_plane(
+                            solid,
+                            &support.feature,
+                            resolved_role,
+                            point,
+                        )?
+                    } else if support.role == "floor" {
                         let Some(Operation::Split {
                             plane: Plane::Xy,
                             at,
@@ -256,17 +301,27 @@ pub(super) fn frames(
                     }
                     let a = length(&at[0], env)?;
                     let b = length(&at[1], env)?;
-                    let k = f
-                        .z
-                        .iter()
-                        .position(|v| v.abs() > 1. - 1e-8)
-                        .ok_or_else(|| Error::model("oblique frame needs explicit placement"))?;
+                    let cardinal = f.z.iter().position(|v| v.abs() > 1. - 1e-8);
                     if at.len() == 3 {
-                        // A world-space anchor is projected onto the support plane.
-                        let mut point = [a, b, length(&at[2], env)?];
-                        point[k] = f.origin[k];
-                        f.origin = point;
+                        // A world-space anchor is projected orthogonally onto the support plane.
+                        let point = [a, b, length(&at[2], env)?];
+                        if let Some(k) = cardinal {
+                            let mut projected = point;
+                            projected[k] = f.origin[k];
+                            f.origin = projected;
+                        } else {
+                            let dist: f64 = point
+                                .iter()
+                                .zip(f.origin)
+                                .zip(f.z)
+                                .map(|((p, o), n)| (p - o) * n)
+                                .sum();
+                            f.origin = std::array::from_fn(|i| point[i] - dist * f.z[i]);
+                        }
                     } else {
+                        let k = cardinal.ok_or_else(|| {
+                            Error::model("oblique frame needs explicit placement")
+                        })?;
                         let plane = [Plane::Yz, Plane::Xz, Plane::Xy][k];
                         let lower = plane.local(f.z)[2] < 0.;
                         let (a, b) = if lower {
@@ -304,6 +359,10 @@ pub(super) fn frames(
                         .filter(|h| h.name == *name)
                         .ok_or_else(|| Error::model(format!("unknown hole {name}")))?;
                     let mut f = cap(support)?;
+                    let [a, b, _] = model.first.plane.local(f.z);
+                    if a.hypot(b) > 1e-10 {
+                        return Err(Error::model("axis outside drilled span"));
+                    }
                     f.origin = model
                         .first
                         .plane

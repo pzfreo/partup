@@ -39,7 +39,9 @@ use springrep::{
     step,
     sweep::extrude,
 };
-pub(crate) use support::{SupportCache, inspect_with};
+pub(crate) use support::{
+    SupportCache, has_surviving_cylinder, inspect_with, witnessed_face_plane,
+};
 use support::{direction, topology, verify_drill_cap};
 
 fn segment(edge: &crate::ir::Edge, name: &str) -> NamedSegment {
@@ -2981,12 +2983,28 @@ pub(crate) fn build_located_with_cache_opt(
                     && witnesses.is_empty()
                     && !circular_loft::is_analytic_solid(&solid)
                     && let [cap] = caps.as_slice()
-                    && matches!(cap.as_str(), "start" | "end")
                     && op_index == 0
                     && m.first.feature == *feature
-                    && matches!(m.first.motion, Motion::Loft { .. })
+                    && let Motion::Loft { ref sections } = m.first.motion
+                    && let Some(loft_cap) = {
+                        let ascending = sections
+                            .first()
+                            .zip(sections.last())
+                            .is_none_or(|(a, b)| a.0 <= b.0);
+                        match (cap.as_str(), m.first.plane) {
+                            ("start", _) => Some("start"),
+                            ("end", _) => Some("end"),
+                            ("bottom", crate::ir::Plane::Xy) => {
+                                Some(if ascending { "start" } else { "end" })
+                            }
+                            ("top", crate::ir::Plane::Xy) => {
+                                Some(if ascending { "end" } else { "start" })
+                            }
+                            _ => None,
+                        }
+                    }
                 {
-                    let shelled = loft_shell(&solid, &m.first, cap, *wall, name)?;
+                    let shelled = loft_shell(&solid, &m.first, loft_cap, *wall, name)?;
                     if needed.contains(name.as_str()) {
                         named.insert(name.clone(), shelled.clone());
                     }
@@ -2999,7 +3017,12 @@ pub(crate) fn build_located_with_cache_opt(
                         let role = util::outward_plane_normal(face)
                             .and_then(|n| direction(array(n)));
                         face.names.iter().any(|f| {
-                            f.feature == *feature && (f.face == *cap || role == Some(cap.as_str()))
+                            f.feature == *feature
+                                && (f.face == *cap
+                                    || role == Some(cap.as_str())
+                                    || (role.is_none()
+                                        && ((cap == "top" && f.face == "end")
+                                            || (cap == "bottom" && f.face == "start"))))
                         })
                     });
                     let id = matches.next().ok_or("missing shell opening")?;
@@ -3174,27 +3197,70 @@ pub(crate) fn build_located_with_cache_opt(
             } => {
                 let mut seen = BTreeSet::new();
                 let mut selected = Vec::new();
+                let face_matches_cap = |face: &springrep::topo::Face, cap: &str| -> bool {
+                    if !face.names.iter().any(|n| n.feature == *feature) {
+                        return false;
+                    }
+                    let dir = util::outward_plane_normal(face).and_then(|n| direction(array(n)));
+                    match cap {
+                        "start" | "end" => face
+                            .names
+                            .iter()
+                            .any(|n| n.feature == *feature && n.face == cap),
+                        "top" => {
+                            dir == Some("top")
+                                || (dir.is_none()
+                                    && face
+                                        .names
+                                        .iter()
+                                        .any(|n| n.feature == *feature && n.face == "end"))
+                        }
+                        "bottom" => {
+                            dir == Some("bottom")
+                                || (dir.is_none()
+                                    && face
+                                        .names
+                                        .iter()
+                                        .any(|n| n.feature == *feature && n.face == "start"))
+                        }
+                        other => {
+                            dir == Some(other)
+                                || face
+                                    .names
+                                    .iter()
+                                    .any(|n| n.feature == *feature && n.face == other)
+                        }
+                    }
+                };
                 for id in solid.edge_ids() {
                     let e = solid.edge(id);
                     if e.is_degenerate() {
                         continue;
                     }
-                    let roles: Vec<_> = solid
-                        .edge_uses(id)
-                        .iter()
-                        .flat_map(|u| &solid.face(solid.coedge_face(*u)).names)
-                        .filter(|n| n.feature == *feature)
-                        .map(|n| n.face.as_str())
-                        .collect();
+                    let uses = solid.edge_uses(id);
                     if caps.is_empty() {
-                        if !roles.is_empty()
-                            && matches!(e.curve, Some(springrep::geom::Curve::Circle(_)))
-                        {
+                        let owned = uses.iter().any(|u| {
+                            solid
+                                .face(solid.coedge_face(*u))
+                                .names
+                                .iter()
+                                .any(|n| n.feature == *feature)
+                        });
+                        if owned && matches!(e.curve, Some(springrep::geom::Curve::Circle(_))) {
                             selected.push(id);
                         }
-                    } else if roles.iter().any(|r| !matches!(*r, "start" | "end")) {
+                    } else if let &[u0, u1] = uses {
+                        let f0 = solid.face(solid.coedge_face(u0));
+                        let f1 = solid.face(solid.coedge_face(u1));
+                        let f0_owned = f0.names.iter().any(|n| n.feature == *feature);
+                        let f1_owned = f1.names.iter().any(|n| n.feature == *feature);
+                        if !(f0_owned && f1_owned) {
+                            continue;
+                        }
                         for cap in caps {
-                            if roles.contains(&cap.as_str()) {
+                            let m0 = face_matches_cap(f0, cap);
+                            let m1 = face_matches_cap(f1, cap);
+                            if m0 ^ m1 {
                                 seen.insert(cap);
                                 selected.push(id);
                                 break;

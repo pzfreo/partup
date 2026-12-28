@@ -137,7 +137,10 @@ fn reject_unsupported_or_degenerate() {
 #[cfg(feature = "ap242")]
 #[test]
 fn transformed_pmi() {
-    let s = include_str!("../examples/mount.part").replace("on xy", "on yz(7)");
+    let s = include_str!("../examples/mount.part")
+        .replace("on xy", "on yz(7)")
+        .replace("body.top", "body.end")
+        .replace("body.bottom", "body.start");
     let m = evaluate(&parse(&s).unwrap(), &Default::default()).unwrap();
     assert_eq!(m.frames["mount"].origin, [17., 10., 0.]);
     assert_eq!(m.frames["bed"].z, [-1., 0., 0.]);

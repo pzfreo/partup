@@ -14,6 +14,11 @@ pub enum StepOrigin {
     Frame(Box<Placement>),
 }
 #[derive(Debug, PartialEq)]
+pub enum ImportScale {
+    Uniform(Expr),
+    Axes(Box<[Expr; 3]>),
+}
+#[derive(Debug, PartialEq)]
 pub struct Part {
     pub version: crate::LanguageVersion,
     pub imports: Vec<Import>,
@@ -316,12 +321,17 @@ pub enum Statement {
         fillet: bool,
     },
     Limbs(String, Vec<SculptItem>, Box<[Expr; 2]>, Option<Box<Slab>>),
-    Mesh(String, String),
+    Mesh {
+        name: String,
+        path: String,
+        origin: Option<StepOrigin>,
+        scale: Option<ImportScale>,
+    },
     StepStock {
         name: String,
         path: String,
         origin: Option<StepOrigin>,
-        scale: Option<Box<[Expr; 3]>>,
+        scale: Option<ImportScale>,
     },
     #[cfg(feature = "experimental")]
     StepFile(String, String, Option<f64>),
@@ -333,7 +343,7 @@ pub enum Statement {
         name: String,
         source: PartRef,
         origin: Option<StepOrigin>,
-        scale: Option<Box<[Expr; 3]>>,
+        scale: Option<ImportScale>,
     },
     Split(String, crate::ir::Plane, Option<Expr>, Expr),
     #[cfg(feature = "experimental")]
@@ -564,6 +574,7 @@ pub enum Placement {
     Face {
         x: Option<Box<[Expr; 3]>>,
         support: FaceRef,
+        near: Option<Box<[Expr; 3]>>,
         at: Vec<Expr>,
     },
     Axis {

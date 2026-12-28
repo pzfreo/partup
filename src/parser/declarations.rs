@@ -381,11 +381,26 @@ impl Reader<'_> {
                 self.explicit_place()?
             } else {
                 let support = self.face_ref()?;
+                let near = if support.role == "near" {
+                    self.expect("(")?;
+                    let pt = self.triple()?;
+                    self.expect(")")?;
+                    Some(pt)
+                } else if self.take(".") {
+                    self.expect("near")?;
+                    self.expect("(")?;
+                    let pt = self.triple()?;
+                    self.expect(")")?;
+                    Some(pt)
+                } else {
+                    None
+                };
                 for token in [",", "at", ":"] {
                     self.expect(token)?;
                 }
                 Placement::Face {
                     support,
+                    near,
                     at: self.vector()?,
                     x: if self.take(",") {
                         self.expect("x")?;

@@ -625,6 +625,8 @@ impl Model {
 pub enum Cap {
     Top,
     Bottom,
+    Start,
+    End,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct DatumFace {
@@ -633,23 +635,39 @@ pub struct DatumFace {
     pub cap: Cap,
 }
 #[derive(Debug, Clone, PartialEq)]
+pub struct SizeFit {
+    pub name: String,
+    pub feature: String,
+    pub role: String,
+    pub class: String,
+    pub diameter: f64,
+    pub internal: bool,
+}
+#[derive(Debug, Clone, PartialEq)]
 pub struct PositionZone {
     pub name: String,
+    pub feature: String,
     pub diameter: f64,
+    pub bore_diameter: f64,
     /// Index in Requirements::datums.
     pub datum: usize,
 }
-/// Both tolerances target the one named through-hole's wall.
+/// Declared datums, ISO 286 size fits, and positional tolerances.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Requirements {
     pub datums: Vec<DatumFace>,
-    /// Name of the H7 fit declaration.
+    /// Name of the H7 fit declaration on the primary through-hole (legacy accessor).
     pub h7: Option<String>,
+    /// All declared ISO 286 diameter fits (internal bore walls and external cylindrical shafts).
+    pub fits: Vec<SizeFit>,
     pub position: Option<PositionZone>,
 }
 impl Requirements {
     pub fn is_empty(&self) -> bool {
-        self.datums.is_empty() && self.h7.is_none() && self.position.is_none()
+        self.datums.is_empty()
+            && self.h7.is_none()
+            && self.fits.is_empty()
+            && self.position.is_none()
     }
 }
 

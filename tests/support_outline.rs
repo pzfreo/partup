@@ -64,6 +64,7 @@ fn ambiguous_outline_is_not_guessed() {
                 "polygon([[0,0],[12,0],[0,12]])",
                 "rect(2,2) q=rect(3,3,center:[5,0])",
             )
+            .replace("xz", "xy")
             .replace("base.front", "base.top"),
     ] {
         assert!(build(&src).err().unwrap().to_string().contains("outline()"));

@@ -129,7 +129,7 @@ fn compile_component_inner(
     if part.imports.is_empty()
         && !part.history.iter().any(|s| match s {
             Statement::Tool(..)
-            | Statement::Mesh(..)
+            | Statement::Mesh { .. }
             | Statement::StepStock { .. }
             | Statement::Import {
                 source: PartRef::File(_),
