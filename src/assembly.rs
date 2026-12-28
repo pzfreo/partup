@@ -1094,10 +1094,25 @@ fn compile_assembly_inner(
     let plan = parse(source, &numeric_overrides(overrides))?;
     let version = plan.version;
     let parameters = plan.parameters.clone();
-    let path = path.canonicalize()?;
-    let root = path
-        .parent()
-        .ok_or_else(|| Error::io("missing assembly directory"))?;
+    let (root, stack) = match path.canonicalize() {
+        Ok(canon) if canon.is_dir() => (canon, BTreeSet::new()),
+        Ok(canon) => {
+            let root = canon
+                .parent()
+                .ok_or_else(|| Error::io("missing assembly directory"))?
+                .to_path_buf();
+            (root, BTreeSet::from([canon]))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let parent = match path.parent() {
+                Some(p) if !p.as_os_str().is_empty() => p,
+                _ => Path::new("."),
+            };
+            let root = parent.canonicalize()?;
+            (root, BTreeSet::new())
+        }
+        Err(e) => return Err(e.into()),
+    };
     let name = plan.name.clone();
     let Instance {
         relationships,
@@ -1107,8 +1122,8 @@ fn compile_assembly_inner(
         checks,
         ..
     } = Loader {
-        root,
-        stack: BTreeSet::from([path.clone()]),
+        root: &root,
+        stack,
         remaining: 128,
         max_import_bytes,
     }

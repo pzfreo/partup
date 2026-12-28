@@ -155,6 +155,7 @@ impl IncrementalCache {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.retained_bytes = 0;
+        self.stats = BuildStats::default();
     }
 
     /// Number of cached prefix checkpoints currently retained.
@@ -210,6 +211,18 @@ impl IncrementalCache {
         source: &Path,
     ) -> Result<Compiled> {
         crate::eval::compile_at_report_with_cache(part, overrides, source, self)
+    }
+
+    /// Compile a part with sibling file resolution and explicit [`crate::CompileOptions`]
+    /// without short-circuiting on failing design checks, reusing unchanged prefixes.
+    pub fn compile_at_report_with_options(
+        &mut self,
+        part: &crate::ast::Part,
+        overrides: &BTreeMap<String, f64>,
+        source: &Path,
+        options: crate::CompileOptions,
+    ) -> Result<Compiled> {
+        crate::eval::compile_at_report_with_cache_options(part, overrides, source, options, self)
     }
 
     pub(crate) fn begin_compile(&mut self) {

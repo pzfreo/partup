@@ -14,18 +14,17 @@ fn pmi_item_json(item: &SurveyPmiItem) -> Value {
     })
 }
 
-pub(crate) fn print_survey(
+pub(crate) fn survey_payload_json(
     file: &Path,
     report: &SurveyReport,
     warnings: &[String],
-    as_json: bool,
     compact: bool,
-) {
+) -> Value {
     let mut all_warnings = warnings.to_vec();
     all_warnings.extend(report.warnings.iter().cloned());
 
-    if as_json && compact {
-        let payload = json!({
+    if compact {
+        return json!({
             "ok": true,
             "command": "survey",
             "file": file.to_string_lossy(),
@@ -64,84 +63,93 @@ pub(crate) fn print_survey(
             "warnings": all_warnings.iter().take(10).collect::<Vec<_>>(),
             "errors": [],
         });
-        println!("{payload}");
-        return;
     }
 
+    json!({
+        "ok": true,
+        "command": "survey",
+        "file": file.to_string_lossy(),
+        "name": report.name,
+        "schema_version": report.schema_version,
+        "solids": report.solids,
+        "faces": report.faces,
+        "face_accounting": {
+            "feature": report.face_accounting.feature_faces,
+            "body": report.face_accounting.body_faces,
+            "supporting": report.face_accounting.supporting_faces,
+            "refused": report.face_accounting.refused_faces,
+            "unexplained": report.face_accounting.unexplained_faces,
+        },
+        "hole_summary": {
+            "through_count": report.hole_summary.through_count,
+            "blind_count": report.hole_summary.blind_count,
+            "unknown_count": report.hole_summary.unknown_count,
+            "groups": report.hole_summary.groups.iter().map(|g| json!({
+                "kind": g.kind,
+                "through": g.through,
+                "diameter_mm": g.diameter_mm,
+                "axis": g.axis,
+                "count": g.count,
+                "feature_ids": g.feature_ids,
+            })).collect::<Vec<_>>(),
+        },
+        "coaxial_stacks": crate::coaxial_stacks_json(&report.coaxial_stacks),
+        "blend_chains": crate::blend_chains_json(&report.blend_chains),
+        "cavity_pairings": crate::cavity_pairings_json(&report.cavity_pairings),
+        "features": report.features.iter().map(|f| json!({
+            "id": f.id,
+            "category": f.category,
+            "family": f.family,
+            "summary": f.summary,
+            "evidence_status": f.evidence_status,
+            "faces": f.faces,
+            "parameters": f.parameters,
+            "pmi": f.pmi.iter().map(pmi_item_json).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+        "repeated_features": report.repeated_features.iter().map(|p| json!({
+            "id": p.id,
+            "kind": p.kind,
+            "count": p.count,
+            "summary": p.summary,
+            "members": p.members,
+            "faces": p.faces,
+        })).collect::<Vec<_>>(),
+        "pmi": {
+            "has_pmi": report.pmi.has_pmi,
+            "standards": report.pmi.standards,
+            "material": report.pmi.material,
+            "general_tolerances": report.pmi.general_tolerances,
+            "datums": report.pmi.datums.iter().map(|d| json!({
+                "label": d.label,
+                "summary": d.summary,
+                "faces": d.faces,
+                "feature_ids": d.feature_ids,
+            })).collect::<Vec<_>>(),
+            "dimensions": report.pmi.dimensions.iter().map(pmi_item_json).collect::<Vec<_>>(),
+            "tolerances": report.pmi.tolerances.iter().map(pmi_item_json).collect::<Vec<_>>(),
+            "threads": report.pmi.threads.iter().map(pmi_item_json).collect::<Vec<_>>(),
+            "surface_textures": report.pmi.surface_textures.iter().map(pmi_item_json).collect::<Vec<_>>(),
+            "notes": report.pmi.notes.iter().map(pmi_item_json).collect::<Vec<_>>(),
+            "findings": report.pmi.findings,
+        },
+        "warnings": all_warnings,
+        "errors": [],
+    })
+}
+
+pub(crate) fn print_survey(
+    file: &Path,
+    report: &SurveyReport,
+    warnings: &[String],
+    as_json: bool,
+    compact: bool,
+) {
     if as_json {
-        let payload = json!({
-            "ok": true,
-            "command": "survey",
-            "file": file.to_string_lossy(),
-            "name": report.name,
-            "schema_version": report.schema_version,
-            "solids": report.solids,
-            "faces": report.faces,
-            "face_accounting": {
-                "feature": report.face_accounting.feature_faces,
-                "body": report.face_accounting.body_faces,
-                "supporting": report.face_accounting.supporting_faces,
-                "refused": report.face_accounting.refused_faces,
-                "unexplained": report.face_accounting.unexplained_faces,
-            },
-            "hole_summary": {
-                "through_count": report.hole_summary.through_count,
-                "blind_count": report.hole_summary.blind_count,
-                "unknown_count": report.hole_summary.unknown_count,
-                "groups": report.hole_summary.groups.iter().map(|g| json!({
-                    "kind": g.kind,
-                    "through": g.through,
-                    "diameter_mm": g.diameter_mm,
-                    "axis": g.axis,
-                    "count": g.count,
-                    "feature_ids": g.feature_ids,
-                })).collect::<Vec<_>>(),
-            },
-            "coaxial_stacks": crate::coaxial_stacks_json(&report.coaxial_stacks),
-            "blend_chains": crate::blend_chains_json(&report.blend_chains),
-            "cavity_pairings": crate::cavity_pairings_json(&report.cavity_pairings),
-            "features": report.features.iter().map(|f| json!({
-                "id": f.id,
-                "category": f.category,
-                "family": f.family,
-                "summary": f.summary,
-                "evidence_status": f.evidence_status,
-                "faces": f.faces,
-                "parameters": f.parameters,
-                "pmi": f.pmi.iter().map(pmi_item_json).collect::<Vec<_>>(),
-            })).collect::<Vec<_>>(),
-            "repeated_features": report.repeated_features.iter().map(|p| json!({
-                "id": p.id,
-                "kind": p.kind,
-                "count": p.count,
-                "summary": p.summary,
-                "members": p.members,
-                "faces": p.faces,
-            })).collect::<Vec<_>>(),
-            "pmi": {
-                "has_pmi": report.pmi.has_pmi,
-                "standards": report.pmi.standards,
-                "material": report.pmi.material,
-                "general_tolerances": report.pmi.general_tolerances,
-                "datums": report.pmi.datums.iter().map(|d| json!({
-                    "label": d.label,
-                    "summary": d.summary,
-                    "faces": d.faces,
-                    "feature_ids": d.feature_ids,
-                })).collect::<Vec<_>>(),
-                "dimensions": report.pmi.dimensions.iter().map(pmi_item_json).collect::<Vec<_>>(),
-                "tolerances": report.pmi.tolerances.iter().map(pmi_item_json).collect::<Vec<_>>(),
-                "threads": report.pmi.threads.iter().map(pmi_item_json).collect::<Vec<_>>(),
-                "surface_textures": report.pmi.surface_textures.iter().map(pmi_item_json).collect::<Vec<_>>(),
-                "notes": report.pmi.notes.iter().map(pmi_item_json).collect::<Vec<_>>(),
-                "findings": report.pmi.findings,
-            },
-            "warnings": all_warnings,
-            "errors": [],
-        });
-        println!("{payload}");
+        println!("{}", survey_payload_json(file, report, warnings, compact));
         return;
     }
+    let mut all_warnings = warnings.to_vec();
+    all_warnings.extend(report.warnings.iter().cloned());
 
     println!(
         "{} ({} solid{}, {} faces; accounting: {} feature, {} body, {} supporting, {} refused, {} unexplained)",

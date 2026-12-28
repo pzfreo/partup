@@ -21,6 +21,9 @@ Usage: partup <command> [options]
   diff     Compare geometry, ranked features and PMI of two files
   build    Write a STEP file (and optional PNG preview)
   render   Write a PNG preview (.part, .asm, .step)
+  session  Persistent JSONL session worker (stdio or --socket to a daemon)
+  daemon   Local Unix-socket daemon keeping warm incremental B-rep/STEP caches
+  mcp      Native stdio MCP server (build_verify_render, inspect, diff, docs)
   docs     Show canonical Partdown 2/3 syntax reference by topic
 
 Quick start
@@ -88,6 +91,24 @@ fn help(cmd: &str) -> Result<(), String> {
             );
             return Ok(());
         }
+        "mcp" => {
+            println!(
+                "Usage: partup mcp [--max-cache-mb N] [--max-import-bytes N]\n\nRun a native zero-dependency stdio MCP server exposing build_verify_render, inspect, diff, and docs over JSON-RPC 2.0 with persistent in-memory incremental B-rep and STEP caches.\n  --max-cache-mb N       Maximum in-memory cache budget in MiB (default 64)\n  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (unlimited by default)"
+            );
+            return Ok(());
+        }
+        "session" => {
+            println!(
+                "Usage: partup session [--socket PATH] [--max-cache-mb N] [--max-import-bytes N]\n\nRun a persistent newline-delimited JSON session over stdin/stdout (operations: build_verify_render, inspect, diff, docs, status, clear_cache, shutdown). Pass --socket PATH to forward requests to a running `partup daemon`.\n  --socket PATH          Forward JSONL requests to a running daemon Unix socket\n  --max-cache-mb N       Maximum in-memory cache budget in MiB (default 64; local stdio mode only)\n  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (local stdio mode only)"
+            );
+            return Ok(());
+        }
+        "daemon" => {
+            println!(
+                "Usage: partup daemon [--socket PATH] [--idle-secs N] [--max-cache-mb N] [--max-import-bytes N]\n\nRun a persistent local Unix-socket daemon serving the same JSONL protocol as `partup session` while keeping incremental B-rep and STEP caches warm across separate CLI calls.\n  --socket PATH          Unix socket path (default: private per-user runtime/temp socket)\n  --idle-secs N          Exit automatically after N idle seconds (default 900)\n  --max-cache-mb N       Maximum in-memory cache budget in MiB (default 64)\n  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (unlimited by default)"
+            );
+            return Ok(());
+        }
         _ => return Err(format!("unknown command '{cmd}'")),
     }
     if cmd != "info" {
@@ -129,6 +150,9 @@ struct Options {
     heal_tolerance: Option<f64>,
     heal_max_move: Option<f64>,
     max_import_bytes: Option<u64>,
+    max_cache_mb: Option<usize>,
+    socket: Option<PathBuf>,
+    idle_secs: Option<u64>,
     min_wall: Option<f64>,
     min_fillet: Option<f64>,
     max_solids: Option<usize>,
@@ -162,7 +186,7 @@ fn is_step_path(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("step") || e.eq_ignore_ascii_case("stp"))
 }
 
-fn canonical_target(path: &Path) -> Option<PathBuf> {
+pub(crate) fn canonical_target(path: &Path) -> Option<PathBuf> {
     if let Ok(canon) = path.canonicalize() {
         return Some(canon);
     }
@@ -198,7 +222,7 @@ fn options() -> Result<Option<Options>, String> {
             return Ok(None);
         }
         "example" | "docs" | "render" | "build" | "check" | "audit" | "heal" | "info"
-        | "inspect" | "survey" | "diff" => {}
+        | "inspect" | "survey" | "diff" | "mcp" | "session" | "daemon" => {}
         _ => return Err(format!("unknown command '{cmd}'")),
     }
     let mut o = Options {
@@ -467,7 +491,52 @@ fn options() -> Result<Option<Options>, String> {
                     })?;
                 o.max_solids = Some(n);
             }
-            "--json" if o.cmd != "example" && !o.json => o.json = true,
+            "--max-cache-mb"
+                if matches!(o.cmd.as_str(), "mcp" | "session" | "daemon")
+                    && o.max_cache_mb.is_none() =>
+            {
+                let value = args
+                    .next()
+                    .ok_or("expected positive MiB count after --max-cache-mb")?;
+                let spec = value.to_str().ok_or("invalid --max-cache-mb value")?;
+                let n = spec
+                    .trim()
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&n| n >= 1)
+                    .ok_or_else(|| {
+                        format!("expected positive integer MiB after --max-cache-mb, got '{spec}'")
+                    })?;
+                o.max_cache_mb = Some(n);
+            }
+            "--socket" if matches!(o.cmd.as_str(), "session" | "daemon") && o.socket.is_none() => {
+                o.socket = Some(
+                    args.next()
+                        .ok_or("expected socket path after --socket")?
+                        .into(),
+                );
+            }
+            "--idle-secs" if o.cmd == "daemon" && o.idle_secs.is_none() => {
+                let value = args
+                    .next()
+                    .ok_or("expected positive seconds after --idle-secs")?;
+                let spec = value.to_str().ok_or("invalid --idle-secs value")?;
+                let n = spec
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|&n| n >= 1)
+                    .ok_or_else(|| {
+                        format!("expected positive integer seconds after --idle-secs, got '{spec}'")
+                    })?;
+                o.idle_secs = Some(n);
+            }
+            "--json"
+                if !matches!(o.cmd.as_str(), "example" | "mcp" | "session" | "daemon")
+                    && !o.json =>
+            {
+                o.json = true
+            }
             "--compact"
                 if matches!(
                     o.cmd.as_str(),
@@ -481,7 +550,12 @@ fn options() -> Result<Option<Options>, String> {
             {
                 o.output = Some(args.next().ok_or("expected an output path")?.into())
             }
-            "--set" if !matches!(o.cmd.as_str(), "example" | "docs" | "heal") => {
+            "--set"
+                if !matches!(
+                    o.cmd.as_str(),
+                    "example" | "docs" | "heal" | "mcp" | "session" | "daemon"
+                ) =>
+            {
                 let pair = args.next().ok_or("expected NAME=VALUE after --set")?;
                 let (name, n) = pair
                     .to_str()
@@ -526,6 +600,25 @@ fn options() -> Result<Option<Options>, String> {
         };
         cli_docs::print_docs(topic, o.json)?;
         return Ok(None);
+    }
+    if matches!(o.cmd.as_str(), "mcp" | "session" | "daemon") {
+        if !o.input.as_os_str().is_empty() {
+            return Err(format!(
+                "unexpected positional argument '{}' for {}",
+                o.input.display(),
+                o.cmd
+            ));
+        }
+        if o.cmd == "session"
+            && o.socket.is_some()
+            && (o.max_cache_mb.is_some() || o.max_import_bytes.is_some())
+        {
+            return Err(
+                "--max-cache-mb and --max-import-bytes apply to the daemon, not `partup session --socket`"
+                    .into(),
+            );
+        }
+        return Ok(Some(o));
     }
     if o.compact && !o.json {
         return Err("--compact requires --json".into());
@@ -860,6 +953,311 @@ fn info(r: InfoReport<'_>) {
     }
 }
 
+pub(crate) fn inspect_payload_json(
+    file: &Path,
+    name: &str,
+    g: &Measurements,
+    report: &partup::InspectReport,
+    warnings: &[String],
+    compact: bool,
+) -> serde_json::Value {
+    let mut payload = if compact {
+        json!({
+            "ok": true,
+            "command": "inspect",
+            "file": file.to_string_lossy(),
+            "name": name,
+            "dimensions_mm": g.dimensions,
+            "total_faces": report.total_faces,
+            "matched_faces": report.matched_faces,
+            "total_edges": report.total_edges,
+            "counts": {
+                "planes": report.counts.planes,
+                "cylinders": report.counts.cylinders,
+                "cones": report.counts.cones,
+                "tori": report.counts.tori,
+                "spheres": report.counts.spheres,
+                "other": report.counts.other,
+            },
+            "warnings": warnings.iter().take(10).collect::<Vec<_>>(),
+            "errors": [],
+        })
+    } else {
+        json!({
+            "ok": true,
+            "command": "inspect",
+            "file": file.to_string_lossy(),
+            "name": name,
+            "dimensions_mm": g.dimensions,
+            "bbox_min_mm": g.bbox_min,
+            "bbox_max_mm": g.bbox_max,
+            "volume_mm3": g.volume,
+            "centroid_mm": g.centroid,
+            "solids": g.solids,
+            "total_faces": report.total_faces,
+            "matched_faces": report.matched_faces,
+            "total_edges": report.total_edges,
+            "counts": {
+                "planes": report.counts.planes,
+                "cylinders": report.counts.cylinders,
+                "cones": report.counts.cones,
+                "tori": report.counts.tori,
+                "spheres": report.counts.spheres,
+                "other": report.counts.other,
+            },
+            "warnings": warnings,
+            "errors": [],
+        })
+    };
+    let map = payload.as_object_mut().unwrap();
+    if let Some(planes) = &report.planes {
+        map.insert(
+            "planes".into(),
+            if compact {
+                json!(
+                    planes
+                        .iter()
+                        .map(|p| json!({
+                            "normal": p.normal,
+                            "offset_mm": p.offset_mm,
+                            "face_count": p.face_count,
+                            "total_area_mm2": p.total_area_mm2,
+                        }))
+                        .collect::<Vec<_>>()
+                )
+            } else {
+                json!(
+                    planes
+                        .iter()
+                        .map(|p| json!({
+                            "normal": p.normal,
+                            "offset_mm": p.offset_mm,
+                            "face_count": p.face_count,
+                            "face_ids": p.face_ids,
+                            "total_area_mm2": p.total_area_mm2,
+                            "bbox_min_mm": p.bbox_min_mm,
+                            "bbox_max_mm": p.bbox_max_mm,
+                        }))
+                        .collect::<Vec<_>>()
+                )
+            },
+        );
+    }
+    if let Some(cylinders) = &report.cylinders {
+        map.insert(
+            "cylinders".into(),
+            if compact {
+                json!(
+                    cylinders
+                        .iter()
+                        .map(|c| json!({
+                            "face_id": c.face_id,
+                            "center_mm": c.center_mm,
+                            "axis": c.axis,
+                            "radius_mm": c.radius_mm,
+                            "axial_span_mm": c.axial_span_mm,
+                            "sense": c.sense,
+                        }))
+                        .collect::<Vec<_>>()
+                )
+            } else {
+                json!(
+                    cylinders
+                        .iter()
+                        .map(|c| json!({
+                            "face_id": c.face_id,
+                            "center_mm": c.center_mm,
+                            "axis": c.axis,
+                            "radius_mm": c.radius_mm,
+                            "axial_span_mm": c.axial_span_mm,
+                            "area_mm2": c.area_mm2,
+                            "bbox_min_mm": c.bbox_min_mm,
+                            "bbox_max_mm": c.bbox_max_mm,
+                            "sense": c.sense,
+                        }))
+                        .collect::<Vec<_>>()
+                )
+            },
+        );
+    }
+    if let Some(cones) = &report.cones {
+        map.insert(
+            "cones".into(),
+            if compact {
+                json!(
+                    cones
+                        .iter()
+                        .map(|c| json!({
+                            "face_id": c.face_id,
+                            "origin_mm": c.origin_mm,
+                            "axis": c.axis,
+                            "radius_mm": c.radius_mm,
+                            "half_angle_deg": c.half_angle_deg,
+                            "sense": c.sense,
+                        }))
+                        .collect::<Vec<_>>()
+                )
+            } else {
+                json!(
+                    cones
+                        .iter()
+                        .map(|c| json!({
+                            "face_id": c.face_id,
+                            "origin_mm": c.origin_mm,
+                            "axis": c.axis,
+                            "radius_mm": c.radius_mm,
+                            "half_angle_deg": c.half_angle_deg,
+                            "axial_span_mm": c.axial_span_mm,
+                            "area_mm2": c.area_mm2,
+                            "bbox_min_mm": c.bbox_min_mm,
+                            "bbox_max_mm": c.bbox_max_mm,
+                            "sense": c.sense,
+                        }))
+                        .collect::<Vec<_>>()
+                )
+            },
+        );
+    }
+    if let Some(tori) = &report.tori {
+        map.insert(
+            "tori".into(),
+            if compact {
+                json!(
+                    tori.iter()
+                        .map(|t| json!({
+                            "face_id": t.face_id,
+                            "center_mm": t.center_mm,
+                            "major_radius_mm": t.major_radius_mm,
+                            "minor_radius_mm": t.minor_radius_mm,
+                            "sense": t.sense,
+                        }))
+                        .collect::<Vec<_>>()
+                )
+            } else {
+                json!(
+                    tori.iter()
+                        .map(|t| json!({
+                            "face_id": t.face_id,
+                            "center_mm": t.center_mm,
+                            "axis": t.axis,
+                            "major_radius_mm": t.major_radius_mm,
+                            "minor_radius_mm": t.minor_radius_mm,
+                            "axial_span_mm": t.axial_span_mm,
+                            "area_mm2": t.area_mm2,
+                            "bbox_min_mm": t.bbox_min_mm,
+                            "bbox_max_mm": t.bbox_max_mm,
+                            "sense": t.sense,
+                        }))
+                        .collect::<Vec<_>>()
+                )
+            },
+        );
+    }
+    if let Some(edges) = &report.edges {
+        map.insert(
+            "edges".into(),
+            if compact {
+                json!(
+                    edges
+                        .iter()
+                        .map(|e| json!({
+                            "edge_id": e.edge_id,
+                            "midpoint_mm": e.midpoint_mm,
+                            "length_mm": e.length_mm,
+                            "curve_kind": e.curve_kind,
+                            "radius_mm": e.radius_mm,
+                            "dihedral_deg": e.dihedral_deg,
+                            "sharp": e.sharp,
+                        }))
+                        .collect::<Vec<_>>()
+                )
+            } else {
+                json!(
+                    edges
+                        .iter()
+                        .map(|e| json!({
+                            "edge_id": e.edge_id,
+                            "midpoint_mm": e.midpoint_mm,
+                            "start_mm": e.start_mm,
+                            "end_mm": e.end_mm,
+                            "length_mm": e.length_mm,
+                            "curve_kind": e.curve_kind,
+                            "radius_mm": e.radius_mm,
+                            "dihedral_deg": e.dihedral_deg,
+                            "sharp": e.sharp,
+                            "adjacent_face_ids": e.adjacent_face_ids,
+                            "adjacent_normals": e.adjacent_normals,
+                        }))
+                        .collect::<Vec<_>>()
+                )
+            },
+        );
+    }
+    if let Some(stacks) = &report.coaxial_stacks {
+        map.insert(
+            "coaxial_stacks".into(),
+            if compact {
+                json!(
+                    stacks
+                        .iter()
+                        .map(|s| json!({
+                            "axis_origin_mm": s.axis_origin_mm,
+                            "axis": s.axis,
+                            "kind": s.kind,
+                            "through": s.through,
+                            "axial_span_mm": s.axial_span_mm,
+                            "segment_count": s.segments.len(),
+                        }))
+                        .collect::<Vec<_>>()
+                )
+            } else {
+                coaxial_stacks_json(stacks)
+            },
+        );
+    }
+    if let Some(blends) = &report.blend_chains {
+        map.insert(
+            "blend_chains".into(),
+            if compact {
+                json!(
+                    blends
+                        .iter()
+                        .map(|c| json!({
+                            "radius_mm": c.radius_mm,
+                            "sense": c.sense,
+                            "face_count": c.face_ids.len(),
+                            "centroid_mm": c.centroid_mm,
+                        }))
+                        .collect::<Vec<_>>()
+                )
+            } else {
+                blend_chains_json(blends)
+            },
+        );
+    }
+    if let Some(cavities) = &report.cavity_pairings {
+        map.insert(
+            "cavity_pairings".into(),
+            if compact {
+                json!(
+                    cavities
+                        .iter()
+                        .map(|p| json!({
+                            "axis_normal": p.axis_normal,
+                            "cap_thickness_mm": p.cap_thickness_mm,
+                            "outer_kind": p.outer_kind,
+                            "inner_kind": p.inner_kind,
+                        }))
+                        .collect::<Vec<_>>()
+                )
+            } else {
+                cavity_pairings_json(cavities)
+            },
+        );
+    }
+    payload
+}
+
 fn print_inspect(
     file: &Path,
     name: &str,
@@ -870,300 +1268,7 @@ fn print_inspect(
     compact: bool,
 ) {
     if as_json {
-        let mut payload = if compact {
-            json!({
-                "ok": true,
-                "command": "inspect",
-                "file": file.to_string_lossy(),
-                "name": name,
-                "dimensions_mm": g.dimensions,
-                "total_faces": report.total_faces,
-                "matched_faces": report.matched_faces,
-                "total_edges": report.total_edges,
-                "counts": {
-                    "planes": report.counts.planes,
-                    "cylinders": report.counts.cylinders,
-                    "cones": report.counts.cones,
-                    "tori": report.counts.tori,
-                    "spheres": report.counts.spheres,
-                    "other": report.counts.other,
-                },
-                "warnings": warnings.iter().take(10).collect::<Vec<_>>(),
-                "errors": [],
-            })
-        } else {
-            json!({
-                "ok": true,
-                "command": "inspect",
-                "file": file.to_string_lossy(),
-                "name": name,
-                "dimensions_mm": g.dimensions,
-                "bbox_min_mm": g.bbox_min,
-                "bbox_max_mm": g.bbox_max,
-                "volume_mm3": g.volume,
-                "centroid_mm": g.centroid,
-                "solids": g.solids,
-                "total_faces": report.total_faces,
-                "matched_faces": report.matched_faces,
-                "total_edges": report.total_edges,
-                "counts": {
-                    "planes": report.counts.planes,
-                    "cylinders": report.counts.cylinders,
-                    "cones": report.counts.cones,
-                    "tori": report.counts.tori,
-                    "spheres": report.counts.spheres,
-                    "other": report.counts.other,
-                },
-                "warnings": warnings,
-                "errors": [],
-            })
-        };
-        let map = payload.as_object_mut().unwrap();
-        if let Some(planes) = &report.planes {
-            map.insert(
-                "planes".into(),
-                if compact {
-                    json!(
-                        planes
-                            .iter()
-                            .map(|p| json!({
-                                "normal": p.normal,
-                                "offset_mm": p.offset_mm,
-                                "face_count": p.face_count,
-                                "total_area_mm2": p.total_area_mm2,
-                            }))
-                            .collect::<Vec<_>>()
-                    )
-                } else {
-                    json!(
-                        planes
-                            .iter()
-                            .map(|p| json!({
-                                "normal": p.normal,
-                                "offset_mm": p.offset_mm,
-                                "face_count": p.face_count,
-                                "face_ids": p.face_ids,
-                                "total_area_mm2": p.total_area_mm2,
-                                "bbox_min_mm": p.bbox_min_mm,
-                                "bbox_max_mm": p.bbox_max_mm,
-                            }))
-                            .collect::<Vec<_>>()
-                    )
-                },
-            );
-        }
-        if let Some(cylinders) = &report.cylinders {
-            map.insert(
-                "cylinders".into(),
-                if compact {
-                    json!(
-                        cylinders
-                            .iter()
-                            .map(|c| json!({
-                                "face_id": c.face_id,
-                                "center_mm": c.center_mm,
-                                "axis": c.axis,
-                                "radius_mm": c.radius_mm,
-                                "axial_span_mm": c.axial_span_mm,
-                                "sense": c.sense,
-                            }))
-                            .collect::<Vec<_>>()
-                    )
-                } else {
-                    json!(
-                        cylinders
-                            .iter()
-                            .map(|c| json!({
-                                "face_id": c.face_id,
-                                "center_mm": c.center_mm,
-                                "axis": c.axis,
-                                "radius_mm": c.radius_mm,
-                                "axial_span_mm": c.axial_span_mm,
-                                "area_mm2": c.area_mm2,
-                                "bbox_min_mm": c.bbox_min_mm,
-                                "bbox_max_mm": c.bbox_max_mm,
-                                "sense": c.sense,
-                            }))
-                            .collect::<Vec<_>>()
-                    )
-                },
-            );
-        }
-        if let Some(cones) = &report.cones {
-            map.insert(
-                "cones".into(),
-                if compact {
-                    json!(
-                        cones
-                            .iter()
-                            .map(|c| json!({
-                                "face_id": c.face_id,
-                                "origin_mm": c.origin_mm,
-                                "axis": c.axis,
-                                "radius_mm": c.radius_mm,
-                                "half_angle_deg": c.half_angle_deg,
-                                "sense": c.sense,
-                            }))
-                            .collect::<Vec<_>>()
-                    )
-                } else {
-                    json!(
-                        cones
-                            .iter()
-                            .map(|c| json!({
-                                "face_id": c.face_id,
-                                "origin_mm": c.origin_mm,
-                                "axis": c.axis,
-                                "radius_mm": c.radius_mm,
-                                "half_angle_deg": c.half_angle_deg,
-                                "axial_span_mm": c.axial_span_mm,
-                                "area_mm2": c.area_mm2,
-                                "bbox_min_mm": c.bbox_min_mm,
-                                "bbox_max_mm": c.bbox_max_mm,
-                                "sense": c.sense,
-                            }))
-                            .collect::<Vec<_>>()
-                    )
-                },
-            );
-        }
-        if let Some(tori) = &report.tori {
-            map.insert(
-                "tori".into(),
-                if compact {
-                    json!(
-                        tori.iter()
-                            .map(|t| json!({
-                                "face_id": t.face_id,
-                                "center_mm": t.center_mm,
-                                "major_radius_mm": t.major_radius_mm,
-                                "minor_radius_mm": t.minor_radius_mm,
-                                "sense": t.sense,
-                            }))
-                            .collect::<Vec<_>>()
-                    )
-                } else {
-                    json!(
-                        tori.iter()
-                            .map(|t| json!({
-                                "face_id": t.face_id,
-                                "center_mm": t.center_mm,
-                                "axis": t.axis,
-                                "major_radius_mm": t.major_radius_mm,
-                                "minor_radius_mm": t.minor_radius_mm,
-                                "axial_span_mm": t.axial_span_mm,
-                                "area_mm2": t.area_mm2,
-                                "bbox_min_mm": t.bbox_min_mm,
-                                "bbox_max_mm": t.bbox_max_mm,
-                                "sense": t.sense,
-                            }))
-                            .collect::<Vec<_>>()
-                    )
-                },
-            );
-        }
-        if let Some(edges) = &report.edges {
-            map.insert(
-                "edges".into(),
-                if compact {
-                    json!(
-                        edges
-                            .iter()
-                            .map(|e| json!({
-                                "edge_id": e.edge_id,
-                                "midpoint_mm": e.midpoint_mm,
-                                "length_mm": e.length_mm,
-                                "curve_kind": e.curve_kind,
-                                "radius_mm": e.radius_mm,
-                                "dihedral_deg": e.dihedral_deg,
-                                "sharp": e.sharp,
-                            }))
-                            .collect::<Vec<_>>()
-                    )
-                } else {
-                    json!(
-                        edges
-                            .iter()
-                            .map(|e| json!({
-                                "edge_id": e.edge_id,
-                                "midpoint_mm": e.midpoint_mm,
-                                "start_mm": e.start_mm,
-                                "end_mm": e.end_mm,
-                                "length_mm": e.length_mm,
-                                "curve_kind": e.curve_kind,
-                                "radius_mm": e.radius_mm,
-                                "dihedral_deg": e.dihedral_deg,
-                                "sharp": e.sharp,
-                                "adjacent_face_ids": e.adjacent_face_ids,
-                                "adjacent_normals": e.adjacent_normals,
-                            }))
-                            .collect::<Vec<_>>()
-                    )
-                },
-            );
-        }
-        if let Some(stacks) = &report.coaxial_stacks {
-            map.insert(
-                "coaxial_stacks".into(),
-                if compact {
-                    json!(
-                        stacks
-                            .iter()
-                            .map(|s| json!({
-                                "axis_origin_mm": s.axis_origin_mm,
-                                "axis": s.axis,
-                                "kind": s.kind,
-                                "through": s.through,
-                                "axial_span_mm": s.axial_span_mm,
-                                "segment_count": s.segments.len(),
-                            }))
-                            .collect::<Vec<_>>()
-                    )
-                } else {
-                    coaxial_stacks_json(stacks)
-                },
-            );
-        }
-        if let Some(blends) = &report.blend_chains {
-            map.insert(
-                "blend_chains".into(),
-                if compact {
-                    json!(
-                        blends
-                            .iter()
-                            .map(|c| json!({
-                                "radius_mm": c.radius_mm,
-                                "sense": c.sense,
-                                "face_count": c.face_ids.len(),
-                                "centroid_mm": c.centroid_mm,
-                            }))
-                            .collect::<Vec<_>>()
-                    )
-                } else {
-                    blend_chains_json(blends)
-                },
-            );
-        }
-        if let Some(cavities) = &report.cavity_pairings {
-            map.insert(
-                "cavity_pairings".into(),
-                if compact {
-                    json!(
-                        cavities
-                            .iter()
-                            .map(|p| json!({
-                                "axis_normal": p.axis_normal,
-                                "cap_thickness_mm": p.cap_thickness_mm,
-                                "outer_kind": p.outer_kind,
-                                "inner_kind": p.inner_kind,
-                            }))
-                            .collect::<Vec<_>>()
-                    )
-                } else {
-                    cavity_pairings_json(cavities)
-                },
-            );
-        }
+        let payload = inspect_payload_json(file, name, g, report, warnings, compact);
         println!("{payload}");
         return;
     }
@@ -1447,7 +1552,7 @@ struct DiffView<'a> {
     compact: bool,
 }
 
-fn print_diff(v: &DiffView<'_>) {
+pub(crate) fn diff_payload_json(v: &DiffView<'_>) -> serde_json::Value {
     let DiffView {
         file_a,
         file_b,
@@ -1456,7 +1561,7 @@ fn print_diff(v: &DiffView<'_>) {
         ranked,
         render_output,
         warnings,
-        as_json,
+        as_json: _,
         compact,
     } = *v;
     #[cfg(feature = "survey")]
@@ -1465,71 +1570,93 @@ fn print_diff(v: &DiffView<'_>) {
     #[cfg(not(feature = "survey"))]
     let unchanged = diff.unchanged;
 
-    if as_json {
-        let mut payload = if compact {
-            json!({
-                "ok": true,
-                "command": "diff",
-                "file_a": file_a.to_string_lossy(),
-                "file_b": file_b.to_string_lossy(),
-                "unchanged": unchanged,
-                "delta_volume_mm3": diff.delta_volume_mm3,
-                "delta_bbox_min_mm": diff.delta_bbox_min_mm,
-                "delta_bbox_max_mm": diff.delta_bbox_max_mm,
-                "delta_faces": diff.delta_faces,
-                "delta_solids": diff.delta_solids,
-                "changed_region_bbox_mm": diff.changed_region_bbox_mm,
-                "added_surface_count": diff.added_surfaces.len(),
-                "removed_surface_count": diff.removed_surfaces.len(),
-                "added_surfaces": diff.added_surfaces.iter().take(10).map(|s| &s.summary).collect::<Vec<_>>(),
-                "removed_surfaces": diff.removed_surfaces.iter().take(10).map(|s| &s.summary).collect::<Vec<_>>(),
-                "warnings": warnings.iter().take(10).collect::<Vec<_>>(),
-                "errors": [],
-            })
-        } else {
-            json!({
-                "ok": true,
-                "command": "diff",
-                "file_a": file_a.to_string_lossy(),
-                "file_b": file_b.to_string_lossy(),
-                "unchanged": unchanged,
-                "delta_volume_mm3": diff.delta_volume_mm3,
-                "delta_bbox_min_mm": diff.delta_bbox_min_mm,
-                "delta_bbox_max_mm": diff.delta_bbox_max_mm,
-                "delta_faces": diff.delta_faces,
-                "delta_solids": diff.delta_solids,
-                "changed_region_bbox_mm": diff.changed_region_bbox_mm,
-                "added_surfaces": diff.added_surfaces.iter().map(surface_change_json).collect::<Vec<_>>(),
-                "removed_surfaces": diff.removed_surfaces.iter().map(surface_change_json).collect::<Vec<_>>(),
-                "warnings": warnings,
-                "errors": [],
-            })
-        };
-        let map = payload.as_object_mut().unwrap();
-        #[cfg(feature = "survey")]
-        if let Some(r) = ranked {
+    let mut payload = if compact {
+        json!({
+            "ok": true,
+            "command": "diff",
+            "file_a": file_a.to_string_lossy(),
+            "file_b": file_b.to_string_lossy(),
+            "unchanged": unchanged,
+            "delta_volume_mm3": diff.delta_volume_mm3,
+            "delta_bbox_min_mm": diff.delta_bbox_min_mm,
+            "delta_bbox_max_mm": diff.delta_bbox_max_mm,
+            "delta_faces": diff.delta_faces,
+            "delta_solids": diff.delta_solids,
+            "changed_region_bbox_mm": diff.changed_region_bbox_mm,
+            "added_surface_count": diff.added_surfaces.len(),
+            "removed_surface_count": diff.removed_surfaces.len(),
+            "added_surfaces": diff.added_surfaces.iter().take(10).map(|s| &s.summary).collect::<Vec<_>>(),
+            "removed_surfaces": diff.removed_surfaces.iter().take(10).map(|s| &s.summary).collect::<Vec<_>>(),
+            "warnings": warnings.iter().take(10).collect::<Vec<_>>(),
+            "errors": [],
+        })
+    } else {
+        json!({
+            "ok": true,
+            "command": "diff",
+            "file_a": file_a.to_string_lossy(),
+            "file_b": file_b.to_string_lossy(),
+            "unchanged": unchanged,
+            "delta_volume_mm3": diff.delta_volume_mm3,
+            "delta_bbox_min_mm": diff.delta_bbox_min_mm,
+            "delta_bbox_max_mm": diff.delta_bbox_max_mm,
+            "delta_faces": diff.delta_faces,
+            "delta_solids": diff.delta_solids,
+            "changed_region_bbox_mm": diff.changed_region_bbox_mm,
+            "added_surfaces": diff.added_surfaces.iter().map(surface_change_json).collect::<Vec<_>>(),
+            "removed_surfaces": diff.removed_surfaces.iter().map(surface_change_json).collect::<Vec<_>>(),
+            "warnings": warnings,
+            "errors": [],
+        })
+    };
+    let map = payload.as_object_mut().unwrap();
+    #[cfg(feature = "survey")]
+    if let Some(r) = ranked {
+        map.insert(
+            "analysis".into(),
+            if compact {
+                cli_survey::ranked_diff_compact_json(r)
+            } else {
+                cli_survey::ranked_diff_json(r)
+            },
+        );
+    }
+    if let Some((path, ro)) = render_output {
+        map.insert("render_output".into(), json!(path.to_string_lossy()));
+        map.insert("view".into(), json!(ro.view.as_str()));
+        if !ro.clips.is_empty() {
             map.insert(
-                "analysis".into(),
-                if compact {
-                    cli_survey::ranked_diff_compact_json(r)
-                } else {
-                    cli_survey::ranked_diff_json(r)
-                },
+                "clips".into(),
+                json!(ro.clips.iter().map(|c| c.to_spec()).collect::<Vec<_>>()),
             );
         }
-        if let Some((path, ro)) = render_output {
-            map.insert("render_output".into(), json!(path.to_string_lossy()));
-            map.insert("view".into(), json!(ro.view.as_str()));
-            if !ro.clips.is_empty() {
-                map.insert(
-                    "clips".into(),
-                    json!(ro.clips.iter().map(|c| c.to_spec()).collect::<Vec<_>>()),
-                );
-            }
-            if let Some(mpp) = ro.mm_per_px {
-                map.insert("mm_per_px".into(), json!(mpp));
-            }
+        if let Some(mpp) = ro.mm_per_px {
+            map.insert("mm_per_px".into(), json!(mpp));
         }
+    }
+    payload
+}
+
+fn print_diff(v: &DiffView<'_>) {
+    let DiffView {
+        file_a,
+        file_b,
+        diff,
+        #[cfg(feature = "survey")]
+        ranked,
+        render_output,
+        warnings: _,
+        as_json,
+        compact: _,
+    } = *v;
+    #[cfg(feature = "survey")]
+    let unchanged = diff.unchanged
+        && !ranked.is_some_and(|r| r.verdict == "changed" || r.pmi_diff.has_pmi_changes);
+    #[cfg(not(feature = "survey"))]
+    let unchanged = diff.unchanged;
+
+    if as_json {
+        let payload = diff_payload_json(v);
         println!("{payload}");
         return;
     }
@@ -1706,6 +1833,8 @@ fn load_any(
 
 mod cli_audit;
 mod cli_docs;
+mod cli_mcp;
+mod cli_session;
 #[cfg(feature = "survey")]
 mod cli_survey;
 mod diagnostics;
@@ -2569,6 +2698,38 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if matches!(o.cmd.as_str(), "mcp" | "session" | "daemon") {
+        let max_cache_bytes = o
+            .max_cache_mb
+            .map(|mb| mb.saturating_mul(1024 * 1024))
+            .unwrap_or(partup::DEFAULT_MAX_BYTES);
+        let res = match o.cmd.as_str() {
+            "mcp" => cli_mcp::run_mcp_stdio(max_cache_bytes, o.max_import_bytes),
+            "session" => {
+                if let Some(sock) = &o.socket {
+                    cli_session::run_unix_client(sock)
+                } else {
+                    cli_session::run_stdio_session(max_cache_bytes, o.max_import_bytes)
+                }
+            }
+            "daemon" => {
+                let sock = o
+                    .socket
+                    .clone()
+                    .unwrap_or_else(cli_session::default_daemon_socket_path);
+                let idle_secs = o.idle_secs.unwrap_or(900);
+                cli_session::run_unix_daemon(&sock, idle_secs, max_cache_bytes, o.max_import_bytes)
+            }
+            _ => unreachable!(),
+        };
+        return match res {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     match run(&o) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,

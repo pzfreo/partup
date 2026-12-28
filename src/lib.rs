@@ -32,7 +32,7 @@ pub use audit::{
     WallMeasurement,
 };
 pub use brep_analysis::{BlendChain, CavityPairing, CoaxialSegment, CoaxialStack};
-pub use cache::{BuildStats, IncrementalCache};
+pub use cache::{BuildStats, DEFAULT_MAX_BYTES, DEFAULT_MAX_ENTRIES, IncrementalCache};
 pub use error::{Error, ErrorKind, Location, NearestEdge, NearestFace, Result, SelectorCandidate};
 pub use eval::{
     CompileOptions, check_preamble, compile, compile_at, compile_at_report,
