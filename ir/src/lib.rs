@@ -118,6 +118,14 @@ pub struct Oval {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct ArcRun {
+    pub center: Point,
+    pub radius: f64,
+    pub start: f64,
+    pub sweep: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct PathRun {
     pub points: Vec<Point>,
     pub smooth_start: bool,
@@ -125,6 +133,8 @@ pub struct PathRun {
     /// Use centripetal not-a-knot cubic interpolation for unconstrained open splines
     /// (established for Partdown 3 multi-station path splines).
     pub centripetal: bool,
+    /// Optional circular arc geometry when this run represents `arc(...)` in a mixed path.
+    pub arc: Option<ArcRun>,
 }
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
@@ -238,6 +248,13 @@ pub enum Motion {
         data: std::sync::Arc<[u8]>,
         origin: Option<Box<Frame>>,
         scale: [f64; 3],
+    },
+    StepSheet {
+        data: std::sync::Arc<[u8]>,
+        origin: Option<Box<Frame>>,
+        scale: Option<[f64; 3]>,
+        thick_front: f64,
+        thick_back: f64,
     },
     StepFile(std::sync::Arc<[u8]>, Option<f64>),
     Precision(Box<precise::Precision>),

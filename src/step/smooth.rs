@@ -49,12 +49,21 @@ pub(super) type Aliases = std::collections::BTreeMap<String, Vec<String>>;
 pub(super) fn outline(runs: &[PathRun], aliases: Option<&mut Aliases>) -> StepResult<Profile> {
     enum RawSeg {
         Line(Vec2, Vec2, String),
+        Arc(Vec2, f64, f64, f64, String),
         Spline(BSpline, String),
     }
     let mut raw = Vec::with_capacity(runs.len());
     for (i, run) in runs.iter().enumerate() {
         let label = format!("curve_{i}");
-        if let [a, b] = run.points.as_slice() {
+        if let Some(arc) = &run.arc {
+            raw.push(RawSeg::Arc(
+                Vec2::new(arc.center[0], arc.center[1]),
+                arc.radius,
+                arc.start,
+                arc.sweep,
+                label,
+            ));
+        } else if let [a, b] = run.points.as_slice() {
             raw.push(RawSeg::Line(
                 Vec2::new(a[0], a[1]),
                 Vec2::new(b[0], b[1]),
@@ -116,6 +125,9 @@ pub(super) fn outline(runs: &[PathRun], aliases: Option<&mut Aliases>) -> StepRe
         .into_iter()
         .map(|seg| match seg {
             RawSeg::Line(a, b, label) => NamedSegment::line(a, b, &label),
+            RawSeg::Arc(center, radius, start, sweep, label) => {
+                NamedSegment::arc(center, radius, start, sweep, &label)
+            }
             RawSeg::Spline(curve, label) => NamedSegment::new(
                 springrep::profile::Segment::Spline {
                     curve,
@@ -154,9 +166,19 @@ pub(super) fn interpolate(runs: &[PathRun], i: usize) -> StepResult<BSpline> {
     if !run.smooth_start && !run.smooth_end {
         return Ok(base);
     }
-    let direction = |j: usize| -> StepResult<Vec3> {
-        let [a, b] = runs[j % runs.len()].points.as_slice() else {
-            return Err("smooth endpoint needs a line neighbour".into());
+    let direction = |j: usize, at_end: bool| -> StepResult<Vec3> {
+        let neighbour = &runs[j % runs.len()];
+        if let Some(arc) = &neighbour.arc {
+            let theta = if at_end {
+                arc.start + arc.sweep
+            } else {
+                arc.start
+            };
+            let sign = arc.sweep.signum();
+            return Ok(Vec3::new(-theta.sin() * sign, theta.cos() * sign, 0.));
+        }
+        let [a, b] = neighbour.points.as_slice() else {
+            return Err("smooth endpoint needs a line or arc neighbour".into());
         };
         Vec3::new(b[0] - a[0], b[1] - a[1], 0.)
             .unit()
@@ -168,10 +190,10 @@ pub(super) fn interpolate(runs: &[PathRun], i: usize) -> StepResult<BSpline> {
     // Rotate only the requested end derivatives. Preserve the Bessel speed
     // and the opposite boundary condition, then refit all interior samples.
     if run.smooth_start {
-        c[1] = c[0] + direction(i + runs.len() - 1)? * c[0].dist(c[1]);
+        c[1] = c[0] + direction(i + runs.len() - 1, true)? * c[0].dist(c[1]);
     }
     if run.smooth_end {
-        c[n] = c[n + 1] - direction(i + 1)? * c[n + 1].dist(c[n]);
+        c[n] = c[n + 1] - direction(i + 1, false)? * c[n + 1].dist(c[n]);
     }
     // At each simple interior knot the three nonzero cubic basis
     // weights give one row of a tridiagonal system for c[2..n].
@@ -688,12 +710,14 @@ mod tests {
                 smooth_start: false,
                 smooth_end: false,
                 centripetal: false,
+                arc: None,
             },
             PathRun {
                 points: vec![[7., 10.], [0., 0.]],
                 smooth_start: false,
                 smooth_end: false,
                 centripetal: false,
+                arc: None,
             },
         ];
         let curve = interpolate(&runs, 0).unwrap();
@@ -739,6 +763,7 @@ mod tests {
             smooth_start: false,
             smooth_end: false,
             centripetal: false,
+            arc: None,
         }];
         assert!(interpolate(&bad, 0).is_err());
 
@@ -749,18 +774,21 @@ mod tests {
                 smooth_start: false,
                 smooth_end: false,
                 centripetal: false,
+                arc: None,
             },
             PathRun {
                 points: pts.to_vec(),
                 smooth_start: true,
                 smooth_end: false,
                 centripetal: false,
+                arc: None,
             },
             PathRun {
                 points: vec![[7., 10.], [-4., 0.]],
                 smooth_start: false,
                 smooth_end: false,
                 centripetal: false,
+                arc: None,
             },
         ];
         let smooth_curve = interpolate(&smooth_runs, 1).unwrap();
@@ -790,12 +818,14 @@ mod tests {
                 smooth_start: false,
                 smooth_end: false,
                 centripetal: true,
+                arc: None,
             },
             PathRun {
                 points: vec![[0., 4.], [24., 3.]],
                 smooth_start: false,
                 smooth_end: false,
                 centripetal: true,
+                arc: None,
             },
         ];
         let v2_runs = vec![
@@ -804,12 +834,14 @@ mod tests {
                 smooth_start: false,
                 smooth_end: false,
                 centripetal: false,
+                arc: None,
             },
             PathRun {
                 points: vec![[0., 4.], [24., 3.]],
                 smooth_start: false,
                 smooth_end: false,
                 centripetal: false,
+                arc: None,
             },
         ];
         let c3 = interpolate(&v3_runs, 0).unwrap();
@@ -953,6 +985,7 @@ mod tests {
             smooth_start: false,
             smooth_end: false,
             centripetal: false,
+            arc: None,
         };
         // 3 spans: two C³ halves of y = 2.5 - x²/10 from (5,0) to (-5,0) plus one lower span
         // from (-5,0) back to (5,0). Merging the upper two leaves 2 edges (never collapses to 1).

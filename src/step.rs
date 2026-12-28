@@ -23,6 +23,7 @@ mod rolling;
 mod scallop;
 mod select;
 mod separated;
+mod sheet_import;
 mod smooth;
 mod support;
 mod transition;
@@ -619,6 +620,61 @@ fn sweep_with(
         let stock = read_step_part(data, &model.feature)?;
         return apply_origin_scale(stock, origin.as_deref(), Some(*scale));
     }
+    if let Motion::StepSheet {
+        data,
+        origin,
+        scale,
+        thick_front,
+        thick_back,
+    } = &model.motion
+    {
+        let sheet = sheet_import::read_step_sheet(data, &model.feature)?;
+        let (front, back) = match scale {
+            Some([sx, sy, sz]) => {
+                if (sx - sy).abs() > 1e-12 || (sy - sz).abs() > 1e-12 {
+                    return Err("thickened STEP import does not support non-uniform scale".into());
+                }
+                (*thick_front / *sx, *thick_back / *sx)
+            }
+            None => (*thick_front, *thick_back),
+        };
+        let solid = if front > springrep::tol::LINEAR && back > springrep::tol::LINEAR {
+            // Offset to `-back` and thicken in one pass by `front + back` to avoid a
+            // coincident mid-surface Boolean union (and split NURBS side walls) when
+            // thickening symmetrically on both sides.
+            springrep::sheet::offset(&sheet, -back, &model.feature)
+                .and_then(|shifted| {
+                    springrep::sheet::thicken(
+                        &shifted,
+                        front + back,
+                        0.0,
+                        springrep::sheet::Corners::Sharp,
+                        &model.feature,
+                    )
+                })
+                .or_else(|_| {
+                    springrep::sheet::thicken(
+                        &sheet,
+                        front,
+                        back,
+                        springrep::sheet::Corners::Sharp,
+                        &model.feature,
+                    )
+                })?
+        } else {
+            springrep::sheet::thicken(
+                &sheet,
+                front,
+                back,
+                springrep::sheet::Corners::Sharp,
+                &model.feature,
+            )?
+        };
+        if origin.is_some() || scale.is_some() {
+            return apply_origin_scale(solid, origin.as_deref(), *scale);
+        }
+        return Ok(solid);
+    }
     if let Motion::Wrap(key) = &model.motion {
         return wrapped(model, target.ok_or("missing spherical stock")?, key);
     }
@@ -1097,6 +1153,7 @@ fn is_batchable_sweep(f: &SweepFeature, batch_op: Boolean, needed: &BTreeSet<&st
                 | Motion::ImportedScaled { .. }
                 | Motion::StepStock(..)
                 | Motion::StepStockScaled { .. }
+                | Motion::StepSheet { .. }
                 | Motion::Mesh(_)
         ),
         Boolean::Intersect => false,
@@ -1171,6 +1228,151 @@ fn read_step_part(data: &[u8], name: &str) -> StepResult<Brep> {
     Ok(part?)
 }
 
+// Fallback when a multi-solid operand fails a combined boolean (e.g., a spline
+// tube bridging two previously disjoint solids, #229): fold single-solid booleans
+// sequentially using exact set-algebra associativity/distributivity.
+fn recover_multi_solid_boolean(a: &Brep, b: &Brep, op: Boolean) -> Option<Brep> {
+    let a_ids: Vec<_> = a.solid_ids().collect();
+    let b_ids: Vec<_> = b.solid_ids().collect();
+    if a_ids.is_empty() || b_ids.is_empty() || (a_ids.len() <= 1 && b_ids.len() <= 1) {
+        return None;
+    }
+    let a_parts: Vec<Brep> = a_ids
+        .iter()
+        .map(|&id| boolean::solids_of(a, &[id]))
+        .collect();
+    let b_parts: Vec<Brep> = b_ids
+        .iter()
+        .map(|&id| boolean::solids_of(b, &[id]))
+        .collect();
+    let margin = 2.0 * (max_entity_tol(a) + max_entity_tol(b)) + 1e-3;
+    match op {
+        Boolean::Add => {
+            let add_two = |x: &Brep, y: &Brep| -> Option<Brep> {
+                boolean_result_inner(x, y, Boolean::Add)
+                    .or_else(|_| boolean_result_inner(y, x, Boolean::Add))
+                    .ok()
+            };
+            // Keep components as separate single-solid Breps so every kernel union
+            // runs on a single solid vs a single solid, merging touching components
+            // transitively as bridging solids arrive.
+            let fold_single = |items: &[Brep]| -> Option<Brep> {
+                let mut components: Vec<(Brep, springrep::math::Aabb)> = Vec::new();
+                for item in items {
+                    let mut cur = item.clone();
+                    let mut cur_bb = measure::bbox(&cur);
+                    let mut i = 0;
+                    while i < components.len() {
+                        if aabb_intersects(&components[i].1, &cur_bb, margin) {
+                            let (other, _) = components.swap_remove(i);
+                            cur = add_two(&cur, &other)?;
+                            if cur.solid_ids().count() > 1 {
+                                let parts: Vec<Brep> = cur
+                                    .solid_ids()
+                                    .map(|id| boolean::solids_of(&cur, &[id]))
+                                    .collect();
+                                for p in parts {
+                                    let bb = measure::bbox(&p);
+                                    components.push((p, bb));
+                                }
+                                cur = Brep::new();
+                                break;
+                            }
+                            cur_bb = measure::bbox(&cur);
+                            i = 0;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    if cur.solid_ids().next().is_some() {
+                        components.push((cur, cur_bb));
+                    }
+                }
+                let mut out = Brep::new();
+                for (comp, _) in components {
+                    out.append(&comp);
+                }
+                each_solid_valid(&out).then_some(out)
+            };
+            let mut fwd: Vec<Brep> = Vec::with_capacity(a_parts.len() + b_parts.len());
+            if b_parts.len() == 1 {
+                fwd.push(b_parts[0].clone());
+                fwd.extend(a_parts.iter().cloned());
+                if let Some(res) = fold_single(&fwd) {
+                    return Some(res);
+                }
+                let mut rev = Vec::with_capacity(fwd.len());
+                rev.push(b_parts[0].clone());
+                rev.extend(a_parts.into_iter().rev());
+                return fold_single(&rev);
+            }
+            if a_parts.len() == 1 {
+                fwd.push(a_parts[0].clone());
+                fwd.extend(b_parts.iter().cloned());
+                if let Some(res) = fold_single(&fwd) {
+                    return Some(res);
+                }
+                let mut rev = Vec::with_capacity(fwd.len());
+                rev.push(a_parts[0].clone());
+                rev.extend(b_parts.into_iter().rev());
+                return fold_single(&rev);
+            }
+            fwd.extend(b_parts.iter().cloned());
+            fwd.extend(a_parts.iter().cloned());
+            if let Some(res) = fold_single(&fwd) {
+                return Some(res);
+            }
+            let mut rev = Vec::with_capacity(fwd.len());
+            rev.extend(a_parts);
+            rev.extend(b_parts);
+            fold_single(&rev)
+        }
+        Boolean::Cut => {
+            let b_bbs: Vec<_> = b_parts.iter().map(measure::bbox).collect();
+            let mut out = Brep::new();
+            for s in &a_parts {
+                let mut cur = s.clone();
+                for (tool, tool_bb) in b_parts.iter().zip(&b_bbs) {
+                    if !aabb_intersects(&measure::bbox(&cur), tool_bb, margin) {
+                        continue;
+                    }
+                    cur = boolean_result_inner(&cur, tool, Boolean::Cut).ok()?;
+                    if cur.solid_ids().next().is_none() {
+                        break;
+                    }
+                }
+                if cur.solid_ids().next().is_some() {
+                    if !each_solid_valid(&cur) {
+                        return None;
+                    }
+                    out.append(&cur);
+                }
+            }
+            (out.solid_ids().next().is_none() || each_solid_valid(&out)).then_some(out)
+        }
+        Boolean::Intersect => {
+            let a_bbs: Vec<_> = a_parts.iter().map(measure::bbox).collect();
+            let b_bbs: Vec<_> = b_parts.iter().map(measure::bbox).collect();
+            let mut out = Brep::new();
+            for (s, s_bb) in a_parts.iter().zip(&a_bbs) {
+                for (tool, tool_bb) in b_parts.iter().zip(&b_bbs) {
+                    if !aabb_intersects(s_bb, tool_bb, margin) {
+                        continue;
+                    }
+                    let piece = boolean_result_inner(s, tool, Boolean::Intersect).ok()?;
+                    if piece.solid_ids().next().is_some() {
+                        if !each_solid_valid(&piece) {
+                            return None;
+                        }
+                        out.append(&piece);
+                    }
+                }
+            }
+            (out.solid_ids().next().is_none() || each_solid_valid(&out)).then_some(out)
+        }
+    }
+}
+
 // Empty is a valid intermediate set for independent sweep operations.
 fn boolean_result(a: &Brep, b: &Brep, op: Boolean) -> StepResult<Brep> {
     let solid_ids: Vec<_> = a.solid_ids().collect();
@@ -1201,14 +1403,15 @@ fn boolean_result(a: &Brep, b: &Brep, op: Boolean) -> StepResult<Brep> {
                 });
             }
             let sub_a = boolean::solids_of(a, &touched);
-            let mut out = boolean_result_inner(&sub_a, b, op)?;
+            let mut out = boolean_result_inner(&sub_a, b, op)
+                .or_else(|err| recover_multi_solid_boolean(&sub_a, b, op).ok_or(err))?;
             if op != Boolean::Intersect {
                 out.append(&boolean::solids_of(a, &untouched));
             }
             return Ok(out);
         }
     }
-    boolean_result_inner(a, b, op)
+    boolean_result_inner(a, b, op).or_else(|err| recover_multi_solid_boolean(a, b, op).ok_or(err))
 }
 
 fn boolean_result_inner(a: &Brep, b: &Brep, op: Boolean) -> StepResult<Brep> {
@@ -3048,13 +3251,27 @@ pub(crate) fn build_located_with_cache_opt(
                     }
                     faces.push(id);
                 }
-                let mut result = springrep::edit::shell(
+                let mut result = match springrep::edit::shell(
                     &solid,
                     &faces,
                     *wall,
                     springrep::edit::Wall::Inward,
                     name,
-                )?;
+                ) {
+                    Ok(res) => res,
+                    Err(err) => {
+                        if faces.is_empty()
+                            && op_index == 0
+                            && m.hole.is_none()
+                            && let Some(recovered) =
+                                revolve::closed_shell_cavity(&solid, &m.first, *wall, name)
+                        {
+                            recovered?
+                        } else {
+                            return Err(err.into());
+                        }
+                    }
+                };
                 if faces.is_empty() {
                     // The kernel can return unchanged stock if a thick wall
                     // consumes its cavity. Require a new closed inner boundary

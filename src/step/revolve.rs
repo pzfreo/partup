@@ -592,6 +592,521 @@ pub(super) fn recover_revolution_boolean(
     None
 }
 
+#[derive(Clone, Copy)]
+enum MeridianSeg {
+    Line {
+        a: Vec2,
+        b: Vec2,
+    },
+    Arc {
+        c: Vec2,
+        r: f64,
+        a0: f64,
+        sweep: f64,
+    },
+}
+
+impl MeridianSeg {
+    fn start(self) -> Vec2 {
+        match self {
+            Self::Line { a, .. } => a,
+            Self::Arc { c, r, a0, .. } => c + Vec2::new(a0.cos(), a0.sin()) * r,
+        }
+    }
+    fn end(self) -> Vec2 {
+        match self {
+            Self::Line { b, .. } => b,
+            Self::Arc { c, r, a0, sweep } => {
+                let t = a0 + sweep;
+                c + Vec2::new(t.cos(), t.sin()) * r
+            }
+        }
+    }
+    fn eval(self, u: f64) -> Vec2 {
+        match self {
+            Self::Line { a, b } => a + (b - a) * u,
+            Self::Arc { c, r, a0, sweep } => {
+                let t = a0 + sweep * u;
+                c + Vec2::new(t.cos(), t.sin()) * r
+            }
+        }
+    }
+    fn reversed(self) -> Self {
+        match self {
+            Self::Line { a, b } => Self::Line { a: b, b: a },
+            Self::Arc { c, r, a0, sweep } => Self::Arc {
+                c,
+                r,
+                a0: a0 + sweep,
+                sweep: -sweep,
+            },
+        }
+    }
+    fn signed_area(self) -> f64 {
+        let a = self.start();
+        let b = self.end();
+        let tri = 0.5 * (a.x * b.y - a.y * b.x);
+        match self {
+            Self::Line { .. } => tri,
+            Self::Arc { r, sweep, .. } => tri + 0.5 * r * r * (sweep - sweep.sin()),
+        }
+    }
+    fn dist_to(self, p: Vec2) -> f64 {
+        match self {
+            Self::Line { a, b } => {
+                let ab = b - a;
+                let len2 = ab.dot(ab);
+                if len2 <= 1e-24 {
+                    return p.dist(a);
+                }
+                let t = ((p - a).dot(ab) / len2).clamp(0., 1.);
+                p.dist(a + ab * t)
+            }
+            Self::Arc { c, r, a0, sweep } => {
+                let d = p - c;
+                let norm = d.norm();
+                if norm > 1e-12 {
+                    let ang = d.y.atan2(d.x);
+                    let delta = if sweep > 0. {
+                        (ang - a0).rem_euclid(TAU)
+                    } else {
+                        -((a0 - ang).rem_euclid(TAU))
+                    };
+                    if (sweep > 0. && delta <= sweep) || (sweep < 0. && delta >= sweep) {
+                        return (norm - r).abs();
+                    }
+                }
+                p.dist(self.start()).min(p.dist(self.end()))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum OffsetCarrier {
+    Line { a: Vec2, dir: Vec2 },
+    Circle { c: Vec2, r: f64, ccw: bool },
+}
+
+fn intersect_axis(carrier: OffsetCarrier, ref_pt: Vec2) -> Option<Vec2> {
+    match carrier {
+        OffsetCarrier::Line { a, dir } => {
+            if dir.x.abs() <= 1e-12 {
+                return None;
+            }
+            let t = -a.x / dir.x;
+            Some(Vec2::new(0., a.y + t * dir.y))
+        }
+        OffsetCarrier::Circle { c, r, .. } => {
+            let disc = r * r - c.x * c.x;
+            if disc <= LINEAR * LINEAR {
+                return None;
+            }
+            let dy = disc.sqrt();
+            let p1 = Vec2::new(0., c.y + dy);
+            let p2 = Vec2::new(0., c.y - dy);
+            Some(if p1.dist(ref_pt) <= p2.dist(ref_pt) {
+                p1
+            } else {
+                p2
+            })
+        }
+    }
+}
+
+fn intersect_carriers(c0: OffsetCarrier, c1: OffsetCarrier, hint: Vec2) -> Option<Vec2> {
+    let mut cands = Vec::new();
+    match (c0, c1) {
+        (OffsetCarrier::Line { a: a0, dir: d0 }, OffsetCarrier::Line { a: a1, dir: d1 }) => {
+            let denom = d0.x * d1.y - d0.y * d1.x;
+            if denom.abs() > 1e-12 {
+                let rhs = a1 - a0;
+                let t = (rhs.x * d1.y - rhs.y * d1.x) / denom;
+                cands.push(a0 + d0 * t);
+            }
+        }
+        (OffsetCarrier::Line { a, dir }, OffsetCarrier::Circle { c, r, .. })
+        | (OffsetCarrier::Circle { c, r, .. }, OffsetCarrier::Line { a, dir }) => {
+            let f = a - c;
+            let b = f.dot(dir);
+            let disc = b * b - (f.dot(f) - r * r);
+            if disc >= -1e-9 * r.max(1.) {
+                let s = disc.max(0.).sqrt();
+                cands.push(a + dir * (-b + s));
+                cands.push(a + dir * (-b - s));
+            }
+        }
+        (
+            OffsetCarrier::Circle { c: c0, r: r0, .. },
+            OffsetCarrier::Circle { c: c1, r: r1, .. },
+        ) => {
+            let delta = c1 - c0;
+            let d = delta.norm();
+            if d > 1e-12 && d <= r0 + r1 + 1e-7 && d >= (r0 - r1).abs() - 1e-7 {
+                let a = (r0 * r0 - r1 * r1 + d * d) / (2. * d);
+                let h2 = r0 * r0 - a * a;
+                if h2 >= -1e-9 * r0.max(1.) {
+                    let h = h2.max(0.).sqrt();
+                    let u = delta / d;
+                    let mid = c0 + u * a;
+                    let perp = Vec2::new(-u.y, u.x);
+                    cands.push(mid + perp * h);
+                    cands.push(mid - perp * h);
+                }
+            }
+        }
+    }
+    cands
+        .into_iter()
+        .min_by(|p, q| p.dist(hint).total_cmp(&q.dist(hint)))
+}
+
+/// Exact analytic inward-parallel meridian cavity fallback for closed `shell(wall: d)`
+/// on full-turn line-and-arc revolutions (e.g. tangent two-arc egg/ogive revolutions
+/// whose inner meridian meets the axis at a pointed pole, #211).
+pub(super) fn closed_shell_cavity(
+    solid: &Brep,
+    first: &crate::ir::SweepFeature,
+    wall: f64,
+    name: &str,
+) -> Option<StepResult<Brep>> {
+    use crate::ir::{Edge, Motion, Section};
+    use springrep::math::Frame;
+    use springrep::profile::{NamedSegment, Profile};
+
+    let Motion::Revolve {
+        ref placement,
+        origin,
+        direction,
+        radians,
+    } = first.motion
+    else {
+        return None;
+    };
+    if (radians.abs() - TAU).abs() > 1e-9 || wall <= LINEAR {
+        return None;
+    }
+    let Section::Contours(islands) = &first.section else {
+        return None;
+    };
+    if islands.len() != 1 || islands[0].len() != 1 {
+        return None;
+    }
+    let orig = Vec2::new(origin[0], origin[1]);
+    let unit2 = |v: Vec2| {
+        let n = v.norm();
+        (n > 1e-12 && n.is_finite()).then(|| v / n)
+    };
+    let e_z = unit2(Vec2::new(direction[0], direction[1]))?;
+    let mut e_r = Vec2::new(e_z.y, -e_z.x);
+    let to_rz = |p: [f64; 2], er: Vec2| -> Vec2 {
+        let d = Vec2::new(p[0], p[1]) - orig;
+        Vec2::new(d.dot(er), d.dot(e_z))
+    };
+    let mut min_r = f64::INFINITY;
+    let mut max_r = f64::NEG_INFINITY;
+    for edge in &islands[0][0] {
+        match *edge {
+            Edge::Line(a, b) => {
+                for p in [a, b] {
+                    let r = to_rz(p, e_r).x;
+                    min_r = min_r.min(r);
+                    max_r = max_r.max(r);
+                }
+            }
+            Edge::Arc {
+                center,
+                radius,
+                start,
+                sweep,
+            } => {
+                for k in 0..=4 {
+                    let t = start + sweep * (k as f64 / 4.);
+                    let p = [center[0] + radius * t.cos(), center[1] + radius * t.sin()];
+                    let r = to_rz(p, e_r).x;
+                    min_r = min_r.min(r);
+                    max_r = max_r.max(r);
+                }
+            }
+            _ => return None,
+        }
+    }
+    if min_r < -LINEAR && max_r > LINEAR {
+        return None;
+    }
+    if min_r < -LINEAR {
+        e_r = -e_r;
+    }
+    let det = e_r.x * e_z.y - e_r.y * e_z.x;
+    let mut loop_segs: Vec<MeridianSeg> = Vec::new();
+    for edge in &islands[0][0] {
+        match *edge {
+            Edge::Line(a, b) => {
+                let pa = to_rz(a, e_r);
+                let pb = to_rz(b, e_r);
+                if pa.dist(pb) > LINEAR {
+                    loop_segs.push(MeridianSeg::Line { a: pa, b: pb });
+                }
+            }
+            Edge::Arc {
+                center,
+                radius,
+                start,
+                sweep,
+            } => {
+                let c = to_rz(center, e_r);
+                let p0 = to_rz(
+                    [
+                        center[0] + radius * start.cos(),
+                        center[1] + radius * start.sin(),
+                    ],
+                    e_r,
+                );
+                let a0 = (p0.y - c.y).atan2(p0.x - c.x);
+                let s = if det >= 0. { sweep } else { -sweep };
+                loop_segs.push(MeridianSeg::Arc {
+                    c,
+                    r: radius,
+                    a0,
+                    sweep: s,
+                });
+            }
+            _ => return None,
+        }
+    }
+    let area: f64 = loop_segs.iter().map(|s| s.signed_area()).sum();
+    if area.abs() <= LINEAR {
+        return None;
+    }
+    if area < 0. {
+        loop_segs.reverse();
+        for s in &mut loop_segs {
+            *s = s.reversed();
+        }
+    }
+
+    // Extract the single contiguous non-axis meridian chain from bottom pole to top pole.
+    let is_axis_seg = |s: MeridianSeg| matches!(s, MeridianSeg::Line { a, b } if a.x.abs() <= LINEAR && b.x.abs() <= LINEAR);
+    let n = loop_segs.len();
+    let mut outer = Vec::new();
+    if let Some(axis_idx) = loop_segs.iter().position(|&s| is_axis_seg(s)) {
+        for k in 1..n {
+            let s = loop_segs[(axis_idx + k) % n];
+            if is_axis_seg(s) {
+                return None;
+            }
+            outer.push(s);
+        }
+    } else {
+        // Loop already closes on axis without an explicit axis edge (rare); rotate to start on axis.
+        let start_idx = loop_segs.iter().position(|s| s.start().x.abs() <= LINEAR)?;
+        for k in 0..n {
+            outer.push(loop_segs[(start_idx + k) % n]);
+        }
+    }
+    if outer.is_empty()
+        || outer.first()?.start().x.abs() > LINEAR
+        || outer.last()?.end().x.abs() > LINEAR
+        || outer.first()?.start().dist(outer.last()?.end()) <= LINEAR
+    {
+        return None;
+    }
+
+    // Compute exact inward offset carrier + un-trimmed offset endpoints for each segment.
+    let mut carriers = Vec::with_capacity(outer.len());
+    let mut raw_ends = Vec::with_capacity(outer.len());
+    for &seg in &outer {
+        match seg {
+            MeridianSeg::Line { a, b } => {
+                let d = unit2(b - a)?;
+                let n_in = Vec2::new(-d.y, d.x);
+                let oa = a + n_in * wall;
+                let ob = b + n_in * wall;
+                carriers.push(OffsetCarrier::Line { a: oa, dir: d });
+                raw_ends.push((oa, ob));
+            }
+            MeridianSeg::Arc { c, r, a0, sweep } => {
+                let r_in = if sweep > 0. { r - wall } else { r + wall };
+                if r_in <= LINEAR {
+                    return None;
+                }
+                let t1 = a0 + sweep;
+                let oa = c + Vec2::new(a0.cos(), a0.sin()) * r_in;
+                let ob = c + Vec2::new(t1.cos(), t1.sin()) * r_in;
+                carriers.push(OffsetCarrier::Circle {
+                    c,
+                    r: r_in,
+                    ccw: sweep > 0.,
+                });
+                raw_ends.push((oa, ob));
+            }
+        }
+    }
+
+    // Compute inner vertices: start pole on r=0, interior joins, end pole on r=0.
+    // Break pole tie-breaks against a slightly interior point so concave arcs tangent
+    // to the axis pick the interior pole rather than the exterior one.
+    let mut verts = Vec::with_capacity(outer.len() + 1);
+    let p_start = intersect_axis(carriers[0], outer[0].eval(1e-3))?;
+    verts.push(p_start);
+    for i in 1..outer.len() {
+        let prev_end = raw_ends[i - 1].1;
+        let next_start = raw_ends[i].0;
+        let v = if prev_end.dist(next_start) <= 1e-6 {
+            (prev_end + next_start) * 0.5
+        } else {
+            let hint = (prev_end + next_start) * 0.5;
+            intersect_carriers(carriers[i - 1], carriers[i], hint)?
+        };
+        if v.x <= LINEAR {
+            return None;
+        }
+        verts.push(v);
+    }
+    let p_end = intersect_axis(*carriers.last()?, outer.last()?.eval(1. - 1e-3))?;
+    verts.push(p_end);
+    if p_end.y <= p_start.y + LINEAR {
+        return None;
+    }
+
+    // Build trimmed inner meridian segments in (r, z) and validate clearance from outer meridian.
+    let mut inner_rz = Vec::with_capacity(outer.len());
+    for i in 0..outer.len() {
+        let a = verts[i];
+        let b = verts[i + 1];
+        if a.dist(b) <= LINEAR {
+            return None;
+        }
+        let seg = match carriers[i] {
+            OffsetCarrier::Line { dir, .. } => {
+                if (b - a).dot(dir) <= LINEAR {
+                    return None;
+                }
+                MeridianSeg::Line { a, b }
+            }
+            OffsetCarrier::Circle { c, r, ccw } => {
+                let a0 = (a.y - c.y).atan2(a.x - c.x);
+                let a1 = (b.y - c.y).atan2(b.x - c.x);
+                let sweep = if ccw {
+                    (a1 - a0).rem_euclid(TAU)
+                } else {
+                    -((a0 - a1).rem_euclid(TAU))
+                };
+                let orig_sweep = match outer[i] {
+                    MeridianSeg::Arc { sweep: s, .. } => s.abs(),
+                    MeridianSeg::Line { .. } => return None,
+                };
+                if sweep.abs() <= 1e-9
+                    || sweep.abs() >= TAU - 1e-6
+                    || sweep.abs() > orig_sweep + std::f64::consts::PI * 0.5
+                {
+                    return None;
+                }
+                MeridianSeg::Arc { c, r, a0, sweep }
+            }
+        };
+        for k in 0..=8 {
+            let pt = seg.eval(k as f64 / 8.);
+            if k > 0 && k < 8 && pt.x <= LINEAR {
+                return None;
+            }
+            let min_d = outer
+                .iter()
+                .map(|o| o.dist_to(pt))
+                .fold(f64::INFINITY, f64::min);
+            if min_d < wall - 1e-4 {
+                return None;
+            }
+        }
+        inner_rz.push(seg);
+    }
+
+    // Map inner meridian back to sketch (u, v) and build the cavity Profile.
+    let to_uv = |p: Vec2| orig + e_r * p.x + e_z * p.y;
+    let mut profile_edges = Vec::with_capacity(inner_rz.len() + 1);
+    for seg in &inner_rz {
+        match *seg {
+            MeridianSeg::Line { a, b } => {
+                profile_edges.push(NamedSegment::line(
+                    to_uv(a),
+                    to_uv(b),
+                    springrep::topo::FaceName::INNER,
+                ));
+            }
+            MeridianSeg::Arc { c, r, a0: _, sweep } => {
+                let cu = to_uv(c);
+                let pu = to_uv(seg.start());
+                let uv_a0 = (pu.y - cu.y).atan2(pu.x - cu.x);
+                let uv_sweep = if det >= 0. { sweep } else { -sweep };
+                profile_edges.push(NamedSegment::arc(
+                    cu,
+                    r,
+                    uv_a0,
+                    uv_sweep,
+                    springrep::topo::FaceName::INNER,
+                ));
+            }
+        }
+    }
+    profile_edges.push(NamedSegment::line(to_uv(p_end), to_uv(p_start), "axis"));
+
+    let build = || -> StepResult<Brep> {
+        let profile = Profile::outline(profile_edges).normalized()?;
+        let base_world = if let Some(f) = placement {
+            let z = Vec3::new(f.z[0], f.z[1], f.z[2]);
+            let o = Vec3::new(f.origin[0], f.origin[1], f.origin[2]) + z * first.base;
+            Frame::new(o, z, Vec3::new(f.x[0], f.x[1], f.x[2]))?
+        } else {
+            let w = first.plane.world([0., 0.], first.base);
+            let z = first.plane.world([0., 0.], 1.);
+            let x = first.plane.world([1., 0.], 0.);
+            Frame::new(
+                Vec3::new(w[0], w[1], w[2]),
+                Vec3::new(z[0], z[1], z[2]),
+                Vec3::new(x[0], x[1], x[2]),
+            )?
+        };
+        let (base, xform) = if placement.is_some() {
+            let local = Frame::new(Vec3::ZERO, Vec3::Z, Vec3::X)?;
+            let (x, y, z) = (base_world.x, base_world.y, base_world.z);
+            let t = Transform::rigid(
+                [[x.x, y.x, z.x], [x.y, y.y, z.y], [x.z, y.z, z.z]],
+                base_world.origin,
+            )?;
+            (local, Some(t))
+        } else {
+            (base_world, None)
+        };
+        let axis_origin_3d = base.origin + base.x * origin[0] + base.y * origin[1];
+        let axis_dir_3d = (base.x * direction[0] + base.y * direction[1])
+            .unit()
+            .ok_or("zero revolution axis")?;
+        let mut cavity =
+            springrep::sweep::revolve(&profile, &base, axis_origin_3d, axis_dir_3d, TAU, name)?;
+        if let Some(t) = xform {
+            cavity.transform(&t);
+        }
+        if !springrep::check::check(&cavity).is_empty() {
+            return Err("invalid revolution cavity".into());
+        }
+        let v_solid = measure::volume(solid);
+        let a_solid = measure::area(solid);
+        let v_cav = measure::volume(&cavity);
+        if v_cav <= LINEAR || v_cav >= v_solid - LINEAR {
+            return Err("degenerate revolution cavity".into());
+        }
+        let out = springrep::boolean::difference(solid, &cavity)?;
+        if !springrep::check::check(&out).is_empty() {
+            return Err("invalid shelled revolution".into());
+        }
+        if (measure::volume(&out) - (v_solid - v_cav)).abs() > LINEAR * a_solid.max(1.) * 10. {
+            return Err("shelled revolution volume mismatch".into());
+        }
+        Ok(out)
+    };
+    Some(build())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1401,6 +1401,8 @@ fn history<'a, 'c>(
                     path,
                     origin,
                     scale,
+                    thick,
+                    side,
                 } => {
                     if !names.insert(name.clone()) {
                         return Err(Error::model(format!("duplicate feature {name}")));
@@ -1421,13 +1423,34 @@ fn history<'a, 'c>(
                         path,
                         max_import_bytes,
                     )?;
-                    let motion = match scale {
-                        Some(s) => Motion::StepStockScaled {
+                    let motion = if let Some(thick_expr) = thick {
+                        let t = length(thick_expr, env)?;
+                        if !t.is_finite() || t <= 0. {
+                            return Err(Error::model(
+                                "import thickness must be a positive finite length",
+                            ));
+                        }
+                        let (thick_front, thick_back) = match side {
+                            Some(ThickSide::Inside) => (0., t),
+                            Some(ThickSide::Outside) => (t, 0.),
+                            Some(ThickSide::Both) | None => (t / 2., t / 2.),
+                        };
+                        Motion::StepSheet {
                             data,
                             origin: pose.map(Box::new),
-                            scale: s,
-                        },
-                        None => Motion::StepStock(data, pose.map(Box::new)),
+                            scale,
+                            thick_front,
+                            thick_back,
+                        }
+                    } else {
+                        match scale {
+                            Some(s) => Motion::StepStockScaled {
+                                data,
+                                origin: pose.map(Box::new),
+                                scale: s,
+                            },
+                            None => Motion::StepStock(data, pose.map(Box::new)),
+                        }
                     };
                     let f = SweepFeature {
                         feature: name.clone(),
@@ -2199,6 +2222,7 @@ fn history<'a, 'c>(
                                         | Motion::ImportedScaled { .. }
                                         | Motion::StepStock(..)
                                         | Motion::StepStockScaled { .. }
+                                        | Motion::StepSheet { .. }
                                         | Motion::Mesh(_)
                                 )
                         })

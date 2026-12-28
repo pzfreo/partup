@@ -1097,6 +1097,8 @@ pub fn parse(source: &str) -> Result<Part> {
                         let source = r.part_ref()?;
                         let mut origin = None;
                         let mut scale = None;
+                        let mut thick = None;
+                        let mut side = None;
                         while r.take(",") {
                             if r.take("origin") {
                                 if origin.is_some() {
@@ -1123,11 +1125,35 @@ pub fn parse(source: &str) -> Result<Part> {
                                 } else {
                                     ImportScale::Uniform(r.expr()?)
                                 });
+                            } else if r.take("thick") {
+                                if thick.is_some() {
+                                    return Err(r.error("duplicate import thick"));
+                                }
+                                r.expect(":")?;
+                                thick = Some(r.expr()?);
+                            } else if r.take("side") {
+                                if side.is_some() {
+                                    return Err(r.error("duplicate import side"));
+                                }
+                                r.expect(":")?;
+                                side = Some(match r.ident()? {
+                                    "inside" => ThickSide::Inside,
+                                    "outside" => ThickSide::Outside,
+                                    "both" => ThickSide::Both,
+                                    other => {
+                                        return Err(r.error(&format!(
+                                            "unsupported import side {other} (expected inside, outside, or both)"
+                                        )));
+                                    }
+                                });
                             } else {
-                                return Err(r.error("expected origin or scale"));
+                                return Err(r.error("expected origin, scale, thick, or side"));
                             }
                         }
                         r.expect(")")?;
+                        if side.is_some() && thick.is_none() {
+                            return Err(r.error("import side requires thick"));
+                        }
                         let statement = match source {
                             PartRef::File(path)
                                 if path.ends_with(".step") || path.ends_with(".stp") =>
@@ -1137,20 +1163,34 @@ pub fn parse(source: &str) -> Result<Part> {
                                     path,
                                     origin,
                                     scale,
+                                    thick,
+                                    side,
                                 }
                             }
-                            PartRef::File(path) if path.ends_with(".stl") => Statement::Mesh {
-                                name,
-                                path,
-                                origin,
-                                scale,
-                            },
-                            source => Statement::Import {
-                                name,
-                                source,
-                                origin,
-                                scale,
-                            },
+                            PartRef::File(path) if path.ends_with(".stl") => {
+                                if thick.is_some() {
+                                    return Err(r.error("mesh import does not support thick"));
+                                }
+                                Statement::Mesh {
+                                    name,
+                                    path,
+                                    origin,
+                                    scale,
+                                }
+                            }
+                            source => {
+                                if thick.is_some() {
+                                    return Err(
+                                        r.error("thick is only supported on STEP surface imports")
+                                    );
+                                }
+                                Statement::Import {
+                                    name,
+                                    source,
+                                    origin,
+                                    scale,
+                                }
+                            }
                         };
                         history.push(statement);
                     }
