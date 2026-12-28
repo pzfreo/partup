@@ -1813,22 +1813,71 @@ pub(crate) fn build(m: &Model) -> crate::Result<Brep> {
     build_located(m).map_err(|e| e.error)
 }
 
+type BuildOutput = (
+    Brep,
+    Option<Topology>,
+    usize,
+    crate::cache::CheckpointScope,
+    Vec<(usize, String)>,
+);
+
 pub(crate) fn build_allowing_empty(m: &Model) -> crate::Result<Brep> {
     build_located_with_cache_opt(m, crate::LanguageVersion::V2, None, true, None)
-        .map(|(b, _, _, _)| b)
+        .map(|(b, ..)| b)
         .map_err(|e| e.error)
 }
 
 pub(crate) fn build_located(m: &Model) -> Result<Brep, BuildError> {
-    build_located_with_cache(m, crate::LanguageVersion::V2, None).map(|(b, _, _, _)| b)
+    build_located_with_cache(m, crate::LanguageVersion::V2, None).map(|(b, ..)| b)
 }
 
 pub(crate) fn build_located_with_cache(
     m: &Model,
     version: crate::LanguageVersion,
     incremental: Option<&mut crate::cache::IncrementalCache>,
-) -> Result<(Brep, Option<Topology>, usize, crate::cache::CheckpointScope), BuildError> {
+) -> Result<BuildOutput, BuildError> {
     build_located_with_cache_opt(m, version, incremental, false, None)
+}
+
+/// Returns `true` only when a subtractive sketch cut tool is strictly disjoint
+/// from the stock and produced no faces in `after` (never mistaking a tiny real
+/// cut for a miss).
+fn cut_missed_stock(stock: &Brep, tool: &Brep, after: &Brep, feature: &str) -> bool {
+    if stock.solid_ids().next().is_none() || tool.solid_ids().next().is_none() {
+        return false;
+    }
+    if after
+        .face_ids()
+        .any(|id| after.face(id).names.iter().any(|n| n.feature == feature))
+    {
+        return false;
+    }
+    let bb_stock = measure::bbox(stock);
+    let bb_tool = measure::bbox(tool);
+    if !aabb_intersects(&bb_stock, &bb_tool, 0.0) {
+        return true;
+    }
+    let s_ids: Vec<_> = stock.solid_ids().collect();
+    let t_ids: Vec<_> = tool.solid_ids().collect();
+    if s_ids.len() == 1 && t_ids.len() == 1 {
+        return matches!(
+            springrep::overlap::between(stock, tool),
+            Ok(springrep::overlap::Meeting::Apart(_))
+        );
+    }
+    for sid in &s_ids {
+        let s_part = boolean::solids_of(stock, &[*sid]);
+        for tid in &t_ids {
+            let t_part = boolean::solids_of(tool, &[*tid]);
+            if !matches!(
+                springrep::overlap::between(&s_part, &t_part),
+                Ok(springrep::overlap::Meeting::Apart(_))
+            ) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn can_continue_empty_after(next: Option<&Operation>, allow_empty: bool) -> bool {
@@ -1855,7 +1904,7 @@ pub(crate) fn build_located_with_cache_opt(
     mut incremental: Option<&mut crate::cache::IncrementalCache>,
     allow_empty: bool,
     siblings: Option<&support::SiblingSolids>,
-) -> Result<(Brep, Option<Topology>, usize, crate::cache::CheckpointScope), BuildError> {
+) -> Result<BuildOutput, BuildError> {
     use crate::cache::CheckpointScope;
     let first_err = |e: StepError| BuildError {
         op_index: None,
@@ -1870,7 +1919,7 @@ pub(crate) fn build_located_with_cache_opt(
             inc.record_executed(1 + m.following.len());
         }
         return sculpt::sample(m)
-            .map(|b| (b, None, 0, CheckpointScope::Any))
+            .map(|b| (b, None, 0, CheckpointScope::Any, Vec::new()))
             .map_err(first_err);
     }
     if matches!(m.first.motion, Motion::Sculpt { .. }) {
@@ -1879,7 +1928,7 @@ pub(crate) fn build_located_with_cache_opt(
             inc.record_executed(1 + m.following.len());
         }
         return sculpt::build(m)
-            .map(|b| (b, None, 0, CheckpointScope::Any))
+            .map(|b| (b, None, 0, CheckpointScope::Any, Vec::new()))
             .map_err(first_err);
     }
     let cacheable_stock = !matches!(m.first.motion, Motion::Mesh(_));
@@ -1909,6 +1958,7 @@ pub(crate) fn build_located_with_cache_opt(
         cached_topo,
         reused_steps,
         mut last_scope,
+        mut op_warnings,
     ) = if cacheable_stock
         && let Some(inc) = incremental.as_deref_mut()
         && let Some(hit) = inc.lookup_longest(m, version, &hashes, &needed)
@@ -1931,6 +1981,7 @@ pub(crate) fn build_located_with_cache_opt(
             topo,
             reused,
             hit.scope,
+            hit.warnings,
         )
     } else {
         if !cacheable_stock && let Some(inc) = incremental.as_deref_mut() {
@@ -1962,6 +2013,7 @@ pub(crate) fn build_located_with_cache_opt(
                 &named,
                 &feature_kinds,
                 None,
+                &[],
                 CheckpointScope::Any,
             );
         }
@@ -1973,6 +2025,7 @@ pub(crate) fn build_located_with_cache_opt(
             None,
             0,
             CheckpointScope::Any,
+            Vec::new(),
         )
     };
 
@@ -2060,6 +2113,21 @@ pub(crate) fn build_located_with_cache_opt(
                         Boolean::Intersect => None,
                     };
                     if let Some(next) = batched_result {
+                        if batch_op == Boolean::Cut {
+                            for (k, tool) in tools.iter().enumerate() {
+                                if let Operation::Sweep(f) = &m.following[op_index + k]
+                                    && cut_missed_stock(&solid, tool, &next, &f.feature)
+                                {
+                                    op_warnings.push((
+                                        op_index + k,
+                                        format!(
+                                            "cut '{}' missed stock and removed no material",
+                                            f.feature
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
                         solid = next;
                         prev_solid = None;
                         last_scope = CheckpointScope::Any;
@@ -3574,6 +3642,15 @@ pub(crate) fn build_located_with_cache_opt(
                         })
                         .map_err(|e| e.context(&f.feature))?
                 };
+                if f.op == Boolean::Cut
+                    && !matches!(f.motion, Motion::PlacedBore(_))
+                    && cut_missed_stock(&solid, &tool, &result, &f.feature)
+                {
+                    op_warnings.push((
+                        op_index,
+                        format!("cut '{}' missed stock and removed no material", f.feature),
+                    ));
+                }
                 if result.solid_ids().next().is_none()
                     && (!can_continue_empty
                         || (f.op == Boolean::Add && tool.solid_ids().next().is_some()))
@@ -3633,6 +3710,7 @@ pub(crate) fn build_located_with_cache_opt(
                 &named,
                 &feature_kinds,
                 None,
+                &op_warnings,
                 scope,
             );
         }
@@ -3649,7 +3727,7 @@ pub(crate) fn build_located_with_cache_opt(
             error: Error::model(format!("{feature}: boolean removed all material")),
         });
     }
-    Ok((solid, cached_topo, reused_steps, last_scope))
+    Ok((solid, cached_topo, reused_steps, last_scope, op_warnings))
 }
 fn spring_step_from(m: &Model, body: &Brep) -> crate::Result<String> {
     if let Some(text) =

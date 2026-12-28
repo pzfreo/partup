@@ -493,10 +493,12 @@ fn eval_edge_set<'a>(
                 if f.profile != profile || !matches!(f.motion, Motion::Linear | Motion::Placed(_)) {
                     return Err(Error::model("expected original extruded profile"));
                 }
-                let (sketch, ..) = sketches
+                let &(sketch, plane, _, sign, ..) = sketches
                     .get(&f.sketch)
                     .ok_or_else(|| Error::model("missing sketch"))?;
-                let key = planar::named_side(sketch, env, formulas, &f.section, member)?;
+                let mirror = (matches!(sketch.support, Support::Face(_)) && sign < 0.)
+                    .then_some(plane != Plane::Xy);
+                let key = planar::named_side(sketch, env, formulas, &f.section, member, mirror)?;
                 *role = format!("label.{key}");
                 continue;
             }
@@ -572,6 +574,101 @@ fn floor_key(
         "end"
     };
     Ok(format!("{}.{role}", face.feature))
+}
+
+pub(super) fn mirror_section(section: Section, flip_x: bool) -> Section {
+    let map_pt = |[u, v]: [f64; 2]| if flip_x { [-u, v] } else { [u, -v] };
+    let map_angle = |a: f64| if flip_x { std::f64::consts::PI - a } else { -a };
+    let map_oval = |o: crate::ir::Oval| crate::ir::Oval {
+        center: map_pt(o.center),
+        radii: o.radii,
+    };
+    let map_rect = |[a, b]: [[f64; 2]; 2]| {
+        let p = map_pt(a);
+        let q = map_pt(b);
+        [
+            [p[0].min(q[0]), p[1].min(q[1])],
+            [p[0].max(q[0]), p[1].max(q[1])],
+        ]
+    };
+    match section {
+        Section::Rectangle { .. } | Section::Circle { .. } => section,
+        Section::Ellipse { center, radii } => Section::Ellipse {
+            center: map_pt(center),
+            radii,
+        },
+        Section::InsetEllipse(o, d) => Section::InsetEllipse(map_oval(o), d),
+        Section::OrientedEllipses(items) => Section::OrientedEllipses(
+            items
+                .into_iter()
+                .map(|(o, angle)| (map_oval(o), -angle))
+                .collect(),
+        ),
+        Section::NotchedRect(rect, o) => Section::NotchedRect(map_rect(rect), map_oval(o)),
+        Section::RectUnion(rect, o) => Section::RectUnion(map_rect(rect), map_oval(o)),
+        Section::EllipticRegion { outer, inner, clip } => Section::EllipticRegion {
+            outer: map_oval(outer),
+            inner: inner.map(map_oval),
+            clip: clip.map(map_rect),
+        },
+        Section::PeriodicSpline(mut pts) => {
+            for p in &mut pts {
+                *p = map_pt(*p);
+            }
+            pts.reverse();
+            Section::PeriodicSpline(pts)
+        }
+        Section::SplinePath(runs) => Section::SplinePath(
+            runs.into_iter()
+                .rev()
+                .map(|r| crate::ir::PathRun {
+                    points: r.points.into_iter().rev().map(map_pt).collect(),
+                    smooth_start: r.smooth_end,
+                    smooth_end: r.smooth_start,
+                    centripetal: r.centripetal,
+                    arc: r.arc.map(|a| crate::ir::ArcRun {
+                        center: map_pt(a.center),
+                        radius: a.radius,
+                        start: map_angle(a.start + a.sweep),
+                        sweep: a.sweep,
+                    }),
+                })
+                .collect(),
+        ),
+        Section::Contours(islands) => Section::Contours(
+            islands
+                .into_iter()
+                .map(|island| {
+                    island
+                        .into_iter()
+                        .map(|lp| {
+                            lp.into_iter()
+                                .rev()
+                                .map(|edge| match edge {
+                                    crate::ir::Edge::Line(a, b) => {
+                                        crate::ir::Edge::Line(map_pt(b), map_pt(a))
+                                    }
+                                    crate::ir::Edge::Arc {
+                                        center,
+                                        radius,
+                                        start,
+                                        sweep,
+                                    } => crate::ir::Edge::Arc {
+                                        center: map_pt(center),
+                                        radius,
+                                        start: map_angle(start + sweep),
+                                        sweep,
+                                    },
+                                    other => other,
+                                })
+                                .collect()
+                        })
+                        .collect()
+                })
+                .collect(),
+        ),
+        other => other,
+    }
 }
 
 fn support_position(
@@ -1949,18 +2046,25 @@ fn history<'a, 'c>(
                         }
                         _ => None,
                     };
+                    // Right-handed local face frames mirror `v` on negative `xy` (`bottom`: +X,-Y)
+                    // and `u` on negative `xz`/`yz` (`back`: -X,+Z; `left`: -Y,+Z), matching `hole` (#235).
+                    let mirror_face = matches!(s.support, Support::Face(_)) && sign < 0.;
+                    let flip_x = plane != Plane::Xy;
+                    let mirrored_boundary = boundary
+                        .filter(|_| mirror_face)
+                        .map(|b| mirror_section(b.clone(), flip_x));
+                    let effective_boundary = if mirror_face {
+                        mirrored_boundary.as_ref()
+                    } else {
+                        boundary
+                    };
+                    let mut section =
+                        planar::supported_section(s, env, &special.formulas, effective_boundary)?;
+                    if mirror_face {
+                        section = mirror_section(section, flip_x);
+                    }
                     if sketches
-                        .insert(
-                            s.name.clone(),
-                            (
-                                s,
-                                plane,
-                                offset,
-                                sign,
-                                support,
-                                planar::supported_section(s, env, &special.formulas, boundary)?,
-                            ),
-                        )
+                        .insert(s.name.clone(), (s, plane, offset, sign, support, section))
                         .is_some()
                     {
                         return Err(Error::model(format!("duplicate sketch {}", s.name)));
@@ -2234,10 +2338,12 @@ fn history<'a, 'c>(
                             "expected a single offset profile and unique feature name",
                         ));
                     }
-                    let source = sketches
+                    let &(source, target_plane, _, target_sign, ..) = sketches
                         .get(&target.sketch)
-                        .ok_or_else(|| Error::model("unknown offset sketch"))?
-                        .0;
+                        .ok_or_else(|| Error::model("unknown offset sketch"))?;
+                    let target_mirror = (matches!(source.support, Support::Face(_))
+                        && target_sign < 0.)
+                        .then_some(target_plane != Plane::Xy);
                     let side = planar::side_index(
                         source,
                         env,
@@ -2245,6 +2351,7 @@ fn history<'a, 'c>(
                         &target.section,
                         *polygon,
                         *index,
+                        target_mirror,
                     )?;
                     let (s, plane, base, sign, support, section) = sketches
                         .get(within)
@@ -2619,15 +2726,19 @@ fn history<'a, 'c>(
                                 {
                                     return Err(Error::model("expected original extruded profile"));
                                 }
-                                let (sketch, ..) = sketches
+                                let &(sketch, plane, _, sign, ..) = sketches
                                     .get(&f.sketch)
                                     .ok_or_else(|| Error::model("missing sketch"))?;
+                                let mirror = (matches!(sketch.support, Support::Face(_))
+                                    && sign < 0.)
+                                    .then_some(plane != Plane::Xy);
                                 let key = planar::named_side(
                                     sketch,
                                     env,
                                     &special.formulas,
                                     &f.section,
                                     member,
+                                    mirror,
                                 )?;
                                 *role = format!("label.{key}");
                                 continue;
@@ -2867,7 +2978,7 @@ fn history<'a, 'c>(
                         )
                     } else if let Some(axis) = &decl.axis {
                         let at = len(&decl.at, env)?;
-                        let (origin, direction) = match axis {
+                        let (mut origin, mut direction) = match axis {
                             Axis::X => ([0., at], [1., 0.]),
                             Axis::Y => ([at, 0.], [0., 1.]),
                             Axis::Vector(v) => {
@@ -2879,6 +2990,16 @@ fn history<'a, 'c>(
                                 ([-y / n * at, x / n * at], [x / n, y / n])
                             }
                         };
+                        let mirror_face = support.is_some() && *sign < 0.;
+                        if mirror_face {
+                            if *plane != Plane::Xy {
+                                origin[0] = -origin[0];
+                                direction[0] = -direction[0];
+                            } else {
+                                origin[1] = -origin[1];
+                                direction[1] = -direction[1];
+                            }
+                        }
                         let degrees = decl
                             .angle
                             .as_ref()
@@ -2893,6 +3014,9 @@ fn history<'a, 'c>(
                         // About local +y a positive turn carries +x toward the
                         // sketch normal (#36). Apply that convention before any
                         // placement so rigid rotations preserve the sector (#95).
+                        // For mirrored face sketches, `(origin, direction)` is
+                        // already mapped into the right-handed face frame, so
+                        // `radians` keeps its sign without double-flipping.
                         let radians = degrees.to_radians();
                         let radians = if direction[0] == 0. && degrees.abs() < 360. {
                             -radians
@@ -3568,23 +3692,31 @@ fn resolve(
             .color_points_mm
             .insert(index, xyz(point, &env)?);
     }
-    let solid = crate::step::inspect_with(&mut model, cache, allow_empty).map_err(|err| {
-        let span = match err.op_index {
-            Some(i) => op_spans.get(i).copied().flatten(),
-            None => {
-                if model
-                    .hole
-                    .as_ref()
-                    .is_some_and(|h| err.error.message().contains(&h.name))
-                {
-                    part.hole_span.or(first_span)
-                } else {
-                    first_span
+    let (solid, op_warnings) =
+        crate::step::inspect_with(&mut model, cache, allow_empty).map_err(|err| {
+            let span = match err.op_index {
+                Some(i) => op_spans.get(i).copied().flatten(),
+                None => {
+                    if model
+                        .hole
+                        .as_ref()
+                        .is_some_and(|h| err.error.message().contains(&h.name))
+                    {
+                        part.hole_span.or(first_span)
+                    } else {
+                        first_span
+                    }
                 }
-            }
-        };
-        err.error.with_byte_opt(span)
-    })?;
+            };
+            err.error.with_byte_opt(span)
+        })?;
+    let build_warnings: Vec<crate::BuildWarning> = op_warnings
+        .into_iter()
+        .map(|(op_idx, message)| crate::BuildWarning {
+            message,
+            byte: op_spans.get(op_idx).copied().flatten(),
+        })
+        .collect();
     let mut checks = Vec::new();
     for (idx, (axis, e)) in part.size_limits.iter().enumerate() {
         let limit = length(e, &env)?;
@@ -3718,5 +3850,5 @@ fn resolve(
             return Err(Error::model("invalid sketch measurements"));
         }
     }
-    Ok(crate::Compiled::new(model, solid))
+    Ok(crate::Compiled::new(model, solid, build_warnings))
 }

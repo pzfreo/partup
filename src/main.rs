@@ -1150,6 +1150,9 @@ fn load_any(
         }
         let compiled = partup::compile_at_with_options(&part, overrides, path, compile_opts)
             .map_err(geometry)?;
+        for w in compiled.warnings() {
+            emit_warn(&diagnostics::format_warning(path, &source, w));
+        }
         Ok(LoadedInput::Part(Box::new(compiled)))
     }
 }
@@ -1318,6 +1321,13 @@ fn run(o: &Options) -> Result<bool, Failure> {
         let compiled =
             partup::compile_at_report_with_options(&part, &o.overrides, &o.input, compile_opts)
                 .map_err(geometry)?;
+        for w in compiled.warnings() {
+            let msg = diagnostics::format_warning(&o.input, &source, w);
+            if !o.json {
+                eprintln!("warning: {msg}");
+            }
+            load_warnings.push(msg);
+        }
         let report = compiled.audit(&ao);
         return Ok(cli_audit::print_audit(&cli_audit::AuditView {
             file: &o.input,
@@ -1352,7 +1362,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 partup::survey_step_bytes_part(&bytes, name, o.part_index)
                     .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?
             } else {
-                let loaded = load_any(&o.input, &o.overrides, compile_opts, &mut warnings, o.json)?;
+                let loaded = load_any(&o.input, &o.overrides, compile_opts, &mut warnings, true)?;
                 let bytes = loaded
                     .step_bytes()
                     .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?;
@@ -1692,6 +1702,9 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 .map_err(geometry)?
         };
         let model = compiled.model();
+        for w in compiled.warnings() {
+            warn(&diagnostics::format_warning(&o.input, &source, w));
+        }
         if model.uses_facets() {
             warn(facets)
         }

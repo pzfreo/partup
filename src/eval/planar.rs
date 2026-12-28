@@ -1914,6 +1914,7 @@ pub(super) fn side_index(
     section: &Section,
     polygon: bool,
     index: usize,
+    mirror: Option<bool>,
 ) -> R<usize> {
     let profile = &sketch
         .profiles
@@ -1930,7 +1931,7 @@ pub(super) fn side_index(
             ));
         }
     }
-    boundary_index(sketch, env, formulas, section, profile, index)
+    boundary_index(sketch, env, formulas, section, profile, index, mirror)
 }
 
 // Translate a source edge label to the normalized sweep boundary. In
@@ -1941,6 +1942,7 @@ pub(super) fn named_side(
     formulas: &super::Formulas,
     section: &Section,
     member: &str,
+    mirror: Option<bool>,
 ) -> R<String> {
     let [(_, profile)] = sketch.profiles.as_slice() else {
         return Err(Error::model("side needs an unambiguous original profile"));
@@ -1959,7 +1961,14 @@ pub(super) fn named_side(
                 _ => return Err(Error::model("unknown rectangle side")),
             };
             if matches!(section, Section::Rectangle { .. }) {
-                return Ok(face.into());
+                let mapped = match (member, mirror) {
+                    ("left", Some(true)) => "u_max",
+                    ("right", Some(true)) => "u_min",
+                    ("top", Some(false)) => "v_min",
+                    ("bottom", Some(false)) => "v_max",
+                    _ => face,
+                };
+                return Ok(mapped.into());
             }
             i
         }
@@ -1980,7 +1989,7 @@ pub(super) fn named_side(
         },
         _ => return Err(Error::model("unsupported side identity")),
     };
-    let j = boundary_index(sketch, env, formulas, section, profile, label)?;
+    let j = boundary_index(sketch, env, formulas, section, profile, label, mirror)?;
     Ok(format!("edge_0_{j}"))
 }
 
@@ -1991,6 +2000,7 @@ fn boundary_index(
     section: &Section,
     profile: &Profile,
     label: usize,
+    mirror: Option<bool>,
 ) -> R<usize> {
     let ctx = SketchEval {
         support: None,
@@ -2001,7 +2011,11 @@ fn boundary_index(
         names: BTreeMap::new(),
     };
     let region = ctx.region(profile, 0)?;
-    if contours(region.clone())? != *section {
+    let expected = match mirror {
+        Some(flip_x) => super::mirror_section(contours(region.clone())?, flip_x),
+        None => contours(region.clone())?,
+    };
+    if expected != *section {
         return Err(Error::model("lost profile identity"));
     }
     let key = label.to_string();
@@ -2016,7 +2030,11 @@ fn boundary_index(
     if hits.next().is_some() {
         return Err(Error::model("ambiguous profile side"));
     }
-    Ok(j)
+    Ok(if mirror.is_some() {
+        region.loops[0].segs.len() - 1 - j
+    } else {
+        j
+    })
 }
 
 #[cfg(test)]
