@@ -23,8 +23,8 @@ Usage: partup <command> [options]
   render   Write a PNG preview (.part, .asm, .step)
   session  Persistent JSONL session worker (stdio or --socket to a daemon)
   daemon   Local Unix-socket daemon keeping warm incremental B-rep/STEP caches
-  mcp      Native stdio MCP server (build_verify_render, inspect, diff, docs, assembly_contract, assembly_integrate)
-  docs     Show canonical Partdown 2/3 syntax reference by topic
+  mcp      Native stdio MCP server (build_verify_render, inspect, diff, docs, crop_image, assembly_contract, assembly_integrate)
+  docs     Show canonical Partdown 2/3 syntax reference by topic (or `cheatsheet`)
 
 Quick start
   partup example jig > jig.part
@@ -87,19 +87,19 @@ fn help(cmd: &str) -> Result<(), String> {
         }
         "docs" => {
             println!(
-                "Usage: partup docs [TOPIC] [--json]\n\nList built-in canonical Partdown 2/3 syntax topics or print one topic.\n  partup docs\n  partup docs fillet\n  partup docs edges --json"
+                "Usage: partup docs [TOPIC...] [--json]\n\nList built-in canonical Partdown 2/3 syntax topics, print `cheatsheet`, or print one or more topics.\n  partup docs\n  partup docs cheatsheet\n  partup docs fillet edges shell --json"
             );
             return Ok(());
         }
         "mcp" => {
             println!(
-                "Usage: partup mcp [--max-cache-mb N] [--max-import-bytes N]\n\nRun a native zero-dependency stdio MCP server exposing build_verify_render, inspect, diff, docs, assembly_contract, and assembly_integrate over JSON-RPC 2.0 with persistent in-memory incremental B-rep, component, and STEP caches.\n  --max-cache-mb N       Maximum in-memory cache budget in MiB (default 64)\n  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (unlimited by default)"
+                "Usage: partup mcp [--max-cache-mb N] [--max-import-bytes N]\n\nRun a native zero-dependency stdio MCP server exposing build_verify_render, inspect, diff, docs, crop_image, assembly_contract, and assembly_integrate over JSON-RPC 2.0 with persistent in-memory incremental B-rep, component, and STEP caches.\n  --max-cache-mb N       Maximum in-memory cache budget in MiB (default 64)\n  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (unlimited by default)"
             );
             return Ok(());
         }
         "session" => {
             println!(
-                "Usage: partup session [--socket PATH] [--max-cache-mb N] [--max-import-bytes N]\n\nRun a persistent newline-delimited JSON session over stdin/stdout (operations: build_verify_render, inspect, diff, docs, revisions, assembly_contract, assembly_integrate, status, clear_cache, shutdown). Pass --socket PATH to forward requests to a running `partup daemon`.\n  --socket PATH          Forward JSONL requests to a running daemon Unix socket\n  --max-cache-mb N       Maximum in-memory cache budget in MiB (default 64; local stdio mode only)\n  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (local stdio mode only)"
+                "Usage: partup session [--socket PATH] [--max-cache-mb N] [--max-import-bytes N]\n\nRun a persistent newline-delimited JSON session over stdin/stdout (operations: build_verify_render, inspect, diff, docs, crop_image, revisions, assembly_contract, assembly_integrate, status, clear_cache, shutdown). Pass --socket PATH to forward requests to a running `partup daemon`.\n  --socket PATH          Forward JSONL requests to a running daemon Unix socket\n  --max-cache-mb N       Maximum in-memory cache budget in MiB (default 64; local stdio mode only)\n  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (local stdio mode only)"
             );
             return Ok(());
         }
@@ -159,6 +159,7 @@ struct Options {
     max_solids: Option<usize>,
     input: PathBuf,
     input_b: Option<PathBuf>,
+    doc_topics: Vec<String>,
     output: Option<PathBuf>,
     overrides: BTreeMap<String, f64>,
 }
@@ -577,6 +578,10 @@ fn options() -> Result<Option<Options>, String> {
             f if f.starts_with('-') => {
                 return Err(format!("unknown or repeated option '{f}' for {}", o.cmd));
             }
+            _ if o.cmd == "docs" => {
+                let topic = arg.into_string().map_err(|_| "invalid docs topic")?;
+                o.doc_topics.push(topic);
+            }
             _ if o.input.as_os_str().is_empty() => o.input = arg.into(),
             _ if o.cmd == "diff" && o.input_b.is_none() => o.input_b = Some(arg.into()),
             _ => return Err(format!("unexpected argument '{flag}'")),
@@ -597,12 +602,8 @@ fn options() -> Result<Option<Options>, String> {
         return Ok(None);
     }
     if o.cmd == "docs" {
-        let topic = if o.input.as_os_str().is_empty() {
-            None
-        } else {
-            Some(o.input.to_str().ok_or("invalid docs topic")?)
-        };
-        cli_docs::print_docs(topic, o.json)?;
+        let refs: Vec<&str> = o.doc_topics.iter().map(String::as_str).collect();
+        cli_docs::print_docs(&refs, o.json)?;
         return Ok(None);
     }
     if matches!(o.cmd.as_str(), "mcp" | "session" | "daemon") {
@@ -1853,6 +1854,7 @@ fn load_any(
 }
 
 mod cli_audit;
+mod cli_crop;
 mod cli_docs;
 mod cli_mcp;
 mod cli_session;

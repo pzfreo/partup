@@ -228,6 +228,7 @@ impl SessionEngine {
             "inspect" => self.op_inspect(params),
             "diff" => self.op_diff(params),
             "docs" => self.op_docs(params),
+            "crop_image" => crate::cli_crop::op_crop_image(params),
             "revisions" => self.op_revisions(params),
             "assembly_contract" => self.op_assembly_contract(params),
             "assembly_integrate" => self.op_assembly_integrate(params),
@@ -266,7 +267,7 @@ impl SessionEngine {
             other => usage_error(
                 other,
                 format!(
-                    "unknown session operation '{other}'; expected build_verify_render, inspect, diff, docs, revisions, assembly_contract, assembly_integrate, status, or clear_cache"
+                    "unknown session operation '{other}'; expected build_verify_render, inspect, diff, docs, crop_image, revisions, assembly_contract, assembly_integrate, status, or clear_cache"
                 ),
             ),
         }
@@ -2242,15 +2243,54 @@ impl SessionEngine {
     }
 
     fn op_docs(&self, params: &Value) -> SessionReply {
-        let topic = match params.as_object() {
-            Some(obj) => match parse_opt_str(obj, "topic") {
-                Ok(t) => t,
-                Err(e) => return usage_error("docs", e),
-            },
-            None if params.is_null() => None,
+        let (topic, topics) = match params.as_object() {
+            Some(obj) => {
+                let topic = match parse_opt_str(obj, "topic") {
+                    Ok(t) => t,
+                    Err(e) => return usage_error("docs", e),
+                };
+                let topics = match obj.get("topics") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Array(arr)) => {
+                        if arr.is_empty() {
+                            return usage_error("docs", "'topics' array must not be empty");
+                        }
+                        if arr.len() > cli_docs::MAX_DOCS_BATCH_TOPICS {
+                            return usage_error(
+                                "docs",
+                                format!(
+                                    "'topics' array exceeds maximum of {} items",
+                                    cli_docs::MAX_DOCS_BATCH_TOPICS
+                                ),
+                            );
+                        }
+                        let mut out = Vec::with_capacity(arr.len());
+                        for item in arr {
+                            let Some(s) = item.as_str() else {
+                                return usage_error("docs", "'topics' elements must be strings");
+                            };
+                            out.push(s);
+                        }
+                        Some(out)
+                    }
+                    Some(_) => {
+                        return usage_error("docs", "'topics' must be an array of topic strings");
+                    }
+                };
+                if topic.is_some() && topics.is_some() {
+                    return usage_error("docs", "specify either 'topic' or 'topics', not both");
+                }
+                (topic, topics)
+            }
+            None if params.is_null() => (None, None),
             None => return usage_error("docs", "params must be a JSON object"),
         };
-        match cli_docs::docs_payload_json(topic) {
+        let payload_res = if let Some(list) = topics {
+            cli_docs::docs_batch_payload_json(&list)
+        } else {
+            cli_docs::docs_payload_json(topic)
+        };
+        match payload_res {
             Ok(mut payload) => {
                 payload
                     .as_object_mut()
@@ -3636,7 +3676,7 @@ fn collect_assembly_imports(
     collect_transitive_imports(&root, names, max_import_bytes)
 }
 
-fn validate_output_paths<'a>(
+pub(crate) fn validate_output_paths<'a>(
     outputs: &[(&'a Path, bool)],
     inputs: &[&Path],
 ) -> Result<(), (&'static str, Option<&'a Path>, String)> {

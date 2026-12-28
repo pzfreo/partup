@@ -105,6 +105,17 @@ part "Bracket" {
     assert_eq!(init["id"], 1);
     assert_eq!(init["result"]["serverInfo"]["name"], "partup");
     assert_eq!(init["result"]["protocolVersion"], "2024-11-05");
+    let instructions = init["result"]["instructions"]
+        .as_str()
+        .expect("initialize.result.instructions string");
+    assert!(
+        instructions.len() >= 1000 && instructions.len() < 2500,
+        "expected compact quick-ref (< 2500 bytes), got {}",
+        instructions.len()
+    );
+    assert!(instructions.contains("cheatsheet"));
+    assert!(instructions.contains("crop_image"));
+    assert!(instructions.contains("through:"));
 
     // 2. notifications/initialized (no reply)
     send(
@@ -143,12 +154,13 @@ part "Bracket" {
             "inspect",
             "diff",
             "docs",
+            "crop_image",
             "assembly_contract",
             "assembly_integrate",
         ]
     );
 
-    // 5. docs tool
+    // 5a. docs tool (single topic, cheatsheet, and multi-topic batch)
     send(
         &mut stdin,
         &json!({
@@ -163,6 +175,46 @@ part "Bracket" {
     let docs_payload: Value =
         serde_json::from_str(docs_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(docs_payload["topic"], "fillet");
+
+    send(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 41,
+            "method": "tools/call",
+            "params": { "name": "docs", "arguments": { "topic": "cheatsheet" } }
+        }),
+    );
+    let sheet_resp = recv(&mut reader);
+    assert_eq!(sheet_resp["result"]["isError"], false);
+    let sheet_payload: Value =
+        serde_json::from_str(sheet_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(sheet_payload["topic"], "cheatsheet");
+    assert!(
+        sheet_payload["syntax"]
+            .as_str()
+            .unwrap()
+            .contains("through:")
+    );
+
+    send(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "tools/call",
+            "params": { "name": "docs", "arguments": { "topics": ["fillet", "edges", "shell"] } }
+        }),
+    );
+    let batch_resp = recv(&mut reader);
+    assert_eq!(batch_resp["result"]["isError"], false);
+    let batch_payload: Value =
+        serde_json::from_str(batch_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let batch_topics = batch_payload["topics"].as_array().unwrap();
+    assert_eq!(batch_topics.len(), 3);
+    assert_eq!(batch_topics[0]["topic"], "fillet");
+    assert_eq!(batch_topics[1]["topic"], "edges");
+    assert_eq!(batch_topics[2]["topic"], "shell");
 
     // 6. build_verify_render with STEP export, round-trip verification, material mass, and inline PNG
     send(
@@ -963,6 +1015,371 @@ part "Mount" {
         &mut stdin,
         &mut reader,
         json!({ "id": 9, "op": "shutdown" }),
+    );
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_docs_cheatsheet_and_multi_topic_batch() {
+    // Cheatsheet text output
+    let out = Command::new(partup_bin())
+        .args(["docs", "cheatsheet"])
+        .output()
+        .expect("run partup docs cheatsheet");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("cheatsheet"));
+    assert!(stdout.contains("DOCUMENT HEADER"));
+
+    // Multi-topic JSON output
+    let out_batch = Command::new(partup_bin())
+        .args(["docs", "fillet", "edges", "shell", "--json"])
+        .output()
+        .expect("run partup docs batch");
+    assert!(out_batch.status.success());
+    let payload: Value = serde_json::from_slice(&out_batch.stdout).expect("valid JSON");
+    assert_eq!(payload["ok"], true);
+    let topics = payload["topics"].as_array().unwrap();
+    assert_eq!(topics.len(), 3);
+    assert_eq!(topics[0]["topic"], "fillet");
+    assert_eq!(topics[1]["topic"], "edges");
+    assert_eq!(topics[2]["topic"], "shell");
+
+    // Single-topic JSON output stays backward compatible
+    let out_single = Command::new(partup_bin())
+        .args(["docs", "fillet", "--json"])
+        .output()
+        .expect("run partup docs single");
+    assert!(out_single.status.success());
+    let single: Value = serde_json::from_slice(&out_single.stdout).expect("valid JSON");
+    assert_eq!(single["ok"], true);
+    assert_eq!(single["topic"], "fillet");
+    assert!(single["syntax"].is_string());
+
+    // Unknown topic in batch fails with exit 2 / E_USAGE
+    let out_bad = Command::new(partup_bin())
+        .args(["docs", "fillet", "not_a_topic", "--json"])
+        .output()
+        .expect("run partup docs bad");
+    assert!(!out_bad.status.success());
+    let bad: Value = serde_json::from_slice(&out_bad.stdout).expect("valid JSON");
+    assert_eq!(bad["ok"], false);
+    assert_eq!(bad["errors"][0]["code"], "E_USAGE");
+
+    // Duplicate & case-insensitive topics collapse in order
+    let out_dup = Command::new(partup_bin())
+        .args(["docs", "fillet", "FILLET", "edges", "--json"])
+        .output()
+        .expect("run partup docs dedup");
+    assert!(out_dup.status.success());
+    let dup: Value = serde_json::from_slice(&out_dup.stdout).expect("valid JSON");
+    let dup_topics = dup["topics"].as_array().unwrap();
+    assert_eq!(dup_topics.len(), 2);
+    assert_eq!(dup_topics[0]["topic"], "fillet");
+    assert_eq!(dup_topics[1]["topic"], "edges");
+
+    // Over-limit batch (> 32 topics) fails cleanly with E_USAGE
+    let mut too_many: Vec<&str> = vec!["docs"];
+    too_many.extend(std::iter::repeat_n("fillet", 33));
+    too_many.push("--json");
+    let out_many = Command::new(partup_bin())
+        .args(&too_many)
+        .output()
+        .expect("run partup docs >32");
+    assert!(!out_many.status.success());
+    let many_json: Value = serde_json::from_slice(&out_many.stdout).expect("valid JSON");
+    assert_eq!(many_json["ok"], false);
+    assert_eq!(many_json["errors"][0]["code"], "E_USAGE");
+}
+
+#[test]
+fn mcp_crop_image_end_to_end_with_render_and_guards() {
+    let dir = temp_dir("mcp-crop");
+    let sheet_png = dir.join("sheet.png");
+    let crop_out = dir.join("crop.png");
+
+    let mut child = Command::new(partup_bin())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn partup mcp");
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = BufReader::new(stdout);
+
+    let send = |stdin: &mut std::process::ChildStdin, msg: &Value| {
+        writeln!(stdin, "{msg}").unwrap();
+        stdin.flush().unwrap();
+    };
+    let recv = |reader: &mut BufReader<std::process::ChildStdout>| -> Value {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).unwrap();
+        assert!(n > 0, "unexpected EOF from partup mcp");
+        serde_json::from_str(&line).expect("valid JSON-RPC line")
+    };
+
+    // 1. Render a real 2x2 sheet PNG via build_verify_render
+    send(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "build_verify_render",
+                "arguments": {
+                    "source": "partdown 2\npart \"Box\" {\n  sketch s on xy { a = rect(30, 20) }\n  b = extrude(s, 10)\n}\n",
+                    "audit": false,
+                    "renders": [{ "view": "sheet", "output": sheet_png.to_string_lossy(), "inline_base64": false }]
+                }
+            }
+        }),
+    );
+    let r1 = recv(&mut reader);
+    assert_eq!(r1["result"]["isError"], false, "r1: {r1}");
+    assert!(sheet_png.exists());
+
+    // 2. Crop top_right quadrant with grid_overlay + scale 2.0 -> inline PNG + metadata
+    send(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "crop_image",
+                "arguments": {
+                    "path": sheet_png.to_string_lossy(),
+                    "quadrant": "top_right",
+                    "grid_overlay": true,
+                    "scale": 2.0
+                }
+            }
+        }),
+    );
+    let r2 = recv(&mut reader);
+    assert_eq!(r2["result"]["isError"], false, "r2: {r2}");
+    let content = r2["result"]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2);
+    assert_eq!(content[1]["type"], "image");
+    assert_eq!(content[1]["mimeType"], "image/png");
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(content[1]["data"].as_str().unwrap())
+        .expect("valid base64 png");
+    assert!(png.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
+    let meta: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(meta["ok"], true);
+    assert_eq!(meta["src_width"], 768);
+    assert_eq!(meta["src_height"], 768);
+    assert_eq!(meta["crop_px"], json!([384, 0, 768, 384]));
+    assert_eq!(meta["out_width"], 768);
+    assert_eq!(meta["out_height"], 768);
+    assert_eq!(meta["grid_overlay"], true);
+
+    // 3. Crop with box_norm + output file (and collision guard against overwriting source)
+    send(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "crop_image",
+                "arguments": {
+                    "path": sheet_png.to_string_lossy(),
+                    "box_norm": [0.1, 0.2, 0.6, 0.7],
+                    "output": crop_out.to_string_lossy()
+                }
+            }
+        }),
+    );
+    let r3 = recv(&mut reader);
+    assert_eq!(r3["result"]["isError"], false, "r3: {r3}");
+    assert!(crop_out.exists());
+    // inline_base64 defaults to false when output is set
+    assert_eq!(r3["result"]["content"].as_array().unwrap().len(), 1);
+
+    // 4. Reject conflicting selectors (box_norm + quadrant) and source collision
+    send(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "crop_image",
+                "arguments": {
+                    "path": sheet_png.to_string_lossy(),
+                    "box_norm": [0.0, 0.0, 0.5, 0.5],
+                    "quadrant": "center"
+                }
+            }
+        }),
+    );
+    let r4 = recv(&mut reader);
+    assert_eq!(r4["result"]["isError"], true);
+
+    send(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "crop_image",
+                "arguments": {
+                    "path": sheet_png.to_string_lossy(),
+                    "output": sheet_png.to_string_lossy(),
+                    "force": true
+                }
+            }
+        }),
+    );
+    let r5 = recv(&mut reader);
+    assert_eq!(r5["result"]["isError"], true);
+
+    // 5. Reject mutually exclusive docs topic + topics, empty topics, non-string topics, and >32 topics
+    for (id, args) in [
+        (6, json!({ "topic": "fillet", "topics": ["edges"] })),
+        (7, json!({ "topics": [] })),
+        (8, json!({ "topics": [123] })),
+        (9, json!({ "topics": vec!["fillet"; 33] })),
+    ] {
+        send(
+            &mut stdin,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": "docs", "arguments": args }
+            }),
+        );
+        let resp = recv(&mut reader);
+        assert_eq!(resp["result"]["isError"], true, "case {id}: {resp}");
+    }
+
+    // 6. Duplicate/case-insensitive MCP docs batch collapses cleanly
+    send(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": { "name": "docs", "arguments": { "topics": ["fillet", "FILLET", "edges"] } }
+        }),
+    );
+    let r10 = recv(&mut reader);
+    assert_eq!(r10["result"]["isError"], false);
+    let r10_payload: Value =
+        serde_json::from_str(r10["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(r10_payload["topics"].as_array().unwrap().len(), 2);
+
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn session_crop_image_jsonl_inline_and_output() {
+    let dir = temp_dir("session-crop");
+    let src_png = dir.join("render.png");
+    let out_png = dir.join("zoom.png");
+
+    let mut child = Command::new(partup_bin())
+        .arg("session")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn partup session");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+
+    let rpc = |stdin: &mut std::process::ChildStdin,
+               reader: &mut BufReader<std::process::ChildStdout>,
+               req: Value|
+     -> Value {
+        writeln!(stdin, "{req}").unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).unwrap();
+        assert!(n > 0, "unexpected EOF from partup session");
+        serde_json::from_str(&line).expect("valid JSONL response")
+    };
+
+    // Render a source PNG via session
+    let r1 = rpc(
+        &mut stdin,
+        &mut reader,
+        json!({
+            "id": 1,
+            "op": "build_verify_render",
+            "params": {
+                "source": "partdown 2\npart \"Pin\" {\n  sketch s on xy { c = circle(d: 20) }\n  b = extrude(s, 10)\n}\n",
+                "audit": false,
+                "renders": [{ "view": "iso", "output": src_png.to_string_lossy(), "inline_base64": false }]
+            }
+        }),
+    );
+    assert_eq!(r1["ok"], true, "r1: {r1}");
+
+    // Crop via session JSONL with inline base64
+    let r2 = rpc(
+        &mut stdin,
+        &mut reader,
+        json!({
+            "id": 2,
+            "op": "crop_image",
+            "params": {
+                "path": src_png.to_string_lossy(),
+                "box_norm": [0.25, 0.25, 0.75, 0.75],
+                "grid_overlay": true,
+                "scale": 1.5
+            }
+        }),
+    );
+    assert_eq!(r2["ok"], true, "r2: {r2}");
+    assert_eq!(r2["result"]["out_width"], 576);
+    assert_eq!(r2["result"]["out_height"], 576);
+    let inline = r2["result"]["inline_images"].as_array().unwrap();
+    assert_eq!(inline.len(), 1);
+    assert_eq!(inline[0]["label"], "crop_image");
+    assert_eq!(inline[0]["mime_type"], "image/png");
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(inline[0]["base64"].as_str().unwrap())
+        .expect("valid base64 png");
+    assert!(decoded.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
+
+    // Crop via session JSONL writing to disk
+    let r3 = rpc(
+        &mut stdin,
+        &mut reader,
+        json!({
+            "id": 3,
+            "op": "crop_image",
+            "params": {
+                "path": src_png.to_string_lossy(),
+                "quadrant": "center",
+                "output": out_png.to_string_lossy()
+            }
+        }),
+    );
+    assert_eq!(r3["ok"], true, "r3: {r3}");
+    assert!(out_png.exists());
+    assert!(r3["result"].get("inline_images").is_none());
+
+    let _ = rpc(
+        &mut stdin,
+        &mut reader,
+        json!({ "id": 4, "op": "shutdown" }),
     );
     drop(stdin);
     assert!(child.wait().unwrap().success());
