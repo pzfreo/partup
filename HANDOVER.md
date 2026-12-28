@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Fast conservative `hull_bbox` for internal tool sizing and broadphase culling (post-0.2.18)
+
+- **Conservative `hull_bbox` (`src/step.rs`, `src/step/skin.rs`)**: Added `step::hull_bbox(&Brep)` (vertices + analytic circle/ellipse extremes + NURBS curve/surface control-point convex hulls with domain-extrapolation fallback + memoized `measure::face_bbox` on `Sphere`/`Torus`/`Revolution`/`Ruled`) as a guaranteed-superset bounding box for non-exact internal sites (through-cut/placed-bore/split/drill/surface-cut/loft-shell/pad tool sizing and AABB broadphase culling), eliminating repeated nonlinear NURBS extrema optimizations (`measure::bbox` / `tight_or_loose_bbox`) while keeping exact `measure::bbox` for `Measurements` (including embedded sibling `Model::evaluated`), `floor`, `roof`, `recover_touching_union`, and slit-recovery zero-area contact guards.
+
 ## Named world-point solid repeat, curved B-spline skin/surface cuts, and sculpt default blend / turned slabs (#52, #53, post-0.2.18)
 
 - **Named 3D point list in solid `repeat(body, at: points)` (`src/ast.rs`, `src/parser.rs`, `src/eval.rs`, `#53`)**: Extended `Statement::Copies` with `SolidOffsets::Named(String)` resolving `let`-bound `ExprKind::WorldPoints` lists through the same duplicate-offset, seed-identity, and 256-copy checks as inline offset lists. Verified in `tests/solid_offsets.rs`.

@@ -46,6 +46,83 @@ pub(crate) use support::{
 };
 use support::{direction, topology, verify_drill_cap};
 
+/// Fast conservative bounding box that is a guaranteed superset of `measure::bbox(b)`.
+/// Uses vertex points, analytic circle/ellipse extremes, in-domain NURBS curve/surface
+/// control-point convex hulls, and memoized `measure::face_bbox` for curved analytic/ruled
+/// surfaces—avoiding nonlinear NURBS surface extrema searches (`tight_or_loose_bbox`) at
+/// sites that only need conservative tool sizing or broadphase culling.
+pub(crate) fn hull_bbox(b: &Brep) -> springrep::math::Aabb {
+    use springrep::geom::Curve;
+    use springrep::math::Aabb;
+    let mut bb = Aabb::EMPTY;
+    for v in b.vertex_ids() {
+        bb.add(b.vertex(v).point);
+    }
+    let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+    let in_domain = |(r0, r1): (f64, f64), (d0, d1): (f64, f64)| -> bool {
+        let lo = r0.min(r1);
+        let hi = r0.max(r1);
+        let eps = 1e-9 * (1.0 + (d1 - d0).abs());
+        lo >= d0 - eps && hi <= d1 + eps
+    };
+    let mut has_intersection_curve = false;
+    for e in b.edge_ids() {
+        let edge = b.edge(e);
+        match &edge.curve {
+            None | Some(Curve::Line(_)) => {}
+            Some(Curve::BSpline(s)) if in_domain(edge.range, s.domain()) => {
+                for &p in s.control_points() {
+                    bb.add(p);
+                }
+            }
+            Some(Curve::Nurbs(n)) if in_domain(edge.range, n.domain()) => {
+                for &p in n.control_points() {
+                    bb.add(p);
+                }
+            }
+            Some(Curve::Intersection(c)) if in_domain(edge.range, c.approx.domain()) => {
+                has_intersection_curve = true;
+                for &p in c.approx.control_points() {
+                    bb.add(p);
+                }
+            }
+            Some(c) => {
+                for ax in axes {
+                    for t in c.extremes(ax, edge.range.0, edge.range.1) {
+                        bb.add(c.eval(t));
+                    }
+                }
+            }
+        }
+    }
+    for f in b.face_ids() {
+        match &b.face(f).surface {
+            Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) | Surface::Extrusion(_) => {
+            }
+            Surface::Nurbs(n) => {
+                for &p in n.control_points() {
+                    bb.add(p);
+                }
+            }
+            Surface::Sphere(_) | Surface::Torus(_) | Surface::Revolution(_) | Surface::Ruled(_) => {
+                bb.union(&measure::face_bbox(b, f));
+            }
+        }
+    }
+    if !bb.is_empty() {
+        let base_pad = 1e-9 * (1.0 + bb.diagonal());
+        let pad = if has_intersection_curve {
+            base_pad.max(1e-5)
+        } else {
+            base_pad
+        };
+        let v = Vec3::new(pad, pad, pad);
+        bb.min -= v;
+        bb.max += v;
+    }
+    bb
+}
+
 fn segment(edge: &crate::ir::Edge, name: &str) -> NamedSegment {
     use crate::ir::Edge;
     let uv = |[x, y]: [f64; 2]| Vec2::new(x, y);
@@ -738,7 +815,7 @@ fn sweep_with(
     let (start, height) = if let Motion::PlacedBore(p) | Motion::PlacedThrough(p) = &model.motion {
         // Project the whole bounding box. Opposite min/max corners alone
         // fail for axes with mixed signs.
-        let bb = measure::bbox(target.ok_or("placed cut requires a target")?);
+        let bb = hull_bbox(target.ok_or("placed cut requires a target")?);
         let z = vector(p.z);
         let mid = ((bb.min + bb.max) * 0.5 - vector(p.origin)).dot(z);
         let half = (bb.max - bb.min).dot(Vec3::new(z.x.abs(), z.y.abs(), z.z.abs())) * 0.5;
@@ -749,7 +826,7 @@ fn sweep_with(
             (mid - half - 1., 2. * half + 2.)
         }
     } else if model.motion == Motion::Through {
-        let bb = measure::bbox(target.ok_or("through cut requires a target")?);
+        let bb = hull_bbox(target.ok_or("through cut requires a target")?);
         let a = model.plane.local(array(bb.min))[2];
         let b = model.plane.local(array(bb.max))[2];
         (a.min(b) - 1., (a - b).abs() + 2.)
@@ -1053,7 +1130,7 @@ fn has_spline_wall(body: &Brep) -> bool {
 fn apart_groups_safe(parts: &[&Brep]) -> Vec<Vec<usize>> {
     let info: Vec<(springrep::math::Aabb, f64)> = parts
         .iter()
-        .map(|p| (measure::bbox(p), max_entity_tol(p)))
+        .map(|p| (hull_bbox(p), max_entity_tol(p)))
         .collect();
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for (i, (bb, tol)) in info.iter().enumerate() {
@@ -1112,7 +1189,7 @@ fn try_difference_all(target: &Brep, tools: &[&Brep]) -> Option<Brep> {
         let target_tol = max_entity_tol(target);
         let tool_boxes: Vec<(springrep::math::Aabb, f64)> = tools
             .iter()
-            .map(|t| (measure::bbox(t), max_entity_tol(t)))
+            .map(|t| (hull_bbox(t), max_entity_tol(t)))
             .collect();
         let mut touched = Vec::new();
         let mut untouched = Vec::new();
@@ -1285,7 +1362,7 @@ fn recover_multi_solid_boolean(a: &Brep, b: &Brep, op: Boolean) -> Option<Brep> 
                 let mut components: Vec<(Brep, springrep::math::Aabb)> = Vec::new();
                 for item in items {
                     let mut cur = item.clone();
-                    let mut cur_bb = measure::bbox(&cur);
+                    let mut cur_bb = hull_bbox(&cur);
                     let mut i = 0;
                     while i < components.len() {
                         if aabb_intersects(&components[i].1, &cur_bb, margin) {
@@ -1297,13 +1374,13 @@ fn recover_multi_solid_boolean(a: &Brep, b: &Brep, op: Boolean) -> Option<Brep> 
                                     .map(|id| boolean::solids_of(&cur, &[id]))
                                     .collect();
                                 for p in parts {
-                                    let bb = measure::bbox(&p);
+                                    let bb = hull_bbox(&p);
                                     components.push((p, bb));
                                 }
                                 cur = Brep::new();
                                 break;
                             }
-                            cur_bb = measure::bbox(&cur);
+                            cur_bb = hull_bbox(&cur);
                             i = 0;
                         } else {
                             i += 1;
@@ -1353,12 +1430,12 @@ fn recover_multi_solid_boolean(a: &Brep, b: &Brep, op: Boolean) -> Option<Brep> 
             fold_single(&rev)
         }
         Boolean::Cut => {
-            let b_bbs: Vec<_> = b_parts.iter().map(measure::bbox).collect();
+            let b_bbs: Vec<_> = b_parts.iter().map(hull_bbox).collect();
             let mut out = Brep::new();
             for s in &a_parts {
                 let mut cur = s.clone();
                 for (tool, tool_bb) in b_parts.iter().zip(&b_bbs) {
-                    if !aabb_intersects(&measure::bbox(&cur), tool_bb, margin) {
+                    if !aabb_intersects(&hull_bbox(&cur), tool_bb, margin) {
                         continue;
                     }
                     cur = boolean_result_inner(&cur, tool, Boolean::Cut).ok()?;
@@ -1376,8 +1453,8 @@ fn recover_multi_solid_boolean(a: &Brep, b: &Brep, op: Boolean) -> Option<Brep> 
             (out.solid_ids().next().is_none() || each_solid_valid(&out)).then_some(out)
         }
         Boolean::Intersect => {
-            let a_bbs: Vec<_> = a_parts.iter().map(measure::bbox).collect();
-            let b_bbs: Vec<_> = b_parts.iter().map(measure::bbox).collect();
+            let a_bbs: Vec<_> = a_parts.iter().map(hull_bbox).collect();
+            let b_bbs: Vec<_> = b_parts.iter().map(hull_bbox).collect();
             let mut out = Brep::new();
             for (s, s_bb) in a_parts.iter().zip(&a_bbs) {
                 for (tool, tool_bb) in b_parts.iter().zip(&b_bbs) {
@@ -1402,7 +1479,7 @@ fn recover_multi_solid_boolean(a: &Brep, b: &Brep, op: Boolean) -> Option<Brep> 
 fn boolean_result(a: &Brep, b: &Brep, op: Boolean) -> StepResult<Brep> {
     let solid_ids: Vec<_> = a.solid_ids().collect();
     if solid_ids.len() > 1 && b.solid_ids().next().is_some() {
-        let bb_b = measure::bbox(b);
+        let bb_b = hull_bbox(b);
         // Exceed springrep's grazing snap reach (1e-4 mm) and local vertex/edge tolerances
         // so only strictly disjoint solids bypass the boolean kernel.
         let margin = 2.0 * (max_entity_tol(a) + max_entity_tol(b)) + 1e-3;
@@ -1708,7 +1785,7 @@ fn loft_shell(
             springrep::loft::loft(&levels, true, name)?
         }
     };
-    let bb = measure::bbox(stock);
+    let bb = hull_bbox(stock);
     let size = (bb.max - bb.min).norm() + 1.;
     let [x, y, _] = f.plane.local(array((bb.max + bb.min) * 0.5));
     let base = if end > open { end - wall } else { end - size };
@@ -1785,7 +1862,7 @@ fn bounded_pad(
     } else {
         return Err("expected separate polygon pad masks".into());
     }
-    let bb = measure::bbox(&prism);
+    let bb = hull_bbox(&prism);
     let center = (bb.min + bb.max) * 0.5;
     let origin = center + normal * (p.frame.origin - center).dot(normal);
     let frame = Frame::new(origin, normal, p.frame.x)?;
@@ -1814,7 +1891,7 @@ fn bounded_pad(
 }
 
 fn offset_prism(body: &Brep, mask: &SweepFeature, down: bool, extra: f64) -> StepResult<Brep> {
-    let bb = measure::bbox(body);
+    let bb = hull_bbox(body);
     let mut tool = mask.clone();
     let axis = vector(tool.plane.world([0., 0.], 1.));
     tool.height = (bb.min - tool.base * axis)
@@ -1877,8 +1954,8 @@ fn cut_missed_stock(stock: &Brep, tool: &Brep, after: &Brep, feature: &str) -> b
     {
         return false;
     }
-    let bb_stock = measure::bbox(stock);
-    let bb_tool = measure::bbox(tool);
+    let bb_stock = hull_bbox(stock);
+    let bb_tool = hull_bbox(tool);
     if !aabb_intersects(&bb_stock, &bb_tool, 0.0) {
         return true;
     }
@@ -2099,7 +2176,7 @@ pub(crate) fn build_located_with_cache_opt(
                     {
                         break;
                     }
-                    let bb = measure::bbox(&tool);
+                    let bb = hull_bbox(&tool);
                     let tol = max_entity_tol(&tool);
                     let overlaps_prev =
                         tool_boxes
@@ -2225,7 +2302,7 @@ pub(crate) fn build_located_with_cache_opt(
                     if built.solid_ids().next().is_none() || has_spline_wall(&built) {
                         break;
                     }
-                    let bb = measure::bbox(&built);
+                    let bb = hull_bbox(&built);
                     let tol = max_entity_tol(&built);
                     let overlaps_prev =
                         tool_boxes
@@ -2598,7 +2675,7 @@ pub(crate) fn build_located_with_cache_opt(
                 at,
                 positive,
             } => {
-                let bb = measure::bbox(&solid);
+                let bb = hull_bbox(&solid);
                 let size = (bb.max - bb.min).norm() + 1.;
                 let [x, y, z] = plane.local(array((bb.min + bb.max) * 0.5));
                 let h = size + (z - at).abs();
@@ -3084,7 +3161,7 @@ pub(crate) fn build_located_with_cache_opt(
                 let mut result = solid;
                 let mut tools = Brep::new();
                 let sign = if p.top { -1. } else { 1. };
-                let bb = measure::bbox(&result);
+                let bb = hull_bbox(&result);
                 let diagonal = (bb.max - bb.min).norm();
                 let can_template =
                     p.centers.len() >= 2 && (p.depth.is_some() || p.placement.is_none());
@@ -4054,5 +4131,77 @@ mod rail_tests {
         assert_eq!(v[0], p[0]);
         p[2][0] += 0.000001;
         assert!(regular_rail(&p).is_none());
+    }
+
+    #[test]
+    fn hull_bbox_is_conservative_superset_across_surface_kinds() {
+        use super::hull_bbox;
+        use springrep::measure;
+
+        // Empty Brep stays empty.
+        assert!(hull_bbox(&springrep::topo::Brep::new()).is_empty());
+
+        // Cover Plane, Cylinder, Cone, Sphere (full + trimmed shallow cap), Torus
+        // (full + trimmed corner fillet), Extrusion (ellipse), Revolution (ellipse),
+        // Ruled (polygonal loft), rational NURBS (multi-section circular loft), and
+        // non-rational NURBS (curved skin).
+        let samples = [
+            "partdown 2 part \"Box\" { sketch s on xy { p = rect(12, 8) } b = extrude(s, 5) }",
+            "partdown 2 part \"Cyl\" { sketch s on xy { p = circle(d: 10) } b = extrude(s, 6) }",
+            "partdown 2 part \"Cone\" { sketch s0 on xy { p = circle(r: 6) } sketch s1 on xy(10) { p = circle(r: 3) } b = loft([s0, s1]) }",
+            "partdown 2 part \"Sph\" { sketch s on xz { p = path([0, -5], arc([0, 5], center: [0, 0], way: ccw)) } b = revolve(s, axis: y) }",
+            "partdown 2 part \"Tor\" { sketch s on xz { p = circle(r: 2, center: [8, 0]) } b = revolve(s, axis: y) }",
+            "partdown 2 part \"Fillet\" { sketch s on xy { p = rect(20, 20) } b = extrude(s, 10) f = fillet(edges(b.top), 2) }",
+            "partdown 2 part \"EllipseExt\" { sketch s on xy { p = ellipse(18, 8) } b = extrude(s, 5) }",
+            "partdown 2 part \"EllipseRev\" { sketch s on xz { p = ellipse(6, 4, center: [10, 0]) } b = revolve(s, axis: y) }",
+            "partdown 2 part \"PolyLoft\" { sketch s0 on xy { p = rect(10, 10) } sketch s1 on xy(8) { p = rect(6, 12) } b = loft([s0, s1]) }",
+            "partdown 2 part \"CircLoft\" { sketch s0 on xy { p = circle(r: 5) } sketch s1 on xy(6) { p = circle(r: 3, center: [2, 0]) } sketch s2 on xy(12) { p = circle(r: 4, center: [0, 1]) } b = loft([s0, s1, s2]) }",
+            "partdown 3 part \"Nurbs\" { let g = plot(v, from: -1, to: 1, count: 5, at: plot(u, from: -1, to: 1, count: 5, at: [10 mm * u, 10 mm * v, 3 mm - u * u * 1 mm])) s = skin(g, thick: 1 mm) }",
+        ];
+        for src in samples {
+            let ast = crate::parse(src).unwrap();
+            let compiled = crate::compile(&ast, &Default::default()).unwrap();
+            let (_, brep) = compiled.into_parts();
+            let exact = measure::bbox(&brep);
+            let hull = hull_bbox(&brep);
+            assert!(!hull.is_empty(), "empty hull for {src}");
+            assert!(
+                hull.min.x <= exact.min.x && hull.max.x >= exact.max.x,
+                "x not superset for {src}: hull={hull:?} exact={exact:?}"
+            );
+            assert!(
+                hull.min.y <= exact.min.y && hull.max.y >= exact.max.y,
+                "y not superset for {src}: hull={hull:?} exact={exact:?}"
+            );
+            assert!(
+                hull.min.z <= exact.min.z && hull.max.z >= exact.max.z,
+                "z not superset for {src}: hull={hull:?} exact={exact:?}"
+            );
+        }
+
+        // Shallow trimmed spherical cap (radius 50 mm, sliced to top 2 mm) must stay tight
+        // rather than inflating to the full 100 mm parent sphere diameter.
+        let cap_src = r#"partdown 2 part "ShallowCap" {
+            sketch s on xz { p = path([0, -50], arc([0, 50], center: [0, 0], way: ccw)) }
+            b = revolve(s, axis: y)
+            sketch c on xy(48) { p = rect(120, 120) }
+            t = cut(c, depth: 108)
+        }"#;
+        let ast = crate::parse(cap_src).unwrap();
+        let compiled = crate::compile(&ast, &Default::default()).unwrap();
+        let (_, brep) = compiled.into_parts();
+        let exact = measure::bbox(&brep);
+        assert!(
+            (exact.max.z - exact.min.z - 2.0).abs() < 1e-4,
+            "unexpected cap height: {exact:?}"
+        );
+        let hull = hull_bbox(&brep);
+        assert!(hull.min.x <= exact.min.x && hull.max.x >= exact.max.x);
+        assert!(hull.min.y <= exact.min.y && hull.max.y >= exact.max.y);
+        assert!(hull.min.z <= exact.min.z && hull.max.z >= exact.max.z);
+        assert!(
+            (hull.max.z - hull.min.z) < 4.0,
+            "trimmed spherical cap hull blew up to full sphere: {hull:?}"
+        );
     }
 }
