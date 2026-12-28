@@ -270,19 +270,58 @@ part "BadSide" {
             .contains("unsupported skin side outside")
     );
 
-    // Warped non-planar skin grid remains explicitly rejected.
+    // Warped 2x2 bilinear hyperbolic paraboloid z(x, y) = 0.02 * x * y over [0, 10]^2,
+    // thickened by t = 2 mm along +normal (side: inside -> inner x outer = +Z at (0,0)).
+    // Independent analytic volume via exact 3D Steiner formula:
+    //   V(t) = integral_{[0,10]^2} (t - H t^2 + K t^3 / 3) dA
+    // where r_x = (1, 0, c y), r_y = (0, 1, c x), c = 0.02, ||r_x x r_y|| = sqrt(1 + c^2 (x^2 + y^2)),
+    // mean curvature H = -c^3 x y / (1 + c^2 (x^2 + y^2))^(3/2),
+    // Gaussian curvature K = -c^2 / (1 + c^2 (x^2 + y^2))^2.
     let warped = r#"
   p = skin([
     [[0 mm, 0 mm, 0 mm], [10 mm, 0 mm, 0 mm]],
     [[0 mm, 10 mm, 0 mm], [10 mm, 10 mm, 2 mm]]
   ], thick: 2 mm, side: inside)
 "#;
+    let warped_compiled = build_v3(warped).unwrap();
+    let c = 0.02_f64;
+    let t = 2.0_f64;
+    let n_quad = 64usize;
+    let step = 10.0 / n_quad as f64;
+    let mut steiner_vol = 0.0;
+    for ix in 0..n_quad {
+        let x = (ix as f64 + 0.5) * step;
+        for iy in 0..n_quad {
+            let y = (iy as f64 + 0.5) * step;
+            let q = 1.0 + c * c * (x * x + y * y);
+            let da = q.sqrt() * step * step;
+            let h_curv = -c * c * c * x * y / (q * q.sqrt());
+            let k_curv = -c * c / (q * q);
+            steiner_vol += (t - h_curv * t * t + k_curv * t * t * t / 3.0) * da;
+        }
+    }
+    let warped_brep = verify_roundtrip(&warped_compiled, steiner_vol, 1e-2);
+    // At (0, 0), r_x x r_y = +Z so original face passes through (0, 0, 0) and offset face through (0, 0, 2).
     assert!(
-        build_v3(warped)
-            .unwrap_err()
-            .to_string()
-            .contains("planar parallelogram grid")
+        measure::face_at(&warped_brep, springrep::math::Vec3::new(0.0, 0.0, 0.0))
+            .unwrap()
+            .1
+            < 1e-6
     );
+    assert!(
+        measure::face_at(&warped_brep, springrep::math::Vec3::new(0.0, 0.0, 2.0))
+            .unwrap()
+            .1
+            < 1e-6
+    );
+
+    let degenerate = r#"
+  p = skin([
+    [[0 mm, 0 mm, 0 mm], [10 mm, 0 mm, 0 mm]],
+    [[0 mm, 0 mm, 0 mm], [10 mm, 0 mm, 0 mm]]
+  ], thick: 2 mm, side: inside)
+"#;
+    assert!(build_v3(degenerate).is_err());
 
     // Plus/minus size tolerance parses cleanly in either argument order and emits an explicit unsupported PMI diagnostic.
     for order in ["plus: 0.02 mm, minus: 0", "minus: 0.01 mm, plus: 0.02 mm"] {

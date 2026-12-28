@@ -98,6 +98,10 @@ pub struct Slab {
     pub outline: Sketch,
     pub thickness: Expr,
     pub radius: Expr,
+    pub turn: Option<Box<[Expr; 3]>>,
+    pub at: Option<Box<[Expr; 3]>>,
+    pub pair: bool,
+    pub blend: Option<Expr>,
 }
 #[derive(Debug, PartialEq)]
 pub struct Sculpt {
@@ -236,6 +240,11 @@ pub struct Coil {
     pub turns: Expr,
     pub axis: Option<CoilAxis>,
     pub left: bool,
+}
+#[derive(Debug, PartialEq)]
+pub enum SolidOffsets {
+    Inline(Vec<[Expr; 3]>),
+    Named(String),
 }
 #[derive(Debug, PartialEq)]
 pub enum PartRef {
@@ -385,7 +394,7 @@ pub enum Statement {
     Copies {
         name: String,
         inputs: Vec<String>,
-        offsets: Vec<[Expr; 3]>,
+        offsets: SolidOffsets,
     },
     Repeat {
         name: String,

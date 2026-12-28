@@ -24,6 +24,7 @@ mod scallop;
 mod select;
 mod separated;
 mod sheet_import;
+mod skin;
 mod smooth;
 mod support;
 mod transition;
@@ -675,6 +676,22 @@ fn sweep_with(
         }
         return Ok(solid);
     }
+    if let Motion::CurvedSkin {
+        rows,
+        thick_front,
+        thick_back,
+    } = &model.motion
+    {
+        return skin::build_skin(rows, *thick_front, *thick_back, &model.feature);
+    }
+    if let Motion::CurvedSurfaceCut { rows, toward } = &model.motion {
+        return skin::build_surface_cut(
+            rows,
+            *toward,
+            target.ok_or("surface cut requires stock")?,
+            &model.feature,
+        );
+    }
     if let Motion::Wrap(key) = &model.motion {
         return wrapped(model, target.ok_or("missing spherical stock")?, key);
     }
@@ -1142,7 +1159,13 @@ fn is_batchable_sweep(f: &SweepFeature, batch_op: Boolean, needed: &BTreeSet<&st
         return false;
     }
     match batch_op {
-        Boolean::Cut => !matches!(f.motion, Motion::Wrap(_)),
+        Boolean::Cut => !matches!(
+            f.motion,
+            Motion::Wrap(_)
+                | Motion::StepSheet { .. }
+                | Motion::CurvedSkin { .. }
+                | Motion::CurvedSurfaceCut { .. }
+        ),
         Boolean::Add => !matches!(
             f.motion,
             Motion::Wrap(_)
@@ -1154,6 +1177,8 @@ fn is_batchable_sweep(f: &SweepFeature, batch_op: Boolean, needed: &BTreeSet<&st
                 | Motion::StepStock(..)
                 | Motion::StepStockScaled { .. }
                 | Motion::StepSheet { .. }
+                | Motion::CurvedSkin { .. }
+                | Motion::CurvedSurfaceCut { .. }
                 | Motion::Mesh(_)
         ),
         Boolean::Intersect => false,
@@ -1890,6 +1915,7 @@ fn can_continue_empty_after(next: Option<&Operation>, allow_empty: bool) -> bool
                     Motion::Through
                         | Motion::PlacedThrough(_)
                         | Motion::PlacedBore(_)
+                        | Motion::CurvedSurfaceCut { .. }
                         | Motion::Wrap(_)
                 )
         }
@@ -3716,7 +3742,10 @@ pub(crate) fn build_located_with_cache_opt(
                         .map_err(|e| e.context(&f.feature))?
                 };
                 if f.op == Boolean::Cut
-                    && !matches!(f.motion, Motion::PlacedBore(_))
+                    && !matches!(
+                        f.motion,
+                        Motion::PlacedBore(_) | Motion::CurvedSurfaceCut { .. }
+                    )
                     && cut_missed_stock(&solid, &tool, &result, &f.feature)
                 {
                     op_warnings.push((

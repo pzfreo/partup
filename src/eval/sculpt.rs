@@ -90,11 +90,18 @@ pub(super) fn grid_section(
     Ok((frame, section))
 }
 
-pub(super) fn slab_geometry(
-    slab: &Slab,
-    env: &Env,
-    formulas: &Formulas,
-) -> Result<(Section, f64, f64, Plane)> {
+pub(super) struct SlabGeom {
+    pub section: Section,
+    pub height: f64,
+    pub radius: f64,
+    pub plane: Plane,
+    pub turn: [f64; 3],
+    pub at: [f64; 3],
+    pub pair: bool,
+    pub blend: Option<f64>,
+}
+
+pub(super) fn slab_geometry(slab: &Slab, env: &Env, formulas: &Formulas) -> Result<SlabGeom> {
     let h = length(&slab.thickness, env)?;
     let r = length(&slab.radius, env)?;
     if h <= 0. || r < 0. {
@@ -109,7 +116,32 @@ pub(super) fn slab_geometry(
     let Support::Plane(plane) = slab.outline.support else {
         return Err(Error::model("invalid slab support"));
     };
-    Ok((planar::section(&slab.outline, env, formulas)?, h, r, plane))
+    let mut turn = [0.; 3];
+    if let Some(t) = &slab.turn {
+        for (a, e) in turn.iter_mut().zip(t.iter()) {
+            *a = typed(e, env, ParameterType::Angle)?.to_radians();
+        }
+    }
+    let at = slab
+        .at
+        .as_ref()
+        .map(|p| xyz(p, env))
+        .transpose()?
+        .unwrap_or_default();
+    let blend = slab.blend.as_ref().map(|e| length(e, env)).transpose()?;
+    if blend.is_some_and(|b| b < 0.) {
+        return Err(Error::model("invalid slab blend"));
+    }
+    Ok(SlabGeom {
+        section: planar::section(&slab.outline, env, formulas)?,
+        height: h,
+        radius: r,
+        plane,
+        turn,
+        at,
+        pair: slab.pair,
+        blend,
+    })
 }
 pub(super) fn resolve_brush(
     item: &SculptItem,
@@ -126,21 +158,21 @@ pub(super) fn resolve_brush(
     let b = match item {
         SculptItem::Cut(..) => return Err(Error::model("cuts require the outer sculpt list")),
         SculptItem::Slab(slab) => {
-            let (section, height, radius, plane) = slab_geometry(slab, env, formulas)?;
+            let g = slab_geometry(slab, env, formulas)?;
             return Ok(crate::ir::Brush {
                 slab: Some(Box::new(BrushSlab {
-                    section,
-                    height,
-                    radius,
-                    plane,
+                    section: g.section,
+                    height: g.height,
+                    radius: g.radius,
+                    plane: g.plane,
                 })),
-                origin: [0.; 3],
+                origin: g.at,
                 stations: vec![],
                 children: vec![],
-                turn: [0.; 3],
+                turn: g.turn,
                 by: None,
-                pair: false,
-                blend: default,
+                pair: g.pair,
+                blend: g.blend.unwrap_or(default),
             });
         }
         SculptItem::Call(id, args) => {

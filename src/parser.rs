@@ -1066,24 +1066,48 @@ pub fn parse(source: &str) -> Result<Part> {
                         if let Some(placed) = r.try_parse(|r| r.placed_sculpt(&name)) {
                             history.push(Statement::Sculpt(name, Box::new(placed)));
                         } else {
-                            let seed = if r.take("slab") {
+                            let seed = r.try_parse(|r| {
+                                r.expect("slab")?;
                                 r.expect("(")?;
                                 let slab = r.slab(&name, false)?;
+                                if slab.turn.is_some()
+                                    || slab.at.is_some()
+                                    || slab.pair
+                                    || slab.blend.is_some()
+                                {
+                                    return Err(r.error("transformed slab uses brush path"));
+                                }
                                 r.expect(")")?;
                                 r.expect(",")?;
-                                Some(Box::new(slab))
-                            } else {
-                                None
-                            };
+                                r.skip();
+                                if r.rest.starts_with(']') {
+                                    return Err(r.error("single slab uses brush list"));
+                                }
+                                Ok(Box::new(slab))
+                            });
                             let brushes = r.sculpt_list(0)?;
-                            for k in [",", "blend", ":"] {
-                                r.expect(k)?;
+                            let mut blend = None;
+                            let mut detail = None;
+                            while r.take(",") {
+                                match r.ident()? {
+                                    "blend" if blend.is_none() => {
+                                        r.expect(":")?;
+                                        blend = Some(r.expr()?);
+                                    }
+                                    "detail" if detail.is_none() => {
+                                        r.expect(":")?;
+                                        detail = Some(r.expr()?);
+                                    }
+                                    _ => return Err(r.error("invalid or duplicate sculpt option")),
+                                }
                             }
-                            let blend = r.expr()?;
-                            for k in [",", "detail", ":"] {
-                                r.expect(k)?;
-                            }
-                            let detail = r.expr()?;
+                            let Some(detail) = detail else {
+                                return Err(r.error("missing sculpt detail"));
+                            };
+                            let blend = blend.unwrap_or_else(|| Expr {
+                                span: r.offset()..r.offset(),
+                                kind: ExprKind::Number(0.),
+                            });
                             r.expect(")")?;
                             history.push(Statement::Limbs(
                                 name,
@@ -1577,18 +1601,22 @@ pub fn parse(source: &str) -> Result<Part> {
                             r.expect(",")?;
                             if op == "repeat" && r.take("at") {
                                 r.expect(":")?;
-                                r.expect("[")?;
-                                let mut offsets = vec![];
-                                loop {
-                                    if offsets.len() >= 256 {
-                                        return Err(r.error("solid pattern limit"));
+                                let offsets = if r.take("[") {
+                                    let mut offsets = vec![];
+                                    loop {
+                                        if offsets.len() >= 256 {
+                                            return Err(r.error("solid pattern limit"));
+                                        }
+                                        offsets.push(*r.triple()?);
+                                        if !r.take(",") {
+                                            break;
+                                        }
                                     }
-                                    offsets.push(*r.triple()?);
-                                    if !r.take(",") {
-                                        break;
-                                    }
-                                }
-                                r.expect("]")?;
+                                    r.expect("]")?;
+                                    SolidOffsets::Inline(offsets)
+                                } else {
+                                    SolidOffsets::Named(r.ident()?.to_owned())
+                                };
                                 r.expect(")")?;
                                 history.push(Statement::Copies {
                                     name,

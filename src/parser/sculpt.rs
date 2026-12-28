@@ -7,19 +7,46 @@ impl Reader<'_> {
         let shape = self.shape(0, 0)?;
         self.expect(",")?;
         let thickness = self.expr()?;
-        for k in [",", "on", ":"] {
-            self.expect(k)?;
+        let mut plane = None;
+        let mut radius = None;
+        let mut turn = None;
+        let mut at = None;
+        let mut pair = None;
+        let mut blend = None;
+        while self.take(",") {
+            let key = self.ident()?;
+            self.expect(":")?;
+            match key {
+                "on" if plane.is_none() => {
+                    plane = Some(match self.ident()? {
+                        "xy" => crate::ir::Plane::Xy,
+                        "yz" if !placed => crate::ir::Plane::Yz,
+                        "xz" if !placed => crate::ir::Plane::Xz,
+                        _ => return Err(self.error("unsupported slab plane")),
+                    });
+                }
+                "round" if radius.is_none() => radius = Some(self.expr()?),
+                "turn" if !placed && turn.is_none() => turn = Some(self.triple()?),
+                "at" if !placed && at.is_none() => at = Some(self.triple()?),
+                "pair" if !placed && pair.is_none() => {
+                    pair = Some(if self.take("true") {
+                        true
+                    } else {
+                        self.expect("false")?;
+                        false
+                    });
+                }
+                "blend" if !placed && blend.is_none() => blend = Some(self.expr()?),
+                _ => return Err(self.error("invalid or duplicate slab option")),
+            }
         }
-        let plane = match self.ident()? {
-            "xy" => crate::ir::Plane::Xy,
-            "yz" if !placed => crate::ir::Plane::Yz,
-            "xz" if !placed => crate::ir::Plane::Xz,
-            _ => return Err(self.error("unsupported slab plane")),
+        let Some(plane) = plane else {
+            return Err(self.error("missing slab plane"));
         };
-        for k in [",", "round", ":"] {
-            self.expect(k)?;
-        }
-        let radius = self.expr()?;
+        let radius = radius.unwrap_or_else(|| Expr {
+            span: self.offset()..self.offset(),
+            kind: ExprKind::Number(0.),
+        });
         let outline = Sketch {
             name: name.to_owned(),
             profile_name: name.to_owned(),
@@ -31,6 +58,10 @@ impl Reader<'_> {
             outline,
             thickness,
             radius,
+            turn,
+            at,
+            pair: pair.unwrap_or(false),
+            blend,
         })
     }
     pub(super) fn placed_sculpt(&mut self, name: &str) -> Result<Sculpt> {
@@ -41,6 +72,7 @@ impl Reader<'_> {
             outline,
             thickness,
             radius,
+            ..
         } = self.slab(name, true)?;
         for k in [")", "]", ",", "at", ":"] {
             self.expect(k)?;
