@@ -210,19 +210,102 @@ fn bindings<'a>(
     Ok((env, parameters, special))
 }
 // Linear tools are stored with positive height. Only start/end follow
-// the original sweep direction. Top/bottom stay in plane coordinates.
+// the original sweep direction. Top/bottom select world ±Z faces.
 fn cap_key(face: &FaceRef, reversed: &BTreeSet<String>) -> Result<(String, bool)> {
-    let top = match face.role.as_str() {
-        "top" => true,
-        "bottom" => false,
-        "end" => !reversed.contains(&face.feature),
-        "start" => reversed.contains(&face.feature),
-        _ => return Err(Error::model("expected top or bottom cap")),
+    match face.role.as_str() {
+        "top" => Ok((format!("{}.top", face.feature), true)),
+        "bottom" => Ok((format!("{}.bottom", face.feature), false)),
+        "end" => {
+            let high = !reversed.contains(&face.feature);
+            Ok((
+                format!("{}.{}", face.feature, if high { "end" } else { "start" }),
+                high,
+            ))
+        }
+        "start" => {
+            let high = reversed.contains(&face.feature);
+            Ok((
+                format!("{}.{}", face.feature, if high { "end" } else { "start" }),
+                high,
+            ))
+        }
+        _ => Err(Error::model("expected top or bottom cap")),
+    }
+}
+
+fn needs_topology_support(face: &FaceRef, features: &BTreeMap<String, (Plane, f64, f64)>) -> bool {
+    if transverse(face) {
+        return true;
+    }
+    match face.role.as_str() {
+        "top" | "bottom" => features
+            .get(&face.feature)
+            .is_none_or(|&(plane, _, _)| plane != Plane::Xy),
+        "start" | "end" => !features.contains_key(&face.feature),
+        _ => false,
+    }
+}
+
+fn parse_iso286_fit(class: &str) -> Option<bool> {
+    const LETTERS: &[&str] = &[
+        "A", "B", "C", "CD", "D", "E", "EF", "F", "FG", "G", "H", "JS", "J", "K", "M", "N", "P",
+        "R", "S", "T", "U", "V", "X", "Y", "Z", "ZA", "ZB", "ZC",
+    ];
+    const GRADES: &[&str] = &[
+        "01", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
+        "16", "17", "18",
+    ];
+    let split = class.find(|c: char| c.is_ascii_digit())?;
+    let (dev, grade) = class.split_at(split);
+    if dev.is_empty() || !GRADES.contains(&grade) {
+        return None;
+    }
+    let is_hole = if dev.chars().all(|c| c.is_ascii_uppercase()) {
+        true
+    } else if dev.chars().all(|c| c.is_ascii_lowercase()) {
+        false
+    } else {
+        return None;
     };
-    Ok((
-        format!("{}.{}", face.feature, if top { "top" } else { "bottom" }),
-        top,
-    ))
+    let upper = dev.to_ascii_uppercase();
+    LETTERS.contains(&upper.as_str()).then_some(is_hole)
+}
+
+fn cylindrical_shaft_diameter(f: &SweepFeature) -> Option<f64> {
+    if f.op != Boolean::Add {
+        return None;
+    }
+    match &f.motion {
+        Motion::Tube {
+            points,
+            spline: false,
+            bend: None,
+            bore: None,
+        } if points.len() == 2 => match f.section {
+            Section::Circle { diameter } => Some(diameter),
+            _ => None,
+        },
+        Motion::Linear | Motion::Placed(_) => match &f.section {
+            Section::Circle { diameter } => Some(*diameter),
+            Section::Contours(islands) if islands.len() == 1 && islands[0].len() == 1 => {
+                match islands[0][0].as_slice() {
+                    [Edge::Arc { radius, sweep, .. }]
+                        if (sweep.abs() - std::f64::consts::TAU).abs() < 1e-9 =>
+                    {
+                        Some(2. * radius)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn is_identity_frame(f: &Frame) -> bool {
+    let close = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(x, y)| (*x - y).abs() <= 1e-12);
+    close(f.origin, [0., 0., 0.]) && close(f.x, [1., 0., 0.]) && close(f.z, [0., 0., 1.])
 }
 
 fn xyz(v: &[Expr; 3], env: &Env) -> Result<[f64; 3]> {
@@ -423,9 +506,20 @@ fn eval_edge_set<'a>(
                 }
                 *role = "end".into();
             }
+            let linear_plane = first
+                .into_iter()
+                .chain(following.iter().filter_map(|op| {
+                    if let Operation::Sweep(f) = op {
+                        Some(f.as_ref())
+                    } else {
+                        None
+                    }
+                }))
+                .find(|s| s.feature == *id && s.motion == Motion::Linear)
+                .map(|s| s.plane);
             match role.as_str() {
-                "top" => *role = "end".into(),
-                "bottom" => *role = "start".into(),
+                "top" if linear_plane == Some(Plane::Xy) => *role = "end".into(),
+                "bottom" if linear_plane == Some(Plane::Xy) => *role = "start".into(),
                 "start" if reversed.contains(id) => *role = "end".into(),
                 "end" if reversed.contains(id) => *role = "start".into(),
                 _ => {}
@@ -473,9 +567,9 @@ fn floor_key(
         return Err(Error::model("floor requires a blind cut"));
     }
     let role = if reversed.contains(&face.feature) {
-        "bottom"
+        "start"
     } else {
-        "top"
+        "end"
     };
     Ok(format!("{}.{role}", face.feature))
 }
@@ -557,13 +651,37 @@ fn history<'a, 'c>(
             .transpose()
             .map(|n| n.unwrap_or(0.))
     };
-    let eval_scale = |s: &Option<Box<[Expr; 3]>>, env: &Env| -> Result<Option<[f64; 3]>> {
-        let Some(arr) = s else {
+    let eval_scale = |s: &Option<ImportScale>, env: &Env| -> Result<Option<[f64; 3]>> {
+        let Some(spec) = s else {
             return Ok(None);
         };
-        let sx = scalar(&arr[0], env)?;
-        let sy = scalar(&arr[1], env)?;
-        let sz = scalar(&arr[2], env)?;
+        let [sx, sy, sz] = match spec {
+            ImportScale::Axes(arr) => [
+                scalar(&arr[0], env)?,
+                scalar(&arr[1], env)?,
+                scalar(&arr[2], env)?,
+            ],
+            ImportScale::Uniform(e) => {
+                if let ExprKind::Reference(id) = &e.kind
+                    && !env.contains_key(id)
+                    && env.contains_key(&format!("{id}.x"))
+                    && env.contains_key(&format!("{id}.y"))
+                    && env.contains_key(&format!("{id}.z"))
+                {
+                    let axis = |suffix: &str| {
+                        let ref_expr = Expr {
+                            span: e.span.clone(),
+                            kind: ExprKind::Reference(format!("{id}.{suffix}")),
+                        };
+                        scalar(&ref_expr, env)
+                    };
+                    [axis("x")?, axis("y")?, axis("z")?]
+                } else {
+                    let v = scalar(e, env)?;
+                    [v, v, v]
+                }
+            }
+        };
         if !sx.is_finite() || !sy.is_finite() || !sz.is_finite() || sx <= 0. || sy <= 0. || sz <= 0.
         {
             return Err(Error::model(
@@ -610,8 +728,6 @@ fn history<'a, 'c>(
                     });
                 }
                 let role = match face.role.as_str() {
-                    "top" => "end",
-                    "bottom" => "start",
                     "start" if reversed.contains(&face.feature) => "end",
                     "end" if reversed.contains(&face.feature) => "start",
                     other => other,
@@ -1331,9 +1447,31 @@ fn history<'a, 'c>(
                         following.push(Operation::Sweep(Box::new(f)));
                     }
                 }
-                Statement::Mesh(name, path) => {
+                Statement::Mesh {
+                    name,
+                    path,
+                    origin,
+                    scale,
+                } => {
                     if first.is_some() || !names.insert(name.clone()) {
                         return Err(Error::model("mesh import requires empty stock"));
+                    }
+                    let pose = match origin {
+                        None => None,
+                        Some(StepOrigin::Point(p)) => Some(Frame {
+                            origin: xyz(p, env)?,
+                            x: [1., 0., 0.],
+                            z: [0., 0., 1.],
+                        }),
+                        Some(StepOrigin::Frame(p)) => Some(explicit_frame(p, env)?),
+                    };
+                    let scale = eval_scale(scale, env)?;
+                    if pose.as_ref().is_some_and(|f| !is_identity_frame(f))
+                        || scale.is_some_and(|s| s.iter().any(|&v| (v - 1.).abs() > 1e-12))
+                    {
+                        return Err(Error::model(
+                            "mesh import does not support non-identity origin or scale",
+                        ));
                     }
                     let max_import_bytes = loader.as_deref().and_then(|l| l.max_import_bytes);
                     let facets = imports::stl(
@@ -1653,7 +1791,7 @@ fn history<'a, 'c>(
                             return Ok(());
                         }
                         (support.feature.clone(), Plane::Xy, 0., true, Some(frame))
-                    } else if transverse(support) {
+                    } else if needs_topology_support(support, &features) {
                         let (key, plane, w, top) = support_position(
                             support,
                             first.as_ref(),
@@ -1747,7 +1885,7 @@ fn history<'a, 'c>(
                             (Plane::Xy, len(&s.offset, env)?, 1., None)
                         }
                         Support::Plane(p) => (*p, len(&s.offset, env)?, 1., None),
-                        Support::Face(face) if transverse(face) => {
+                        Support::Face(face) if needs_topology_support(face, &features) => {
                             let (key, plane, w, top) = support_position(
                                 face,
                                 first.as_ref(),
@@ -2132,12 +2270,44 @@ fn history<'a, 'c>(
                     let mut caps = vec![];
                     let mut witnesses = vec![];
                     let role = |open: &FaceRef| -> Result<String> {
-                        let cap = if transverse(open) && open.role != "floor" {
-                            open.role.clone()
-                        } else if cap_key(open, &reversed)?.1 {
-                            "end".into()
-                        } else {
-                            "start".into()
+                        if !names.contains(&open.feature) {
+                            return Err(Error::model(format!("unknown feature {}", open.feature)));
+                        }
+                        if open.role == "floor" {
+                            if let Some(positive) = following.iter().find_map(|op| match op {
+                                Operation::Split { name, positive, .. }
+                                    if *name == open.feature =>
+                                {
+                                    Some(*positive)
+                                }
+                                _ => None,
+                            }) {
+                                return Ok(if positive { "start" } else { "end" }.into());
+                            }
+                            if finite_floor(&following, &open.feature) {
+                                return Ok(if reversed.contains(&open.feature) {
+                                    "start"
+                                } else {
+                                    "end"
+                                }
+                                .into());
+                            }
+                            return Err(Error::model(format!(
+                                "{}.floor requires a trimming split or blind cut",
+                                open.feature
+                            )));
+                        }
+                        let cap = match open.role.as_str() {
+                            "left" | "right" | "front" | "back" | "top" | "bottom" => {
+                                open.role.clone()
+                            }
+                            _ => {
+                                if cap_key(open, &reversed)?.1 {
+                                    "end".into()
+                                } else {
+                                    "start".into()
+                                }
+                            }
                         };
                         Ok(cap)
                     };
@@ -2446,9 +2616,22 @@ fn history<'a, 'c>(
                                 }
                                 *role = "end".into();
                             }
+                            let linear_plane = first
+                                .iter()
+                                .chain(following.iter().filter_map(|op| {
+                                    if let Operation::Sweep(f) = op {
+                                        Some(f.as_ref())
+                                    } else {
+                                        None
+                                    }
+                                }))
+                                .find(|s| s.feature == *id && s.motion == Motion::Linear)
+                                .map(|s| s.plane);
                             match role.as_str() {
-                                "top" => *role = "end".into(),
-                                "bottom" => *role = "start".into(),
+                                "top" if linear_plane == Some(Plane::Xy) => *role = "end".into(),
+                                "bottom" if linear_plane == Some(Plane::Xy) => {
+                                    *role = "start".into()
+                                }
                                 "start" if reversed.contains(id) => *role = "end".into(),
                                 "end" if reversed.contains(id) => *role = "start".into(),
                                 _ => {}
@@ -2530,22 +2713,27 @@ fn history<'a, 'c>(
                     if caps == &["floor"] && !finite_floor(&following, feature) {
                         return Err(Error::model("floor requires a finite cut"));
                     }
+                    let is_xy_linear = features
+                        .get(feature)
+                        .is_some_and(|&(plane, _, _)| plane == Plane::Xy);
                     following.push(Operation::Finish {
                         name: name.clone(),
                         feature: feature.clone(),
                         caps: caps
                             .iter()
-                            .map(|c| {
-                                let c = if c == "floor" { "end" } else { c.as_str() };
-                                if reversed.contains(feature) {
-                                    if c == "start" {
-                                        "end".into()
-                                    } else {
+                            .map(|c| match c.as_str() {
+                                "floor" => {
+                                    if reversed.contains(feature) {
                                         "start".into()
+                                    } else {
+                                        "end".into()
                                     }
-                                } else {
-                                    c.to_owned()
                                 }
+                                "top" if is_xy_linear => "end".into(),
+                                "bottom" if is_xy_linear => "start".into(),
+                                "start" if reversed.contains(feature) => "end".into(),
+                                "end" if reversed.contains(feature) => "start".into(),
+                                other => other.to_owned(),
                             })
                             .collect(),
                         radius,
@@ -2988,7 +3176,7 @@ fn resolve(
         mut op_spans,
         metadata,
         reversed,
-        cache,
+        mut cache,
     } = match history(
         part,
         &mut env,
@@ -3016,6 +3204,14 @@ fn resolve(
         }
     };
     let mut through = None;
+    let mut single_bores = BTreeMap::<String, f64>::new();
+    for op in &following {
+        if let Operation::Drill(d) = op
+            && d.centers.len() == 1
+        {
+            single_bores.insert(d.name.clone(), d.diameter);
+        }
+    }
     if let Some(hole) = &part.hole {
         (|| -> Result<()> {
             let center = [length(&hole.at[0], &env)?, length(&hole.at[1], &env)?];
@@ -3025,42 +3221,19 @@ fn resolve(
             {
                 return Err(Error::model("duplicate hole name"));
             }
-            if !following.is_empty() {
-                let (key, top) = cap_key(&hole.support, &reversed)?;
-                let f = std::iter::once(&first)
-                    .chain(following.iter().filter_map(|op| match op {
-                        Operation::Sweep(f) => Some(f.as_ref()),
-                        _ => None,
-                    }))
-                    .find(|f| f.feature == hole.support.feature && f.motion == Motion::Linear)
-                    .ok_or_else(|| Error::model("unknown hole support"))?;
-                let section = Section::Contours(vec![vec![vec![Edge::Arc {
-                    center,
-                    radius: d / 2.,
-                    start: 0.,
-                    sweep: std::f64::consts::TAU,
-                }]]]);
-                let tool = SweepFeature {
-                    feature: hole.name.clone(),
-                    sketch: hole.name.clone(),
-                    profile: hole.name.clone(),
+            let direct_plate_section = matches!(section, Section::Rectangle { bore: None, .. })
+                || matches!(
                     section,
-                    plane: f.plane,
-                    base: f.base + if top { f.height } else { 0. },
-                    height: 0.,
-                    motion: Motion::Through,
-                    op: Boolean::Cut,
-                    support: Some(key),
-                };
-                following.push(Operation::Sweep(Box::new(tool)));
-                op_spans.push(part.hole_span);
-            } else {
-                if hole.support.feature != first.feature
-                    || hole.support.role != "top"
-                    || first.motion != Motion::Linear
-                {
-                    return Err(Error::model("hole requires the extrusion's top face"));
-                }
+                    Section::Contours(islands) if islands.len() == 1 && islands[0].len() == 1
+                );
+            let direct_cap = following.is_empty()
+                && !reversed.contains(&first.feature)
+                && hole.support.feature == first.feature
+                && first.motion == Motion::Linear
+                && ((first.plane == Plane::Xy && hole.support.role == "top")
+                    || (direct_plate_section && hole.support.role == "end"));
+            let mut use_direct = direct_cap;
+            if use_direct {
                 let radius = d / 2.;
                 let inside = match section {
                     Section::Rectangle {
@@ -3088,21 +3261,111 @@ fn resolve(
                     }
                 };
                 if !inside {
-                    return Err(Error::model("hole must lie strictly inside plate"));
+                    if hole.support.role == "end" {
+                        use_direct = false;
+                    } else {
+                        return Err(Error::model("hole must lie strictly inside plate"));
+                    }
+                } else {
+                    single_bores.insert(hole.name.clone(), d);
+                    through = Some(ThroughHole {
+                        name: hole.name.clone(),
+                        center,
+                        diameter: d,
+                    });
                 }
-                through = Some(ThroughHole {
-                    name: hole.name.clone(),
-                    center,
-                    diameter: d,
-                });
+            }
+            if !use_direct {
+                let linear_cap = std::iter::once(&first)
+                    .chain(following.iter().filter_map(|op| match op {
+                        Operation::Sweep(f) => Some(f.as_ref()),
+                        _ => None,
+                    }))
+                    .find(|f| {
+                        f.feature == hole.support.feature
+                            && f.motion == Motion::Linear
+                            && (matches!(hole.support.role.as_str(), "start" | "end")
+                                || (f.plane == Plane::Xy
+                                    && matches!(hole.support.role.as_str(), "top" | "bottom")))
+                    });
+                if let Some(f) = linear_cap {
+                    let (key, top) = cap_key(&hole.support, &reversed)?;
+                    let mut c = center;
+                    if !top {
+                        let axis = usize::from(f.plane == Plane::Xy);
+                        c[axis] = -c[axis];
+                    }
+                    let section = Section::Contours(vec![vec![vec![Edge::Arc {
+                        center: c,
+                        radius: d / 2.,
+                        start: 0.,
+                        sweep: std::f64::consts::TAU,
+                    }]]]);
+                    let tool = SweepFeature {
+                        feature: hole.name.clone(),
+                        sketch: hole.name.clone(),
+                        profile: hole.name.clone(),
+                        section,
+                        plane: f.plane,
+                        base: f.base + if top { f.height } else { 0. },
+                        height: 0.,
+                        motion: Motion::Through,
+                        op: Boolean::Cut,
+                        support: Some(key),
+                    };
+                    following.push(Operation::Sweep(Box::new(tool)));
+                } else {
+                    let (key, plane, start, top) = support_position(
+                        &hole.support,
+                        Some(&first),
+                        &following,
+                        &reversed,
+                        None,
+                        None,
+                        &mut cache,
+                    )?;
+                    let mut c = center;
+                    if !top {
+                        let axis = usize::from(plane == Plane::Xy);
+                        c[axis] = -c[axis];
+                    }
+                    following.push(Operation::Drill(DrillPattern {
+                        witness: None,
+                        name: hole.name.clone(),
+                        support: key,
+                        plane,
+                        placement: None,
+                        start,
+                        top,
+                        centers: vec![c],
+                        diameter: d,
+                        depth: None,
+                        countersink: None,
+                        countersink_angle_rad: None,
+                        counterbore: None,
+                    }));
+                }
+                single_bores.insert(hole.name.clone(), d);
+                op_spans.push(part.hole_span);
             }
             Ok(())
         })()
         .map_err(|e| e.with_byte_opt(part.hole_span))?;
     }
+    let mut cylindrical_shafts = BTreeMap::<String, f64>::new();
+    for s in std::iter::once(&first).chain(following.iter().filter_map(|op| match op {
+        Operation::Sweep(f) => Some(f.as_ref()),
+        _ => None,
+    })) {
+        if let Some(d) = cylindrical_shaft_diameter(s) {
+            cylindrical_shafts.insert(s.feature.clone(), d);
+        }
+    }
     let hole_name = through.as_ref().map(|h| &h.name);
     let mut pmi = Requirements::default();
     let mut datum_spans = Vec::new();
+    let mut fit_spans = Vec::new();
+    let mut position_span = None;
     let mut names = std::collections::BTreeSet::new();
     for (req_idx, req) in part.requirements.iter().enumerate() {
         let req_span = part.requirement_spans.get(req_idx).copied();
@@ -3111,19 +3374,36 @@ fn resolve(
                 return Err(Error::model(format!("duplicate requirement {}", req.name)));
             }
             let face = &req.target;
-            let wall = Some(&face.feature) == hole_name && face.role == "wall";
             match &req.kind {
-                RequirementKind::Datum if matches!(face.role.as_str(), "top" | "bottom") => {
-                    let cap = if face.role == "top" {
-                        Cap::Top
-                    } else {
-                        Cap::Bottom
+                RequirementKind::Datum => {
+                    let cap = match face.role.as_str() {
+                        "top" => Cap::Top,
+                        "bottom" => Cap::Bottom,
+                        "start" => {
+                            if reversed.contains(&face.feature) {
+                                Cap::End
+                            } else {
+                                Cap::Start
+                            }
+                        }
+                        "end" => {
+                            if reversed.contains(&face.feature) {
+                                Cap::Start
+                            } else {
+                                Cap::End
+                            }
+                        }
+                        _ => {
+                            return Err(Error::model(format!(
+                                "{}: unsupported datum target {}.{} (use a planar cap: top, bottom, start, or end)",
+                                req.name, face.feature, face.role
+                            )));
+                        }
                     };
-                    if pmi
-                        .datums
-                        .iter()
-                        .any(|d| d.feature == face.feature && d.cap == cap)
-                    {
+                    let high = matches!(cap, Cap::Top | Cap::End);
+                    if pmi.datums.iter().any(|d| {
+                        d.feature == face.feature && matches!(d.cap, Cap::Top | Cap::End) == high
+                    }) {
                         return Err(Error::model("duplicate datum face"));
                     }
                     pmi.datums.push(DatumFace {
@@ -3133,8 +3413,71 @@ fn resolve(
                     });
                     datum_spans.push(req_span);
                 }
-                RequirementKind::Fit(class) if wall && class == "H7" && pmi.h7.is_none() => {
-                    pmi.h7 = Some(req.name.clone())
+                RequirementKind::Fit(class) => {
+                    let Some(is_hole_class) = parse_iso286_fit(class) else {
+                        return Err(Error::model(format!(
+                            "{}: unsupported ISO 286 fit class {class:?} on {}.{}",
+                            req.name, face.feature, face.role
+                        )));
+                    };
+                    if pmi
+                        .fits
+                        .iter()
+                        .any(|f| f.feature == face.feature && f.role == face.role)
+                    {
+                        return Err(Error::model(format!(
+                            "{}: duplicate size fit on {}.{}",
+                            req.name, face.feature, face.role
+                        )));
+                    }
+                    if face.role == "wall"
+                        && let Some(&diameter) = single_bores.get(&face.feature)
+                    {
+                        if !is_hole_class {
+                            return Err(Error::model(format!(
+                                "{}: hole fit on {}.wall requires an uppercase ISO 286 hole class (got {class:?})",
+                                req.name, face.feature
+                            )));
+                        }
+                        if Some(&face.feature) == hole_name
+                            && class == "H7"
+                            && pmi.h7.is_none()
+                        {
+                            pmi.h7 = Some(req.name.clone());
+                        }
+                        pmi.fits.push(SizeFit {
+                            name: req.name.clone(),
+                            feature: face.feature.clone(),
+                            role: face.role.clone(),
+                            class: class.clone(),
+                            diameter,
+                            internal: true,
+                        });
+                        fit_spans.push(req_span);
+                    } else if face.role == "sides"
+                        && let Some(&diameter) = cylindrical_shafts.get(&face.feature)
+                    {
+                        if is_hole_class {
+                            return Err(Error::model(format!(
+                                "{}: shaft fit on {}.sides requires a lowercase ISO 286 shaft class (got {class:?})",
+                                req.name, face.feature
+                            )));
+                        }
+                        pmi.fits.push(SizeFit {
+                            name: req.name.clone(),
+                            feature: face.feature.clone(),
+                            role: face.role.clone(),
+                            class: class.clone(),
+                            diameter,
+                            internal: false,
+                        });
+                        fit_spans.push(req_span);
+                    } else {
+                        return Err(Error::model(format!(
+                            "{}: unsupported size fit target {}.{} (use a named hole wall or cylindrical feature sides)",
+                            req.name, face.feature, face.role
+                        )));
+                    }
                 }
                 RequirementKind::PlusMinus { plus, minus } => {
                     let _ = (length(plus, &env)?, length(minus, &env)?);
@@ -3143,7 +3486,22 @@ fn resolve(
                         req.name, face.feature, face.role
                     )));
                 }
-                RequirementKind::Position { within, datum } if wall && pmi.position.is_none() => {
+                RequirementKind::Position { within, datum } => {
+                    let Some(&bore_diameter) = (face.role == "wall")
+                        .then(|| single_bores.get(&face.feature))
+                        .flatten()
+                    else {
+                        return Err(Error::model(format!(
+                            "{}: unsupported position target {}.{} (use a named hole wall)",
+                            req.name, face.feature, face.role
+                        )));
+                    };
+                    if pmi.position.is_some() {
+                        return Err(Error::model(format!(
+                            "{}: duplicate position tolerance on {}.{}",
+                            req.name, face.feature, face.role
+                        )));
+                    }
                     let index = pmi
                         .datums
                         .iter()
@@ -3151,15 +3509,12 @@ fn resolve(
                         .ok_or_else(|| Error::model(format!("unknown datum {datum}")))?;
                     pmi.position = Some(PositionZone {
                         name: req.name.clone(),
+                        feature: face.feature.clone(),
                         diameter: dim(within)?,
+                        bore_diameter,
                         datum: index,
                     });
-                }
-                _ => {
-                    return Err(Error::model(format!(
-                        "{}: unsupported or duplicate requirement on {}.{} (use top/bottom for datums, a named hole wall for H7 or position)",
-                        req.name, face.feature, face.role
-                    )));
+                    position_span = req_span;
                 }
             }
             Ok(())
@@ -3289,24 +3644,44 @@ fn resolve(
         return Err(Error::model(failed.detail.clone()).with_byte_opt(failed.byte));
     }
     for (datum, &span) in model.pmi.datums.iter().zip(&datum_spans) {
-        let role = if datum.cap == Cap::Top {
-            "top"
-        } else {
-            "bottom"
+        let role = match datum.cap {
+            Cap::Top => "top",
+            Cap::Bottom => "bottom",
+            Cap::Start => "start",
+            Cap::End => "end",
         };
         let key = format!("{}.{role}", datum.feature);
         model
             .topology
             .face(&key)
             .map_err(|e| Error::model(e).with_byte_opt(span))?;
-        if !model
-            .sweeps()
-            .any(|f| f.feature == datum.feature && f.motion == Motion::Linear)
-        {
+        if !model.sweeps().any(|f| {
+            f.feature == datum.feature
+                && f.motion == Motion::Linear
+                && (f.plane == Plane::Xy || matches!(datum.cap, Cap::Start | Cap::End))
+        }) {
             return Err(Error::model("datum requires a linear sweep cap").with_byte_opt(span));
         }
     }
-    let (single, sets) = frames(part, &env, &model, &reversed)?;
+    for (fit, &span) in model.pmi.fits.iter().zip(&fit_spans) {
+        if !crate::step::has_surviving_cylinder(&solid, &fit.feature, fit.diameter, fit.internal) {
+            return Err(Error::model(format!(
+                "{}: no surviving cylindrical face for {}.{}",
+                fit.name, fit.feature, fit.role
+            ))
+            .with_byte_opt(span));
+        }
+    }
+    if let Some(zone) = &model.pmi.position
+        && !crate::step::has_surviving_cylinder(&solid, &zone.feature, zone.bore_diameter, true)
+    {
+        return Err(Error::model(format!(
+            "{}: no surviving cylindrical face for {}.wall",
+            zone.name, zone.feature
+        ))
+        .with_byte_opt(position_span));
+    }
+    let (single, sets) = frames(part, &env, &model, &solid, &reversed)?;
     model.frames = single;
     model.frame_sets = sets;
     if !(allow_empty && solid.solid_ids().next().is_none()) {

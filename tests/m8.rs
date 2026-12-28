@@ -119,12 +119,28 @@ fn reversed_sweep_keeps_source_and_destination_distinct_from_high_and_low() {
     )
     .unwrap();
     assert_eq!(m.frames["support"].origin, [0., 7., 0.]);
-    assert_eq!(m.frames["high"].origin, [0., 7., 0.]);
-    assert_eq!(m.frames["low"].origin, [0., 11., 0.]);
+    // World-directional top/bottom select ±Z independently of extrusion axis (#217).
+    assert_eq!(m.frames["high"].origin, [0., 0., 5.]);
+    assert_eq!(m.frames["low"].origin, [0., 0., -5.]);
     let entry = &m.frame_sets["entry"][0];
     assert_eq!(entry.origin, [3., 11., 2.]);
     assert_eq!(entry.z, [0., 1., 0.]);
     verify(&m, 640. - PI);
+
+    // On a downward XY extrusion, start/end swap relative to top/bottom (+Z/-Z).
+    let xy_down = model(
+        "sketch bar on xy(7) { p=rect(16,10) }
+         blank=extrude(bar,4,down:true)
+         frame support=place(blank.start,at:[0,0,0])
+         frame dest=place(blank.end,at:[0,0,0])
+         frame high=place(blank.top,at:[0,0,0])
+         frame low=place(blank.bottom,at:[0,0,0])",
+    )
+    .unwrap();
+    assert_eq!(xy_down.frames["support"].origin, [0., 0., 7.]);
+    assert_eq!(xy_down.frames["high"].origin, [0., 0., 7.]);
+    assert_eq!(xy_down.frames["dest"].origin, [0., 0., 3.]);
+    assert_eq!(xy_down.frames["low"].origin, [0., 0., 3.]);
 }
 
 #[test]

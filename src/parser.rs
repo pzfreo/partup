@@ -1117,7 +1117,12 @@ pub fn parse(source: &str) -> Result<Part> {
                                     return Err(r.error("duplicate import scale"));
                                 }
                                 r.expect(":")?;
-                                scale = Some(r.triple()?);
+                                r.skip();
+                                scale = Some(if r.rest.starts_with('[') {
+                                    ImportScale::Axes(r.triple()?)
+                                } else {
+                                    ImportScale::Uniform(r.expr()?)
+                                });
                             } else {
                                 return Err(r.error("expected origin or scale"));
                             }
@@ -1134,14 +1139,12 @@ pub fn parse(source: &str) -> Result<Part> {
                                     scale,
                                 }
                             }
-                            PartRef::File(path) if path.ends_with(".stl") => {
-                                if origin.is_some() || scale.is_some() {
-                                    return Err(
-                                        r.error("mesh import does not support origin or scale")
-                                    );
-                                }
-                                Statement::Mesh(name, path)
-                            }
+                            PartRef::File(path) if path.ends_with(".stl") => Statement::Mesh {
+                                name,
+                                path,
+                                origin,
+                                scale,
+                            },
                             source => Statement::Import {
                                 name,
                                 source,
@@ -2051,8 +2054,14 @@ pub fn parse(source: &str) -> Result<Part> {
                             loop {
                                 caps.push(
                                     match r.ident()? {
-                                        "start" | "bottom" | "front" => "start",
-                                        "end" | "top" => "end",
+                                        "start" => "start",
+                                        "end" => "end",
+                                        "top" => "top",
+                                        "bottom" => "bottom",
+                                        "front" => "front",
+                                        "back" => "back",
+                                        "left" => "left",
+                                        "right" => "right",
                                         "floor" if caps.is_empty() => "floor",
                                         _ => return Err(r.error("expected cap")),
                                     }
@@ -2075,12 +2084,17 @@ pub fn parse(source: &str) -> Result<Part> {
                                     let k = r.ident()?.to_string();
                                     r.expect(".")?;
                                     let c = r.ident()?;
-                                    let c = match c {
-                                        "top" => "end",
-                                        "bottom" => "start",
-                                        other => other,
-                                    };
-                                    if !matches!(c, "start" | "end") {
+                                    if !matches!(
+                                        c,
+                                        "start"
+                                            | "end"
+                                            | "top"
+                                            | "bottom"
+                                            | "front"
+                                            | "back"
+                                            | "left"
+                                            | "right"
+                                    ) {
                                         return Err(r.error("expected start or end"));
                                     }
                                     r.expect(")")?;
@@ -2119,7 +2133,8 @@ pub fn parse(source: &str) -> Result<Part> {
                             let other = r.ident()?.to_owned();
                             r.expect(".")?;
                             if feature != other {
-                                if caps != ["start"] {
+                                if !matches!(caps.as_slice(), [c] if c == "start" || c == "bottom")
+                                {
                                     return Err(r.error("expected bottom cap"));
                                 }
                                 r.expect("walls")?;
@@ -2283,7 +2298,7 @@ pub fn parse(source: &str) -> Result<Part> {
                             && bore.is_none()
                             && depth.is_none()
                             && sink.is_none()
-                            && support.role == "top"
+                            && matches!(support.role.as_str(), "top" | "end")
                         {
                             let Transform::Repeat(coords) = &mut at else {
                                 unreachable!()

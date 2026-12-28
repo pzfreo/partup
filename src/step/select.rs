@@ -67,6 +67,13 @@ pub(super) fn resolve_face(
                     match role.as_str() {
                         "start" | "end" => n.face == *role,
                         "sides" | "walls" => !matches!(n.face.as_str(), "start" | "end"),
+                        "top" => {
+                            orientation == Some("top") || (orientation.is_none() && n.face == "end")
+                        }
+                        "bottom" => {
+                            orientation == Some("bottom")
+                                || (orientation.is_none() && n.face == "start")
+                        }
                         r => orientation == Some(r) || n.face == r,
                     }
                 })
@@ -209,6 +216,13 @@ pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> StepResu
                         "" => true,
                         "sides" | "walls" => !matches!(n.face.as_str(), "start" | "end"),
                         "start" | "end" => n.face == *role,
+                        "top" => {
+                            orientation == Some("top") || (orientation.is_none() && n.face == "end")
+                        }
+                        "bottom" => {
+                            orientation == Some("bottom")
+                                || (orientation.is_none() && n.face == "start")
+                        }
                         r if r.starts_with("label.") => n.face == r[6..],
                         r => orientation == Some(r),
                     }

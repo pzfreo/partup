@@ -10,7 +10,11 @@ fn circular_floors(
     points: &[[f64; 2]],
 ) -> Option<crate::ir::Frame> {
     let (feature, role) = key.rsplit_once('.')?;
-    let cap = if role == "bottom" { "start" } else { "end" };
+    let cap = if matches!(role, "bottom" | "start") {
+        "start"
+    } else {
+        "end"
+    };
     let mut disks = Vec::new();
     for id in b.face_ids() {
         let face = b.face(id);
@@ -272,23 +276,25 @@ fn face_matches_role(
 ) -> bool {
     let normal = array(util::plane_normal(face, p));
     let dir_role = direction(normal);
-    let is_directional = matches!(role, "right" | "left" | "front" | "back");
+    let is_directional = matches!(role, "right" | "left" | "front" | "back" | "top" | "bottom");
     face.names.iter().any(|n| {
         if n.feature != feature {
             return false;
         }
         if is_directional {
-            dir_role == Some(role)
+            dir_role == Some(role) || (dir_role.is_none() && alias.is_some_and(|a| n.face == a))
         } else {
             n.face == role || alias.is_some_and(|a| n.face == a)
         }
     })
 }
 
-fn witnessed_plane(solid: &Brep, key: &str, point: [f64; 3]) -> crate::Result<crate::ir::Frame> {
-    let (feature, role) = key
-        .rsplit_once('.')
-        .ok_or_else(|| Error::model("expected a named face"))?;
+pub(crate) fn witnessed_face_plane(
+    solid: &Brep,
+    feature: &str,
+    role: Option<&str>,
+    point: [f64; 3],
+) -> crate::Result<crate::ir::Frame> {
     let p_vec = vector(point);
     let (id, d) = measure::face_at(solid, p_vec)
         .ok_or_else(|| Error::model("expected an interior cap witness"))?;
@@ -299,15 +305,25 @@ fn witnessed_plane(solid: &Brep, key: &str, point: [f64; 3]) -> crate::Result<cr
     }
     let face = solid.face(id);
     let Surface::Plane(p) = &face.surface else {
-        return Err(Error::model("witness is outside the named cap"));
+        return Err(Error::model("witness is not on a planar face"));
     };
-    let alias = match role {
-        "top" => Some("end"),
-        "bottom" => Some("start"),
-        _ => None,
+    let matches = match role {
+        Some(role) => {
+            let alias = match role {
+                "top" => Some("end"),
+                "bottom" => Some("start"),
+                _ => None,
+            };
+            face_matches_role(face, p, feature, role, alias)
+        }
+        None => face.names.iter().any(|n| n.feature == feature),
     };
-    if !face_matches_role(face, p, feature, role, alias) {
-        return Err(Error::model("witness is outside the named cap"));
+    if !matches {
+        return Err(Error::model(if role.is_some() {
+            "witness is outside the named cap".to_string()
+        } else {
+            format!("witness face does not belong to {feature}")
+        }));
     }
     Ok(crate::ir::Frame {
         origin: array(p.frame.origin),
@@ -316,12 +332,43 @@ fn witnessed_plane(solid: &Brep, key: &str, point: [f64; 3]) -> crate::Result<cr
     })
 }
 
-pub(super) fn direction([x, y, _]: [f64; 3]) -> Option<&'static str> {
+pub(crate) fn has_surviving_cylinder(
+    solid: &Brep,
+    feature: &str,
+    diameter: f64,
+    internal: bool,
+) -> bool {
+    solid.face_ids().any(|id| {
+        let face = solid.face(id);
+        let owned = face
+            .names
+            .iter()
+            .any(|n| n.feature == feature && !matches!(n.face.as_str(), "start" | "end"));
+        if !owned {
+            return false;
+        }
+        let Surface::Cylinder(c) = &face.surface else {
+            return false;
+        };
+        face.reversed == internal && (2. * c.radius - diameter).abs() <= 1e-6
+    })
+}
+
+fn witnessed_plane(solid: &Brep, key: &str, point: [f64; 3]) -> crate::Result<crate::ir::Frame> {
+    let (feature, role) = key
+        .rsplit_once('.')
+        .ok_or_else(|| Error::model("expected a named face"))?;
+    witnessed_face_plane(solid, feature, Some(role), point)
+}
+
+pub(super) fn direction([x, y, z]: [f64; 3]) -> Option<&'static str> {
     let parallel = 1. - 1e-12;
     if x.abs() > parallel {
         Some(if x > 0. { "right" } else { "left" })
     } else if y.abs() > parallel {
         Some(if y > 0. { "back" } else { "front" })
+    } else if z.abs() > parallel {
+        Some(if z > 0. { "top" } else { "bottom" })
     } else {
         None
     }
@@ -389,19 +436,21 @@ pub(super) fn topology(b: &Brep, m: &Model) -> Topology {
         };
         for name in &f.names {
             keys.insert(name.to_string());
-            if let Some(role) = plane.as_ref().and_then(|p| direction(p.z)) {
+            let dir = plane.as_ref().and_then(|p| direction(p.z));
+            if let Some(role) = dir {
                 keys.insert(format!("{}.{role}", name.feature));
             }
             let alias = match name.face.as_str() {
-                "start" => Some("bottom"),
-                "end" => Some("top"),
+                "start" if dir.is_none() => Some("bottom"),
+                "end" if dir.is_none() => Some("top"),
                 "side" => Some("wall"),
                 _ => None,
             };
             if let Some(role) = alias {
                 keys.insert(format!("{}.{role}", name.feature));
             }
-            if let Some(p) = &plane
+            if dir.is_none()
+                && let Some(p) = &plane
                 && let Some(feature) = m.sweeps().find(|s| s.feature == name.feature)
                 && let Motion::Revolve {
                     direction,
@@ -456,7 +505,12 @@ pub(super) fn topology(b: &Brep, m: &Model) -> Topology {
         labels.insert(id, keys);
     }
     for (key, p) in &t.planes {
-        if t.faces[key] > 1 && (key.ends_with(".top") || key.ends_with(".bottom")) {
+        if t.faces[key] > 1
+            && (key.ends_with(".top")
+                || key.ends_with(".bottom")
+                || key.ends_with(".start")
+                || key.ends_with(".end"))
+        {
             t.extremities
                 .entry(key.clone())
                 .or_insert_with(|| p.clone());
