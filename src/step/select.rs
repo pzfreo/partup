@@ -321,12 +321,49 @@ pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> StepResu
 }
 
 // Project each oriented trim into the face plane. Signed winding handles
-// circular segments, whole circles and internal loops without tessellation.
+// lines, circular segments, whole circles, ellipses, splines, and internal loops.
 pub(super) fn shell_face(
     b: &Brep,
     feature: Option<&str>,
     p: Vec3,
 ) -> StepResult<springrep::topo::FaceId> {
+    fn sample_planar_curve(
+        curve: &springrep::geom::Curve,
+        t0: f64,
+        t1: f64,
+        project: &impl Fn(Vec3) -> Vec2,
+        chord_tol: f64,
+        depth: usize,
+        out: &mut Vec<springrep::profile::region::Seg>,
+    ) {
+        use springrep::profile::region::{Geom, Seg};
+        let p0 = project(curve.eval(t0));
+        let p1 = project(curve.eval(t1));
+        let tm = 0.5 * (t0 + t1);
+        let pm = project(curve.eval(tm));
+        let seg_mid = (p0 + p1) * 0.5;
+        let err = (pm - seg_mid).norm();
+        let chord_len = (p1 - p0).norm();
+        // Refine deeply (up to 14 levels) only near the witness point (`Vec2::ZERO`) so
+        // large ellipses/splines stay both fast and exact down to sub-micron clearances.
+        let near_witness = seg_mid.norm() <= 4.0 * chord_len + err + chord_tol;
+        let max_depth = if near_witness { 14 } else { 8 };
+        let tol = if near_witness { chord_tol } else { 0.25 };
+        // Always split at least to depth 3 (8 spans) so periodic/closed curves like full
+        // ellipses cannot collapse to a zero-length chord, then refine until within tol.
+        if depth < 3 || (depth < max_depth && err > tol) {
+            sample_planar_curve(curve, t0, tm, project, chord_tol, depth + 1, out);
+            sample_planar_curve(curve, tm, t1, project, chord_tol, depth + 1, out);
+            return;
+        }
+        if chord_len > 1e-12 {
+            out.push(Seg {
+                geom: Geom::Line { a: p0, b: p1 },
+                names: Default::default(),
+            });
+        }
+    }
+
     let mut selected = None;
     'face: for id in b.face_ids() {
         let face = b.face(id);
@@ -351,37 +388,80 @@ pub(super) fn shell_face(
             for &co in &b.lp(lp).coedges {
                 let usage = b.coedge(co);
                 let e = b.edge(usage.edge);
-                let geom = match &e.curve {
-                    Some(Curve::Line(_)) => Geom::Line {
-                        a: project(b.vertex(b.coedge_start(co)).point),
-                        b: project(b.vertex(b.coedge_end(co)).point),
-                    },
+                match &e.curve {
+                    Some(Curve::Line(_)) => {
+                        let geom = Geom::Line {
+                            a: project(b.vertex(b.coedge_start(co)).point),
+                            b: project(b.vertex(b.coedge_end(co)).point),
+                        };
+                        if geom.closest(Vec2::ZERO).0 <= springrep::tol::LINEAR {
+                            return Err(Error::kernel("shell witness on boundary")
+                                .with_nearest(crate::inspect::nearest_faces(
+                                    b,
+                                    array(p),
+                                    feature,
+                                    5,
+                                ))
+                                .into());
+                        }
+                        segs.push(Seg {
+                            geom,
+                            names: Default::default(),
+                        });
+                    }
                     Some(curve @ Curve::Circle(circle)) => {
-                        let (a, b) = if usage.reversed {
+                        let (a, b_end) = if usage.reversed {
                             (e.range.1, e.range.0)
                         } else {
                             e.range
                         };
                         let c = project(circle.frame.origin);
                         let start = project(curve.eval(a)) - c;
-                        Geom::Arc {
+                        let geom = Geom::Arc {
                             c,
                             r: circle.radius,
                             a0: start.y.atan2(start.x),
-                            sweep: (b - a) * circle.frame.z.dot(frame.z).signum(),
+                            sweep: (b_end - a) * circle.frame.z.dot(frame.z).signum(),
+                        };
+                        if geom.closest(Vec2::ZERO).0 <= springrep::tol::LINEAR {
+                            return Err(Error::kernel("shell witness on boundary")
+                                .with_nearest(crate::inspect::nearest_faces(
+                                    b,
+                                    array(p),
+                                    feature,
+                                    5,
+                                ))
+                                .into());
                         }
+                        segs.push(Seg {
+                            geom,
+                            names: Default::default(),
+                        });
                     }
-                    _ => continue 'face,
-                };
-                if geom.closest(Vec2::ZERO).0 <= springrep::tol::LINEAR {
-                    return Err(Error::kernel("shell witness on boundary")
-                        .with_nearest(crate::inspect::nearest_faces(b, array(p), feature, 5))
-                        .into());
+                    Some(curve) => {
+                        let (lo, hi) = (e.range.0.min(e.range.1), e.range.0.max(e.range.1));
+                        let u_near = curve.project(p, lo, hi);
+                        let d_exact = curve.eval(u_near).dist(p);
+                        if d_exact <= springrep::tol::LINEAR {
+                            return Err(Error::kernel("shell witness on boundary")
+                                .with_nearest(crate::inspect::nearest_faces(
+                                    b,
+                                    array(p),
+                                    feature,
+                                    5,
+                                ))
+                                .into());
+                        }
+                        let (a, b_t) = if usage.reversed {
+                            (e.range.1, e.range.0)
+                        } else {
+                            e.range
+                        };
+                        let chord_tol = (d_exact * 0.2).clamp(1e-7, 0.25);
+                        sample_planar_curve(curve, a, b_t, &project, chord_tol, 0, &mut segs);
+                    }
+                    None => continue 'face,
                 }
-                segs.push(Seg {
-                    geom,
-                    names: Default::default(),
-                });
             }
             region.loops.push(Loop { segs });
         }

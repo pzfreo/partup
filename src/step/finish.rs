@@ -756,6 +756,15 @@ fn valid_blend_result(before: &Brep, after: &Brep) -> bool {
     after.face_count() != before.face_count() || (v_after - measure::volume(before)).abs() > 1e-9
 }
 
+fn is_section_fit_failure(err: &springrep::Error) -> bool {
+    matches!(
+        err,
+        springrep::Error::Unsupported(msg)
+            if msg.contains("sections do not fit within the tolerance")
+                || msg.contains("ball's centre does not settle")
+    )
+}
+
 /// Try alternative exact-geometry `springrep::blend` options when default
 /// `fillet_edges` / `chamfer_edges` fails on complex pocket/bore rims or
 /// tangent-terminating imported STEP edges (#208).
@@ -783,12 +792,7 @@ pub(super) fn blend_options_fallback(
         return Fallback::NotApplicable;
     }
     if fillet {
-        let section_fit_failure = matches!(
-            primary_err,
-            springrep::Error::Unsupported(msg)
-                if msg.contains("sections do not fit within the tolerance")
-        );
-        if section_fit_failure {
+        if is_section_fit_failure(primary_err) {
             // End-termination options cannot fix rolling-ball cross-section fitting.
             // Only `chain_angle(0.0)` can change the edge set, and only if `selected`
             // has an open endpoint where default chaining could have extended it.
@@ -944,6 +948,7 @@ pub(super) fn sequential_component_finish(
     primary_err: &springrep::Error,
 ) -> Fallback {
     if matches!(primary_err, springrep::Error::InvalidInput(_))
+        || (fillet && is_section_fit_failure(primary_err))
         || selected.len() < 2
         || solid.solid_ids().next().is_none()
     {

@@ -628,9 +628,10 @@ with magnitude at least 90° remain unsupported.
 ### Shell witnesses and parallel geometry
 
 - `shell(open:base.near([-3,0,2]),wall:1)` selects a unique planar
-  face bounded by lines and circular arcs on the named feature using a world-space point. The point must
+  face (bounded by lines, circular arcs, ellipses, or splines) on the named feature using a world-space point. The point must
   lie in its trimmed interior. Boundary points, duplicate openings and
-  points in holes fail. Witnesses may be combined with named openings.
+  points in holes fail. Witnesses may be combined with named openings and may span multiple upstream features on the same solid (`open: base.bottom + top.top`).
+- Both one-end and two-end open shells are supported on ruled/rounded lofts, smooth circular lofts, and continuous stacked `extrude + loft + extrude` chains (using exact meridian-normal insets on coaxial circular lofts and extending open cavity ends past the stock cap before subtraction).
 - For two concentric circular loft sections of radii a and b separated
   by h, the inset is wall × hypot(h,b−a)/h. The floor thickness stays
   axial. This correction is specific to straight conical meridians.

@@ -106,9 +106,11 @@ pub fn diagnostic_hint(code: &str, message: &str) -> Option<&'static str> {
             "sketches and planar caps require a flat face or datum plane (`xy`, `xz`, `yz`, or `place(origin: ..., z: ...)`); see `partup docs place`",
         );
     }
-    if m.contains("shell openings must share a feature") {
+    if m.contains("sections do not fit within the tolerance")
+        || m.contains("ball's centre does not settle")
+    {
         return Some(
-            "all open faces in `shell(open: f1 + f2, wall: t)` must currently belong to one feature (`partup docs shell`)",
+            "rolling-ball fillet could not fit across the varying curvature at this curved junction; try a smaller fillet radius or simplify the intersecting surfaces",
         );
     }
     if m.contains("fillet") || m.contains("chamfer") || m.contains("blend") {

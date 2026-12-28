@@ -9,6 +9,7 @@ mod finish;
 mod helix;
 mod horn;
 mod lens;
+mod loft_clean;
 mod miter;
 mod parabola;
 mod partition;
@@ -650,7 +651,7 @@ fn build_loft(
         }
         levels.push(springrep::loft::Section::new(shapes.remove(0), *basis));
     }
-    Ok(springrep::loft::loft(&levels, true, feature)?)
+    loft_clean::build_ruled_loft(&levels, feature)
 }
 
 fn sweep(
@@ -1722,85 +1723,250 @@ fn scaled_boolean(a: &Brep, b: &Brep, op: Boolean) -> Option<Brep> {
     (volume.is_finite() && volume > 0.).then_some(out)
 }
 
-// Section-normal wall thickness for ruled lofts. Trim the inset loft
-// axially to leave the closed end at the requested thickness.
-fn loft_shell(
-    stock: &Brep,
-    f: &SweepFeature,
-    cap: &str,
+struct LoftShellSpec<'a> {
+    plane_kind: crate::ir::Plane,
+    sections: &'a [(f64, &'a Section)],
+    open_start: bool,
+    open_end: bool,
+    single_loft_feature: bool,
     wall: f64,
-    name: &str,
-) -> StepResult<Brep> {
-    let Motion::Loft { sections } = &f.motion else {
-        return Err("expected loft".into());
-    };
-    let (a, b) = (sections[0].0, sections.last().unwrap().0);
-    let (open, end) = if cap == "start" { (a, b) } else { (b, a) };
-    let depth = (open - end).abs();
-    if wall >= depth {
+    name: &'a str,
+}
+
+// Section-normal wall thickness for ruled, circular, and stacked axial lofts.
+// Open ends extend slightly past the stock end cap so Boolean subtraction pierces cleanly;
+// closed ends are trimmed back by `wall` to preserve the requested floor/roof thickness.
+fn loft_shell_from_stations(stock: &Brep, spec: &LoftShellSpec<'_>) -> StepResult<Brep> {
+    let LoftShellSpec {
+        plane_kind,
+        sections,
+        open_start,
+        open_end,
+        single_loft_feature,
+        wall,
+        name,
+    } = *spec;
+    if sections.len() < 2 {
+        return Err("expected loft with at least two sections".into());
+    }
+    if !open_start && !open_end {
+        return Err("loft shell requires at least one open end".into());
+    }
+    let a = sections[0].0;
+    let b = sections.last().unwrap().0;
+    let depth = (b - a).abs();
+    if depth <= springrep::tol::LINEAR || ((!open_start || !open_end) && wall >= depth) {
         return Err("wall consumes loft".into());
     }
+    let dir = (b - a).signum();
     let plane = |w| {
         Frame::new(
-            vector(f.plane.world([0., 0.], w)),
-            vector(f.plane.world([0., 0.], 1.)),
-            vector(f.plane.world([1., 0.], 0.)),
+            vector(plane_kind.world([0., 0.], w)),
+            vector(plane_kind.world([0., 0.], 1.)),
+            vector(plane_kind.world([1., 0.], 0.)),
         )
     };
-    let tool = {
-        let items: Vec<(Frame, &Section)> = sections
-            .iter()
-            .map(|(w, s)| Ok((plane(*w)?, s)))
-            .collect::<StepResult<_>>()?;
-        if let Some(res) = circular_loft::try_build_shell_cavity(&items, wall, name) {
-            res?
-        } else {
-            // In the meridian, r - slope*z is constant along a cone.
-            // Offset the line along its unit normal before trimming the floor.
-            let inset = if let [(_, first), (_, last)] = sections.as_slice()
-                && let (Some((c, r)), Some((d, s))) = (circle_section(first), circle_section(last))
-                && c == d
-            {
-                wall * depth.hypot(s - r) / depth
-            } else {
-                wall
+    let ext = (wall * 0.5).clamp(0.5, 2.0);
+    let items: Vec<(Frame, &Section)> = sections
+        .iter()
+        .map(|(w, s)| Ok((plane(*w)?, *s)))
+        .collect::<StepResult<_>>()?;
+    let tool = if single_loft_feature
+        && let Some(res) =
+            circular_loft::try_build_shell_cavity(&items, wall, open_start, open_end, name)
+    {
+        res?
+    } else {
+        let mut inner_profiles = Vec::with_capacity(sections.len());
+        for (_, s) in sections {
+            let profiles = profiles_for(s)?;
+            let [profile] = profiles.as_slice() else {
+                return Err("expected one loft section".into());
             };
-            let mut levels = vec![];
-            for (w, s) in sections {
-                let profiles = profiles_for(s)?;
-                let [profile] = profiles.as_slice() else {
-                    return Err("expected one loft section".into());
-                };
-                if profile.loops.len() != 1 {
-                    return Err("expected a simple loft outline".into());
-                }
-                let mut inner = springrep::profile::region::Region::of(profile)?
-                    .offset(-inset)?
-                    .profiles()?;
-                if inner.len() != 1 || inner[0].loops.len() != 1 {
-                    return Err("inset breaks loft".into());
-                }
-                levels.push(springrep::loft::Section::new(inner.remove(0), plane(*w)?));
+            if profile.loops.len() != 1 {
+                return Err("expected a simple loft outline".into());
             }
-            springrep::loft::loft(&levels, true, name)?
+            let mut inner = springrep::profile::region::Region::of(profile)?
+                .offset(-wall)?
+                .profiles()?;
+            if inner.len() != 1 || inner[0].loops.len() != 1 {
+                return Err("inset breaks loft".into());
+            }
+            inner_profiles.push(inner.remove(0));
         }
+        let mut levels = Vec::with_capacity(sections.len() + 2);
+        if open_start {
+            levels.push(springrep::loft::Section::new(
+                inner_profiles[0].clone(),
+                plane(a - dir * ext)?,
+            ));
+        }
+        for ((w, _), prof) in sections.iter().zip(inner_profiles.iter()) {
+            levels.push(springrep::loft::Section::new(prof.clone(), plane(*w)?));
+        }
+        if open_end {
+            levels.push(springrep::loft::Section::new(
+                inner_profiles.last().unwrap().clone(),
+                plane(b + dir * ext)?,
+            ));
+        }
+        loft_clean::build_ruled_loft(&levels, name)?
     };
+
     let bb = hull_bbox(stock);
     let size = (bb.max - bb.min).norm() + 1.;
-    let [x, y, _] = f.plane.local(array((bb.max + bb.min) * 0.5));
-    let base = if end > open { end - wall } else { end - size };
-    let trim = extrude(
-        &Profile::rect(Vec2::new(x, y), size * 2., size * 2.),
-        &plane(base)?,
-        size + wall,
-        "end_trim",
-    )?;
-    let cavity = difference(&tool, &trim)?;
+    let [x, y, _] = plane_kind.local(array((bb.max + bb.min) * 0.5));
+    let mut cavity = tool;
+    let trim_end = |cav: &Brep, closed_w: f64, inward_dir: f64| -> StepResult<Brep> {
+        // Trim away everything from `closed_w - inward_dir * size` up to `closed_w + inward_dir * wall`.
+        let lo = (closed_w - inward_dir * size).min(closed_w + inward_dir * wall);
+        let hi = (closed_w - inward_dir * size).max(closed_w + inward_dir * wall);
+        let trim = extrude(
+            &Profile::rect(Vec2::new(x, y), size * 2., size * 2.),
+            &plane(lo)?,
+            hi - lo,
+            "end_trim",
+        )?;
+        Ok(difference(cav, &trim)?)
+    };
+    if !open_start {
+        cavity = trim_end(&cavity, a, dir)?;
+    }
+    if !open_end {
+        cavity = trim_end(&cavity, b, -dir)?;
+    }
     let out = difference(stock, &cavity)?;
-    if out.solid_ids().count() != 1 || measure::volume(&out) >= measure::volume(stock) {
+    if out.solid_ids().count() != 1
+        || !each_solid_valid(&out)
+        || measure::volume(&out) >= measure::volume(stock)
+    {
         return Err("invalid loft shell".into());
     }
     Ok(out)
+}
+
+/// Detect whether `m.first` + `m.following[..op_index]` forms a continuous, strictly monotone
+/// axial stack of additive `Linear`/`Loft` features on one parallel plane family, and whether
+/// `open_faces` selects only the stack's start and/or end planar caps (#246).
+fn try_stacked_loft_shell(
+    stock: &Brep,
+    m: &Model,
+    op_index: usize,
+    open_faces: &[springrep::topo::FaceId],
+    wall: f64,
+    name: &str,
+) -> Option<StepResult<Brep>> {
+    if m.hole.is_some() || open_faces.is_empty() {
+        return None;
+    }
+    let plane_kind = m.first.plane;
+    let mut features: Vec<&SweepFeature> = Vec::with_capacity(op_index + 1);
+    features.push(&m.first);
+    for op in &m.following[..op_index] {
+        let Operation::Sweep(f) = op else {
+            return None;
+        };
+        if f.op != Boolean::Add || f.plane != plane_kind {
+            return None;
+        }
+        features.push(f.as_ref());
+    }
+
+    // Collect axial station pairs from every feature in the stack.
+    let mut raw_segments: Vec<Vec<(f64, &Section)>> = Vec::with_capacity(features.len());
+    for f in &features {
+        match &f.motion {
+            Motion::Linear if f.height.abs() > springrep::tol::LINEAR => {
+                raw_segments.push(vec![(f.base, &f.section), (f.base + f.height, &f.section)]);
+            }
+            Motion::Loft { sections } if sections.len() >= 2 => {
+                raw_segments.push(sections.iter().map(|(w, s)| (*w, s)).collect());
+            }
+            _ => return None,
+        }
+    }
+
+    // Orient every segment along the first segment's axial direction and verify strict
+    // continuity at feature junctions (no horizontal step ledges skipped).
+    let dir = (raw_segments[0].last()?.0 - raw_segments[0][0].0).signum();
+    if dir == 0.0 {
+        return None;
+    }
+    let mut stations: Vec<(f64, &Section)> = Vec::new();
+    for mut seg in raw_segments {
+        let seg_dir = (seg.last()?.0 - seg[0].0).signum();
+        if seg_dir == 0.0 {
+            return None;
+        }
+        if seg_dir != dir {
+            seg.reverse();
+        }
+        if !seg
+            .windows(2)
+            .all(|w| (w[1].0 - w[0].0) * dir > springrep::tol::LINEAR)
+        {
+            return None;
+        }
+        if let Some(&(prev_w, prev_s)) = stations.last() {
+            let (next_w, next_s) = seg[0];
+            if (next_w - prev_w).abs() > springrep::tol::LINEAR || next_s != prev_s {
+                return None;
+            }
+            stations.extend_from_slice(&seg[1..]);
+        } else {
+            stations.extend(seg);
+        }
+    }
+    if stations.len() < 2 {
+        return None;
+    }
+
+    let axis = vector(plane_kind.world([0., 0.], 1.)) * dir;
+    let w_start = stations[0].0;
+    let w_end = stations.last()?.0;
+    let p_start = vector(plane_kind.world([0., 0.], w_start));
+    let p_end = vector(plane_kind.world([0., 0.], w_end));
+
+    let mut open_start = false;
+    let mut open_end = false;
+    for &fid in open_faces {
+        let face = stock.face(fid);
+        let Surface::Plane(pl) = &face.surface else {
+            return None;
+        };
+        let n = util::plane_normal(face, pl);
+        let at_start =
+            n.dot(-axis) > 1.0 - 1e-6 && (pl.frame.origin - p_start).dot(axis).abs() <= 1e-5;
+        let at_end = n.dot(axis) > 1.0 - 1e-6 && (pl.frame.origin - p_end).dot(axis).abs() <= 1e-5;
+        if at_start {
+            open_start = true;
+        } else if at_end {
+            open_end = true;
+        } else {
+            return None;
+        }
+    }
+    if !open_start && !open_end {
+        return None;
+    }
+    let single_loft_feature = features.len() == 1 && matches!(m.first.motion, Motion::Loft { .. });
+    // Never fit one global spline or ruled circle cavity across kinked multi-feature
+    // circular stacks (`extrude(circle) + loft(circles) + extrude(circle)`).
+    if !single_loft_feature && stations.iter().all(|(_, s)| circle_section(s).is_some()) {
+        return None;
+    }
+    Some(loft_shell_from_stations(
+        stock,
+        &LoftShellSpec {
+            plane_kind,
+            sections: &stations,
+            open_start,
+            open_end,
+            single_loft_feature,
+            wall,
+            name,
+        },
+    ))
 }
 
 // A bounded pad can fit even when moving the entire plane would collapse
@@ -3392,52 +3558,25 @@ pub(crate) fn build_located_with_cache_opt(
             Operation::Shell {
                 except,
                 name,
-                feature,
+                feature: _,
                 caps,
                 witnesses,
                 wall,
             } => {
-                if except.is_empty()
-                    && witnesses.is_empty()
-                    && !circular_loft::is_analytic_solid(&solid)
-                    && let [cap] = caps.as_slice()
-                    && op_index == 0
-                    && m.first.feature == *feature
-                    && let Motion::Loft { ref sections } = m.first.motion
-                    && let Some(loft_cap) = {
-                        let ascending = sections
-                            .first()
-                            .zip(sections.last())
-                            .is_none_or(|(a, b)| a.0 <= b.0);
-                        match (cap.as_str(), m.first.plane) {
-                            ("start", _) => Some("start"),
-                            ("end", _) => Some("end"),
-                            ("bottom", crate::ir::Plane::Xy) => {
-                                Some(if ascending { "start" } else { "end" })
-                            }
-                            ("top", crate::ir::Plane::Xy) => {
-                                Some(if ascending { "end" } else { "start" })
-                            }
-                            _ => None,
-                        }
-                    }
-                {
-                    let shelled = loft_shell(&solid, &m.first, loft_cap, *wall, name)?;
-                    if needed.contains(name.as_str()) {
-                        named.insert(name.clone(), shelled.clone());
-                    }
-                    return Ok(shelled);
-                }
                 let mut faces = vec![];
-                for cap in caps.iter().chain(except.iter().map(|x| &x.0)) {
+                for (feat, cap) in caps
+                    .iter()
+                    .map(|(f, c)| (f.as_str(), c.as_str()))
+                    .chain(except.iter().map(|(f, c, _)| (f.as_str(), c.as_str())))
+                {
                     let mut matches = solid.face_ids().filter(|&id| {
                         let face = solid.face(id);
                         let role = util::outward_plane_normal(face)
                             .and_then(|n| direction(array(n)));
                         face.names.iter().any(|f| {
-                            f.feature == *feature
-                                && (f.face == *cap
-                                    || role == Some(cap.as_str())
+                            f.feature == feat
+                                && (f.face == cap
+                                    || role == Some(cap)
                                     || (role.is_none()
                                         && ((cap == "top" && f.face == "end")
                                             || (cap == "bottom" && f.face == "start"))))
@@ -3450,21 +3589,41 @@ pub(crate) fn build_located_with_cache_opt(
                     faces.push(id);
                 }
                 let walls = faces.split_off(caps.len());
-                // The immediately preceding finish names the current body.
-                // Its surviving planar caps retain their original face names.
-                let on_result = matches!(m.following[..op_index].last(),
-                    Some(Operation::EdgeFinish {name,..} | Operation::Finish {name,..}
-                        | Operation::WallFinish {name,..}) if name == feature);
-                for point in witnesses {
+                for (feat, point) in witnesses {
+                    // The immediately preceding finish names the current body.
+                    // Its surviving planar caps retain their original face names.
+                    let on_result = matches!(
+                        m.following[..op_index].last(),
+                        Some(
+                            Operation::EdgeFinish { name, .. }
+                                | Operation::Finish { name, .. }
+                                | Operation::WallFinish { name, .. }
+                        ) if name == feat
+                    );
                     let id = select::shell_face(
                         &solid,
-                        (!on_result).then_some(feature.as_str()),
+                        (!on_result).then_some(feat.as_str()),
                         vector(*point),
                     )?;
                     if faces.contains(&id) {
                         return Err("duplicate shell opening".into());
                     }
                     faces.push(id);
+                }
+                // For non-analytic multi-section lofts at op_index == 0 with no wall exceptions,
+                // prefer `try_stacked_loft_shell` directly (preserving section-normal wall offsets).
+                if except.is_empty()
+                    && op_index == 0
+                    && !circular_loft::is_analytic_solid(&solid)
+                    && matches!(m.first.motion, Motion::Loft { .. })
+                    && let Some(res) =
+                        try_stacked_loft_shell(&solid, m, op_index, &faces, *wall, name)
+                {
+                    let shelled = res?;
+                    if needed.contains(name.as_str()) {
+                        named.insert(name.clone(), shelled.clone());
+                    }
+                    return Ok(shelled);
                 }
                 let mut result = match springrep::edit::shell(
                     &solid,
@@ -3480,6 +3639,12 @@ pub(crate) fn build_located_with_cache_opt(
                             && m.hole.is_none()
                             && let Some(recovered) =
                                 revolve::closed_shell_cavity(&solid, &m.first, *wall, name)
+                        {
+                            recovered?
+                        } else if !matches!(err, springrep::Error::InvalidInput(_))
+                            && except.is_empty()
+                            && let Some(recovered) =
+                                try_stacked_loft_shell(&solid, m, op_index, &faces, *wall, name)
                         {
                             recovered?
                         } else {
@@ -3514,7 +3679,7 @@ pub(crate) fn build_located_with_cache_opt(
                     }
                 }
                 let mut changes = std::collections::HashMap::new();
-                for (id, (_, target)) in walls.into_iter().zip(except) {
+                for (id, (_, _, target)) in walls.into_iter().zip(except) {
                     if faces.contains(&id) {
                         return Err("shell exception selects opening".into());
                     }
