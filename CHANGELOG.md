@@ -1,5 +1,13 @@
 # PartUp releases
 
+## 0.2.21
+
+- Added section sweeps along spatial splines (`sweep(section, along: spline([...]))`) with `C²` natural cubic interpolation, straight normal-span lowering to exact analytic `extrude` prisms, and collinear self-reversal rejection on both `sweep` and `tube` ([#264](https://github.com/pzfreo/partup/issues/264), [#265](https://github.com/pzfreo/partup/pull/265)).
+- Added multi-agent assembly interface contracts (`partup inspect --contract`, `assembly_contract`), bounded LRU `ComponentCache`, cross-session revision pinning (`assembly_integrate`), local interface frame drift reporting, spatial-overlap collision detection, selective pairwise collision/clearance caching, and transitive `affected_components` ([#256](https://github.com/pzfreo/partup/issues/256), [#266](https://github.com/pzfreo/partup/pull/266)).
+- Embedded a compact (< 2.5 KB) canonical Partdown 2/3 quick-reference in `partup mcp` `initialize.result.instructions`, added the dense `"cheatsheet"` topic and multi-topic batching to `docs` / `partup docs`, and added the pure-Rust `crop_image` MCP/session tool (`png`/`jpeg`/`webp`, `box_norm`/`box_px`/`quadrant`, adaptive `grid_overlay`, `scale`, atomic staged output, and inline PNG image blocks) ([#267](https://github.com/pzfreo/partup/issues/267), [#269](https://github.com/pzfreo/partup/issues/269), [#271](https://github.com/pzfreo/partup/pull/271)).
+
+The default CLI includes AP242 and `survey` (`quiddity` `0.7.4`) and keeps experimental features off.
+
 ## 0.2.20
 
 - Generalized sketch `spread` fields (`rect`, `circle`, `slot`, `polygon`) and added pure-Rust SVG 2D profile import (`import("logo.svg", ...)` with viewBox/unit conversion, transforms, compound path holes, cubic/quadratic Beziers, arcs, and security caps) ([#53](https://github.com/pzfreo/partup/issues/53), [#248](https://github.com/pzfreo/partup/pull/248)).

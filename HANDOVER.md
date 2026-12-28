@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.21
+
+Patch release from main through 073d59e. See CHANGELOG.md for spatial-spline section sweeps (`#264`, PR `#265`), multi-agent assembly interface contracts & selective integration (`#256` Milestone 1, PR `#266`), and MCP quick-reference / batched & cheatsheet `docs` / pure-Rust `crop_image` (`#267`, `#269`, PR `#271`). The 0.3.0 milestone remains separate.
+
 ## MCP quick-reference, batched/cheatsheet docs, and pure-Rust `crop_image` (#267, #269, post-0.2.20)
 
 - **MCP quick-reference & batched/cheatsheet `docs` (`src/cli_docs.rs`, `src/cli_mcp.rs`, `src/cli_session.rs`, `src/main.rs`, `#267`)**: Embedded a compact (< 2.5 KB) canonical Partdown 2/3 quick-reference (`MCP_QUICK_REFERENCE`) in `partup mcp` `initialize.result.instructions` covering all 7 tools, document structure, sketch/path primitives, 3D ops, selectors, checks, and the top 5 syntax gotchas. Added the dense `"cheatsheet"` topic to `TOPICS` (with an end-to-end verified compilable example) and multi-topic batching via MCP/session `docs(topics: [...])` and CLI `partup docs TOPIC1 TOPIC2 ... [--json]` while keeping single-topic responses backward compatible.
