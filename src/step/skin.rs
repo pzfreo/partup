@@ -392,7 +392,7 @@ pub(super) fn build_surface_cut(
     };
 
     // Determine extrusion height extending cleanly past the entire stock along `+dir`.
-    let bb = measure::bbox(target);
+    let bb = super::hull_bbox(target);
     let mut max_stock_proj = f64::NEG_INFINITY;
     for &x in &[bb.min.x, bb.max.x] {
         for &y in &[bb.min.y, bb.max.y] {
