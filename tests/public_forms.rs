@@ -1743,6 +1743,18 @@ fn coincident_and_coaxial_spheroid_booleans_preserve_valid_brep() {
             "{name}: strict round-trip failed: {:?}",
             report.warnings
         );
+        #[cfg(feature = "ap242")]
+        {
+            let h = haecceity::step::read_step(step.as_bytes())
+                .unwrap_or_else(|e| panic!("{name}: haecceity read_step failed: {e:?}"));
+            let (hv, _) = h
+                .solid_mass(0)
+                .unwrap_or_else(|| panic!("{name}: haecceity solid_mass returned None"));
+            assert!(
+                (hv - expected_vol).abs() < 1e-3,
+                "{name}: haecceity volume {hv:.6} != {expected_vol:.6}"
+            );
+        }
     }
 
     // Opposite axis sign (-y_axis) produces the same congruent spheroid.
@@ -1765,6 +1777,13 @@ fn coincident_and_coaxial_spheroid_booleans_preserve_valid_brep() {
     let flipped =
         partup::compile_at(&parse(&flip_src).unwrap(), &BTreeMap::new(), &flip_path).unwrap();
     assert!((flipped.model().measurements().volume - expected_vol).abs() < 1e-4);
+    #[cfg(feature = "ap242")]
+    {
+        let flip_step = flipped.export_step().unwrap();
+        let h = haecceity::step::read_step(flip_step.as_bytes()).unwrap();
+        let (hv, _) = h.solid_mass(0).unwrap();
+        assert!((hv - expected_vol).abs() < 1e-3);
+    }
 
     // Difference of coincident spheroids removes all material.
     let diff_src = part_text(

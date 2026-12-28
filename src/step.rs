@@ -1030,6 +1030,8 @@ fn try_difference_all(target: &Brep, tools: &[&Brep]) -> Option<Brep> {
     if tools.len() < 2 || has_spline_wall(target) || tools.iter().any(|t| has_spline_wall(t)) {
         return None;
     }
+    let check_rev =
+        revolve::has_revolution(target) || tools.iter().any(|t| revolve::has_revolution(t));
     let solid_ids: Vec<_> = target.solid_ids().collect();
     if solid_ids.len() > 1 {
         let target_tol = max_entity_tol(target);
@@ -1061,14 +1063,17 @@ fn try_difference_all(target: &Brep, tools: &[&Brep]) -> Option<Brep> {
             // recovery still runs when applicable.
             out.solid_ids().next()?;
             out.append(&boolean::solids_of(target, &untouched));
-            if cavity::has_slit(&out) {
+            if cavity::has_slit(&out) || (check_rev && revolve::has_off_seam_revolution(&out)) {
                 return None;
             }
             return Some(out);
         }
     }
     let out = boolean::difference_all(target, tools).ok()?;
-    if out.solid_ids().next().is_none() || cavity::has_slit(&out) {
+    if out.solid_ids().next().is_none()
+        || cavity::has_slit(&out)
+        || (check_rev && revolve::has_off_seam_revolution(&out))
+    {
         return None;
     }
     Some(out)
@@ -1219,7 +1224,7 @@ fn boolean_result_inner(a: &Brep, b: &Brep, op: Boolean) -> StepResult<Brep> {
             }
             if has_rev
                 && out.solid_ids().next().is_some()
-                && !each_solid_valid(&out)
+                && (!each_solid_valid(&out) || revolve::has_off_seam_revolution(&out))
                 && let Some(recovered) =
                     revolve::recover_revolution_boolean(a, b, op, true, try_boolean)
             {
