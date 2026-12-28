@@ -2867,6 +2867,7 @@ pub(crate) fn build_located_with_cache_opt(
                                         name,
                                         true,
                                         *stop_at_ends,
+                                        &err,
                                     )
                                 })
                                 .or_else(|| {
@@ -2877,6 +2878,7 @@ pub(crate) fn build_located_with_cache_opt(
                                         name,
                                         true,
                                         *stop_at_ends,
+                                        &err,
                                     )
                                 })
                                 .finish(err)
@@ -2916,6 +2918,7 @@ pub(crate) fn build_located_with_cache_opt(
                                         name,
                                         false,
                                         *stop_at_ends,
+                                        &err,
                                     )
                                 })
                                 .or_else(|| {
@@ -2926,6 +2929,7 @@ pub(crate) fn build_located_with_cache_opt(
                                         name,
                                         false,
                                         *stop_at_ends,
+                                        &err,
                                     )
                                 })
                                 .finish(err)
@@ -3704,11 +3708,13 @@ pub(crate) fn build_located_with_cache_opt(
                         Ok(body) => body,
                         Err(e) => ellipse::finish(&solid, &selected, *radius, name)
                             .or_else(|| {
-                                blend_options_fallback(&solid, &selected, *radius, name, true, false)
+                                blend_options_fallback(
+                                    &solid, &selected, *radius, name, true, false, &e,
+                                )
                             })
                             .or_else(|| {
                                 sequential_component_finish(
-                                    &solid, &selected, *radius, name, true, false,
+                                    &solid, &selected, *radius, name, true, false, &e,
                                 )
                             })
                             .finish(e)?,
@@ -3723,13 +3729,15 @@ pub(crate) fn build_located_with_cache_opt(
                         {
                             scope = CheckpointScope::TerminalOnly;
                             scallop::bevel(m, *radius, name).or_else(|_| {
-                                blend_options_fallback(&solid, &selected, *radius, name, false, false)
-                                    .or_else(|| {
-                                        sequential_component_finish(
-                                            &solid, &selected, *radius, name, false, false,
-                                        )
-                                    })
-                                    .finish(e)
+                                blend_options_fallback(
+                                    &solid, &selected, *radius, name, false, false, &e,
+                                )
+                                .or_else(|| {
+                                    sequential_component_finish(
+                                        &solid, &selected, *radius, name, false, false, &e,
+                                    )
+                                })
+                                .finish(e)
                             })?
                         }
                         Err(e)
@@ -3739,21 +3747,23 @@ pub(crate) fn build_located_with_cache_opt(
                         {
                             scope = CheckpointScope::TerminalOnly;
                             bevel_base(m, op_index, *radius).or_else(|_| {
-                                blend_options_fallback(&solid, &selected, *radius, name, false, false)
-                                    .or_else(|| {
-                                        sequential_component_finish(
-                                            &solid, &selected, *radius, name, false, false,
-                                        )
-                                    })
-                                    .finish(e)
+                                blend_options_fallback(
+                                    &solid, &selected, *radius, name, false, false, &e,
+                                )
+                                .or_else(|| {
+                                    sequential_component_finish(
+                                        &solid, &selected, *radius, name, false, false, &e,
+                                    )
+                                })
+                                .finish(e)
                             })?
                         }
                         Err(e) => blend_options_fallback(
-                            &solid, &selected, *radius, name, false, false,
+                            &solid, &selected, *radius, name, false, false, &e,
                         )
                         .or_else(|| {
                             sequential_component_finish(
-                                &solid, &selected, *radius, name, false, false,
+                                &solid, &selected, *radius, name, false, false, &e,
                             )
                         })
                         .finish(e)?,
