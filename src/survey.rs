@@ -117,6 +117,9 @@ pub struct SurveyReport {
     pub faces: usize,
     pub face_accounting: SurveyFaceAccounting,
     pub hole_summary: SurveyHoleSummary,
+    pub coaxial_stacks: Vec<crate::CoaxialStack>,
+    pub blend_chains: Vec<crate::BlendChain>,
+    pub cavity_pairings: Vec<crate::CavityPairing>,
     pub features: Vec<SurveyFeature>,
     pub repeated_features: Vec<SurveyPattern>,
     pub pmi: SurveyPmiSummary,
@@ -1015,6 +1018,29 @@ pub fn survey_step_bytes_part(
         .unwrap_or_else(|| name.to_owned());
 
     let hole_summary = build_hole_summary(&features);
+    let analysis = match springrep::step::read(bytes, &resolved_name) {
+        Ok(import) => {
+            if let Some(idx) = part_index {
+                let def_count = loaded.part_defs.as_ref().map_or(0, Vec::len);
+                if import.bodies.len() == def_count && idx < import.bodies.len() {
+                    let (body, _) = import.body(idx);
+                    crate::brep_analysis::analyze_brep(&body, true, true, true, None)
+                } else {
+                    warnings.push(format!(
+                        "structural analysis skipped for --part {idx}: STEP body count ({}) differs from part definitions ({def_count})",
+                        import.bodies.len()
+                    ));
+                    Default::default()
+                }
+            } else {
+                crate::brep_analysis::analyze_brep(&import.brep, true, true, true, None)
+            }
+        }
+        Err(e) => {
+            warnings.push(format!("structural analysis skipped: {e}"));
+            Default::default()
+        }
+    };
 
     Ok(SurveyReport {
         schema_version: doc.schema_version,
@@ -1023,6 +1049,9 @@ pub fn survey_step_bytes_part(
         faces: loaded.part.faces.len(),
         face_accounting: accounting,
         hole_summary,
+        coaxial_stacks: analysis.coaxial_stacks,
+        blend_chains: analysis.blend_chains,
+        cavity_pairings: analysis.cavity_pairings,
         features,
         repeated_features,
         pmi: extracted_pmi.summary,

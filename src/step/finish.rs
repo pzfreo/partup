@@ -733,6 +733,274 @@ pub(super) fn bevel_base(m: &Model, index: usize, radius: f64) -> StepResult<Bre
     combine(&build(&rest)?, &band, Boolean::Add)
 }
 
+fn curve_kind_tag(c: &springrep::geom::Curve) -> u8 {
+    use springrep::geom::Curve;
+    match c {
+        Curve::Line(_) => 0,
+        Curve::Circle(_) => 1,
+        Curve::Ellipse(_) => 2,
+        Curve::BSpline(_) => 3,
+        Curve::Nurbs(_) => 4,
+        Curve::Intersection(_) => 5,
+    }
+}
+
+fn valid_blend_result(before: &Brep, after: &Brep) -> bool {
+    if after.solid_ids().count() != before.solid_ids().count() || !each_solid_valid(after) {
+        return false;
+    }
+    let v_after = measure::volume(after);
+    if !v_after.is_finite() || v_after <= 0.0 {
+        return false;
+    }
+    after.face_count() != before.face_count() || (v_after - measure::volume(before)).abs() > 1e-9
+}
+
+/// Try alternative exact-geometry `springrep::blend` options when default
+/// `fillet_edges` / `chamfer_edges` fails on complex pocket/bore rims or
+/// tangent-terminating imported STEP edges (#208).
+pub(super) fn blend_options_fallback(
+    solid: &Brep,
+    selected: &[springrep::topo::EdgeId],
+    radius: f64,
+    name: &str,
+    fillet: bool,
+    stop_at_ends: bool,
+) -> Fallback {
+    use springrep::blend::{
+        ChamferOptions, ChamferSize, Corner, Edges, FilletEnd, FilletOptions, OntoSame, Radius,
+        RimOther, chamfer_with, fillet_with,
+    };
+    if selected.is_empty() || solid.solid_ids().next().is_none() {
+        return Fallback::NotApplicable;
+    }
+    if fillet {
+        let mut candidates = Vec::new();
+        if !stop_at_ends {
+            candidates.push(FilletOptions::default().onto_same(OntoSame::Roll));
+            candidates.push(FilletOptions::default().end(FilletEnd::Blend));
+            candidates.push(
+                FilletOptions::default()
+                    .onto_same(OntoSame::Roll)
+                    .end(FilletEnd::Blend),
+            );
+            candidates.push(FilletOptions::default().rim_other(RimOther::Extend));
+        }
+        candidates.push(FilletOptions::default().chain_angle(0.0));
+        if !stop_at_ends {
+            candidates.push(
+                FilletOptions::default()
+                    .chain_angle(0.0)
+                    .end(FilletEnd::Blend),
+            );
+            candidates.push(
+                FilletOptions::default()
+                    .chain_angle(0.0)
+                    .onto_same(OntoSame::Roll),
+            );
+        }
+        for opts in &candidates {
+            if let Ok(out) = fillet_with(
+                solid,
+                Edges::Ids(selected),
+                Radius::Constant(radius),
+                opts,
+                name,
+            ) && valid_blend_result(solid, &out)
+            {
+                return Fallback::applied(out);
+            }
+        }
+    } else {
+        let candidates = [
+            ChamferOptions::default().chain_angle(0.0),
+            ChamferOptions::default().corner(Corner::Flat),
+            ChamferOptions::default().corner(Corner::Point),
+            ChamferOptions::default()
+                .chain_angle(0.0)
+                .corner(Corner::Flat),
+            ChamferOptions::default()
+                .chain_angle(0.0)
+                .corner(Corner::Point),
+        ];
+        for opts in &candidates {
+            if let Ok(out) = chamfer_with(
+                solid,
+                Edges::Ids(selected),
+                ChamferSize::Distance(radius),
+                opts,
+                name,
+            ) && valid_blend_result(solid, &out)
+            {
+                return Fallback::applied(out);
+            }
+        }
+    }
+    Fallback::NotApplicable
+}
+
+/// Partition `selected` into vertex-connected edge components and apply each
+/// component sequentially when a combined multi-rim blend fails (#208).
+/// Never drops an edge: every remaining component must re-locate uniquely in
+/// the updated B-rep and pass full solid validity checks.
+pub(super) fn sequential_component_finish(
+    solid: &Brep,
+    selected: &[springrep::topo::EdgeId],
+    radius: f64,
+    name: &str,
+    fillet: bool,
+    stop_at_ends: bool,
+) -> Fallback {
+    if selected.len() < 2 || solid.solid_ids().next().is_none() {
+        return Fallback::NotApplicable;
+    }
+    // Group selected edges into vertex-connected components.
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); selected.len()];
+    let mut by_vertex: BTreeMap<springrep::topo::VertexId, Vec<usize>> = BTreeMap::new();
+    for (i, &eid) in selected.iter().enumerate() {
+        let e = solid.edge(eid);
+        by_vertex.entry(e.start).or_default().push(i);
+        if e.end != e.start {
+            by_vertex.entry(e.end).or_default().push(i);
+        }
+    }
+    for group in by_vertex.values() {
+        for &a in group {
+            for &b in group {
+                if a != b {
+                    adj[a].push(b);
+                }
+            }
+        }
+    }
+    let mut visited = vec![false; selected.len()];
+    let mut components: Vec<Vec<springrep::topo::EdgeId>> = Vec::new();
+    for start in 0..selected.len() {
+        if visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        let mut stack = vec![start];
+        let mut comp = Vec::new();
+        while let Some(u) = stack.pop() {
+            comp.push(selected[u]);
+            for &v in &adj[u] {
+                if !visited[v] {
+                    visited[v] = true;
+                    stack.push(v);
+                }
+            }
+        }
+        components.push(comp);
+    }
+    if components.len() < 2 {
+        return Fallback::NotApplicable;
+    }
+
+    // Record two interior witness points (0.25 and 0.75 of parameter range) per edge
+    // before modifying `solid` so split edges are detected and fail closed cleanly.
+    let mut witnesses: Vec<Vec<(Vec3, Vec3, u8)>> = Vec::with_capacity(components.len());
+    for comp in &components {
+        let mut pts = Vec::with_capacity(comp.len());
+        for &eid in comp {
+            let e = solid.edge(eid);
+            let Some(curve) = &e.curve else {
+                return Fallback::NotApplicable;
+            };
+            let (t0, t1) = e.range;
+            let p1 = curve.eval(t0 + (t1 - t0) * 0.25);
+            let p2 = curve.eval(t0 + (t1 - t0) * 0.75);
+            pts.push((p1, p2, curve_kind_tag(curve)));
+        }
+        witnesses.push(pts);
+    }
+
+    let apply_one = |body: &Brep, edges: &[springrep::topo::EdgeId]| -> Option<Brep> {
+        if stop_at_ends {
+            return match blend_options_fallback(body, edges, radius, name, fillet, true) {
+                Fallback::Applied(out) => Some(*out),
+                _ => None,
+            };
+        }
+        let primary = if fillet {
+            springrep::blend::fillet_edges(body, edges, radius, name)
+        } else {
+            springrep::blend::chamfer_edges(body, edges, radius, name)
+        };
+        if let Ok(out) = primary
+            && valid_blend_result(body, &out)
+        {
+            return Some(out);
+        }
+        match blend_options_fallback(body, edges, radius, name, fillet, false) {
+            Fallback::Applied(out) => Some(*out),
+            _ => None,
+        }
+    };
+
+    let relocate =
+        |body: &Brep, pts: &[(Vec3, Vec3, u8)]| -> Option<Vec<springrep::topo::EdgeId>> {
+            let mut out = Vec::with_capacity(pts.len());
+            let mut seen = BTreeSet::new();
+            let tol = springrep::tol::LINEAR * 10.0;
+            for &(p1, p2, tag) in pts {
+                let mut found = None;
+                for eid in body.edge_ids() {
+                    let e = body.edge(eid);
+                    if e.is_degenerate() {
+                        continue;
+                    }
+                    let uses = body.edge_uses(eid);
+                    if uses.len() != 2 || body.coedge_face(uses[0]) == body.coedge_face(uses[1]) {
+                        continue;
+                    }
+                    let Some(curve) = &e.curve else {
+                        continue;
+                    };
+                    if curve_kind_tag(curve) != tag {
+                        continue;
+                    }
+                    let (t0, t1) = e.range;
+                    let (lo, hi) = (t0.min(t1), t0.max(t1));
+                    let u1 = curve.project(p1, lo, hi);
+                    let u2 = curve.project(p2, lo, hi);
+                    if curve.eval(u1).dist(p1) <= tol && curve.eval(u2).dist(p2) <= tol {
+                        if found.is_some() {
+                            return None;
+                        }
+                        found = Some(eid);
+                    }
+                }
+                let eid = found?;
+                if seen.insert(eid) {
+                    out.push(eid);
+                }
+            }
+            (!out.is_empty()).then_some(out)
+        };
+
+    let mut cur = solid.clone();
+    for (ci, comp) in components.iter().enumerate() {
+        let edges = if ci == 0 {
+            comp.clone()
+        } else {
+            let Some(relocated) = relocate(&cur, &witnesses[ci]) else {
+                return Fallback::NotApplicable;
+            };
+            relocated
+        };
+        let Some(next) = apply_one(&cur, &edges) else {
+            return Fallback::NotApplicable;
+        };
+        cur = next;
+    }
+    if cur.solid_ids().count() == solid.solid_ids().count() && each_solid_valid(&cur) {
+        Fallback::applied(cur)
+    } else {
+        Fallback::NotApplicable
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

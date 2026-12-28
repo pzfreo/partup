@@ -47,6 +47,9 @@ pub(crate) fn print_survey(file: &Path, report: &SurveyReport, warnings: &[Strin
                     "feature_ids": g.feature_ids,
                 })).collect::<Vec<_>>(),
             },
+            "coaxial_stacks": crate::coaxial_stacks_json(&report.coaxial_stacks),
+            "blend_chains": crate::blend_chains_json(&report.blend_chains),
+            "cavity_pairings": crate::cavity_pairings_json(&report.cavity_pairings),
             "features": report.features.iter().map(|f| json!({
                 "id": f.id,
                 "category": f.category,
@@ -113,6 +116,18 @@ pub(crate) fn print_survey(file: &Path, report: &SurveyReport, warnings: &[Strin
             "  hole_summary: {} through, {} blind{unk}",
             hs.through_count, hs.blind_count
         );
+    }
+    if !report.coaxial_stacks.is_empty() {
+        println!("\nCoaxial stacks ({}):", report.coaxial_stacks.len());
+        crate::print_coaxial_stacks_human(&report.coaxial_stacks);
+    }
+    if !report.blend_chains.is_empty() {
+        println!("\nBlend chains ({}):", report.blend_chains.len());
+        crate::print_blend_chains_human(&report.blend_chains);
+    }
+    if !report.cavity_pairings.is_empty() {
+        println!("\nCavity pairings ({}):", report.cavity_pairings.len());
+        crate::print_cavity_pairings_human(&report.cavity_pairings);
     }
 
     if !report.repeated_features.is_empty() {
