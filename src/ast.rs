@@ -392,6 +392,7 @@ pub enum Statement {
         sketch: String,
         points: Vec<[Expr; 3]>,
         bend: Option<Expr>,
+        spline: bool,
     },
     Copies {
         name: String,

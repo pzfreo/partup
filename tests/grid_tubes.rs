@@ -852,3 +852,253 @@ part "Rim" {
         "unexpected error: {err}"
     );
 }
+
+#[test]
+fn section_sweep_along_spatial_spline() {
+    // #264 straight 4-station control: 2 x 1 section along +Z from z=0 to z=12 -> exact 24 mm^3
+    // analytic prism (all 6 faces are analytic planes).
+    let straight_rect = r#"partdown 2
+part "Rail" {
+  sketch profile on xy { outline = rect(2, 1) }
+  track = sweep(profile, along: spline([[0,0,0],[0,0,3],[0,0,7],[0,0,12]]))
+}
+"#;
+    let m = evaluate(&parse(straight_rect).unwrap(), &BTreeMap::new()).unwrap();
+    let step_text = export_step(&m).unwrap();
+    let solid = step::read_part(step_text.as_bytes(), "check").unwrap();
+    assert!(check::check(&solid).is_empty());
+    assert!((measure::volume(&solid) - 24.0).abs() < 1e-6);
+    assert_eq!(solid.face_ids().count(), 6);
+    assert!(
+        solid
+            .face_ids()
+            .all(|fid| matches!(solid.face(fid).surface, springrep::geom::Surface::Plane(_)))
+    );
+    let bb = measure::bbox(&solid);
+    assert!(
+        bb.min.dist(Vec3::new(-1.0, -0.5, 0.0)) < 1e-6,
+        "lo={:?}",
+        bb.min
+    );
+    assert!(
+        bb.max.dist(Vec3::new(1.0, 0.5, 12.0)) < 1e-6,
+        "hi={:?}",
+        bb.max
+    );
+
+    // Straight reversed spline (-Z) also lowers to an exact analytic prism, keeping analytic
+    // planar walls and working cardinal side/cap selectors.
+    let rev_src = r#"partdown 2
+part "RevRail" {
+  sketch profile on xy { outline = rect(2, 1) }
+  track = sweep(profile, along: spline([[0,0,0],[0,0,-4],[0,0,-12]]))
+}
+"#;
+    let m_rev = evaluate(&parse(rev_src).unwrap(), &BTreeMap::new()).unwrap();
+    let b_rev = step::read_part(export_step(&m_rev).unwrap().as_bytes(), "check").unwrap();
+    assert!(check::check(&b_rev).is_empty());
+    assert!((measure::volume(&b_rev) - 24.0).abs() < 1e-6);
+    assert_eq!(b_rev.face_ids().count(), 6);
+    assert!(
+        b_rev
+            .face_ids()
+            .all(|fid| matches!(b_rev.face(fid).surface, springrep::geom::Surface::Plane(_)))
+    );
+    let rbb = measure::bbox(&b_rev);
+    assert!(
+        rbb.min.dist(Vec3::new(-1.0, -0.5, -12.0)) < 1e-6,
+        "rlo={:?}",
+        rbb.min
+    );
+    assert!(
+        rbb.max.dist(Vec3::new(1.0, 0.5, 0.0)) < 1e-6,
+        "rhi={:?}",
+        rbb.max
+    );
+
+    // Downstream cap and cardinal side selectors work on -Z straight normal spline prisms.
+    let rev_finish = r#"partdown 2
+part "RevRailFinished" {
+  sketch profile on xy { outline = rect(4, 4) }
+  track = sweep(profile, along: spline([[0,0,0],[0,0,-4],[0,0,-12]]))
+  f1 = fillet(edges(track.start), 0.3)
+  f2 = fillet(edges(track.left, track.end), 0.2)
+}
+"#;
+    let m_rf = evaluate(&parse(rev_finish).unwrap(), &BTreeMap::new()).unwrap();
+    let b_rf = step::read_part(export_step(&m_rf).unwrap().as_bytes(), "check").unwrap();
+    assert!(check::check(&b_rf).is_empty());
+
+    // Offset principal sketch (`on xy(5)`) with in-plane offset spline start.
+    let offset_xy = r#"partdown 2
+part "OffsetXY" {
+  sketch profile on xy(5) { outline = rect(2, 1, center: [4, 0]) }
+  track = sweep(profile, along: spline([[4, 0, 5], [4, 0, 15]]))
+}
+"#;
+    let m_oxy = evaluate(&parse(offset_xy).unwrap(), &BTreeMap::new()).unwrap();
+    let b_oxy = step::read_part(export_step(&m_oxy).unwrap().as_bytes(), "check").unwrap();
+    assert!(check::check(&b_oxy).is_empty());
+    assert!((measure::volume(&b_oxy) - 20.0).abs() < 1e-6);
+    let obb = measure::bbox(&b_oxy);
+    assert!(
+        obb.min.dist(Vec3::new(3.0, -0.5, 5.0)) < 1e-6,
+        "olo={:?}",
+        obb.min
+    );
+    assert!(
+        obb.max.dist(Vec3::new(5.0, 0.5, 15.0)) < 1e-6,
+        "ohi={:?}",
+        obb.max
+    );
+
+    // 2-station spline with polygon outline on placed frame preserves exact prism volume.
+    let poly_src = r#"partdown 2
+part "PolyRail" {
+  sketch profile on place(origin: [10, 0, 5], z: [1, 0, 0], x: [0, 1, 0]) {
+    s = polygon([[2, 0], [5, 0], [5, 2], [2, 2]])
+  }
+  track = sweep(profile, along: spline([[10, 0, 5], [20, 0, 5]]))
+}
+"#;
+    let m_poly = evaluate(&parse(poly_src).unwrap(), &BTreeMap::new()).unwrap();
+    let b_poly = step::read_part(export_step(&m_poly).unwrap().as_bytes(), "check").unwrap();
+    assert!(check::check(&b_poly).is_empty());
+    assert!((measure::volume(&b_poly) - 60.0).abs() < 1e-5);
+    let pbb = measure::bbox(&b_poly);
+    assert!(
+        pbb.min.dist(Vec3::new(10.0, 2.0, 5.0)) < 1e-5,
+        "plo={:?}",
+        pbb.min
+    );
+    assert!(
+        pbb.max.dist(Vec3::new(20.0, 5.0, 7.0)) < 1e-5,
+        "phi={:?}",
+        pbb.max
+    );
+
+    // Curved spatial spline with an offset rounded polygon on a placed frame (~150.6 mm^3).
+    let curved_src = r#"partdown 2
+part "CurvedTrack" {
+  sketch rail on place(origin: [0, 0, 20], z: [1, 0, 0], x: [0, 1, 0]) {
+    s = polygon([[4, 0], [6, 0], [6, 2], [4, 2]], corner: 0.3)
+  }
+  beam = sweep(rail, along: spline([[0, 0, 20], [10, 0, 20], [20, 0, 18], [28, 0, 12], [32, 0, 4]]))
+}
+"#;
+    let m_curv = evaluate(&parse(curved_src).unwrap(), &BTreeMap::new()).unwrap();
+    let b_curv = step::read_part(export_step(&m_curv).unwrap().as_bytes(), "check").unwrap();
+    assert!(check::check(&b_curv).is_empty());
+    let v_curv = measure::volume(&b_curv);
+    assert!(v_curv > 140.0 && v_curv < 165.0, "v_curv={v_curv}");
+
+    // Curved hollow section (exercises multi-loop profile through `along_curve_with` fitted path)
+    // plus curved ellipse and spline-edged profiles.
+    let hollow_curved = r#"partdown 3
+part "HollowCurved" {
+  sketch sec on xy { p = rect(6, 4) - rect(2, 2) }
+  beam = sweep(sec, along: spline([[0, 0, 0], [0, 0, 8], [3, 0, 16], [8, 0, 24]]))
+}
+"#;
+    let m_hc = evaluate(&parse(hollow_curved).unwrap(), &BTreeMap::new()).unwrap();
+    let b_hc = step::read_part(export_step(&m_hc).unwrap().as_bytes(), "check").unwrap();
+    assert!(check::check(&b_hc).is_empty());
+    assert!(measure::volume(&b_hc) > 450.0 && measure::volume(&b_hc) < 600.0);
+
+    let ellipse_curved = r#"partdown 2
+part "EllipseCurved" {
+  sketch sec on xy { e = ellipse(4, 2) }
+  beam = sweep(sec, along: spline([[0, 0, 0], [0, 0, 6], [2, 0, 12]]))
+}
+"#;
+    let m_ec = evaluate(&parse(ellipse_curved).unwrap(), &BTreeMap::new()).unwrap();
+    let b_ec = step::read_part(export_step(&m_ec).unwrap().as_bytes(), "check").unwrap();
+    assert!(check::check(&b_ec).is_empty());
+
+    // Twin offset curved spline rails bridged by a cross-rung union into one manifold solid.
+    let twin_src = r#"partdown 2
+part "TwinRails" {
+  sketch left_sec on place(origin: [0, 0, 20], z: [1, 0, 0], x: [0, 1, 0]) {
+    s = polygon([[4, 0], [6, 0], [6, 2], [4, 2]])
+  }
+  left_rail = sweep(left_sec, along: spline([[0, 0, 20], [10, 0, 20], [20, 0, 18], [28, 0, 12]]))
+  sketch right_sec on place(origin: [0, 0, 20], z: [1, 0, 0], x: [0, 1, 0]) {
+    s = polygon([[-6, 0], [-4, 0], [-4, 2], [-6, 2]])
+  }
+  right_rail = sweep(right_sec, along: spline([[0, 0, 20], [10, 0, 20], [20, 0, 18], [28, 0, 12]]))
+  sketch rung_sec on place(origin: [4, 0, 20], z: [1, 0, 0], x: [0, 1, 0]) {
+    r = rect(11, 1.5, center: [0, 1])
+  }
+  rung = extrude(rung_sec, 2)
+}
+"#;
+    let m_twin = evaluate(&parse(twin_src).unwrap(), &BTreeMap::new()).unwrap();
+    let b_twin = step::read_part(export_step(&m_twin).unwrap().as_bytes(), "check").unwrap();
+    assert!(check::check(&b_twin).is_empty());
+    assert_eq!(b_twin.solid_ids().count(), 1);
+
+    // IncrementalCache distinguishes polyline `Motion::Path { spline: false }` from `spline: true`.
+    let mut cache = partup::IncrementalCache::default();
+    let poly_path = r#"partdown 2
+part "CacheKey" {
+  sketch p on xy { r = rect(2, 1) }
+  track = sweep(p, along: [[0,0,0],[0,0,6],[4,0,12]], bend: 0)
+}
+"#;
+    let spline_path = r#"partdown 2
+part "CacheKey" {
+  sketch p on xy { r = rect(2, 1) }
+  track = sweep(p, along: spline([[0,0,0],[0,0,6],[4,0,12]]))
+}
+"#;
+    let c1 = cache
+        .compile(&parse(poly_path).unwrap(), &BTreeMap::new())
+        .unwrap();
+    assert_eq!(cache.last_stats().reused_steps, 0);
+    let c2 = cache
+        .compile(&parse(spline_path).unwrap(), &BTreeMap::new())
+        .unwrap();
+    assert_eq!(cache.last_stats().reused_steps, 0);
+    assert_ne!(
+        export_step(c1.model()).unwrap(),
+        export_step(c2.model()).unwrap(),
+        "polyline and spline path sweeps must not collide in IncrementalCache"
+    );
+
+    // Parse-time negative controls: wall disallowed on sweep, empty spline, >256 stations,
+    // and Partdown 3 positional sweep without `along:`.
+    let too_many = (0..257)
+        .map(|i| format!("[0,0,{i}]"))
+        .collect::<Vec<_>>()
+        .join(",");
+    for bad_syntax in [
+        r#"partdown 2 part "Wall" { sketch p on xy { r = rect(2,1) } t = sweep(p, along: spline([[0,0,0],[0,0,10]]), wall: 1) }"#.to_string(),
+        r#"partdown 2 part "Empty" { sketch p on xy { r = rect(2,1) } t = sweep(p, along: spline([])) }"#.to_string(),
+        format!(r#"partdown 2 part "Many" {{ sketch p on xy {{ r = rect(2,1) }} t = sweep(p, along: spline([{too_many}])) }}"#),
+        r#"partdown 3 part "Pos" { sketch p on xy { r = rect(2,1) } t = sweep(p, spline([[0,0,0],[0,0,10]])) }"#.to_string(),
+    ] {
+        assert!(parse(&bad_syntax).is_err(), "expected parse error for {bad_syntax}");
+    }
+
+    // Eval/kernel negative controls: bend: 0 or bend: 1 disallowed, single station, path starting
+    // off sketch plane, path tangent inside sketch plane, duplicate stations, collinear
+    // self-reversals (both sweep and tube), multi-island sketch, and `track.side(...)`.
+    for bad in [
+        r#"partdown 2 part "BadBend0" { sketch p on xy { r = rect(2,1) } t = sweep(p, along: spline([[0,0,0],[0,0,10]]), bend: 0) }"#,
+        r#"partdown 2 part "BadBend1" { sketch p on xy { r = rect(2,1) } t = sweep(p, along: spline([[0,0,0],[0,0,10]]), bend: 1) }"#,
+        r#"partdown 2 part "OnePt" { sketch p on xy { r = rect(2,1) } t = sweep(p, along: spline([[0,0,0]])) }"#,
+        r#"partdown 2 part "OffPlane" { sketch p on xy { r = rect(2,1) } t = sweep(p, along: spline([[0,0,1],[0,0,10]])) }"#,
+        r#"partdown 2 part "InPlane" { sketch p on xy { r = rect(2,1) } t = sweep(p, along: spline([[0,0,0],[5,0,0],[10,0,0]])) }"#,
+        r#"partdown 2 part "DupPt" { sketch p on xy { r = rect(2,1) } t = sweep(p, along: spline([[0,0,0],[0,0,0],[0,0,10]])) }"#,
+        r#"partdown 2 part "RevSweep" { sketch p on xy { r = rect(2,1) } t = sweep(p, along: spline([[0,0,0],[0,0,10],[0,0,5]])) }"#,
+        r#"partdown 2 part "RevTube" { t = tube(along: spline([[0,0,0],[0,0,10],[0,0,5]]), d: 2) }"#,
+        r#"partdown 2 part "TwoIslands" { sketch p on xy { a = rect(2,1) b = rect(2,1,center:[5,0]) } t = sweep(p, along: spline([[0,0,0],[0,0,10]])) }"#,
+        r#"partdown 2 part "SideSel" { sketch p on xy { r = rect(2,1) } t = sweep(p, along: spline([[0,0,0],[0,0,10]])) f = fillet(edges(t.side(r.top)), 0.1) }"#,
+    ] {
+        let parsed = parse(bad).unwrap();
+        assert!(
+            evaluate(&parsed, &BTreeMap::new()).is_err(),
+            "expected error for {bad}"
+        );
+    }
+}

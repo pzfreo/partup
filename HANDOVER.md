@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Section sweep along spatial spline (#264, post-0.2.20)
+
+- **`sweep(section, along: spline([...]))` (`src/ast.rs`, `ir/src/lib.rs`, `src/parser.rs`, `src/eval.rs`, `src/step.rs`, `#264`)**: Enabled `along: spline([...])` on `sweep(...)` (Partdown 2 and Partdown 3, 2 to 256 stations, rejecting `bend:` on spline paths, collinear self-reversals on both `sweep` and `tube`, and paths starting off the sketch plane or tangent within the sketch plane). Straight normal spans in either `+normal` or `-normal` direction lower directly to exact analytic `extrude` prisms (preserving analytic walls and cardinal side selectors); curved and oblique spans sweep single-region sketches (including offset polygons, rounded polygons, hollow profiles, circles, ellipses, and spline outlines on principal or explicit `place(...)` frames) via `smooth::interpolate_natural_cubic` and `springrep::sweep::along_curve_with` (`FrameMode::Minimal` rotation-minimizing transport, start cap on sketch plane, inferred). Verified in `tests/grid_tubes.rs` and logged in `PROVENANCE.md` and `docs/compatibility.md`.
+
 ## PartUp 0.2.20
 
 Patch release from main through 1f1f885. See CHANGELOG.md for generalized `spread` + pure-Rust SVG 2D profile import (`#53`, PR `#248`), nearest selector hints / `inspect --edges` / `docs` / mass / `--compact` JSON (`#243`, `#245`, PR `#249`), general `ellipse` 2D Booleans + mixed `arc`/`spline` + `formula` math (`#244`, PR `#251`), `partup diff` alignment fix (`#250`, PR `#252`), overlapping fillet/chamfer guard (`#253`, PR `#254`), multi-feature/lofted shells & loft sliver cleanup (`#246`, PR `#255`), persistent `session`/`daemon` CLI + native stdio `mcp` server (`#243`, `#247`, PR `#262`), and inline indexed finish sizes / natural-cubic spatial spline tubes / closed-rim variable-fillet boundary (`#259`, `#260`, `#261`, PR `#263`). The 0.3.0 milestone remains separate.
