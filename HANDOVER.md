@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.18
+
+Patch release from main through dc3b828. See CHANGELOG.md for closed revolution shells, mixed arc/spline paths, thickened open STEP surface imports, grazing stroke union recovery, and multi-solid spline-tube Booleans (`#211`, `#219`, `#227`, `#228`, `#229`, PR `#237`), right-handed named-face sketch frames and disjoint sketch cut warnings (`#235`, `#236`, PR `#238`), and structural B-rep inspection (`coaxial_stacks`, `blend_chains`, `cavity_pairings`) plus complex/imported-STEP edge-finish fallbacks (`#208`, PR `#239`). The 0.3.0 milestone remains separate.
+
 ## Coaxial stacks, blend chains, cavity pairings, and imported-STEP edge-finish robustness (#208 sections 2–3, post-0.2.17)
 
 - **Structural B-rep analysis in `partup inspect` & `partup survey` (`src/brep_analysis.rs`, `src/inspect.rs`, `src/survey.rs`, `src/cli_survey.rs`, `src/main.rs`, `#208`)**: Added pure-`springrep` analyzers (compatible with `wasm32` and `--no-default-features`) for `coaxial_stacks` (concentric cylinder/cone segments ordered along a shared axis with diameter, axial span, `step_shoulder`/`chamfer`/`fillet`/`taper` transition, and `through` vs `blind` classification), `blend_chains` (connected tangent constant-radius cylindrical/toroidal blends with `convex`/`concave` sense, centroid, outward `side_normal`, bbox, and `adjacent_face_ids`, excluding 180°-split plain bores), and `cavity_pairings` (ray-verified opposing exterior/boss faces over blind interior pocket floors or cavity ceilings with exact `cap_thickness_mm` and overlap bbox). Exposed as additive JSON/human sections in `partup survey` and `partup inspect` (with `--stacks`, `--blends`, `--cavities`, and `--near`/`--radius` filtering).

@@ -1,5 +1,13 @@
 # PartUp releases
 
+## 0.2.18
+
+- Added closed `shell(wall: ...)` support on full-turn line-and-arc revolutions (including tangent two-arc pointed-pole profiles), mixed `line`/`arc`/`spline` closed `path(...)` outlines preserving exact circular arcs and arc tangents, thickened open STEP surface imports `import("surface.step", thick: <len>[, side: inside|outside|both])` (`OPEN_SHELL` / `SHELL_BASED_SURFACE_MODEL`), exact power-of-two working-scale retry for grazing stroke unions, and sequential single-solid folding fallback for multi-solid spline-tube Booleans ([#211](https://github.com/pzfreo/partup/issues/211), [#219](https://github.com/pzfreo/partup/issues/219), [#227](https://github.com/pzfreo/partup/issues/227), [#228](https://github.com/pzfreo/partup/issues/228), [#229](https://github.com/pzfreo/partup/issues/229), [#237](https://github.com/pzfreo/partup/pull/237)).
+- Aligned named-face sketch local coordinate frames (`bottom`, `left`, `back`) to right-handed outward-normal coordinates matching `hole(...)` across all six cardinal faces in Partdown 2 and Partdown 3, and added nonfatal located `file:line:col` build warnings when a sketch cut misses stock completely ([#235](https://github.com/pzfreo/partup/issues/235), [#236](https://github.com/pzfreo/partup/issues/236), [#238](https://github.com/pzfreo/partup/pull/238)).
+- Added structural B-rep analyzers (`coaxial_stacks` / `--stacks`, `blend_chains` / `--blends`, `cavity_pairings` / `--cavities`) in `partup inspect` and `partup survey` (pure `springrep`, compatible with `wasm32` and `--no-default-features`), and added exact-geometry blend-option and vertex-connected sequential component fallbacks for `fillet(...)`/`chamfer(...)` on complex and imported STEP edge sets ([#208](https://github.com/pzfreo/partup/issues/208), [#239](https://github.com/pzfreo/partup/pull/239)).
+
+The default CLI includes AP242 and `survey` (`quiddity` `0.7.4`) and keeps experimental features off.
+
 ## 0.2.17
 
 - Added technical line-art (`--line-art`), dashed hidden lines (`--hidden-lines`), calibrated world-space orthographic grids and scale bars (`--grid`), exact locked pixel scaling (`--mm-per-px`), and shared-camera pixel-exact Z-buffer visual diff rendering (`partup diff A B --render PATH`) ([#208](https://github.com/pzfreo/partup/issues/208), [#232](https://github.com/pzfreo/partup/pull/232)).
