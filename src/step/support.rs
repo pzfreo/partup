@@ -449,8 +449,7 @@ pub(super) fn topology(b: &Brep, m: &Model) -> Topology {
             if let Some(role) = alias {
                 keys.insert(format!("{}.{role}", name.feature));
             }
-            if dir.is_none()
-                && let Some(p) = &plane
+            if let Some(p) = &plane
                 && let Some(feature) = m.sweeps().find(|s| s.feature == name.feature)
                 && let Motion::Revolve {
                     direction,
@@ -466,11 +465,8 @@ pub(super) fn topology(b: &Brep, m: &Model) -> Topology {
                 };
                 let dot = axis.dot(vector(p.z));
                 if dot.abs() > 1. - 1e-9 {
-                    let key = format!(
-                        "{}.{}",
-                        name.feature,
-                        if dot > 0. { "top" } else { "bottom" }
-                    );
+                    let role = dir.unwrap_or(if dot > 0. { "top" } else { "bottom" });
+                    let key = format!("{}.{role}", name.feature);
                     let entry = t
                         .extremities
                         .entry(key.clone())

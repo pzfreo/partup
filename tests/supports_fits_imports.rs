@@ -504,6 +504,23 @@ part "RevThrough" {
     assert!((half_x_rev.frames["flat"].origin[2] - 0.).abs() < 1e-6);
     assert!((half_x_rev.frames["flat"].z[2] - 1.).abs() < 1e-6);
     assert!((half_x_rev.frames["right_cap"].origin[0] - 10.).abs() < 1e-6);
+
+    // Stepped Z-axis revolution keeps the outermost planar cap in `extremities` for `place(...)`.
+    let stepped_rev = build(
+        r#"partdown 2 part "SteppedRing" {
+          sketch plan on xz {
+            p = polygon([[4, 0], [8, 0], [8, 2], [12, 2], [12, 4], [15, 4], [15, 8], [4, 8]])
+          }
+          ring = revolve(plan, axis: y)
+          frame seat = place(ring.bottom, at: [0, 0])
+          frame crown = place(ring.top, at: [0, 0])
+        }"#,
+    )
+    .unwrap();
+    assert!((stepped_rev.frames["seat"].origin[2] - 0.).abs() < 1e-6);
+    assert!((stepped_rev.frames["seat"].z[2] - (-1.)).abs() < 1e-6);
+    assert!((stepped_rev.frames["crown"].origin[2] - 8.).abs() < 1e-6);
+    assert!((stepped_rev.frames["crown"].z[2] - 1.).abs() < 1e-6);
 }
 
 #[test]
