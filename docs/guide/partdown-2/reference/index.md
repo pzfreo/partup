@@ -2,7 +2,7 @@
 
 Find a construct by name or search for an argument such as `counterbore_depth`. Every example is a complete file for PartUp with default features. New to Partdown? [Build a spacer](../index.md) first.
 
-[Download all 123 examples and their dependencies](examples.zip) · [Printable reference](../partdown-2.pdf)
+[Download all 124 examples and their dependencies](examples.zip) · [Printable reference](../partdown-2.pdf)
 
 ## Construct index
 
@@ -12,7 +12,7 @@ Find a construct by name or search for an argument such as `counterbore_depth`. 
 | [Sketch profiles and region operators](profiles.md) | `rect`, `circle`, `ellipse`, `ngon`, `polygon`, `slot`, `text`, `gear`, `round`, `offset` |
 | [Paths, strokes and placement patterns](paths.md) | `path`, `stroke`, `spline`, `move`, `turn`, `mirror`, `repeat`, `spread`, `spin`, `plot` |
 | [Planes and solid operations](features.md) | `extrude`, `cut`, `revolve`, `split` |
-| [Holes, frames and shells](drilling.md) | `hole`, `frame`, `axis`, `place`, `shell` |
+| [Holes, frames and shells](drilling.md) | `hole`, `frame`, `axis`, `place`, `shell`, `offset` |
 | [Edge selection and finishing](finishes.md) | `edges`, `fillet`, `chamfer` |
 | [Lofts, tubes and sweeps](sweeps.md) | `loft`, `sweep`, `tube`, `helix` |
 | [Surface features and sculpting](surfaces.md) | `skin`, `sew`, `wrap`, `sculpt`, `group`, `slab`, `limb`, `ball`, `raise` |

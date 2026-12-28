@@ -12,6 +12,9 @@ frame name = track(sketch)
 frame name = spin(place(...), count: integer, about: x|y|z)
 shell(open: opening [+ opening ...], wall: length)
 opening = feature.face | feature.near(triple)
+offset(faceTarget [+ faceTarget ...], by: length)
+offset(feature.side(profile.seg[i]|edge[i])[.near(triple)], by: length, within: sketch [, down: bool])
+faceTarget = feature.face | feature.near(triple)
 ```
 
 A hole accepts a local pair, a world triple on a principal cap or a list. Use local pairs for explicit frames. A frame drill travels along negative frame Z. Countersinks and counterbores are alternative entries. In a shell, select distinct openings on one feature. See [spun frame sets](imports.md#stock-with-a-parameter) for circular placement.
@@ -181,7 +184,7 @@ part "Side detail" {
 }
 ```
 
-The tab adds 4 × 3 × 1 mm. In the supported Partdown 2 subset, `offset(...)` always requires a `within:` mask whose projected volume intersects the proposed added (for positive `by`) or removed (for negative `by`) side layer; there is no unmasked full-side form, so offsetting an entire side requires an auxiliary mask covering the displaced layer. A mask that only touches or misses the layer fails with an explicit offset-mask diagnostic. Every intersection in the mask's projection direction participates, including the far side of a continuous revolved face. Use a single path or polygon outline and a coordinate plane for the mask. Ambiguous selections and unsupported face offsets fail.
+The tab adds 4 × 3 × 1 mm. For the `feature.side(...)` form, `offset(...)` always requires a `within:` mask whose projected volume intersects the proposed added (for positive `by`) or removed (for negative `by`) side layer; omitting `within:` from a `feature.side(...)` offset fails with `expected "," in offset(...)`. A mask that only touches or misses the layer fails with an explicit offset-mask diagnostic. Every intersection in the mask's projection direction participates, including the far side of a continuous revolved face. Use a single path or polygon outline and a coordinate plane for the mask. Ambiguous selections and unsupported face offsets fail. To offset an entire face without a mask, use the separate unmasked `offset(feature.near(...), by: ...)` form below.
 
 For a plain blind hole on a recessed frame, measure depth inward from the frame. The tool clears material outward to the exterior, including intervening walls across air gaps.
 
@@ -203,6 +206,23 @@ part "Sloping pad" {
   pad = offset(wedge.side(outline.edge[1]),by:1,within:window)
 }
 ```
+
+## Offset a whole face
+
+To shift one or more complete faces along their outward normals without a mask, select faces with `feature.near([x,y,z])` or a named face selector (such as `feature.top` or `feature.end`), combined with `+` when editing several faces together. Positive `by` moves the face outward and extends adjacent surfaces; negative `by` moves it inward; zero leaves the solid unchanged. This form does not take `within:` — adding `within:` to a plain `feature.near(...)` or named face offset fails with `expected ")" in offset(...)`. Offsetting an entire solid uniformly (whole-solid dilation) is a separate operation not covered by face `offset`.
+
+**`face-offset.part`**
+
+```text
+partdown 2
+part "Whole face offset" {
+  sketch base on xy { outline = rect(16,10) }
+  block = extrude(base,6)
+  extended = offset(block.near([8,0,3]),by:1)
+}
+```
+
+The 16 × 10 × 6 mm block starts at 960 mm³. Offsetting the `+X` face outward by 1 mm shifts the entire 10 × 6 mm face, adding 60 mm³ for a final volume of 1,020 mm³. By contrast, `offset(feature.side(...), by: 1, within: mask)` only displaces the patch clipped by `mask`.
 
 ## Thread pilots
 

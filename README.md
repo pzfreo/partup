@@ -241,7 +241,7 @@ AP242 includes stable identifiers by default. Use `--no-uuids` to omit them. Sup
 
 ## Verification
 
-The 123 original teaching examples are separate from the [100 pinned public designs](tools/designs.tsv). The latter include 93 parts and seven assemblies that passed independent STEP readback. This measures transfer on a fixed sample. A successful round trip alone cannot prove the intended shape.
+The 124 original teaching examples are separate from the [100 pinned public designs](tools/designs.tsv). The latter include 93 parts and seven assemblies that passed independent STEP readback. This measures transfer on a fixed sample. A successful round trip alone cannot prove the intended shape.
 
 <details>
 <summary>Development method, source breakdown and historical results</summary>
