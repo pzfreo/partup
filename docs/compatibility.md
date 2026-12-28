@@ -688,7 +688,7 @@ For explicit edge sets such as `edges(near:[9,7,3])`, fillet and chamfer accept 
 
 ### Named sides and scalloped bevels
 
-For a single original extruded profile, use `edges(base.end, base.side(outline.left))` or an indexed polygon member such as `base.side(outline.edge[0])`. Each member must survive as a unique face. The parser retains `hole(stock.side(edge[6]),...)` but evaluation diagnoses the unresolved drilling frame. No top-facing default is assumed.
+For an extruded or cut profile—including contributing primitive profiles (`rect`, `polygon`, `path`, `slot`) combined via sketch booleans (`+`, `-`, `&`) or `round(...)` (**inferred** for joined-sketch provenance; #32)—use `edges(base.end, base.side(outline.left))`, `edges(body.side(rest.edge[1]), body.side(foot.top))`, or an indexed polygon/path member such as `base.side(outline.edge[0])` or `base.side(outline.seg[0])`. Segment provenance survives splitting and collinear merges on single-island contours while rejecting fully consumed sides, multi-island collisions, duplicated/patterned profile instances, and faces split by subsequent 3D cuts. The parser retains `hole(stock.side(edge[6]),...)` but evaluation diagnoses the unresolved drilling frame. No top-facing default is assumed.
 
 A top bevel on a circular plate with disjoint scallops can be constructed from opposed cones when the ordinary edge construction fails. The radius of the parent disk decreases by the axial setback while each notch radius increases by the same amount. Overlapping expanded cutters and setbacks reaching the base are excluded from this construction.
 

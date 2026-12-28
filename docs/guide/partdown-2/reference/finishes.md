@@ -204,7 +204,7 @@ Use `edges(tube.top + tube.bottom, circular)` to select the inner and outer circ
 
 ## Select a profile side
 
-For a single rectangular profile named `outline`, `chamfer(edges(base.end,base.side(outline.left)),1)` bevels only the left end edge in the sketch frame. A polygon can use `base.side(outline.edge[0])` for its first input edge. A missing or split side is an error.
+For a rectangular profile named `outline`, `chamfer(edges(base.end,base.side(outline.left)),1)` bevels only the left end edge in the sketch frame. A polygon can use `base.side(outline.edge[0])` for its first input edge, and a closed path can use `base.side(outline.seg[0])`. When a sketch combines named primitive profiles (such as `outline = foot + rest`), contributing side identities survive onto the extruded boundary so `edges(body.side(rest.edge[1]), body.side(foot.top))` selects their shared wall edge. A fully consumed side, duplicated/patterned profile instance, or face split by a later 3D cut is an error.
 
 Use `fillet(edges(near:[9,7,3]),2,run_on:false)` to require a sharp stop. PartUp reports an unsupported continuation if an unselected tangent or shallow edge could extend the chain.
 

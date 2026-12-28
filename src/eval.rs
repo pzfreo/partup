@@ -458,6 +458,103 @@ fn finite_floor(ops: &[Operation], feature: &str) -> bool {
 type EvaluatedSketch<'a> = (&'a Sketch, Plane, f64, f64, Option<String>, Section);
 
 #[allow(clippy::too_many_arguments)]
+fn resolve_face_group<'a>(
+    g: &FaceGroup,
+    env: &Env,
+    first: Option<&SweepFeature>,
+    following: &[Operation],
+    names: &BTreeSet<String>,
+    reversed: &BTreeSet<String>,
+    sketches: &BTreeMap<String, EvaluatedSketch<'a>>,
+    sketch_supports: &BTreeMap<String, Section>,
+    formulas: &Formulas<'a>,
+) -> Result<FaceGroup> {
+    let mut out = Vec::with_capacity(g.0.len());
+    for (id, role) in &g.0 {
+        if !names.contains(id) {
+            return Err(Error::model(format!("unknown feature {id}")));
+        }
+        if let Some(query) = role.strip_prefix("side.") {
+            let (profile, member) = query
+                .split_once('.')
+                .ok_or_else(|| Error::model("missing profile member"))?;
+            let f = first
+                .into_iter()
+                .chain(following.iter().filter_map(|op| {
+                    if let Operation::Sweep(f) = op {
+                        Some(f.as_ref())
+                    } else {
+                        None
+                    }
+                }))
+                .find(|s| s.feature == *id)
+                .ok_or_else(|| Error::model("expected extrusion"))?;
+            if !matches!(
+                f.motion,
+                Motion::Linear | Motion::Placed(_) | Motion::Through | Motion::PlacedThrough(_)
+            ) {
+                return Err(Error::model("expected original extruded profile"));
+            }
+            let &(sketch, plane, _, sign, ..) = sketches
+                .get(&f.sketch)
+                .ok_or_else(|| Error::model("missing sketch"))?;
+            if sketch.profile_name != f.profile {
+                return Err(Error::model("expected original extruded profile"));
+            }
+            let mirror = (matches!(sketch.support, Support::Face(_)) && sign < 0.)
+                .then_some(plane != Plane::Xy);
+            let keys = planar::named_sides(
+                sketch,
+                env,
+                formulas,
+                sketch_supports.get(&f.sketch),
+                &f.section,
+                profile,
+                member,
+                mirror,
+            )?;
+            for key in keys {
+                if out.len() >= 256 {
+                    return Err(Error::model("face group limit"));
+                }
+                out.push((id.clone(), format!("label.{key}")));
+            }
+            continue;
+        }
+        let mut resolved = role.clone();
+        if resolved == "floor" {
+            if !finite_floor(following, id) {
+                return Err(Error::model(format!("{id}.floor requires a finite cut")));
+            }
+            resolved = "end".into();
+        }
+        let linear_plane = first
+            .into_iter()
+            .chain(following.iter().filter_map(|op| {
+                if let Operation::Sweep(f) = op {
+                    Some(f.as_ref())
+                } else {
+                    None
+                }
+            }))
+            .find(|s| s.feature == *id && s.motion == Motion::Linear)
+            .map(|s| s.plane);
+        match resolved.as_str() {
+            "top" if linear_plane == Some(Plane::Xy) => resolved = "end".into(),
+            "bottom" if linear_plane == Some(Plane::Xy) => resolved = "start".into(),
+            "start" if reversed.contains(id) => resolved = "end".into(),
+            "end" if reversed.contains(id) => resolved = "start".into(),
+            _ => {}
+        }
+        if out.len() >= 256 {
+            return Err(Error::model("face group limit"));
+        }
+        out.push((id.clone(), resolved));
+    }
+    Ok(FaceGroup(out))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn eval_edge_set<'a>(
     set: &EdgeSet<Box<[Expr; 3]>>,
     name: &str,
@@ -467,67 +564,21 @@ fn eval_edge_set<'a>(
     names: &BTreeSet<String>,
     reversed: &BTreeSet<String>,
     sketches: &BTreeMap<String, EvaluatedSketch<'a>>,
+    sketch_supports: &BTreeMap<String, Section>,
     formulas: &Formulas<'a>,
 ) -> Result<EdgeSet<[f64; 3]>> {
-    let resolve = |g: &FaceGroup| -> Result<FaceGroup> {
-        let mut out = g.clone();
-        for (id, role) in &mut out.0 {
-            if !names.contains(id) {
-                return Err(Error::model(format!("unknown feature {id}")));
-            }
-            if let Some(query) = role.strip_prefix("side.") {
-                let (profile, member) = query
-                    .split_once('.')
-                    .ok_or_else(|| Error::model("missing profile member"))?;
-                let f = first
-                    .into_iter()
-                    .chain(following.iter().filter_map(|op| {
-                        if let Operation::Sweep(f) = op {
-                            Some(f.as_ref())
-                        } else {
-                            None
-                        }
-                    }))
-                    .find(|s| s.feature == *id)
-                    .ok_or_else(|| Error::model("expected extrusion"))?;
-                if f.profile != profile || !matches!(f.motion, Motion::Linear | Motion::Placed(_)) {
-                    return Err(Error::model("expected original extruded profile"));
-                }
-                let &(sketch, plane, _, sign, ..) = sketches
-                    .get(&f.sketch)
-                    .ok_or_else(|| Error::model("missing sketch"))?;
-                let mirror = (matches!(sketch.support, Support::Face(_)) && sign < 0.)
-                    .then_some(plane != Plane::Xy);
-                let key = planar::named_side(sketch, env, formulas, &f.section, member, mirror)?;
-                *role = format!("label.{key}");
-                continue;
-            }
-            if role == "floor" {
-                if !finite_floor(following, id) {
-                    return Err(Error::model(format!("{id}.floor requires a finite cut")));
-                }
-                *role = "end".into();
-            }
-            let linear_plane = first
-                .into_iter()
-                .chain(following.iter().filter_map(|op| {
-                    if let Operation::Sweep(f) = op {
-                        Some(f.as_ref())
-                    } else {
-                        None
-                    }
-                }))
-                .find(|s| s.feature == *id && s.motion == Motion::Linear)
-                .map(|s| s.plane);
-            match role.as_str() {
-                "top" if linear_plane == Some(Plane::Xy) => *role = "end".into(),
-                "bottom" if linear_plane == Some(Plane::Xy) => *role = "start".into(),
-                "start" if reversed.contains(id) => *role = "end".into(),
-                "end" if reversed.contains(id) => *role = "start".into(),
-                _ => {}
-            }
-        }
-        Ok(out)
+    let resolve = |g: &FaceGroup| {
+        resolve_face_group(
+            g,
+            env,
+            first,
+            following,
+            names,
+            reversed,
+            sketches,
+            sketch_supports,
+            formulas,
+        )
     };
     match set {
         EdgeSet::Circular(g) => Ok(EdgeSet::Circular(resolve(g)?)),
@@ -734,6 +785,7 @@ fn history<'a, 'c>(
         );
     }
     let mut sketches = BTreeMap::new();
+    let mut sketch_supports = BTreeMap::new();
     let mut placed = BTreeMap::new();
     let mut features = BTreeMap::<String, (Plane, f64, f64)>::new();
     let mut names = std::collections::BTreeSet::new();
@@ -920,6 +972,7 @@ fn history<'a, 'c>(
                                     &names,
                                     &reversed,
                                     &sketches,
+                                    &sketch_supports,
                                     &special.formulas,
                                 )?);
                             }
@@ -1058,6 +1111,7 @@ fn history<'a, 'c>(
                                     &names,
                                     &reversed,
                                     &sketches,
+                                    &sketch_supports,
                                     &special.formulas,
                                 )?);
                             }
@@ -1166,6 +1220,7 @@ fn history<'a, 'c>(
                                     &names,
                                     &reversed,
                                     &sketches,
+                                    &sketch_supports,
                                     &special.formulas,
                                 )?);
                             }
@@ -2124,6 +2179,9 @@ fn history<'a, 'c>(
                     if mirror_face {
                         section = mirror_section(section, flip_x);
                     }
+                    if let Some(boundary) = effective_boundary {
+                        sketch_supports.insert(s.name.clone(), boundary.clone());
+                    }
                     if sketches
                         .insert(s.name.clone(), (s, plane, offset, sign, support, section))
                         .is_some()
@@ -2774,80 +2832,6 @@ fn history<'a, 'c>(
                 } => {
                     let radius = length(radius, env)?;
                     let mut selected = Vec::new();
-                    let resolve = |g: &FaceGroup| -> Result<FaceGroup> {
-                        let mut out = g.clone();
-                        for (id, role) in &mut out.0 {
-                            if !names.contains(id) {
-                                return Err(Error::model(format!("unknown feature {id}")));
-                            }
-                            if let Some(query) = role.strip_prefix("side.") {
-                                let (profile, member) = query
-                                    .split_once('.')
-                                    .ok_or_else(|| Error::model("missing profile member"))?;
-                                let f = first
-                                    .iter()
-                                    .chain(following.iter().filter_map(|op| {
-                                        if let Operation::Sweep(f) = op {
-                                            Some(f.as_ref())
-                                        } else {
-                                            None
-                                        }
-                                    }))
-                                    .find(|s| s.feature == *id)
-                                    .ok_or_else(|| Error::model("expected extrusion"))?;
-                                if f.profile != profile
-                                    || !matches!(f.motion, Motion::Linear | Motion::Placed(_))
-                                {
-                                    return Err(Error::model("expected original extruded profile"));
-                                }
-                                let &(sketch, plane, _, sign, ..) = sketches
-                                    .get(&f.sketch)
-                                    .ok_or_else(|| Error::model("missing sketch"))?;
-                                let mirror = (matches!(sketch.support, Support::Face(_))
-                                    && sign < 0.)
-                                    .then_some(plane != Plane::Xy);
-                                let key = planar::named_side(
-                                    sketch,
-                                    env,
-                                    &special.formulas,
-                                    &f.section,
-                                    member,
-                                    mirror,
-                                )?;
-                                *role = format!("label.{key}");
-                                continue;
-                            }
-                            if role == "floor" {
-                                if !finite_floor(&following, id) {
-                                    return Err(Error::model(format!(
-                                        "{id}.floor requires a finite cut"
-                                    )));
-                                }
-                                *role = "end".into();
-                            }
-                            let linear_plane = first
-                                .iter()
-                                .chain(following.iter().filter_map(|op| {
-                                    if let Operation::Sweep(f) = op {
-                                        Some(f.as_ref())
-                                    } else {
-                                        None
-                                    }
-                                }))
-                                .find(|s| s.feature == *id && s.motion == Motion::Linear)
-                                .map(|s| s.plane);
-                            match role.as_str() {
-                                "top" if linear_plane == Some(Plane::Xy) => *role = "end".into(),
-                                "bottom" if linear_plane == Some(Plane::Xy) => {
-                                    *role = "start".into()
-                                }
-                                "start" if reversed.contains(id) => *role = "end".into(),
-                                "end" if reversed.contains(id) => *role = "start".into(),
-                                _ => {}
-                            }
-                        }
-                        Ok(out)
-                    };
                     for term in edges {
                         match term {
                             EdgeTerm::Alias(alias) => {
@@ -2874,6 +2858,7 @@ fn history<'a, 'c>(
                                     &names,
                                     &reversed,
                                     &sketches,
+                                    &sketch_supports,
                                     &special.formulas,
                                 )?);
                             }
@@ -2881,7 +2866,17 @@ fn history<'a, 'c>(
                     }
                     let along = if let Some(pair) = along {
                         let other = length(&pair.0, env)?;
-                        let faces = resolve(&pair.1)?;
+                        let faces = resolve_face_group(
+                            &pair.1,
+                            env,
+                            first.as_ref(),
+                            &following,
+                            &names,
+                            &reversed,
+                            &sketches,
+                            &sketch_supports,
+                            &special.formulas,
+                        )?;
                         let [(owner, role)] = faces.0.as_slice() else {
                             return Err(Error::model("along requires one face"));
                         };
