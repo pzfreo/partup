@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.17
+
+Patch release from main through 539956d. See CHANGELOG.md for technical line-art/hidden-line/grid/visual-diff rendering (`#208` part 1, PR `#232`), metadata/mass/angle units, reordered `grid`, and flexible tube/helix syntax (`#212`–`#215`, `#221`–`#223`, `#230`, PR `#233`), and ISO 286 shaft/compound-bore fits, world-Z `top`/`bottom` & revolution caps, `.near(...)` frames, scalar import scale, identity STL origin, and split-floor shells (`#216`–`#218`, `#220`, `#224`–`#226`, `#231`, PR `#234`). The 0.3.0 milestone remains separate.
+
 ## World-Z face resolution, revolution caps, point-witness frames, ISO 286 fits, uniform scale, STL identity origin, and split-floor shells (#216–#218, #220, #224–#226, #231, post-0.2.16)
 
 - **ISO 286 shaft & compound-stock bore fits (`ir/src/lib.rs`, `src/eval.rs`, `src/ap242.rs`, `#216`, `#224`)**: Generalized `Requirements` with `SizeFit` and `PositionZone.feature` plus pure-Rust ISO 286-1 class validation (`A`–`ZC` hole / `a`–`zc` shaft, `IT01`–`IT18`), retaining `size(rod.sides, fit: "m6")` on straight tubes / additive circular shafts and `size(bore.wall, fit: "H7")` + `position(...)` on compound-stock bores as verified AP242 semantic PMI without altering nominal geometry, with distinct diagnostics for duplicate fits, invalid classes, hole/shaft case mismatches, and unsupported targets.
