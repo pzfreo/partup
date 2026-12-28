@@ -863,6 +863,89 @@ fn union(regions: Vec<Region>) -> R<Region> {
         }
     }
 }
+const SIDE_TAG_PREFIX: &str = "__partup_side_";
+
+struct SideTrack {
+    next_id: std::cell::Cell<usize>,
+    ref_counts: std::cell::RefCell<BTreeMap<String, usize>>,
+}
+
+impl SideTrack {
+    fn new() -> Self {
+        Self {
+            next_id: std::cell::Cell::new(1),
+            ref_counts: std::cell::RefCell::new(BTreeMap::new()),
+        }
+    }
+
+    fn fresh_tag(&self) -> String {
+        let id = self.next_id.get();
+        self.next_id.set(id + 1);
+        format!("{SIDE_TAG_PREFIX}{id}__")
+    }
+}
+
+fn collect_side_tags(region: &Region) -> BTreeSet<String> {
+    let mut tags = BTreeSet::new();
+    for s in region.segs() {
+        for n in &s.names {
+            if n.starts_with(SIDE_TAG_PREFIX) {
+                tags.insert(n.clone());
+            }
+        }
+    }
+    tags
+}
+
+fn has_side_tag(region: &Region) -> bool {
+    region
+        .segs()
+        .any(|s| s.names.iter().any(|n| n.starts_with(SIDE_TAG_PREFIX)))
+}
+
+fn retag_side(region: &mut Region, track: &SideTrack) {
+    let mut map = BTreeMap::<String, String>::new();
+    for lp in &mut region.loops {
+        for s in &mut lp.segs {
+            let old: Vec<String> = s
+                .names
+                .iter()
+                .filter(|n| n.starts_with(SIDE_TAG_PREFIX))
+                .cloned()
+                .collect();
+            if !old.is_empty() {
+                s.names.retain(|n| !n.starts_with(SIDE_TAG_PREFIX));
+                for k in old {
+                    let fresh = map.entry(k).or_insert_with(|| track.fresh_tag());
+                    s.names.insert(fresh.clone());
+                }
+            }
+        }
+    }
+}
+
+fn profile_inputs<'a>(p: &'a Profile, used: &mut BTreeSet<&'a str>) {
+    match p {
+        Profile::Reference(name) => {
+            used.insert(name);
+        }
+        Profile::Combine(a, _, b) => {
+            profile_inputs(a, used);
+            profile_inputs(b, used);
+        }
+        Profile::Transform(p, t) => {
+            if let Transform::Spread { field, .. } | Transform::AnchoredSpread { field, .. } =
+                t.as_ref()
+            {
+                used.insert(field);
+            }
+            profile_inputs(p, used);
+        }
+        Profile::Offset(p, _) | Profile::Round(p, _) => profile_inputs(p, used),
+        _ => {}
+    }
+}
+
 struct SketchEval<'a> {
     support: Option<&'a Section>,
     profiles: &'a [(String, Profile)],
@@ -870,6 +953,7 @@ struct SketchEval<'a> {
     formulas: &'a super::Formulas<'a>,
     budget: &'a std::cell::Cell<usize>,
     names: BTreeMap<String, Region>,
+    side_track: Option<&'a SideTrack>,
 }
 impl SketchEval<'_> {
     fn p(&self, c: &[Expr; 2]) -> R<V> {
@@ -1104,6 +1188,14 @@ impl SketchEval<'_> {
                 for p in self.positions(t)? {
                     add(p, 0.)?;
                 }
+            }
+        }
+        if copies.len() > 1
+            && let Some(track) = self.side_track
+            && has_side_tag(&r)
+        {
+            for copy in copies.iter_mut().skip(1) {
+                retag_side(copy, track);
             }
         }
         union(copies)
@@ -1355,6 +1447,7 @@ impl SketchEval<'_> {
                     names: Default::default(),
                     formulas: self.formulas,
                     budget: self.budget,
+                    side_track: None,
                 }
                 .region(body, depth + 1)
             }
@@ -1403,11 +1496,24 @@ impl SketchEval<'_> {
                 };
                 Region::of(&boundary).map_err(error)
             }
-            Profile::Reference(name) => self
-                .names
-                .get(name)
-                .cloned()
-                .ok_or_else(|| Error::model(format!("unknown sketch region {name}"))),
+            Profile::Reference(name) => {
+                let mut r = self
+                    .names
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(|| Error::model(format!("unknown sketch region {name}")))?;
+                if let Some(track) = self.side_track
+                    && has_side_tag(&r)
+                {
+                    let mut counts = track.ref_counts.borrow_mut();
+                    let count = counts.entry(name.clone()).or_insert(0);
+                    *count += 1;
+                    if *count > 1 {
+                        retag_side(&mut r, track);
+                    }
+                }
+                Ok(r)
+            }
             Profile::Rect(w, d, o) => {
                 let (x, y) = (self.positive(w)? / 2., self.positive(d)? / 2.);
                 self.poly(
@@ -1447,7 +1553,7 @@ impl SketchEval<'_> {
                     let n = lp.segs.len();
                     for (k, s) in lp.segs.iter_mut().enumerate() {
                         let id = format!("edge{i}_{k}");
-                        s.names.clear();
+                        s.names.retain(|n| n.starts_with(SIDE_TAG_PREFIX));
                         s.names.insert(id);
                     }
                     if n > 1 {
@@ -1525,16 +1631,44 @@ impl SketchEval<'_> {
                 )
             }
             Profile::Path(a, steps, w) => self.path(a, steps, w.as_ref()),
-            Profile::Combine(a, op, b) => combine(
-                child(a)?,
-                child(b)?,
-                match op {
+            Profile::Combine(a, op, b) => {
+                let ra = child(a)?;
+                let rb = child(b)?;
+                let bool_op = match op {
                     Op::Add => Bool::Add,
                     Op::Subtract => Bool::Cut,
                     Op::Multiply => Bool::Intersect,
                     _ => return Err(Error::model("invalid profile operator")),
-                },
-            ),
+                };
+                if bool_op == Bool::Cut && self.side_track.is_some() {
+                    let rb_only: BTreeSet<String> = collect_side_tags(&rb)
+                        .difference(&collect_side_tags(&ra))
+                        .cloned()
+                        .collect();
+                    if !rb_only.is_empty() {
+                        let mut out = combine(ra.clone(), rb, bool_op)?;
+                        // External-kissing `a - b` can attach `b`'s names to `a`'s untouched
+                        // boundary (`Class::On { same: false }`). Strip tags originating solely
+                        // from `b` on any output segment whose midpoint already lies on `a`'s
+                        // pre-existing boundary, keeping tags only on walls genuinely carved by `b`.
+                        for lp in &mut out.loops {
+                            for s in &mut lp.segs {
+                                if s.names.iter().any(|n| rb_only.contains(n)) {
+                                    let mid = s.geom.at(0.5);
+                                    if ra
+                                        .segs()
+                                        .any(|sa| sa.geom.closest(mid).0 <= springrep::tol::LINEAR)
+                                    {
+                                        s.names.retain(|n| !rb_only.contains(n));
+                                    }
+                                }
+                            }
+                        }
+                        return Ok(out);
+                    }
+                }
+                combine(ra, rb, bool_op)
+            }
             Profile::Transform(a, t) => self.pattern(child(a)?, t),
         }
     }
@@ -1609,6 +1743,7 @@ pub(super) fn supported_section(
         budget: &budget,
         env,
         names: BTreeMap::new(),
+        side_track: None,
     };
     let plain = |o: &Options| o == &Options::default();
     if let [(_, p)] = sketch.profiles.as_slice() {
@@ -1798,34 +1933,13 @@ pub(super) fn supported_section(
     }
     // References are construction inputs. Keep them available to later
     // expressions, but only union the independent results (audit #58).
-    fn inputs<'a>(p: &'a Profile, used: &mut BTreeSet<&'a str>) {
-        match p {
-            Profile::Reference(name) => {
-                used.insert(name);
-            }
-            Profile::Combine(a, _, b) => {
-                inputs(a, used);
-                inputs(b, used);
-            }
-            Profile::Transform(p, t) => {
-                if let Transform::Spread { field, .. } | Transform::AnchoredSpread { field, .. } =
-                    t.as_ref()
-                {
-                    used.insert(field);
-                }
-                inputs(p, used);
-            }
-            Profile::Offset(p, _) | Profile::Round(p, _) => inputs(p, used),
-            _ => {}
-        }
-    }
     let mut used = BTreeSet::new();
     for (name, p) in &sketch.profiles {
         let r = ctx.region(p, 0)?;
         if ctx.names.insert(name.clone(), r).is_some() {
             return Err(Error::model(format!("duplicate region {name}")));
         }
-        inputs(p, &mut used);
+        profile_inputs(p, &mut used);
     }
     ctx.names.retain(|name, _| !used.contains(name.as_str()));
     let region = union(ctx.names.into_values().collect())?.merged();
@@ -1901,6 +2015,7 @@ pub(super) fn centers(t: &Transform, env: &Env) -> R<Vec<[f64; 2]>> {
         names: Default::default(),
         formulas: &Default::default(),
         budget: &std::cell::Cell::new(0),
+        side_track: None,
     };
     Ok(ctx.positions(t)?.into_iter().map(array).collect())
 }
@@ -1934,19 +2049,26 @@ pub(super) fn side_index(
     boundary_index(sketch, env, formulas, section, profile, index, mirror)
 }
 
-// Translate a source edge label to the normalized sweep boundary. In
-// particular a clockwise polygon need not retain its input edge order.
-pub(super) fn named_side(
+// Translate a source edge label on an original or contributing sketch profile
+// to the normalized sweep boundary face label(s). Preserves segment provenance
+// through sketch combinations (`+`, `-`, `&`, `round`) while rejecting fully
+// consumed sides or profiles duplicated across multiple surviving instances.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn named_sides(
     sketch: &Sketch,
     env: &Env,
     formulas: &super::Formulas,
+    support: Option<&Section>,
     section: &Section,
+    target_profile: &str,
     member: &str,
     mirror: Option<bool>,
-) -> R<String> {
-    let [(_, profile)] = sketch.profiles.as_slice() else {
-        return Err(Error::model("side needs an unambiguous original profile"));
-    };
+) -> R<Vec<String>> {
+    let (_, profile) = sketch
+        .profiles
+        .iter()
+        .find(|(name, _)| name == target_profile)
+        .ok_or_else(|| Error::model("expected original extruded profile"))?;
     let index = |s: &str| {
         s.parse::<usize>()
             .map_err(|_| Error::model("invalid side index"))
@@ -1960,7 +2082,7 @@ pub(super) fn named_side(
                 "bottom" => (0, "v_min"),
                 _ => return Err(Error::model("unknown rectangle side")),
             };
-            if matches!(section, Section::Rectangle { .. }) {
+            if sketch.profiles.len() == 1 && matches!(section, Section::Rectangle { .. }) {
                 let mapped = match (member, mirror) {
                     ("left", Some(true)) => "u_max",
                     ("right", Some(true)) => "u_min",
@@ -1968,16 +2090,16 @@ pub(super) fn named_side(
                     ("bottom", Some(false)) => "v_max",
                     _ => face,
                 };
-                return Ok(mapped.into());
+                return Ok(vec![mapped.into()]);
             }
             i
         }
-        Profile::Polygon(..) => index(
+        Profile::Polygon(..) | Profile::BoundPolygon(..) => index(
             member
                 .strip_prefix("edge.")
                 .ok_or_else(|| Error::model("expected polygon edge"))?,
         )?,
-        Profile::Path(..) => index(
+        Profile::Path(_, _, None) => index(
             member
                 .strip_prefix("seg.")
                 .ok_or_else(|| Error::model("expected path segment"))?,
@@ -1989,8 +2111,89 @@ pub(super) fn named_side(
         },
         _ => return Err(Error::model("unsupported side identity")),
     };
-    let j = boundary_index(sketch, env, formulas, section, profile, label, mirror)?;
-    Ok(format!("edge_0_{j}"))
+    if !matches!(section, Section::Contours(_)) {
+        return Err(Error::model("lost profile identity"));
+    }
+    let budget = std::cell::Cell::new(1024);
+    let track = SideTrack::new();
+    let mut ctx = SketchEval {
+        support,
+        profiles: &sketch.profiles,
+        formulas,
+        budget: &budget,
+        env,
+        names: BTreeMap::new(),
+        side_track: Some(&track),
+    };
+    let mut used = BTreeSet::new();
+    let key = label.to_string();
+    let initial_tag = format!("{SIDE_TAG_PREFIX}0__");
+    for (name, p) in &sketch.profiles {
+        let mut r = ctx.region(p, 0)?;
+        if name == target_profile {
+            let mut tagged = false;
+            for lp in &mut r.loops {
+                for s in &mut lp.segs {
+                    if s.names.contains(&key) {
+                        s.names.insert(initial_tag.clone());
+                        tagged = true;
+                    }
+                }
+            }
+            if !tagged {
+                return Err(Error::model("missing profile side"));
+            }
+        }
+        if ctx.names.insert(name.clone(), r).is_some() {
+            return Err(Error::model(format!("duplicate region {name}")));
+        }
+        profile_inputs(p, &mut used);
+    }
+    ctx.names.retain(|name, _| !used.contains(name.as_str()));
+    let region = union(ctx.names.into_values().collect())?.merged();
+    if region.check_simple().is_err() {
+        return Err(Error::model("lost profile identity"));
+    }
+    let expected = match mirror {
+        Some(flip_x) => super::mirror_section(contours(region.clone())?, flip_x),
+        None => contours(region.clone())?,
+    };
+    if expected != *section {
+        return Err(Error::model("lost profile identity"));
+    }
+    if !has_side_tag(&region) {
+        return Err(Error::model("missing profile side"));
+    }
+    let faces = region.faces();
+    let [(outer, holes)] = faces.as_slice() else {
+        return Err(Error::model("ambiguous profile side"));
+    };
+    let mut surviving_tags = BTreeSet::new();
+    let mut keys = Vec::new();
+    for (loop_idx, lp) in std::iter::once(outer).chain(holes.iter()).enumerate() {
+        for (seg_idx, s) in lp.segs.iter().enumerate() {
+            let mut matched = false;
+            for tag in s.names.iter().filter(|n| n.starts_with(SIDE_TAG_PREFIX)) {
+                surviving_tags.insert(tag.clone());
+                matched = true;
+            }
+            if matched {
+                let mapped_j = if mirror.is_some() {
+                    lp.segs.len() - 1 - seg_idx
+                } else {
+                    seg_idx
+                };
+                keys.push(format!("edge_{loop_idx}_{mapped_j}"));
+            }
+        }
+    }
+    if keys.is_empty() {
+        return Err(Error::model("missing profile side"));
+    }
+    if surviving_tags.len() > 1 {
+        return Err(Error::model("ambiguous profile side"));
+    }
+    Ok(keys)
 }
 
 fn boundary_index(
@@ -2009,6 +2212,7 @@ fn boundary_index(
         budget: &std::cell::Cell::new(1024),
         env,
         names: BTreeMap::new(),
+        side_track: None,
     };
     let region = ctx.region(profile, 0)?;
     let expected = match mirror {
