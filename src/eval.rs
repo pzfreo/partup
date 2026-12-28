@@ -2340,6 +2340,7 @@ fn history<'a, 'c>(
                     sketch,
                     points,
                     bend,
+                    spline,
                 } => {
                     let (s, plane, base, _, support, section) = sketches
                         .get(sketch)
@@ -2348,13 +2349,12 @@ fn history<'a, 'c>(
                         .iter()
                         .map(|v| xyz(v, env))
                         .collect::<Result<Vec<_>>>()?;
-                    let bend = bend
-                        .as_ref()
-                        .map(|e| length(e, env))
-                        .transpose()?
-                        .unwrap_or(0.);
+                    let bend = bend.as_ref().map(|e| length(e, env)).transpose()?;
+                    if *spline && bend.is_some() {
+                        return Err(Error::model("bend is not supported on spline sweeps"));
+                    }
                     if points.len() < 2
-                        || bend < 0.
+                        || bend.is_some_and(|b| b < 0.)
                         || !names.insert(name.clone())
                         || support.is_some()
                     {
@@ -2379,7 +2379,8 @@ fn history<'a, 'c>(
                         motion: Motion::Path {
                             frame,
                             points,
-                            bend: (bend > 0.).then_some(bend),
+                            bend: bend.filter(|&b| b > 0.),
+                            spline: *spline,
                         },
                         op: Boolean::Add,
                         support: None,

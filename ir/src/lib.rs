@@ -291,6 +291,7 @@ pub enum Motion {
         frame: Frame,
         points: Vec<[f64; 3]>,
         bend: Option<f64>,
+        spline: bool,
     },
     Placed(Frame),
     /// Drill floor at base, extended outwards to clear the whole stock.

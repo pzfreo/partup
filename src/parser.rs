@@ -1816,8 +1816,7 @@ pub fn parse(source: &str) -> Result<Part> {
                         } else {
                             None
                         };
-                        let spline =
-                            positional || (sketch.is_none() && coil.is_none() && r.take("spline"));
+                        let spline = positional || (coil.is_none() && r.take("spline"));
                         let mut points = vec![];
                         if coil.is_none() {
                             if spline {
@@ -1863,6 +1862,7 @@ pub fn parse(source: &str) -> Result<Part> {
                                 sketch,
                                 points,
                                 bend,
+                                spline,
                             });
                         } else {
                             history.push(Statement::Tube {

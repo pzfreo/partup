@@ -267,6 +267,37 @@ fn regular_rail(points: &[[f64; 3]]) -> Option<Vec<[f64; 3]>> {
     }
     Some(out)
 }
+/// Checks whether spline stations are collinear along the first segment.
+/// Rejects collinear self-reversals (which would otherwise silently fold onto
+/// a shortened straight line) and returns `Some((dir, total_span))` only when
+/// every station lies within `tol::LINEAR` of the line and advances strictly.
+fn collinear_spline_direction(pts: &[Vec3]) -> StepResult<Option<(Vec3, f64)>> {
+    if pts.len() < 2 {
+        return Err("spline requires at least two stations".into());
+    }
+    let dir = (pts[1] - pts[0])
+        .unit()
+        .ok_or("spline stations must be distinct")?;
+    let end_span = (pts[pts.len() - 1] - pts[0]).norm();
+    let max_perp = pts[2..]
+        .iter()
+        .map(|&p| (p - pts[0]).cross(dir).norm())
+        .fold(0.0_f64, f64::max);
+    let near_line = max_perp <= springrep::tol::LINEAR.max(springrep::tol::ANGULAR * end_span);
+    if near_line
+        && pts
+            .windows(2)
+            .any(|pair| (pair[1] - pair[0]).dot(dir) <= springrep::tol::LINEAR)
+    {
+        return Err("spline reverses direction".into());
+    }
+    if max_perp <= springrep::tol::LINEAR {
+        Ok(Some((dir, (pts[pts.len() - 1] - pts[0]).dot(dir))))
+    } else {
+        Ok(None)
+    }
+}
+
 fn along_path(
     points: &[[f64; 3]],
     bend: Option<f64>,
@@ -919,6 +950,7 @@ fn sweep_with(
         }
         if *spline {
             let pts = points.iter().copied().map(vector).collect::<Vec<_>>();
+            let _ = collinear_spline_direction(&pts)?;
             let curve = smooth::interpolate_natural_cubic(&pts)?;
             let range = curve.domain();
             let path = springrep::geom::Curve::BSpline(curve);
@@ -943,11 +975,42 @@ fn sweep_with(
         frame,
         points,
         bend,
+        spline,
     } = &model.motion
     {
         let [profile] = profiles.as_slice() else {
             return Err("path sweep requires one region".into());
         };
+        if *spline {
+            let pts = points.iter().copied().map(vector).collect::<Vec<_>>();
+            let sketch = Frame::new(vector(frame.origin), vector(frame.z), vector(frame.x))?;
+            let delta = pts[0] - sketch.origin;
+            if delta.dot(sketch.z).abs() > 1e-5 {
+                return Err("path must start on its sketch plane".into());
+            }
+            if let Some((dir, _)) = collinear_spline_direction(&pts)?
+                && sketch.z.cross(dir).norm() <= springrep::tol::ANGULAR
+            {
+                let dist = (pts[pts.len() - 1] - pts[0]).dot(sketch.z);
+                return Ok(springrep::sweep::extrude(
+                    profile,
+                    &sketch,
+                    dist,
+                    &model.feature,
+                )?);
+            }
+            let curve = smooth::interpolate_natural_cubic(&pts)?;
+            let range = curve.domain();
+            let path = springrep::geom::Curve::BSpline(curve);
+            return Ok(springrep::sweep::along_curve_with(
+                profile,
+                &sketch,
+                &path,
+                range,
+                &springrep::sweep::SweepOptions::default(),
+                &model.feature,
+            )?);
+        }
         return along_path(points, *bend, profile, &model.feature, Some(frame));
     }
     // Classify meridian segments before placement. Subtracting world-space

@@ -55,8 +55,8 @@ const TOPICS: &[DocTopic] = &[
     },
     DocTopic {
         topic: "sweep",
-        summary: "Sweep a 2D sketch along a 3D spine path or helix",
-        syntax: "<name> = sweep(<sketch>, along: [[x, y, z], ...][, bend: <r>])",
+        summary: "Sweep a 2D sketch along a 3D spine path, spatial spline, or helix",
+        syntax: "<name> = sweep(<sketch>, along: [[x, y, z], ...][, bend: <r>])\n<name> = sweep(<sketch>, along: spline([[x, y, z], ...]))",
         example: "partdown 2\npart \"Rail\" {\n  sketch sec on xy { bar = rect(6, 3) }\n  rail = sweep(sec, along: [[0, 0, 0], [0, 0, 30], [24, 0, 30]], bend: 8)\n}",
         notes: "For circular pipes or helical coils, `tube(along: ..., d: ..., bend: ..., wall: ...)` is often more concise.",
     },

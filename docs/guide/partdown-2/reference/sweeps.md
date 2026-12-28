@@ -9,10 +9,11 @@ cut(loft: [section], to: triple [, outside: bool])
 tube|cut(along: path, d: length [, bend: length] [, wall: length])
 path = triples | spline(triples) | helix(d: length, pitch: length, turns: number [, about: place(...)])
 sweep(section, along: triples [, bend: length])
+sweep(section, along: spline(triples))
 sweep|cut(section, along: helix(pitch: length, turns: number, about: axis [, hand: left|right]))
 ```
 
-A polyline has 2 to 256 stations. Bend radius applies to polyline corners. Hollow walls apply to non-helical tubes. The helix for a section uses the sketch offset and a principal or named axis. A wire helix instead takes a diameter and an optional explicit placement.
+A polyline or spline path has 2 to 256 stations. Bend radius applies to polyline corners only (`bend:` is disallowed on `spline(...)` paths). Hollow walls apply to non-helical tubes. The helix for a section uses the sketch offset and a principal or named axis. A wire helix instead takes a diameter and an optional explicit placement.
 
 ## Additive loft
 
