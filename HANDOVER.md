@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Simultaneous overlapping fillet/chamfer rejection & section-fit fast bailout (#253, post-0.2.19)
+
+- **Edge-finish fallback guards (`src/step/finish.rs`, `src/step.rs`, `#253`)**: Stopped `blend_options_fallback` and `sequential_component_finish` from ever overriding `springrep::Error::InvalidInput` (fixing simultaneous fillets or chamfers with radius exceeding half a shared width rolling sequentially over one another). Also added strict topological disjointness (zero shared edges/vertices between components' blend faces), earlier-component blend count/area preservation, co-labeling/1-to-1 relocation/NaN guards, and clean `stop_at_ends` handling in `sequential_component_finish`, plus skipped redundant end-termination retries on closed-loop `"sections do not fit within the tolerance"` errors.
+
 ## Symmetric-tie alignment fix in `partup diff` (#250, post-0.2.19)
 
 - **File-frame preference & truthful alignment reporting (`src/survey/diff.rs`, `#250`)**: Fixed `diff_step_bytes_ranked` so a non-identity rigid alignment returned on a symmetric tie is validated against the file frame (identity) using area-normalized mean surface deviation and max surface deviation (`DeviationContext`, `is_aligned_identity` over bounding-box corners, `deviation_is_better`, `identity_beats_alignment`), probing wider anchor candidates (`anchor_candidates: 16`) when repeated patterns (>4 bosses/holes) exceed `quiddity`'s default cap and falling back cleanly to file-frame correspondence when identity wins. Also populated `unaligned_position` deltas, guarded `verdict` against unaligned `Verdict::Unchanged`, suppressed only zero-deviation carried-face symmetric recognizer axis ties, and emitted `"aligned via rigid transform (symmetric tie)"` whenever a non-identity transform is actually applied (reserving `"matched in file frame (symmetric part)"` strictly for identity alignment).

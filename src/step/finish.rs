@@ -759,6 +759,10 @@ fn valid_blend_result(before: &Brep, after: &Brep) -> bool {
 /// Try alternative exact-geometry `springrep::blend` options when default
 /// `fillet_edges` / `chamfer_edges` fails on complex pocket/bore rims or
 /// tangent-terminating imported STEP edges (#208).
+///
+/// Never overrides `springrep::Error::InvalidInput` (domain-invalid radii or
+/// overlapping simultaneous blends, #253), and skips redundant end-termination
+/// retries when the primary failure is a rolling-ball section-fit error.
 pub(super) fn blend_options_fallback(
     solid: &Brep,
     selected: &[springrep::topo::EdgeId],
@@ -766,15 +770,56 @@ pub(super) fn blend_options_fallback(
     name: &str,
     fillet: bool,
     stop_at_ends: bool,
+    primary_err: &springrep::Error,
 ) -> Fallback {
     use springrep::blend::{
         ChamferOptions, ChamferSize, Corner, Edges, FilletEnd, FilletOptions, OntoSame, Radius,
         RimOther, chamfer_with, fillet_with,
     };
-    if selected.is_empty() || solid.solid_ids().next().is_none() {
+    if matches!(primary_err, springrep::Error::InvalidInput(_))
+        || selected.is_empty()
+        || solid.solid_ids().next().is_none()
+    {
         return Fallback::NotApplicable;
     }
     if fillet {
+        let section_fit_failure = matches!(
+            primary_err,
+            springrep::Error::Unsupported(msg)
+                if msg.contains("sections do not fit within the tolerance")
+        );
+        if section_fit_failure {
+            // End-termination options cannot fix rolling-ball cross-section fitting.
+            // Only `chain_angle(0.0)` can change the edge set, and only if `selected`
+            // has an open endpoint where default chaining could have extended it.
+            let mut deg: BTreeMap<springrep::topo::VertexId, usize> = BTreeMap::new();
+            let unique: BTreeSet<springrep::topo::EdgeId> = selected.iter().copied().collect();
+            for eid in unique {
+                let e = solid.edge(eid);
+                if e.start == e.end {
+                    // Single-edge closed loop (full circle/ellipse/periodic spline): no open ends.
+                    continue;
+                }
+                *deg.entry(e.start).or_default() += 1;
+                *deg.entry(e.end).or_default() += 1;
+            }
+            let has_open_end = deg.values().any(|&d| d == 1);
+            if !has_open_end {
+                return Fallback::NotApplicable;
+            }
+            let opts = FilletOptions::default().chain_angle(0.0);
+            if let Ok(out) = fillet_with(
+                solid,
+                Edges::Ids(selected),
+                Radius::Constant(radius),
+                &opts,
+                name,
+            ) && valid_blend_result(solid, &out)
+            {
+                return Fallback::applied(out);
+            }
+            return Fallback::NotApplicable;
+        }
         let mut candidates = Vec::new();
         if !stop_at_ends {
             candidates.push(FilletOptions::default().onto_same(OntoSame::Roll));
@@ -812,10 +857,8 @@ pub(super) fn blend_options_fallback(
             }
         }
     } else {
-        let candidates = [
+        let mut candidates = vec![
             ChamferOptions::default().chain_angle(0.0),
-            ChamferOptions::default().corner(Corner::Flat),
-            ChamferOptions::default().corner(Corner::Point),
             ChamferOptions::default()
                 .chain_angle(0.0)
                 .corner(Corner::Flat),
@@ -823,6 +866,10 @@ pub(super) fn blend_options_fallback(
                 .chain_angle(0.0)
                 .corner(Corner::Point),
         ];
+        if !stop_at_ends {
+            candidates.push(ChamferOptions::default().corner(Corner::Flat));
+            candidates.push(ChamferOptions::default().corner(Corner::Point));
+        }
         for opts in &candidates {
             if let Ok(out) = chamfer_with(
                 solid,
@@ -839,10 +886,54 @@ pub(super) fn blend_options_fallback(
     Fallback::NotApplicable
 }
 
+fn fresh_seq_prefix(solid: &Brep) -> String {
+    let mut nonce = 0usize;
+    loop {
+        let prefix = if nonce == 0 {
+            "__partup_seq_".to_string()
+        } else {
+            format!("__partup_seq_{nonce}_")
+        };
+        let collides = solid.face_ids().any(|f| {
+            solid
+                .face(f)
+                .names
+                .iter()
+                .any(|n| n.feature.starts_with(&prefix))
+        });
+        if !collides {
+            return prefix;
+        }
+        nonce += 1;
+    }
+}
+
+fn face_boundary_entities(
+    brep: &Brep,
+    face_id: springrep::topo::FaceId,
+    edges: &mut BTreeSet<springrep::topo::EdgeId>,
+    verts: &mut BTreeSet<springrep::topo::VertexId>,
+) {
+    for &lp in &brep.face(face_id).loops {
+        for &co in &brep.lp(lp).coedges {
+            let eid = brep.coedge(co).edge;
+            edges.insert(eid);
+            let e = brep.edge(eid);
+            verts.insert(e.start);
+            verts.insert(e.end);
+        }
+    }
+}
+
 /// Partition `selected` into vertex-connected edge components and apply each
 /// component sequentially when a combined multi-rim blend fails (#208).
-/// Never drops an edge: every remaining component must re-locate uniquely in
-/// the updated B-rep and pass full solid validity checks.
+///
+/// Guarantees equivalence with a simultaneous blend (#253):
+/// - Never overrides `springrep::Error::InvalidInput`.
+/// - Every later component's edges must sit strictly between original (non-blend) faces.
+/// - Every component's newly created blend faces must be topologically disjoint (zero
+///   shared edges or vertices) from all earlier components' blend faces, and earlier
+///   components' blend face count and total area must remain unchanged.
 pub(super) fn sequential_component_finish(
     solid: &Brep,
     selected: &[springrep::topo::EdgeId],
@@ -850,8 +941,12 @@ pub(super) fn sequential_component_finish(
     name: &str,
     fillet: bool,
     stop_at_ends: bool,
+    primary_err: &springrep::Error,
 ) -> Fallback {
-    if selected.len() < 2 || solid.solid_ids().next().is_none() {
+    if matches!(primary_err, springrep::Error::InvalidInput(_))
+        || selected.len() < 2
+        || solid.solid_ids().next().is_none()
+    {
         return Fallback::NotApplicable;
     }
     // Group selected edges into vertex-connected components.
@@ -915,26 +1010,67 @@ pub(super) fn sequential_component_finish(
         witnesses.push(pts);
     }
 
-    let apply_one = |body: &Brep, edges: &[springrep::topo::EdgeId]| -> Option<Brep> {
+    let prefix = fresh_seq_prefix(solid);
+
+    let apply_one = |body: &Brep, edges: &[springrep::topo::EdgeId], tag: &str| -> Option<Brep> {
+        use springrep::blend::{
+            ChamferOptions, ChamferSize, Edges, FilletOptions, Radius, chamfer_with, fillet_with,
+        };
         if stop_at_ends {
-            return match blend_options_fallback(body, edges, radius, name, fillet, true) {
-                Fallback::Applied(out) => Some(*out),
-                _ => None,
+            let primary = if fillet {
+                let opts = FilletOptions::default().chain_angle(0.0);
+                fillet_with(
+                    body,
+                    Edges::Ids(edges),
+                    Radius::Constant(radius),
+                    &opts,
+                    tag,
+                )
+            } else {
+                let opts = ChamferOptions::default().chain_angle(0.0);
+                chamfer_with(
+                    body,
+                    Edges::Ids(edges),
+                    ChamferSize::Distance(radius),
+                    &opts,
+                    tag,
+                )
+            };
+            return match primary {
+                Ok(out) if valid_blend_result(body, &out) => Some(out),
+                Ok(_) if fillet => None,
+                Ok(_) => {
+                    let err = springrep::Error::Unsupported("invalid blend result".into());
+                    match blend_options_fallback(body, edges, radius, tag, false, true, &err) {
+                        Fallback::Applied(out) => Some(*out),
+                        _ => None,
+                    }
+                }
+                Err(_) if fillet => None,
+                Err(e) => match blend_options_fallback(body, edges, radius, tag, false, true, &e) {
+                    Fallback::Applied(out) => Some(*out),
+                    _ => None,
+                },
             };
         }
         let primary = if fillet {
-            springrep::blend::fillet_edges(body, edges, radius, name)
+            springrep::blend::fillet_edges(body, edges, radius, tag)
         } else {
-            springrep::blend::chamfer_edges(body, edges, radius, name)
+            springrep::blend::chamfer_edges(body, edges, radius, tag)
         };
-        if let Ok(out) = primary
-            && valid_blend_result(body, &out)
-        {
-            return Some(out);
-        }
-        match blend_options_fallback(body, edges, radius, name, fillet, false) {
-            Fallback::Applied(out) => Some(*out),
-            _ => None,
+        match primary {
+            Ok(out) if valid_blend_result(body, &out) => Some(out),
+            Ok(_) => {
+                let err = springrep::Error::Unsupported("invalid blend result".into());
+                match blend_options_fallback(body, edges, radius, tag, fillet, false, &err) {
+                    Fallback::Applied(out) => Some(*out),
+                    _ => None,
+                }
+            }
+            Err(e) => match blend_options_fallback(body, edges, radius, tag, fillet, false, &e) {
+                Fallback::Applied(out) => Some(*out),
+                _ => None,
+            },
         }
     };
 
@@ -951,7 +1087,26 @@ pub(super) fn sequential_component_finish(
                         continue;
                     }
                     let uses = body.edge_uses(eid);
-                    if uses.len() != 2 || body.coedge_face(uses[0]) == body.coedge_face(uses[1]) {
+                    if uses.len() != 2 {
+                        continue;
+                    }
+                    let f0 = body.coedge_face(uses[0]);
+                    let f1 = body.coedge_face(uses[1]);
+                    if f0 == f1 {
+                        continue;
+                    }
+                    // Never roll a subsequent component onto a blend face from an earlier component.
+                    if body
+                        .face(f0)
+                        .names
+                        .iter()
+                        .any(|n| n.feature.starts_with(&prefix))
+                        || body
+                            .face(f1)
+                            .names
+                            .iter()
+                            .any(|n| n.feature.starts_with(&prefix))
+                    {
                         continue;
                     }
                     let Some(curve) = &e.curve else {
@@ -972,9 +1127,10 @@ pub(super) fn sequential_component_finish(
                     }
                 }
                 let eid = found?;
-                if seen.insert(eid) {
-                    out.push(eid);
+                if !seen.insert(eid) {
+                    return None;
                 }
+                out.push(eid);
             }
             (!out.is_empty()).then_some(out)
         };
@@ -989,11 +1145,87 @@ pub(super) fn sequential_component_finish(
             };
             relocated
         };
-        let Some(next) = apply_one(&cur, &edges) else {
+        let prev_blend_faces: Vec<springrep::topo::FaceId> = cur
+            .face_ids()
+            .filter(|&fid| {
+                cur.face(fid)
+                    .names
+                    .iter()
+                    .any(|n| n.feature.starts_with(&prefix))
+            })
+            .collect();
+        let prev_blend_count = prev_blend_faces.len();
+        let prev_blend_area: f64 = prev_blend_faces
+            .iter()
+            .map(|&fid| measure::face_area(&cur, fid))
+            .sum();
+
+        let tag = format!("{prefix}{ci}");
+        let Some(next) = apply_one(&cur, &edges, &tag) else {
             return Fallback::NotApplicable;
         };
+
+        let mut new_blend_faces = Vec::new();
+        let mut kept_prev_blend_faces = Vec::new();
+        for fid in next.face_ids() {
+            let names = &next.face(fid).names;
+            let is_new = names.iter().any(|n| n.feature == tag);
+            let is_prev = names
+                .iter()
+                .any(|n| n.feature != tag && n.feature.starts_with(&prefix));
+            if is_new && is_prev {
+                return Fallback::NotApplicable;
+            }
+            if is_new {
+                new_blend_faces.push(fid);
+            } else if is_prev {
+                kept_prev_blend_faces.push(fid);
+            }
+        }
+        if new_blend_faces.is_empty() {
+            return Fallback::NotApplicable;
+        }
+        if ci > 0 {
+            // Earlier components' blend faces must survive with identical count and total area.
+            if kept_prev_blend_faces.len() != prev_blend_count {
+                return Fallback::NotApplicable;
+            }
+            let kept_area: f64 = kept_prev_blend_faces
+                .iter()
+                .map(|&fid| measure::face_area(&next, fid))
+                .sum();
+            if !prev_blend_area.is_finite()
+                || !kept_area.is_finite()
+                || (kept_area - prev_blend_area).abs() > 1e-5 * prev_blend_area.max(1.0)
+            {
+                return Fallback::NotApplicable;
+            }
+            // Newly added blend faces must be strictly disjoint (no shared edges or vertices)
+            // from all earlier components' blend faces so sequential order equals simultaneous.
+            let mut prev_edges = BTreeSet::new();
+            let mut prev_verts = BTreeSet::new();
+            for &fid in &kept_prev_blend_faces {
+                face_boundary_entities(&next, fid, &mut prev_edges, &mut prev_verts);
+            }
+            let mut new_edges = BTreeSet::new();
+            let mut new_verts = BTreeSet::new();
+            for &fid in &new_blend_faces {
+                face_boundary_entities(&next, fid, &mut new_edges, &mut new_verts);
+            }
+            if !prev_edges.is_disjoint(&new_edges) || !prev_verts.is_disjoint(&new_verts) {
+                return Fallback::NotApplicable;
+            }
+        }
         cur = next;
     }
+
+    cur.rename_faces(|n| {
+        if n.feature.starts_with(&prefix) {
+            vec![springrep::topo::FaceName::new(name, &n.face)]
+        } else {
+            vec![n.clone()]
+        }
+    });
     if cur.solid_ids().count() == solid.solid_ids().count() && each_solid_valid(&cur) {
         Fallback::applied(cur)
     } else {
@@ -1030,6 +1262,191 @@ mod tests {
             let expected = 400. * 4. + 64. * 7. + (400. + 360. + 324. + 64. + 48. + 36.) / 3.;
             assert!((measure::volume(&body) - expected).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn simultaneous_overlapping_fillet_and_chamfer_are_rejected() {
+        // Issue #253: Two simultaneous right-angle fillets with radius > half the shared
+        // width (2 * 2.1 = 4.2 > 4.0) cannot preserve tangency on the shared 4 mm side
+        // and must be rejected rather than rolled sequentially over one another.
+        let source = r#"partdown 2
+part "Overlap" {
+  sketch base on xy { outline = rect(4, 6) }
+  body = extrude(base, 5)
+  rounded = fillet(edges(near: [2, 3, 2]) + edges(near: [-2, 3, 2]), 2.1)
+}"#;
+        let parsed = crate::parse(source).unwrap();
+        let err = crate::compile(&parsed, &Default::default()).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Kernel);
+
+        // Even if an `Unsupported` error were passed directly to `sequential_component_finish`,
+        // the topological non-interference check must reject overlapping blend components
+        // (and even tangent-kissing r = 2.0 blends that consume the shared face / touch each other).
+        let stock_src = r#"partdown 2
+part "Stock4x6" {
+  sketch base on xy { outline = rect(4, 6) }
+  body = extrude(base, 5)
+}"#;
+        let stock_m =
+            crate::evaluate(&crate::parse(stock_src).unwrap(), &Default::default()).unwrap();
+        let stock = sweep(&stock_m.first, None, None).unwrap();
+        let mut selected = Vec::new();
+        for p in [[2., 3., 2.], [-2., 3., 2.]] {
+            selected
+                .extend(select::resolve(&stock, "rounded", &crate::ir::EdgeSet::Near(p)).unwrap());
+        }
+        assert_eq!(selected.len(), 2);
+        let synthetic_unsupported = springrep::Error::Unsupported("synthetic".into());
+        for bad_r in [2.0, 2.1] {
+            assert!(
+                matches!(
+                    sequential_component_finish(
+                        &stock,
+                        &selected,
+                        bad_r,
+                        "rounded",
+                        true,
+                        false,
+                        &synthetic_unsupported
+                    ),
+                    Fallback::NotApplicable
+                ),
+                "expected sequential_component_finish to refuse overlapping/touching r={bad_r}"
+            );
+        }
+        // Truly disjoint components (r = 1.0 on 4 mm width, leaving a 2 mm strip between fillets)
+        // pass the non-interference check cleanly and carry the requested feature name.
+        let Fallback::Applied(disjoint) = sequential_component_finish(
+            &stock,
+            &selected,
+            1.0,
+            "rounded",
+            true,
+            false,
+            &synthetic_unsupported,
+        ) else {
+            panic!("expected disjoint sequential components at r=1.0 to succeed");
+        };
+        let expected_r1 = (4.0 * 6.0 - 2.0 * (1.0 - std::f64::consts::FRAC_PI_4)) * 5.0;
+        assert!((measure::volume(&disjoint) - expected_r1).abs() < 1e-4);
+        assert!(disjoint.face_ids().all(|f| {
+            !disjoint
+                .face(f)
+                .names
+                .iter()
+                .any(|n| n.feature.starts_with("__partup_seq_"))
+        }));
+
+        // Direct chamfer overlap at r = 2.0 / 2.1 under synthetic Unsupported is also rejected.
+        for bad_r in [2.0, 2.1] {
+            assert!(
+                matches!(
+                    sequential_component_finish(
+                        &stock,
+                        &selected,
+                        bad_r,
+                        "beveled",
+                        false,
+                        false,
+                        &synthetic_unsupported
+                    ),
+                    Fallback::NotApplicable
+                ),
+                "expected sequential chamfer fallback to refuse overlapping r={bad_r}"
+            );
+        }
+
+        // `stop_at_ends == true` succeeds for disjoint fillet & chamfer components.
+        for is_fillet in [true, false] {
+            assert!(matches!(
+                sequential_component_finish(
+                    &stock,
+                    &selected,
+                    1.0,
+                    "stopped",
+                    is_fillet,
+                    true,
+                    &synthetic_unsupported
+                ),
+                Fallback::Applied(_)
+            ));
+        }
+
+        // `blend_options_fallback` never overrides `Error::InvalidInput` (fillet or chamfer).
+        let invalid = springrep::Error::InvalidInput("ball does not fit".into());
+        for is_fillet in [true, false] {
+            assert!(matches!(
+                blend_options_fallback(&stock, &selected, 1.0, "inv", is_fillet, false, &invalid),
+                Fallback::NotApplicable
+            ));
+        }
+
+        // Opposing-cap simultaneous overlap via `Operation::Finish` (2 * 2.6 = 5.2 > height 5.0).
+        let opp_caps = r#"partdown 2
+part "OpposingCaps" {
+  sketch base on xy { outline = rect(20, 20) }
+  body = extrude(base, 5)
+  rounded = fillet(edges(body.top, body.sides) + edges(body.bottom, body.sides), 2.6)
+}"#;
+        assert!(crate::compile(&crate::parse(opp_caps).unwrap(), &Default::default()).is_err());
+
+        // Section-fit fast bailout on closed loops (single-edge circle rim & multi-edge square rim).
+        let cyl_src = r#"partdown 2
+part "CylRim" {
+  sketch base on xy { c = circle(d: 20) }
+  body = extrude(base, 10)
+}"#;
+        let cyl_m = crate::evaluate(&crate::parse(cyl_src).unwrap(), &Default::default()).unwrap();
+        let cyl = sweep(&cyl_m.first, None, None).unwrap();
+        let rim = select::resolve(&cyl, "r", &crate::ir::EdgeSet::Near([10., 0., 10.])).unwrap();
+        assert_eq!(rim.len(), 1);
+        assert_eq!(cyl.edge(rim[0]).start, cyl.edge(rim[0]).end);
+        let section_fit_err = springrep::Error::Unsupported(
+            "a rolling-ball fillet whose sections do not fit within the tolerance".into(),
+        );
+        // Must bail out immediately without retrying `chain_angle(0.0)` on a valid closed rim.
+        assert!(matches!(
+            blend_options_fallback(&cyl, &rim, 1.0, "r", true, false, &section_fit_err),
+            Fallback::NotApplicable
+        ));
+        // Multi-edge closed loop (all 4 top edges of box) also bails out immediately.
+        let mut top_loop = Vec::new();
+        for p in [[0., 3., 5.], [0., -3., 5.], [2., 0., 5.], [-2., 0., 5.]] {
+            top_loop.extend(select::resolve(&stock, "r", &crate::ir::EdgeSet::Near(p)).unwrap());
+        }
+        assert_eq!(top_loop.len(), 4);
+        assert!(matches!(
+            blend_options_fallback(&stock, &top_loop, 1.0, "r", true, false, &section_fit_err),
+            Fallback::NotApplicable
+        ));
+        // Single open edge still permits the single `chain_angle(0.0)` retry.
+        let open_edge =
+            select::resolve(&stock, "r", &crate::ir::EdgeSet::Near([2., 3., 2.])).unwrap();
+        assert!(matches!(
+            blend_options_fallback(&stock, &open_edge, 1.0, "r", true, false, &section_fit_err),
+            Fallback::Applied(_)
+        ));
+
+        // Simultaneous overlapping chamfers exceeding half-width must also be rejected.
+        let chamfer_over = r#"partdown 2
+part "OverlapChamfer" {
+  sketch base on xy { outline = rect(4, 6) }
+  body = extrude(base, 5)
+  beveled = chamfer(edges(near: [2, 3, 2]) + edges(near: [-2, 3, 2]), 2.1)
+}"#;
+        assert!(crate::compile(&crate::parse(chamfer_over).unwrap(), &Default::default()).is_err());
+
+        // Strictly below half-width (2 * 1.9 = 3.8 < 4.0) succeeds with exact analytical volume.
+        let valid = r#"partdown 2
+part "ValidPair" {
+  sketch base on xy { outline = rect(4, 6) }
+  body = extrude(base, 5)
+  rounded = fillet(edges(near: [2, 3, 2]) + edges(near: [-2, 3, 2]), 1.9)
+}"#;
+        let compiled = crate::compile(&crate::parse(valid).unwrap(), &Default::default()).unwrap();
+        let r = 1.9_f64;
+        let expected_vol = (4.0 * 6.0 - 2.0 * r * r * (1.0 - std::f64::consts::FRAC_PI_4)) * 5.0;
+        assert!((compiled.model().measurements().volume - expected_vol).abs() < 1e-4);
     }
 
     #[test]
