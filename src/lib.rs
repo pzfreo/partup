@@ -178,14 +178,12 @@ impl Compiled {
     /// Audit the compiled solid for validity, thin walls, suspect fillets,
     /// sliver faces, vanished finishes, and mesh/edge gaps.
     pub fn audit(&self, options: &AuditOptions) -> AuditReport {
-        #[cfg(any(feature = "ap242", feature = "survey"))]
-        let step_bytes = self.export_step().ok().map(String::into_bytes);
-        #[cfg(not(any(feature = "ap242", feature = "survey")))]
-        let step_bytes: Option<Vec<u8>> = None;
-        audit::audit_brep(
+        audit::audit_brep_with_lazy_step(
             &self.solid,
             Some(&self.model),
-            step_bytes.as_deref(),
+            None,
+            || self.export_step().ok().map(String::into_bytes),
+            false,
             options,
         )
     }
