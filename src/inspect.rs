@@ -838,13 +838,22 @@ pub enum SolidRef<'a> {
 }
 
 impl<'a> SolidRef<'a> {
-    fn brep(&self) -> &'a Brep {
+    pub(crate) fn brep(&self) -> &'a Brep {
         match self {
             Self::Part(c) => c.solid(),
             Self::Assembly(a) => a.solid(),
             Self::Step(s) => s.solid(),
         }
     }
+}
+
+/// Render a visual geometric diff PNG comparing baseline `a` against candidate `b`.
+pub fn render_diff_report(
+    a: SolidRef<'_>,
+    b: SolidRef<'_>,
+    options: &RenderOptions,
+) -> Result<RenderOutput> {
+    crate::render::render_diff_report(a.brep(), b.brep(), options)
 }
 
 /// Compute a geometric and analytic-surface diff between two solids.

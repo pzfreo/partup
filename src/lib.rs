@@ -191,7 +191,7 @@ pub fn parse_blank(source: &str) -> Result<Blank> {
 mod inspect;
 pub use inspect::{
     ConeInfo, CylinderInfo, DiffReport, InspectOptions, InspectReport, LoadedStep, PlaneGroup,
-    SolidRef, SurfaceChange, SurfaceCounts, TorusInfo, diff_solids, load_step,
+    SolidRef, SurfaceChange, SurfaceCounts, TorusInfo, diff_solids, load_step, render_diff_report,
 };
 mod render;
 pub use render::{
