@@ -383,7 +383,73 @@ fn build_from_stations(
     params: &[f64],
     feature: &str,
 ) -> StepResult<Brep> {
+    build_from_stations_extended(stations, parallel, params, feature, 0.0, 0.0)
+}
+
+/// Build a degree-(2, 1) cylindrical extension collar around a circular end station so
+/// an open-ended cavity tool pierces the stock cap cleanly without coplanar grazing.
+fn build_end_extension_sides(
+    st: &CircleStation,
+    shift: Vec3,
+    is_start: bool,
+) -> StepResult<(Vec<Piece>, Vec<Span>)> {
+    let u_knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let v_knots = vec![0.0, 0.0, 1.0, 1.0];
+    let c_a = if is_start {
+        st.center + shift
+    } else {
+        st.center
+    };
+    let c_b = if is_start {
+        st.center
+    } else {
+        st.center + shift
+    };
+
+    let mut pieces = Vec::with_capacity(3);
+    let mut cap_spans = Vec::with_capacity(3);
+    for patch in 0..3 {
+        let th0 = patch as f64 * (TAU / 3.0);
+        let th1 = (patch + 1) as f64 * (TAU / 3.0);
+        let th_mid = th0 + FRAC_PI_3;
+        let (c0, s0) = (th0.cos(), th0.sin());
+        let (cm, sm) = (th_mid.cos(), th_mid.sin());
+        let (c1, s1) = (th1.cos(), th1.sin());
+        let d0 = (st.e1 * c0 + st.e2 * s0) * st.radius;
+        let d1 = (st.e1 * cm + st.e2 * sm) * (2.0 * st.radius);
+        let d2 = (st.e1 * c1 + st.e2 * s1) * st.radius;
+
+        let net = vec![c_a + d0, c_b + d0, c_a + d1, c_b + d1, c_a + d2, c_b + d2];
+        let weights = vec![1.0, 1.0, 0.5, 0.5, 1.0, 1.0];
+        let surf = NurbsSurface::new(
+            (2, 1),
+            (u_knots.clone(), v_knots.clone()),
+            (3, 2),
+            net,
+            Some(weights),
+        )?;
+        let piece = Piece::whole(surf, FaceName::SIDE)?;
+        let [bot, _, top, _] = piece.loops()[0].as_slice() else {
+            return Err("degenerate circular loft extension boundary".into());
+        };
+        cap_spans.push(if is_start { bot.clone() } else { top.clone() });
+        pieces.push(piece);
+    }
+    Ok((pieces, cap_spans))
+}
+
+fn build_from_stations_extended(
+    stations: &[CircleStation],
+    parallel: bool,
+    params: &[f64],
+    feature: &str,
+    extend_start: f64,
+    extend_end: f64,
+) -> StepResult<Brep> {
     let n = stations.len();
+    if n < 2 {
+        return Err("loft requires at least two sections".into());
+    }
 
     // Analytic fast path: coaxial circles with linearly varying (or constant) radius.
     if parallel {
@@ -402,14 +468,49 @@ fn build_from_stations(
             (s.radius - expected).abs() <= springrep::tol::LINEAR
         });
         if coaxial && linear_radius && h > springrep::tol::LINEAR {
-            let frame = Frame::new(c0, n0, stations[0].e1)?;
-            let mut solid = if (r_last - r0).abs() <= springrep::tol::LINEAR {
-                springrep::primitive::cylinder(&frame, r0, h, feature)?
+            if extend_start <= 0.0 && extend_end <= 0.0 {
+                let frame = Frame::new(c0, n0, stations[0].e1)?;
+                let mut solid = if (r_last - r0).abs() <= springrep::tol::LINEAR {
+                    springrep::primitive::cylinder(&frame, r0, h, feature)?
+                } else {
+                    springrep::primitive::cone(&frame, r0, r_last, h, feature)?
+                };
+                normalize_analytic_loft_names(&mut solid, feature);
+                return Ok(solid);
+            }
+            let slope = (r_last - r0) / h;
+            let min_ext = springrep::tol::LINEAR * 10.0;
+            let min_r = springrep::tol::LINEAR * 10.0;
+            let max_ext_start = if extend_start <= 0.0 {
+                0.0
+            } else if slope > 0.0 {
+                ((r0 - min_r) / slope).clamp(0.0, extend_start)
             } else {
-                springrep::primitive::cone(&frame, r0, r_last, h, feature)?
+                extend_start
             };
-            normalize_analytic_loft_names(&mut solid, feature);
-            return Ok(solid);
+            let max_ext_end = if extend_end <= 0.0 {
+                0.0
+            } else if slope < 0.0 {
+                ((r_last - min_r) / (-slope)).clamp(0.0, extend_end)
+            } else {
+                extend_end
+            };
+            let start_ok = extend_start <= 0.0 || max_ext_start > min_ext;
+            let end_ok = extend_end <= 0.0 || max_ext_end > min_ext;
+            let r_start = r0 - slope * max_ext_start;
+            let r_end = r_last + slope * max_ext_end;
+            if start_ok && end_ok && r_start >= min_r && r_end >= min_r {
+                let origin = c0 - n0 * max_ext_start;
+                let total_h = h + max_ext_start + max_ext_end;
+                let frame = Frame::new(origin, n0, stations[0].e1)?;
+                let mut solid = if (r_end - r_start).abs() <= springrep::tol::LINEAR {
+                    springrep::primitive::cylinder(&frame, r_start, total_h, feature)?
+                } else {
+                    springrep::primitive::cone(&frame, r_start, r_end, total_h, feature)?
+                };
+                normalize_analytic_loft_names(&mut solid, feature);
+                return Ok(solid);
+            }
         }
     }
 
@@ -439,7 +540,7 @@ fn build_from_stations(
 
     // Three 120-degree exact rational quadratic circular arc patches (weights [1, 0.5, 1]).
     let u_knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
-    let mut sides = Vec::with_capacity(3);
+    let mut pieces = Vec::with_capacity(11);
     let mut bottom_spans = Vec::with_capacity(3);
     let mut top_spans = Vec::with_capacity(3);
     for arc_idx in 0..3 {
@@ -502,7 +603,21 @@ fn build_from_stations(
         };
         bottom_spans.push(bot.clone());
         top_spans.push(top.clone());
-        sides.push(piece);
+        pieces.push(piece);
+    }
+
+    if extend_start > 0.0 {
+        let (ext_sides, ext_cap) =
+            build_end_extension_sides(&stations[0], -stations[0].normal * extend_start, true)?;
+        pieces.extend(ext_sides);
+        bottom_spans = ext_cap;
+    }
+    if extend_end > 0.0 {
+        let last = &stations[n - 1];
+        let (ext_sides, ext_cap) =
+            build_end_extension_sides(last, last.normal * extend_end, false)?;
+        pieces.extend(ext_sides);
+        top_spans = ext_cap;
     }
 
     // Start cap at v = 0 (outward normal -n_0 -> reverse bottom spans in reverse arc order).
@@ -518,12 +633,8 @@ fn build_from_stations(
         reverse_span(&top_spans[2]),
     ];
 
-    let start_cap = Piece::planar(vec![start_loop], FaceName::START)?;
-    let end_cap = Piece::planar(vec![end_loop], FaceName::END)?;
-
-    let mut pieces = sides;
-    pieces.push(start_cap);
-    pieces.push(end_cap);
+    pieces.push(Piece::planar(vec![start_loop], FaceName::START)?);
+    pieces.push(Piece::planar(vec![end_loop], FaceName::END)?);
 
     let solid = springrep::sew::sew(&pieces, springrep::tol::LINEAR, feature)?;
     if solid.solid_ids().count() != 1 || !springrep::check::check(&solid).is_empty() {
@@ -575,9 +686,12 @@ pub(super) fn try_build(
 
 /// Build the smooth inner cavity tool for `loft_shell` on a multi-section circular loft,
 /// offsetting each station's radius by the local meridian normal setback `wall * sqrt(1 + (dR/dz)^2)`.
+/// Open ends are extended slightly past the stock end cap so Boolean subtraction pierces cleanly.
 pub(super) fn try_build_shell_cavity(
     items: &[(Frame, &Section)],
     wall: f64,
+    open_start: bool,
+    open_end: bool,
     feature: &str,
 ) -> Option<StepResult<Brep>> {
     let parsed = parse_stations(items)?;
@@ -643,7 +757,15 @@ pub(super) fn try_build_shell_cavity(
                 }
             }
         }
-        build_from_stations(&p.stations, p.parallel, &p.params, feature)
+        let ext = (wall * 0.5).clamp(0.5, 2.0);
+        build_from_stations_extended(
+            &p.stations,
+            p.parallel,
+            &p.params,
+            feature,
+            if open_start { ext } else { 0.0 },
+            if open_end { ext } else { 0.0 },
+        )
     }))
 }
 

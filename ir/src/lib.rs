@@ -528,10 +528,11 @@ pub enum Operation {
     },
     Shell {
         name: String,
+        /// Primary/anchor feature for IR history (especially for closed shells with no openings).
         feature: String,
-        caps: Vec<String>,
-        witnesses: Vec<[f64; 3]>,
-        except: Vec<(String, f64)>,
+        caps: Vec<(String, String)>,
+        witnesses: Vec<(String, [f64; 3])>,
+        except: Vec<(String, String, f64)>,
         wall: f64,
     },
     Finish {

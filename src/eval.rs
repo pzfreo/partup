@@ -2708,22 +2708,22 @@ fn history<'a, 'c>(
                         Ok(cap)
                     };
                     for (open, point) in open {
-                        if open.feature != feature {
-                            return Err(Error::model("shell openings must share a feature"));
+                        if !names.contains(&open.feature) {
+                            return Err(Error::model(format!("unknown feature {}", open.feature)));
                         }
                         if let Some(p) = point {
-                            witnesses.push(xyz(p, env)?);
+                            witnesses.push((open.feature.clone(), xyz(p, env)?));
                             continue;
                         }
-                        caps.push(role(open)?);
+                        caps.push((open.feature.clone(), role(open)?));
                     }
                     let mut overrides = vec![];
                     for (face, value) in except {
                         let value = length(value, env)?;
-                        if face.feature != feature || value <= 0. {
+                        if !names.contains(&face.feature) || value <= 0. {
                             return Err(Error::model("invalid shell exception"));
                         }
-                        overrides.push((role(face)?, value));
+                        overrides.push((face.feature.clone(), role(face)?, value));
                     }
                     let wall = length(wall, env)?;
                     if wall <= 0. || !names.contains(&feature) || !names.insert(name.clone()) {
