@@ -1,5 +1,6 @@
 use partup::{evaluate, export_step, parse};
 use springrep::{check, math::Vec3, measure, step, tol::LINEAR, topo::Brep};
+use std::collections::BTreeMap;
 use std::f64::consts::PI;
 fn read(v: u8, body: &str) -> partup::Result<Brep> {
     let p = parse(&format!("partdown {v} part \"Projection\" {{ {body} }}"))?;
@@ -660,4 +661,194 @@ base = extrude(plan, 5)
 trim = cut(surface: grid1, toward: [1, 0, 0])
 "#;
     assert!(read(3, tangent_cut).is_err());
+}
+
+#[test]
+fn partdown2_spline_tube_uses_natural_cubic_end_caps() {
+    // Independent 5-station control from #261.
+    let src = r#"partdown 2
+part "Wire" {
+  wire = tube(along: spline([[0,0,0],[8,0,0],[18,2,0],[24,2,0],[30,1,0]]), d: 1)
+}
+"#;
+    let model = evaluate(&parse(src).unwrap(), &BTreeMap::new()).unwrap();
+    let step_text = export_step(&model).unwrap();
+    let solid = step::read_part(step_text.as_bytes(), "check").unwrap();
+    assert!(check::check(&solid).is_empty());
+
+    let mut start_axis: Option<Vec3> = None;
+    let mut end_axis: Option<Vec3> = None;
+    for fid in solid.face_ids() {
+        if let springrep::geom::Surface::Plane(p) = &solid.face(fid).surface {
+            let n = if p.frame.z.x < 0.0 {
+                -p.frame.z
+            } else {
+                p.frame.z
+            };
+            if p.frame.origin.dist(Vec3::new(0., 0., 0.)) < 1e-4 {
+                start_axis = Some(n);
+            } else if p.frame.origin.dist(Vec3::new(30., 1., 0.)) < 1e-4 {
+                end_axis = Some(n);
+            }
+        }
+    }
+    let start_n = start_axis.expect("missing start planar cap");
+    let end_n = end_axis.expect("missing end planar cap");
+    assert!(
+        start_n.dist(Vec3::new(0.99823332, -0.05941590, 0.)) < 1e-6,
+        "unexpected start cap axis: {start_n:?}"
+    );
+    assert!(
+        end_n.dist(Vec3::new(0.98093087, -0.19435696, 0.)) < 1e-6,
+        "unexpected end cap axis: {end_n:?}"
+    );
+
+    // 2-station spatial spline sweeps cleanly as an exact straight cylinder.
+    let straight_src = r#"partdown 2
+part "StraightWire" {
+  wire = tube(along: spline([[0,0,0],[0,0,10]]), d: 2)
+}
+"#;
+    let m_straight = evaluate(&parse(straight_src).unwrap(), &BTreeMap::new()).unwrap();
+    let b_straight =
+        step::read_part(export_step(&m_straight).unwrap().as_bytes(), "check").unwrap();
+    assert!(check::check(&b_straight).is_empty());
+    assert!((measure::volume(&b_straight) - 10.0 * PI).abs() < 1e-5);
+}
+
+#[test]
+fn inline_indexed_scalar_sizes_in_fillet_and_chamfer() {
+    // #260: inline `[a, b][style]` (and 3+ elements, let-bound edge aliases, angle chamfers,
+    // and run_on: false) must match literal scalar controls while preserving two-distance
+    // chamfer and variable-radius fillet grammars.
+    for op in ["fillet", "chamfer"] {
+        for (style, expected_r) in [(0.0, 1.0), (1.0, 2.0)] {
+            let inline_src = format!(
+                r#"partdown 2
+part "Size selector" {{
+  param style: count = 0 in 0..1 "Style"
+  sketch plan on xy {{ outline = rect(10, 20) }}
+  block = extrude(plan, 30)
+  finish = {op}(edges(block.top, block.sides), [1, 2][style])
+}}
+"#
+            );
+            let literal_src = format!(
+                r#"partdown 2
+part "Size selector" {{
+  param style: count = 0 in 0..1 "Style"
+  sketch plan on xy {{ outline = rect(10, 20) }}
+  block = extrude(plan, 30)
+  finish = {op}(edges(block.top, block.sides), {expected_r})
+}}
+"#
+            );
+            let mut ov = BTreeMap::new();
+            ov.insert("style".into(), style);
+            let m_inline = evaluate(&parse(&inline_src).unwrap(), &ov).unwrap();
+            let m_lit = evaluate(&parse(&literal_src).unwrap(), &ov).unwrap();
+            assert_eq!(
+                export_step(&m_inline).unwrap(),
+                export_step(&m_lit).unwrap(),
+                "{op} style={style} inline indexed size must match literal STEP"
+            );
+        }
+    }
+
+    // 3-element indexed list + angle chamfer + let-bound edge alias + run_on: false + arithmetic.
+    let multi_src = r#"partdown 2
+part "Extended indexed" {
+  param style: count = 2 in 0..2
+  sketch plan on xy { outline = rect(20, 20) }
+  block = extrude(plan, 20)
+  let top_e = edges(block.top)
+  c = chamfer(top_e, [0.5, 1, 2][style], angle: 30 deg, along: block.top)
+  f = fillet(edges(near: [10, 10, 10]), [0.5, 1, 1.5][style], run_on: false)
+  g = fillet(edges(block.bottom), [0.25, 0.5, 0.75][style] + 0.25)
+}
+"#;
+    let model = evaluate(&parse(multi_src).unwrap(), &BTreeMap::new()).unwrap();
+    let step_text = export_step(&model).unwrap();
+    let solid = step::read_part(step_text.as_bytes(), "check").unwrap();
+    assert!(check::check(&solid).is_empty());
+
+    // Two-distance chamfer and variable-radius fillet remain unaffected.
+    let pair_src = r#"partdown 2
+part "TwoDist" {
+  sketch plan on xy { outline = rect(20, 20) }
+  block = extrude(plan, 20)
+  c = chamfer(edges(block.top), [1, 3], along: block.top)
+}
+"#;
+    let m_pair = evaluate(&parse(pair_src).unwrap(), &BTreeMap::new()).unwrap();
+    let b_pair = step::read_part(export_step(&m_pair).unwrap().as_bytes(), "check").unwrap();
+    assert!(measure::volume(&b_pair) < 8000.0);
+
+    // 1-element indexed list, nested indexed list, 65-element indexed list (>64 variable fillet
+    // limit), and Partdown 3 unit-bearing indexed size.
+    let sixty_five = vec!["2"; 65].join(", ");
+    let edge_cases_src = format!(
+        r#"partdown 2
+part "IndexedEdgeCases" {{
+  param s: count = 0 in 0..1
+  param t: count = 1 in 0..1
+  sketch plan on xy {{ outline = rect(20, 20) }}
+  block = extrude(plan, 20)
+  f2 = fillet(edges(near: [10, 10, 10]), [{sixty_five}][64], run_on: false)
+  f1 = fillet(edges(block.top), [0.5][0])
+  c1 = chamfer(edges(block.bottom), [[0.25, 0.5][s], 0.75][t])
+}}
+"#
+    );
+    let m_edge = evaluate(&parse(&edge_cases_src).unwrap(), &BTreeMap::new()).unwrap();
+    let b_edge = step::read_part(export_step(&m_edge).unwrap().as_bytes(), "check").unwrap();
+    assert!(check::check(&b_edge).is_empty());
+
+    let v3_src = r#"partdown 3
+part "IndexedV3" {
+  param idx: count = 1 in 0..1
+  sketch plan on xy { outline = rect(2 inch, 2 inch) }
+  block = extrude(plan, 1 inch)
+  f = fillet(edges(block.top), [0.1 inch, 0.2 inch][idx])
+}
+"#;
+    let m_v3 = evaluate(&parse(v3_src).unwrap(), &BTreeMap::new()).unwrap();
+    let b_v3 = step::read_part(export_step(&m_v3).unwrap().as_bytes(), "check").unwrap();
+    assert!(check::check(&b_v3).is_empty());
+
+    // Malformed non-indexed lists continue to fail cleanly at parse time.
+    for bad in [
+        r#"partdown 2 part "Bad1" { sketch s on xy { r = rect(10,10) } b = extrude(s,10) f = fillet(edges(b.top), [1, 2]) }"#,
+        r#"partdown 2 part "Bad2" { sketch s on xy { r = rect(10,10) } b = extrude(s,10) f = fillet(edges(b.top), [1]) }"#,
+        r#"partdown 2 part "Bad3" { sketch s on xy { r = rect(10,10) } b = extrude(s,10) c = chamfer(edges(b.top), [1, 2, 3], along: b.top) }"#,
+    ] {
+        assert!(parse(bad).is_err(), "expected syntax error for {bad}");
+    }
+}
+
+#[test]
+fn closed_circular_rim_variable_fillet_boundary() {
+    // #259: Closed circular rim with equal radii succeeds as a constant-radius torus,
+    // while unequal radii report unsupported piecewise arc blend.
+    let rim_equal = r#"partdown 2
+part "Rim" {
+  stock = tube(along: [[0,0,0],[0,0,10]], d: 12)
+  finish = fillet(edges(near: [6,0,10]), [1,1], at: [[0,6,10],[-6,0,10]])
+}
+"#;
+    let m_rim = evaluate(&parse(rim_equal).unwrap(), &BTreeMap::new()).unwrap();
+    let rim_step = export_step(&m_rim).unwrap();
+    assert!(rim_step.contains("TOROIDAL_SURFACE"));
+
+    let rim_unequal = r#"partdown 2
+part "Rim" {
+  stock = tube(along: [[0,0,0],[0,0,10]], d: 12)
+  finish = fillet(edges(near: [6,0,10]), [1,2], at: [[0,6,10],[-6,0,10]])
+}
+"#;
+    let err = evaluate(&parse(rim_unequal).unwrap(), &BTreeMap::new()).unwrap_err();
+    assert!(
+        err.to_string().contains("piecewise fillet"),
+        "unexpected error: {err}"
+    );
 }

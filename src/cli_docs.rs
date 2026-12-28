@@ -86,14 +86,14 @@ const TOPICS: &[DocTopic] = &[
         summary: "Constant-radius, variable-radius, or full-round edge blends",
         syntax: "<name> = fillet(edges(<selector>), <radius>)\n<name> = fillet(edges(<selector>), [r0, r1], at: [p0, p1])\n<name> = fillet(between: [f1, f2], full: f_mid)",
         example: "partdown 2\npart \"Rounded\" {\n  sketch s on xy { a = rect(20, 10) }\n  body = extrude(s, 6)\n  f1 = fillet(edges(body.top), 1.5)\n}",
-        notes: "Use `partup inspect FILE --edges --near X,Y,Z --radius R` to discover exact edge midpoints for `edges(near: ...)`.",
+        notes: "Use `partup inspect FILE --edges --near X,Y,Z --radius R` to discover exact edge midpoints for `edges(near: ...)`. Inline indexed scalar sizes like `[1, 2][style]` are supported. Variable `[r0, r1], at: [p0, p1]` applies a linear law when `[p0, p1]` match an open edge's endpoints and piecewise stations otherwise (on a closed rim, `[r, r]` succeeds while unequal radii report unsupported piecewise arc blends).",
     },
     DocTopic {
         topic: "chamfer",
         summary: "Equal-distance, two-distance, or distance-angle edge chamfers",
         syntax: "<name> = chamfer(edges(<selector>), <dist>)\n<name> = chamfer(edges(<selector>), [d1, d2], along: <face>)\n<name> = chamfer(edges(<selector>), <dist>, angle: <angle>, along: <face>)",
         example: "partdown 2\npart \"Beveled\" {\n  sketch s on xy { a = rect(20, 10) }\n  body = extrude(s, 6)\n  c1 = chamfer(edges(body.top), 1)\n}",
-        notes: "Combine edge sets with `+`, e.g. `let e = edges(a.top) + edges(b.top)`.",
+        notes: "Combine edge sets with `+`, e.g. `let e = edges(a.top) + edges(b.top)`. Inline indexed scalar sizes like `[1, 2][style]` are supported.",
     },
     DocTopic {
         topic: "draft",

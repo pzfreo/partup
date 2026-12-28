@@ -1978,12 +1978,35 @@ pub fn parse(source: &str) -> Result<Part> {
                         if let Some(terms) = parsed_terms
                             && r.take(",")
                         {
-                            if op == "chamfer" {
+                            let list_mark = r.snapshot();
+                            if r.take("[") {
+                                // Scan up to 128 items (matching `Reader::binary`'s expression
+                                // budget) before deciding whether a trailing `[` makes this an
+                                // inline indexed scalar expression such as `[1, 2][style]`.
+                                let mut items = vec![r.expr()?];
+                                while r.take(",") {
+                                    if items.len() >= 128 {
+                                        return Err(r.error("expression limit"));
+                                    }
+                                    items.push(r.expr()?);
+                                }
+                                r.expect("]")?;
+                                let after_close = r.snapshot();
                                 if r.take("[") {
-                                    let first = r.expr()?;
-                                    r.expect(",")?;
-                                    let second = r.expr()?;
-                                    for t in ["]", ",", "along", ":"] {
+                                    // Indexed scalar size expression such as `[1, 2][style]`
+                                    // (not a two-distance chamfer or variable-radius list).
+                                    r.restore(list_mark);
+                                } else if op == "chamfer" {
+                                    r.restore(after_close);
+                                    if items.len() != 2 {
+                                        return Err(r.error(
+                                            "two-distance chamfer requires exactly two distances",
+                                        ));
+                                    }
+                                    let mut it = items.into_iter();
+                                    let first = it.next().unwrap();
+                                    let second = it.next().unwrap();
+                                    for t in [",", "along", ":"] {
                                         r.expect(t)?;
                                     }
                                     let along = r.face_target()?;
@@ -1997,7 +2020,43 @@ pub fn parse(source: &str) -> Result<Part> {
                                         along,
                                     });
                                     break 'stmt;
+                                } else {
+                                    r.restore(after_close);
+                                    if items.len() > 64 {
+                                        return Err(r.error("variable fillet station limit"));
+                                    }
+                                    if items.len() < 2 {
+                                        return Err(
+                                            r.error("variable fillet requires at least two radii")
+                                        );
+                                    }
+                                    for t in [",", "at", ":", "["] {
+                                        r.expect(t)?;
+                                    }
+                                    let mut points = vec![*r.triple()?];
+                                    while r.take(",") {
+                                        if points.len() >= 64 {
+                                            return Err(r.error("variable fillet station limit"));
+                                        }
+                                        points.push(*r.triple()?);
+                                    }
+                                    r.expect("]")?;
+                                    r.expect(")")?;
+                                    if points.len() != items.len() {
+                                        return Err(r.error(
+                                            "variable fillet radii and points count mismatch",
+                                        ));
+                                    }
+                                    history.push(Statement::VariableFillet {
+                                        name,
+                                        edges: terms,
+                                        radii: items,
+                                        points,
+                                    });
+                                    break 'stmt;
                                 }
+                            }
+                            if op == "chamfer" {
                                 let ang_mark = r.snapshot();
                                 if let Ok(first) = r.expr()
                                     && r.take(",")
@@ -2021,44 +2080,6 @@ pub fn parse(source: &str) -> Result<Part> {
                                     break 'stmt;
                                 }
                                 r.restore(ang_mark);
-                            } else if r.take("[") {
-                                let mut radii = vec![r.expr()?];
-                                while r.take(",") {
-                                    if radii.len() >= 64 {
-                                        return Err(r.error("variable fillet station limit"));
-                                    }
-                                    radii.push(r.expr()?);
-                                }
-                                r.expect("]")?;
-                                if radii.len() < 2 {
-                                    return Err(
-                                        r.error("variable fillet requires at least two radii")
-                                    );
-                                }
-                                for t in [",", "at", ":", "["] {
-                                    r.expect(t)?;
-                                }
-                                let mut points = vec![*r.triple()?];
-                                while r.take(",") {
-                                    if points.len() >= 64 {
-                                        return Err(r.error("variable fillet station limit"));
-                                    }
-                                    points.push(*r.triple()?);
-                                }
-                                r.expect("]")?;
-                                r.expect(")")?;
-                                if points.len() != radii.len() {
-                                    return Err(
-                                        r.error("variable fillet radii and points count mismatch")
-                                    );
-                                }
-                                history.push(Statement::VariableFillet {
-                                    name,
-                                    edges: terms,
-                                    radii,
-                                    points,
-                                });
-                                break 'stmt;
                             }
                             if starts_with_alias {
                                 let radius = r.expr()?;

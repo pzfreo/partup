@@ -144,6 +144,109 @@ pub(crate) fn interpolate_runs(runs: &[PathRun], i: usize) -> crate::Result<BSpl
     interpolate(runs, i).map_err(|e| e.into_error())
 }
 
+/// Chord-length-parameterized C² natural cubic B-spline (`S''(t_0) = S''(t_n) = 0`)
+/// through 3D stations, matching evidenced Partdown 2 spatial
+/// `tube(along: spline([...]), d: ...)` end-cap tangents and shared across
+/// spatial spline tubes and cuts (#261).
+pub(super) fn interpolate_natural_cubic(pts: &[Vec3]) -> StepResult<BSpline> {
+    let m = pts.len();
+    if m < 2 {
+        return Err("spline requires at least two stations".into());
+    }
+    let n = m - 1;
+    let mut h = Vec::with_capacity(n);
+    let mut s = Vec::with_capacity(m);
+    s.push(0.0);
+    for pair in pts.windows(2) {
+        let d = pair[0].dist(pair[1]);
+        if !d.is_finite() || d <= springrep::tol::LINEAR {
+            return Err("spline stations must be distinct".into());
+        }
+        h.push(d);
+        s.push(s[s.len() - 1] + d);
+    }
+    if m == 2 {
+        return Ok(BSpline::new(1, vec![0.0, 0.0, s[1], s[1]], pts.to_vec())?);
+    }
+    // Solve the strictly diagonally dominant (n - 1) × (n - 1) natural cubic system
+    // for interior second derivatives M[1..n] (with M[0] = M[n] = 0).
+    let inner = n - 1;
+    let mut lower = vec![0.0; inner];
+    let mut diag = vec![0.0; inner];
+    let mut upper = vec![0.0; inner];
+    let mut rhs_x = vec![0.0; inner];
+    let mut rhs_y = vec![0.0; inner];
+    let mut rhs_z = vec![0.0; inner];
+    for k in 0..inner {
+        let h_prev = h[k];
+        let h_next = h[k + 1];
+        if k > 0 {
+            lower[k] = h_prev / 6.0;
+        }
+        diag[k] = (h_prev + h_next) / 3.0;
+        if k + 1 < inner {
+            upper[k] = h_next / 6.0;
+        }
+        let slope_next = (pts[k + 2] - pts[k + 1]) / h_next;
+        let slope_prev = (pts[k + 1] - pts[k]) / h_prev;
+        let diff = slope_next - slope_prev;
+        rhs_x[k] = diff.x;
+        rhs_y[k] = diff.y;
+        rhs_z[k] = diff.z;
+    }
+    let mx = solve_tridiagonal(&lower, &diag, &upper, &rhs_x)?;
+    let my = solve_tridiagonal(&lower, &diag, &upper, &rhs_y)?;
+    let mz = solve_tridiagonal(&lower, &diag, &upper, &rhs_z)?;
+    let m1 = Vec3::new(mx[0], my[0], mz[0]);
+    let m_last = Vec3::new(mx[inner - 1], my[inner - 1], mz[inner - 1]);
+
+    let d0 = (pts[1] - pts[0]) / h[0] - m1 * (h[0] / 6.0);
+    let dn = (pts[n] - pts[n - 1]) / h[n - 1] + m_last * (h[n - 1] / 6.0);
+
+    // Clamped cubic knot vector: [s[0]×4, s[1], ..., s[n-1], s[n]×4].
+    let mut t = Vec::with_capacity(m + 6);
+    t.extend_from_slice(&[s[0]; 4]);
+    t.extend_from_slice(&s[1..n]);
+    t.extend_from_slice(&[s[n]; 4]);
+
+    let mut c = vec![Vec3::ZERO; m + 2];
+    c[0] = pts[0];
+    c[1] = pts[0] + d0 * (h[0] / 3.0);
+    c[m] = pts[n] - dn * (h[n - 1] / 3.0);
+    c[m + 1] = pts[n];
+
+    // Recover interior control points c[2..m] from exact simple-knot basis weights.
+    // Compute the diagonal Cox-de Boor weight directly as a positive sum to avoid
+    // catastrophic cancellation under extreme adjacent chord-length ratios.
+    let mut u_fac = vec![0.0; m];
+    for j in 1..m - 1 {
+        let k = j + 3;
+        let span = t[k + 1] - t[k - 1];
+        let left = (t[k + 1] - t[k]).powi(2) / (span * (t[k + 1] - t[k - 2]));
+        let right = (t[k] - t[k - 1]).powi(2) / (span * (t[k + 2] - t[k - 1]));
+        let mid = ((t[k] - t[k - 2]) * (t[k + 1] - t[k]) / (t[k + 1] - t[k - 2])
+            + (t[k + 2] - t[k]) * (t[k] - t[k - 1]) / (t[k + 2] - t[k - 1]))
+            / span;
+        let pivot = mid - left * u_fac[j - 1];
+        if !pivot.is_finite() || pivot <= 0.0 {
+            return Err("singular spline interpolation".into());
+        }
+        c[j + 1] = (pts[j] - c[j] * left) / pivot;
+        u_fac[j] = right / pivot;
+    }
+    for j in (1..m - 1).rev() {
+        c[j + 1] = c[j + 1] - c[j + 2] * u_fac[j];
+    }
+
+    let result = BSpline::new(3, t, c)?;
+    for (j, &p) in pts.iter().enumerate() {
+        if result.eval(s[j]).dist(p) > springrep::tol::LINEAR {
+            return Err("natural spline misses station".into());
+        }
+    }
+    Ok(result)
+}
+
 pub(super) fn interpolate(runs: &[PathRun], i: usize) -> StepResult<BSpline> {
     let run = &runs[i];
     let pts = run
@@ -237,14 +340,14 @@ fn solve_tridiagonal(
     let mut c = vec![0.; n];
     let mut d = vec![0.; n];
     if !diag[0].is_finite() || diag[0].abs() <= 1e-30 {
-        return Err("singular periodic spline system".into());
+        return Err("singular spline system".into());
     }
     c[0] = upper[0] / diag[0];
     d[0] = rhs[0] / diag[0];
     for i in 1..n {
         let denom = diag[i] - lower[i] * c[i - 1];
         if !denom.is_finite() || denom.abs() <= 1e-30 {
-            return Err("singular periodic spline system".into());
+            return Err("singular spline system".into());
         }
         c[i] = if i + 1 < n { upper[i] / denom } else { 0. };
         d[i] = (rhs[i] - lower[i] * d[i - 1]) / denom;
@@ -1020,5 +1123,107 @@ mod tests {
             aliases.get("curve_0").map(Vec::as_slice),
             Some(&["curve_1".to_string()][..])
         );
+    }
+
+    #[test]
+    fn interpolate_natural_cubic_matches_exact_end_tangents_and_zero_curvature() {
+        // 5-station spatial control from #261.
+        let pts = [
+            Vec3::new(0., 0., 0.),
+            Vec3::new(8., 0., 0.),
+            Vec3::new(18., 2., 0.),
+            Vec3::new(24., 2., 0.),
+            Vec3::new(30., 1., 0.),
+        ];
+        let curve = springrep::geom::Curve::BSpline(interpolate_natural_cubic(&pts).unwrap());
+        let (t0, t1) = match &curve {
+            springrep::geom::Curve::BSpline(b) => b.domain(),
+            _ => unreachable!(),
+        };
+        let mut s = 0.0;
+        for (i, &p) in pts.iter().enumerate() {
+            if i > 0 {
+                s += pts[i - 1].dist(p);
+            }
+            assert!(
+                curve.eval(s).dist(p) < 1e-12,
+                "station {i} residual {:?}",
+                curve.eval(s).dist(p)
+            );
+        }
+        // End second derivatives must vanish (natural cubic boundary condition).
+        let (_, _, d2_start) = curve.d2(t0);
+        let (_, _, d2_end) = curve.d2(t1);
+        assert!(d2_start.norm() < 1e-11, "start d2: {d2_start:?}");
+        assert!(d2_end.norm() < 1e-11, "end d2: {d2_end:?}");
+
+        let start_tan = curve.d1(t0).1.unit().unwrap();
+        let end_tan = curve.d1(t1).1.unit().unwrap();
+        assert!(
+            start_tan.dist(Vec3::new(0.99823332, -0.05941590, 0.)) < 1e-7,
+            "start_tan: {start_tan:?}"
+        );
+        assert!(
+            end_tan.dist(Vec3::new(0.98093087, -0.19435696, 0.)) < 1e-7,
+            "end_tan: {end_tan:?}"
+        );
+
+        // 3-station non-planar 3D spline also has zero end curvature.
+        let pts3 = [
+            Vec3::new(0., 0., 0.),
+            Vec3::new(6., 2., 3.),
+            Vec3::new(14., -1., 5.),
+        ];
+        let b3 = interpolate_natural_cubic(&pts3).unwrap();
+        let (a, b) = b3.domain();
+        let c3 = springrep::geom::Curve::BSpline(b3);
+        assert!(c3.d2(a).2.norm() < 1e-11);
+        assert!(c3.d2(b).2.norm() < 1e-11);
+        assert!(c3.eval(pts3[0].dist(pts3[1])).dist(pts3[1]) < 1e-12);
+
+        // 4-station truly 3D spline (inner == 2, non-zero mz): check zero end curvature
+        // and C² continuity across both interior knots.
+        let pts4 = [
+            Vec3::new(0., 0., 0.),
+            Vec3::new(5., 1., 2.),
+            Vec3::new(12., -2., 6.),
+            Vec3::new(20., 3., 4.),
+        ];
+        let b4 = interpolate_natural_cubic(&pts4).unwrap();
+        let (a4, z4) = b4.domain();
+        let c4 = springrep::geom::Curve::BSpline(b4);
+        assert!(c4.d2(a4).2.norm() < 1e-11);
+        assert!(c4.d2(z4).2.norm() < 1e-11);
+        let mut s4 = 0.0;
+        for (i, &p) in pts4.iter().enumerate() {
+            if i > 0 {
+                s4 += pts4[i - 1].dist(p);
+            }
+            assert!(c4.eval(s4).dist(p) < 1e-12);
+            if i > 0 && i + 1 < pts4.len() {
+                let eps = 1e-7;
+                assert!(c4.d2(s4 - eps).2.dist(c4.d2(s4 + eps).2) < 1e-4);
+            }
+        }
+
+        // Extreme adjacent chord-length ratio (1e-3 vs 100.0) stays accurate without cancellation.
+        let pts_ratio = [
+            Vec3::new(0., 0., 0.),
+            Vec3::new(1e-3, 0., 0.),
+            Vec3::new(100.001, 5., 2.),
+            Vec3::new(100.002, 5.001, 2.),
+        ];
+        let b_ratio = interpolate_natural_cubic(&pts_ratio).unwrap();
+        let (ar, zr) = b_ratio.domain();
+        let c_ratio = springrep::geom::Curve::BSpline(b_ratio);
+        assert!(c_ratio.d2(ar).2.norm() < 1e-7);
+        assert!(c_ratio.d2(zr).2.norm() < 1e-7);
+
+        // 2-station spline produces exact straight line; 0, 1, or duplicate stations fail.
+        let c2 = interpolate_natural_cubic(&[Vec3::ZERO, Vec3::new(0., 0., 10.)]).unwrap();
+        assert!(c2.eval(5.).dist(Vec3::new(0., 0., 5.)) < 1e-12);
+        assert!(interpolate_natural_cubic(&[]).is_err());
+        assert!(interpolate_natural_cubic(&[Vec3::ZERO]).is_err());
+        assert!(interpolate_natural_cubic(&[Vec3::ZERO, Vec3::ZERO]).is_err());
     }
 }

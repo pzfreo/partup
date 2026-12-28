@@ -919,7 +919,7 @@ fn sweep_with(
         }
         if *spline {
             let pts = points.iter().copied().map(vector).collect::<Vec<_>>();
-            let curve = springrep::geom::BSpline::interpolate_bessel(&pts)?;
+            let curve = smooth::interpolate_natural_cubic(&pts)?;
             let range = curve.domain();
             let path = springrep::geom::Curve::BSpline(curve);
             let z = path
