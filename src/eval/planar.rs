@@ -742,13 +742,70 @@ fn stroke(edge: Geom, w: f64) -> R<Region> {
         }
     }
 }
+fn scale_region(mut region: Region, factor: f64) -> Option<Region> {
+    for lp in &mut region.loops {
+        for s in &mut lp.segs {
+            s.geom = match s.geom {
+                Geom::Line { a, b } => {
+                    let na = a * factor;
+                    let nb = b * factor;
+                    if !na.x.is_finite()
+                        || !na.y.is_finite()
+                        || !nb.x.is_finite()
+                        || !nb.y.is_finite()
+                    {
+                        return None;
+                    }
+                    Geom::Line { a: na, b: nb }
+                }
+                Geom::Arc { c, r, a0, sweep } => {
+                    let nc = c * factor;
+                    let nr = r * factor;
+                    if !nc.x.is_finite() || !nc.y.is_finite() || !nr.is_finite() {
+                        return None;
+                    }
+                    Geom::Arc {
+                        c: nc,
+                        r: nr,
+                        a0,
+                        sweep,
+                    }
+                }
+            };
+        }
+    }
+    Some(region)
+}
+
 fn combine(a: Region, b: Region, op: Bool) -> R<Region> {
     if a.segs().count() + b.segs().count() > 8192 {
         return Err(Error::model("profile edge limit"));
     }
-    a.combine(&b, op).map_err(error)
+    match a.combine(&b, op) {
+        Ok(r) => Ok(r),
+        Err(err) => {
+            // Exact powers of two scale IEEE 754 coordinates with zero mantissa rounding,
+            // moving sub-micron near-tangent arc/line intersections clear of `tol::LINEAR`.
+            for factor in [16., 64., 256., 1024.] {
+                let (Some(sa), Some(sb)) = (
+                    scale_region(a.clone(), factor),
+                    scale_region(b.clone(), factor),
+                ) else {
+                    break;
+                };
+                if let Ok(scaled) = sa.combine(&sb, op)
+                    && let Some(unscaled) = scale_region(scaled, 1. / factor)
+                    && (op != Bool::Add || !unscaled.loops.is_empty())
+                    && unscaled.check_simple().is_ok()
+                {
+                    return Ok(unscaled);
+                }
+            }
+            Err(error(err))
+        }
+    }
 }
-fn union(mut regions: Vec<Region>) -> R<Region> {
+fn union_plain(mut regions: Vec<Region>) -> R<Region> {
     if regions.is_empty() {
         return Err(Error::model("empty pattern or stroke"));
     }
@@ -757,7 +814,10 @@ fn union(mut regions: Vec<Region>) -> R<Region> {
         let mut iter = regions.into_iter();
         while let Some(a) = iter.next() {
             next.push(if let Some(b) = iter.next() {
-                combine(a, b, Bool::Add)?
+                if a.segs().count() + b.segs().count() > 8192 {
+                    return Err(Error::model("profile edge limit"));
+                }
+                a.combine(&b, Bool::Add).map_err(error)?
             } else {
                 a
             });
@@ -765,6 +825,43 @@ fn union(mut regions: Vec<Region>) -> R<Region> {
         regions = next;
     }
     Ok(regions.pop().unwrap())
+}
+fn union(regions: Vec<Region>) -> R<Region> {
+    if regions.is_empty() {
+        return Err(Error::model("empty pattern or stroke"));
+    }
+    if regions.len() == 1 {
+        return Ok(regions.into_iter().next().unwrap());
+    }
+    match union_plain(regions.clone()) {
+        Ok(r) => Ok(r),
+        Err(err) => {
+            if err.message().contains("profile edge limit") {
+                return Err(err);
+            }
+            // Re-run the full multi-region union at exact power-of-two scale so
+            // earlier pairwise steps cannot bake sub-micron endpoint gaps into
+            // intermediate loops before a later grazing intersection.
+            for factor in [16., 64., 256., 1024.] {
+                let Some(scaled_in) = regions
+                    .iter()
+                    .cloned()
+                    .map(|r| scale_region(r, factor))
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    break;
+                };
+                if let Ok(scaled) = union_plain(scaled_in)
+                    && let Some(unscaled) = scale_region(scaled, 1. / factor)
+                    && !unscaled.loops.is_empty()
+                    && unscaled.check_simple().is_ok()
+                {
+                    return Ok(unscaled);
+                }
+            }
+            Err(err)
+        }
+    }
 }
 struct SketchEval<'a> {
     support: Option<&'a Section>,
@@ -1574,6 +1671,7 @@ pub(super) fn supported_section(
                     smooth_start: false,
                     smooth_end: false,
                     centripetal,
+                    arc: None,
                 };
                 return Ok(Section::SplinePath(vec![
                     run(points.into_iter().map(array).collect()),
@@ -1587,20 +1685,42 @@ pub(super) fn supported_section(
                 let first = ctx.p(start)?;
                 let mut p = first;
                 let mut runs = vec![];
+                let mut last_target = None;
                 for step in steps {
                     let mut pts = vec![p];
+                    let mut arc_run = None;
                     match step {
-                        Step::Line(end) => pts.push(ctx.p(end)?),
+                        Step::Line(end) => {
+                            let q = ctx.p(end)?;
+                            last_target = Some(q);
+                            pts.push(q);
+                        }
                         Step::Spline(list, ..) => {
                             let points = ctx.positions(list)?;
                             if points.len() < 2 {
                                 return Err(Error::model("spline requires two further points"));
                             }
+                            last_target = points.last().copied();
                             pts.extend(points);
                         }
-                        Step::Arc(..) => return Err(Error::model("mixed arc and spline outline")),
+                        Step::Arc(to, spec) => {
+                            let target = ctx.p(to)?;
+                            let edge = ctx.arc(p, target, spec)?;
+                            let Geom::Arc { c, r, a0, sweep } = edge else {
+                                unreachable!()
+                            };
+                            let end = edge.end();
+                            last_target = Some(target);
+                            pts.push(end);
+                            arc_run = Some(crate::ir::ArcRun {
+                                center: array(c),
+                                radius: r,
+                                start: a0,
+                                sweep,
+                            });
+                        }
                     }
-                    if pts.windows(2).any(|q| q[0].dist(q[1]) < 1e-9) {
+                    if arc_run.is_none() && pts.windows(2).any(|q| q[0].dist(q[1]) < 1e-9) {
                         return Err(Error::model("repeated spline point"));
                     }
                     p = *pts.last().unwrap();
@@ -1609,14 +1729,17 @@ pub(super) fn supported_section(
                         smooth_start: matches!(step, Step::Spline(_, true, _)),
                         smooth_end: matches!(step, Step::Spline(_, _, true)),
                         centripetal,
+                        arc: arc_run,
                     });
                 }
-                if p.dist(first) > 1e-9 {
+                let explicitly_closed = last_target.is_some_and(|t| t.dist(first) <= 1e-8);
+                if p.dist(first) > if explicitly_closed { 1e-7 } else { 1e-9 } {
                     runs.push(crate::ir::PathRun {
                         points: vec![array(p), array(first)],
                         smooth_start: false,
                         smooth_end: false,
                         centripetal,
+                        arc: None,
                     });
                 } else if runs.len() == 1 {
                     return Err(Error::model(

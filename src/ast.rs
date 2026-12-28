@@ -18,6 +18,12 @@ pub enum ImportScale {
     Uniform(Expr),
     Axes(Box<[Expr; 3]>),
 }
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum ThickSide {
+    Inside,
+    Outside,
+    Both,
+}
 #[derive(Debug, PartialEq)]
 pub struct Part {
     pub version: crate::LanguageVersion,
@@ -332,6 +338,8 @@ pub enum Statement {
         path: String,
         origin: Option<StepOrigin>,
         scale: Option<ImportScale>,
+        thick: Option<Expr>,
+        side: Option<ThickSide>,
     },
     #[cfg(feature = "experimental")]
     StepFile(String, String, Option<f64>),

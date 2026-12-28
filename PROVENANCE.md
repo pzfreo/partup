@@ -1397,3 +1397,15 @@ Source-only syntax observations tracked in PartUp issues [#216](https://github.c
 - **#220, #225, #226, #231**: Point-witness planar frames `place(feature.near([x, y, z]), at: ...)`, uniform scalar `scale:` expansion on `import(...)`, identity `origin:`/`scale:` acceptance on STL mesh imports (keeping non-identity transforms explicitly rejected), and `shell(open: rim.floor, wall: ...)` on planar floors left by `cut(above: ...)` / `cut(below: ...)` trimming splits.
 
 All geometry, AP242 PMI readback, and negative diagnostic checks are derived independently and verified with original minimal fixtures in `tests/supports_fits_imports.rs`.
+
+### Mixed arc/spline paths, near-semicircular strokes, closed revolution shells, thickened STEP surfaces, and multi-solid spline-tube junctions (#211, #219, #227, #228, #229, 2026-12-28)
+
+Source-only syntax and defect observations tracked in PartUp issues [#211](https://github.com/pzfreo/partup/issues/211), [#219](https://github.com/pzfreo/partup/issues/219), [#227](https://github.com/pzfreo/partup/issues/227), [#228](https://github.com/pzfreo/partup/issues/228), and [#229](https://github.com/pzfreo/partup/issues/229) (accessed 2026-12-28 UTC, no external design text or STEP files copied):
+
+- **#211**: Closed `shell(wall: ...)` on full-turn line-and-arc revolutions (including tangent sphere + spindle-torus egg profiles meeting at pointed poles) computes the exact inward-parallel 2D meridian cavity and subtracts it analytically when `springrep::edit::shell` cannot offset the singular pole.
+- **#219**: Closed `path(...)` outlines combining `line(...)`, `arc(...)`, and nonlinear `spline(...)` emit exact circular arcs alongside cubic B-spline segments and use exact arc endpoint tangents for `smooth: start` / `smooth: end` continuity.
+- **#227**: Public syntax evidence for `import("surface.step", thick: <length>, side: inside|outside|both)` (defaulting to symmetric `both` when `side:` is omitted, inferred from `skin` thickening). Imports open STEP surface sheets (`OPEN_SHELL` / `SHELL_BASED_SURFACE_MODEL`, rejecting closed solids explicitly) and thickens along the face normal (`outside`: front `+t`, `inside`: back `+t`, `both`: `t/2` each side).
+- **#228**: Near-semicircular `stroke(...)` unions whose adjacent arc/line offsets graze within `tol::LINEAR` retry the full multi-piece union at exact power-of-two working scales (`16..1024`, zero mantissa rounding) with post-unscale `check_simple()` verification.
+- **#229**: Multi-solid Boolean operations (such as a spline branch tube bridging disjoint flange pads and a curved spline header tube) fold single-solid Booleans sequentially using exact set-algebra associativity/distributivity when the combined multi-solid Boolean fails.
+
+All geometry, analytic volume/dimension checks, STEP round-trips, and negative diagnostic controls are derived independently and verified with original minimal fixtures in `tests/curves_shells_thicken.rs`.

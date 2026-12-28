@@ -1,5 +1,13 @@
 # PartUp and partdown-conformance handover
 
+## Mixed arc/spline paths, grazing strokes, closed revolution shells, thickened STEP surfaces, and multi-solid spline junctions (#211, #219, #227, #228, #229, post-0.2.17)
+
+- **Closed revolution shells (`src/step/revolve.rs`, `src/step.rs`, `#211`)**: Added `revolve::closed_shell_cavity` computing the exact inward-parallel 2D meridian cavity for full-turn line-and-arc revolutions (including tangent two-arc sphere + spindle-torus egg profiles meeting at pointed poles) as a fallback when `springrep::edit::shell` cannot offset a singular pole.
+- **Mixed arc/spline outlines (`ir/src/lib.rs`, `src/eval/planar.rs`, `src/step/smooth.rs`, `src/step/lens.rs`, `#219`)**: Extended `PathRun` with optional `ArcRun` so closed `path(...)` outlines combining `line`, `arc`, and nonlinear `spline` segments preserve exact circular arcs (and exact arc endpoint tangents for `smooth: start|end`) alongside extruded spline walls.
+- **Thickened open STEP surface imports (`ir/src/lib.rs`, `src/ast.rs`, `src/parser.rs`, `src/eval.rs`, `src/cache.rs`, `src/step/sheet_import.rs`, `src/step.rs`, `#227`)**: Added `import("surface.step", thick: <len>, side: inside|outside|both)` (`Motion::StepSheet`), converting open STEP surface sheets (`OPEN_SHELL` / `SHELL_BASED_SURFACE_MODEL`) into `springrep` sheets and thickening via `springrep::sheet::thicken` while preserving uniform-scaled wall thickness and explicitly rejecting closed solids, non-uniform scale, and invalid `side:`/`thick:` usage.
+- **Near-semicircular grazing stroke unions (`src/eval/planar.rs`, `#228`)**: Added exact power-of-two working-scale retry (`16..1024`, zero mantissa rounding) across `union()` and `combine()` with `check_simple()` verification so sub-micron grazing arc/line offset unions stay closed without baking intermediate endpoint gaps.
+- **Multi-solid spline-tube Boolean fallback (`src/step.rs`, `#229`)**: Added non-recursive `recover_multi_solid_boolean` folding single-solid Booleans sequentially when a multi-solid operand fails a combined Boolean (e.g., a spline branch tube bridging disjoint flange pads and a curved header tube). Verified in `tests/curves_shells_thicken.rs`.
+
 ## PartUp 0.2.17
 
 Patch release from main through 539956d. See CHANGELOG.md for technical line-art/hidden-line/grid/visual-diff rendering (`#208` part 1, PR `#232`), metadata/mass/angle units, reordered `grid`, and flexible tube/helix syntax (`#212`–`#215`, `#221`–`#223`, `#230`, PR `#233`), and ISO 286 shaft/compound-bore fits, world-Z `top`/`bottom` & revolution caps, `.near(...)` frames, scalar import scale, identity STL origin, and split-floor shells (`#216`–`#218`, `#220`, `#224`–`#226`, `#231`, PR `#234`). The 0.3.0 milestone remains separate.

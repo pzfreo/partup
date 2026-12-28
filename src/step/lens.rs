@@ -177,7 +177,7 @@ pub(super) fn finish(m: &Model, b: &Brep, ids: &[EdgeId], r: f64, name: &str) ->
         || m.hole.is_some()
         || !(matches!(m.first.section, Section::Rectangle { bore: None, .. })
             || matches!(&m.first.section,Section::Contours(i) if i.len()==1 && i[0].len()==1 && i[0][0].len()==4 && i[0][0].iter().all(|e|matches!(e,crate::ir::Edge::Line(a,b) if a[0]==b[0]||a[1]==b[1]))))
-        || !matches!(&f.section,Section::SplinePath(x) if x.len()==2)
+        || !matches!(&f.section, Section::SplinePath(x) if x.len() == 2 && x.iter().all(|r| r.arc.is_none()))
         || f.op != Boolean::Cut
         || f.base <= m.first.base
         || f.base + f.height < top
