@@ -181,10 +181,10 @@ const TOPICS: &[DocTopic] = &[
     },
     DocTopic {
         topic: "cli",
-        summary: "High-leverage PartUp CLI commands for inspection, verification, and rendering",
-        syntax: "partup check|info|inspect|survey|audit|heal|diff|build|render|docs ...",
-        example: "partup build part.part --verify --render preview.png --view sheet --json --compact\npartup inspect part.part --edges --near 10,0,5 --radius 3 --json",
-        notes: "Use `--json --compact` on `check`, `info`, `build`, `audit`, `inspect`, `survey`, or `diff` for token-lean structured output.",
+        summary: "High-leverage PartUp CLI commands, persistent session/daemon, and native MCP server",
+        syntax: "partup check|info|inspect|survey|audit|heal|diff|build|render|session|daemon|mcp|docs ...",
+        example: "partup build part.part --verify --render preview.png --view sheet --json --compact\npartup inspect part.part --edges --near 10,0,5 --radius 3 --json\npartup mcp\npartup session",
+        notes: "Use `--json --compact` on one-shot commands for token-lean output, or use `partup mcp` (native stdio MCP) / `partup session` / `partup daemon` to keep incremental B-rep and STEP caches warm across edits.",
     },
 ];
 
@@ -198,7 +198,7 @@ pub fn find_topic(name: &str) -> Option<&'static DocTopic> {
         .find(|t| t.topic.eq_ignore_ascii_case(name.trim()))
 }
 
-pub fn print_docs(topic: Option<&str>, as_json: bool) -> Result<(), String> {
+pub fn docs_payload_json(topic: Option<&str>) -> Result<serde_json::Value, String> {
     if let Some(name) = topic {
         let Some(entry) = find_topic(name) else {
             return Err(format!(
@@ -206,44 +206,48 @@ pub fn print_docs(topic: Option<&str>, as_json: bool) -> Result<(), String> {
                 topic_names().join(", ")
             ));
         };
-        if as_json {
-            println!(
-                "{}",
-                json!({
-                    "ok": true,
-                    "command": "docs",
-                    "topic": entry.topic,
-                    "summary": entry.summary,
-                    "syntax": entry.syntax,
-                    "example": entry.example,
-                    "notes": entry.notes,
-                })
-            );
-        } else {
-            println!("{} — {}\n", entry.topic, entry.summary);
-            println!("Syntax:\n  {}\n", entry.syntax.replace('\n', "\n  "));
-            println!("Example:\n  {}\n", entry.example.replace('\n', "\n  "));
-            println!("Notes:\n  {}", entry.notes);
-        }
+        return Ok(json!({
+            "ok": true,
+            "command": "docs",
+            "topic": entry.topic,
+            "summary": entry.summary,
+            "syntax": entry.syntax,
+            "example": entry.example,
+            "notes": entry.notes,
+        }));
+    }
+    Ok(json!({
+        "ok": true,
+        "command": "docs",
+        "topics": TOPICS.iter().map(|t| json!({
+            "topic": t.topic,
+            "summary": t.summary,
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+pub fn print_docs(topic: Option<&str>, as_json: bool) -> Result<(), String> {
+    if as_json {
+        let payload = docs_payload_json(topic)?;
+        println!("{payload}");
         return Ok(());
     }
-    if as_json {
-        println!(
-            "{}",
-            json!({
-                "ok": true,
-                "command": "docs",
-                "topics": TOPICS.iter().map(|t| json!({
-                    "topic": t.topic,
-                    "summary": t.summary,
-                })).collect::<Vec<_>>(),
-            })
-        );
-    } else {
-        println!("PartUp canonical Partdown 2/3 syntax topics (run `partup docs <TOPIC>`):\n");
-        for t in TOPICS {
-            println!("  {:<10} {}", t.topic, t.summary);
-        }
+    if let Some(name) = topic {
+        let Some(entry) = find_topic(name) else {
+            return Err(format!(
+                "unknown docs topic '{name}'. Available topics: {}",
+                topic_names().join(", ")
+            ));
+        };
+        println!("{} — {}\n", entry.topic, entry.summary);
+        println!("Syntax:\n  {}\n", entry.syntax.replace('\n', "\n  "));
+        println!("Example:\n  {}\n", entry.example.replace('\n', "\n  "));
+        println!("Notes:\n  {}", entry.notes);
+        return Ok(());
+    }
+    println!("PartUp canonical Partdown 2/3 syntax topics (run `partup docs <TOPIC>`):\n");
+    for t in TOPICS {
+        println!("  {:<10} {}", t.topic, t.summary);
     }
     Ok(())
 }

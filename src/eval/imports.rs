@@ -93,13 +93,23 @@ pub(crate) fn compile_at_report_with_cache(
     source: &Path,
     cache: &mut crate::cache::IncrementalCache,
 ) -> Result<crate::Compiled> {
+    compile_at_report_with_cache_options(part, overrides, source, CompileOptions::default(), cache)
+}
+
+pub(crate) fn compile_at_report_with_cache_options(
+    part: &Part,
+    overrides: &BTreeMap<String, f64>,
+    source: &Path,
+    options: CompileOptions,
+    cache: &mut crate::cache::IncrementalCache,
+) -> Result<crate::Compiled> {
     cache.begin_compile();
     let res = compile_component_inner(
         part,
         &numeric_overrides(overrides),
         source,
         false,
-        None,
+        options.max_import_bytes,
         Some(cache),
     );
     cache.ensure_finished();
@@ -202,13 +212,28 @@ fn compile_component_inner(
             false,
         );
     }
-    let src = source.canonicalize()?;
-    let root = src
-        .parent()
-        .ok_or_else(|| Error::io("missing design directory"))?;
+    let (root, stack) = match source.canonicalize() {
+        Ok(src) if src.is_dir() => (src, BTreeSet::new()),
+        Ok(src) => {
+            let root = src
+                .parent()
+                .ok_or_else(|| Error::io("missing design directory"))?
+                .to_path_buf();
+            (root, BTreeSet::from([src]))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let parent = match source.parent() {
+                Some(p) if !p.as_os_str().is_empty() => p,
+                _ => Path::new("."),
+            };
+            let root = parent.canonicalize()?;
+            (root, BTreeSet::new())
+        }
+        Err(e) => return Err(e.into()),
+    };
     let mut loader = Loader {
-        root,
-        stack: BTreeSet::from([src.clone()]),
+        root: &root,
+        stack,
         remaining: MAX_SIBLING_READS,
         max_import_bytes,
     };

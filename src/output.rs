@@ -3,7 +3,10 @@ use std::{
     fs,
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
+
+static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Stage output beside the target. Linking commits a new file without racing
 /// another writer. Replacement is a single rename after successful encoding.
@@ -50,8 +53,9 @@ impl<'a> Pending<'a> {
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(e) => return Err(diagnostic(path, "E_OUTPUT", e)),
         }
-        for i in 0..32 {
-            let temp = path.with_file_name(format!(".partup-{}-{i}.tmp", std::process::id()));
+        for _ in 0..64 {
+            let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let temp = path.with_file_name(format!(".partup-{}-{seq}.tmp", std::process::id()));
             if temp == path {
                 continue;
             }
