@@ -37,6 +37,15 @@ pub fn check_result_json(check: &CheckResult, source: Option<&str>) -> Value {
     })
 }
 
+pub fn check_result_compact_json(check: &CheckResult) -> Value {
+    json!({
+        "name": check.name,
+        "passed": check.passed,
+        "measured": check.measured,
+        "limit": check.limit,
+    })
+}
+
 pub fn failed_check_diagnostics(
     file: &Path,
     source: Option<&str>,
@@ -74,6 +83,66 @@ pub fn topology_json(topology: &TopologySummary) -> Value {
             }))
             .collect::<Vec<_>>(),
     })
+}
+
+pub fn topology_compact_json(topology: &TopologySummary) -> Value {
+    json!({
+        "solids": topology.solids,
+        "genus": topology.genus,
+        "voids": topology.voids,
+    })
+}
+
+pub fn audit_report_compact_json(report: &AuditReport) -> Value {
+    let error_count = report
+        .warnings
+        .iter()
+        .filter(|w| w.severity == AuditSeverity::Error)
+        .count();
+    let warning_count = report.warnings.len();
+    // Prioritize fatal errors ahead of non-fatal warnings so truncation never hides errors.
+    let warnings: Vec<Value> = report
+        .warnings
+        .iter()
+        .filter(|w| w.severity == AuditSeverity::Error)
+        .chain(
+            report
+                .warnings
+                .iter()
+                .filter(|w| w.severity != AuditSeverity::Error),
+        )
+        .take(10)
+        .map(|w| {
+            let mut item = json!({
+                "code": w.code,
+                "severity": w.severity.as_str(),
+                "message": w.message,
+            });
+            if let Some(loc) = w.location_mm {
+                item.as_object_mut()
+                    .unwrap()
+                    .insert("location_mm".into(), json!(loc));
+            }
+            item
+        })
+        .collect();
+    let mut payload = json!({
+        "passed": report.passed,
+        "solid_valid": report.solid_valid,
+        "solids": report.solids,
+        "faces": report.faces,
+        "topology": topology_compact_json(&report.topology),
+        "error_count": error_count,
+        "warning_count": warning_count,
+        "warnings": warnings,
+    });
+    if let Some(w) = &report.min_wall {
+        payload
+            .as_object_mut()
+            .unwrap()
+            .insert("min_wall_mm".into(), json!(w.min_thickness_mm));
+    }
+    payload
 }
 
 pub fn audit_report_json(report: &AuditReport) -> Value {
@@ -124,6 +193,7 @@ pub struct AuditView<'a> {
     pub load_warnings: &'a [String],
     pub strict: bool,
     pub as_json: bool,
+    pub compact: bool,
 }
 
 pub fn print_audit(v: &AuditView<'_>) -> bool {
@@ -132,7 +202,18 @@ pub fn print_audit(v: &AuditView<'_>) -> bool {
     if v.as_json {
         let mut errors = Vec::new();
         if !strict_ok {
-            for w in &v.report.warnings {
+            for w in v
+                .report
+                .warnings
+                .iter()
+                .filter(|w| w.severity == AuditSeverity::Error)
+                .chain(
+                    v.report
+                        .warnings
+                        .iter()
+                        .filter(|w| w.severity != AuditSeverity::Error),
+                )
+            {
                 errors.push(json!({
                     "file": v.file.to_string_lossy(),
                     "code": "E_AUDIT",
@@ -143,7 +224,11 @@ pub fn print_audit(v: &AuditView<'_>) -> bool {
             }
             errors.extend(failed_check_diagnostics(v.file, v.source, v.checks));
         }
-        let mut payload = audit_report_json(v.report);
+        let mut payload = if v.compact {
+            audit_report_compact_json(v.report)
+        } else {
+            audit_report_json(v.report)
+        };
         let map = payload.as_object_mut().unwrap();
         map.insert("ok".into(), json!(strict_ok));
         map.insert("passed".into(), json!(v.report.passed && checks_passed));
@@ -151,18 +236,37 @@ pub fn print_audit(v: &AuditView<'_>) -> bool {
         map.insert("file".into(), json!(v.file.to_string_lossy()));
         map.insert("name".into(), json!(v.name));
         if !v.load_warnings.is_empty() {
-            map.insert("load_warnings".into(), json!(v.load_warnings));
+            if v.compact {
+                map.insert(
+                    "load_warnings".into(),
+                    json!(v.load_warnings.iter().take(10).collect::<Vec<_>>()),
+                );
+            } else {
+                map.insert("load_warnings".into(), json!(v.load_warnings));
+            }
         }
         if !v.checks.is_empty() {
             map.insert(
                 "checks".into(),
-                json!(
-                    v.checks
-                        .iter()
-                        .map(|c| check_result_json(c, v.source))
-                        .collect::<Vec<_>>()
-                ),
+                if v.compact {
+                    json!(
+                        v.checks
+                            .iter()
+                            .map(check_result_compact_json)
+                            .collect::<Vec<_>>()
+                    )
+                } else {
+                    json!(
+                        v.checks
+                            .iter()
+                            .map(|c| check_result_json(c, v.source))
+                            .collect::<Vec<_>>()
+                    )
+                },
             );
+        }
+        if v.compact && errors.len() > 10 {
+            errors.truncate(10);
         }
         map.insert("errors".into(), json!(errors));
         println!("{payload}");
@@ -445,4 +549,59 @@ pub fn print_heal(
         );
     }
     strict_ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_audit_prioritizes_fatal_errors_ahead_of_many_warnings() {
+        let mut warnings = Vec::new();
+        for i in 0..12 {
+            warnings.push(partup::AuditWarning {
+                code: format!("thin_wall_{i}"),
+                severity: AuditSeverity::Warning,
+                message: format!("warning {i}"),
+                count: Some(1),
+                measured_mm: Some(0.5),
+                threshold_mm: Some(0.8),
+                location_mm: None,
+                bbox_mm: None,
+                faces: vec![i],
+                edges: vec![],
+                feature: None,
+            });
+        }
+        warnings.push(partup::AuditWarning {
+            code: "solid_invalid".into(),
+            severity: AuditSeverity::Error,
+            message: "fatal defect".into(),
+            count: Some(1),
+            measured_mm: None,
+            threshold_mm: None,
+            location_mm: Some([1.0, 2.0, 3.0]),
+            bbox_mm: None,
+            faces: vec![99],
+            edges: vec![],
+            feature: None,
+        });
+        let report = AuditReport {
+            passed: false,
+            solid_valid: false,
+            solids: 1,
+            faces: 100,
+            topology: TopologySummary::default(),
+            min_wall: None,
+            warnings,
+        };
+        let compact = audit_report_compact_json(&report);
+        assert_eq!(compact["error_count"], 1);
+        assert_eq!(compact["warning_count"], 13);
+        let list = compact["warnings"].as_array().unwrap();
+        assert_eq!(list.len(), 10);
+        assert_eq!(list[0]["code"], "solid_invalid");
+        assert_eq!(list[0]["severity"], "error");
+        assert_eq!(list[0]["location_mm"], json!([1.0, 2.0, 3.0]));
+    }
 }

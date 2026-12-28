@@ -33,7 +33,7 @@ pub use audit::{
 };
 pub use brep_analysis::{BlendChain, CavityPairing, CoaxialSegment, CoaxialStack};
 pub use cache::{BuildStats, IncrementalCache};
-pub use error::{Error, ErrorKind, Location, Result};
+pub use error::{Error, ErrorKind, Location, NearestEdge, NearestFace, Result, SelectorCandidate};
 pub use eval::{
     CompileOptions, check_preamble, compile, compile_at, compile_at_report,
     compile_at_report_with_options, compile_at_with_options, compile_report, evaluate, evaluate_at,
@@ -215,8 +215,9 @@ pub fn parse_blank(source: &str) -> Result<Blank> {
 }
 mod inspect;
 pub use inspect::{
-    ConeInfo, CylinderInfo, DiffReport, InspectOptions, InspectReport, LoadedStep, PlaneGroup,
-    SolidRef, SurfaceChange, SurfaceCounts, TorusInfo, diff_solids, load_step, render_diff_report,
+    ConeInfo, CylinderInfo, DiffReport, EdgeInfo, InspectOptions, InspectReport, LoadedStep,
+    PlaneGroup, SolidRef, SurfaceChange, SurfaceCounts, TorusInfo, diff_solids, load_step,
+    render_diff_report,
 };
 mod render;
 pub use render::{

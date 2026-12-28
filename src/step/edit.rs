@@ -7,7 +7,11 @@ fn face(b: &Brep, p: [f64; 3]) -> StepResult<FaceId> {
     measure::face_at(b, vector(p))
         .filter(|(_, distance)| *distance <= tol::LINEAR)
         .map(|(i, _)| i)
-        .ok_or_else(|| format!("no trimmed face at {p:?}").into())
+        .ok_or_else(|| {
+            Error::kernel(format!("no trimmed face at {p:?}"))
+                .with_nearest(crate::inspect::nearest_faces(b, p, None, 5))
+                .into()
+        })
 }
 
 fn affine(values: &[f64]) -> StepResult<edit::Affine> {

@@ -14,9 +14,59 @@ fn pmi_item_json(item: &SurveyPmiItem) -> Value {
     })
 }
 
-pub(crate) fn print_survey(file: &Path, report: &SurveyReport, warnings: &[String], as_json: bool) {
+pub(crate) fn print_survey(
+    file: &Path,
+    report: &SurveyReport,
+    warnings: &[String],
+    as_json: bool,
+    compact: bool,
+) {
     let mut all_warnings = warnings.to_vec();
     all_warnings.extend(report.warnings.iter().cloned());
+
+    if as_json && compact {
+        let payload = json!({
+            "ok": true,
+            "command": "survey",
+            "file": file.to_string_lossy(),
+            "name": report.name,
+            "solids": report.solids,
+            "faces": report.faces,
+            "hole_summary": {
+                "through_count": report.hole_summary.through_count,
+                "blind_count": report.hole_summary.blind_count,
+                "unknown_count": report.hole_summary.unknown_count,
+                "groups": report.hole_summary.groups.iter().map(|g| json!({
+                    "kind": g.kind,
+                    "through": g.through,
+                    "diameter_mm": g.diameter_mm,
+                    "axis": g.axis,
+                    "count": g.count,
+                })).collect::<Vec<_>>(),
+            },
+            "repeated_features": report.repeated_features.iter().map(|p| json!({
+                "kind": p.kind,
+                "count": p.count,
+                "summary": p.summary,
+            })).collect::<Vec<_>>(),
+            "features": report.features.iter().map(|f| json!({
+                "id": f.id,
+                "category": f.category,
+                "summary": f.summary,
+            })).collect::<Vec<_>>(),
+            "pmi": {
+                "has_pmi": report.pmi.has_pmi,
+                "material": report.pmi.material,
+                "datums": report.pmi.datums.len(),
+                "dimensions": report.pmi.dimensions.len(),
+                "tolerances": report.pmi.tolerances.len(),
+            },
+            "warnings": all_warnings.iter().take(10).collect::<Vec<_>>(),
+            "errors": [],
+        });
+        println!("{payload}");
+        return;
+    }
 
     if as_json {
         let payload = json!({
@@ -212,6 +262,23 @@ pub(crate) fn print_survey(file: &Path, report: &SurveyReport, warnings: &[Strin
     for w in &all_warnings {
         eprintln!("warning: {w}");
     }
+}
+
+pub(crate) fn ranked_diff_compact_json(ranked: &RankedDiffReport) -> Value {
+    json!({
+        "verdict": ranked.verdict,
+        "aligned": ranked.aligned,
+        "max_surface_deviation_mm": ranked.max_surface_deviation_mm,
+        "difference_count": ranked.differences.len(),
+        "differences": ranked.differences.iter().take(10).map(|d| json!({
+            "rank": d.rank,
+            "category": d.category,
+            "summary": d.summary,
+            "max_deviation_mm": d.max_deviation_mm,
+            "location_mm": d.location_mm,
+        })).collect::<Vec<_>>(),
+        "has_pmi_changes": ranked.pmi_diff.has_pmi_changes,
+    })
 }
 
 pub(crate) fn ranked_diff_json(ranked: &RankedDiffReport) -> Value {

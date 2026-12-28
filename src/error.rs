@@ -60,24 +60,66 @@ pub(crate) fn line_col_at(source: &str, offset: usize) -> Option<(usize, usize)>
     Some((line, column))
 }
 
-/// Structured error returned by fallible `partup` operations.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Error {
+/// Nearest B-rep edge returned when an edge witness selector misses or is ambiguous.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NearestEdge {
+    pub edge_id: usize,
+    pub distance_mm: f64,
+    pub midpoint_mm: [f64; 3],
+    pub start_mm: [f64; 3],
+    pub end_mm: [f64; 3],
+    pub length_mm: f64,
+    pub curve_kind: &'static str,
+    pub radius_mm: Option<f64>,
+    pub dihedral_deg: Option<f64>,
+    pub sharp: bool,
+    pub adjacent_face_ids: Vec<usize>,
+}
+
+/// Nearest B-rep face returned when a face witness selector misses or is ambiguous.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NearestFace {
+    pub face_id: usize,
+    pub distance_mm: f64,
+    pub sample_point_mm: [f64; 3],
+    pub surface_kind: &'static str,
+    pub normal: Option<[f64; 3]>,
+    pub area_mm2: f64,
+    pub labels: Vec<String>,
+}
+
+/// A nearby geometric candidate attached to a failed edge or face selector diagnostic.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SelectorCandidate {
+    Edge(NearestEdge),
+    Face(NearestFace),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct ErrorInner {
     kind: ErrorKind,
     location: Location,
     message: String,
+    nearest: Vec<SelectorCandidate>,
+    hint: Option<String>,
 }
+
+/// Structured error returned by fallible `partup` operations.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Error(Box<ErrorInner>);
 
 /// Convenience result alias using [`Error`].
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
-        Self {
+        Self(Box::new(ErrorInner {
             kind,
             location: Location::default(),
             message: message.into(),
-        }
+            nearest: Vec::new(),
+            hint: None,
+        }))
     }
 
     pub fn syntax(message: impl Into<String>) -> Self {
@@ -113,42 +155,68 @@ impl Error {
     }
 
     pub fn kind(&self) -> ErrorKind {
-        self.kind
+        self.0.kind
     }
 
     pub fn message(&self) -> &str {
-        &self.message
+        &self.0.message
     }
 
     pub fn location(&self) -> &Location {
-        &self.location
+        &self.0.location
     }
 
     pub fn file(&self) -> Option<&str> {
-        self.location.file.as_deref()
+        self.0.location.file.as_deref()
     }
 
     pub fn line(&self) -> Option<usize> {
-        self.location.line
+        self.0.location.line
     }
 
     pub fn column(&self) -> Option<usize> {
-        self.location.column
+        self.0.location.column
     }
 
     pub fn byte_offset(&self) -> Option<usize> {
-        self.location.byte
+        self.0.location.byte
+    }
+
+    /// Nearest geometric candidates when a witness selector fails.
+    pub fn nearest(&self) -> &[SelectorCandidate] {
+        &self.0.nearest
+    }
+
+    /// Optional canonical syntax or remediation hint attached to this error.
+    pub fn hint(&self) -> Option<&str> {
+        self.0.hint.as_deref()
+    }
+
+    /// Attach nearby edge or face candidates if none are already attached.
+    pub fn with_nearest(mut self, nearest: Vec<SelectorCandidate>) -> Self {
+        if self.0.nearest.is_empty() && !nearest.is_empty() {
+            self.0.nearest = nearest;
+        }
+        self
+    }
+
+    /// Attach a canonical remediation hint if none is already attached.
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        if self.0.hint.is_none() {
+            self.0.hint = Some(hint.into());
+        }
+        self
     }
 
     pub fn with_kind(mut self, kind: ErrorKind) -> Self {
-        self.kind = kind;
+        self.0.kind = kind;
         self
     }
 
     /// Attach a 0-based byte offset if no location has been attached yet.
     pub fn with_byte(mut self, offset: usize) -> Self {
-        if self.location.is_empty() {
-            self.location.byte = Some(offset);
+        if self.0.location.is_empty() {
+            self.0.location.byte = Some(offset);
         }
         self
     }
@@ -164,11 +232,11 @@ impl Error {
     /// Attach a 0-based byte offset and resolved 1-based `(line, column)` from `source`
     /// if no location has been attached yet.
     pub fn at_offset(mut self, source: &str, offset: usize) -> Self {
-        if self.location.is_empty() {
-            self.location.byte = Some(offset);
+        if self.0.location.is_empty() {
+            self.0.location.byte = Some(offset);
             if let Some((line, column)) = line_col_at(source, offset) {
-                self.location.line = Some(line);
-                self.location.column = Some(column);
+                self.0.location.line = Some(line);
+                self.0.location.column = Some(column);
             }
         }
         self
@@ -177,21 +245,21 @@ impl Error {
     /// Resolve a recorded byte offset into 1-based `(line, column)` against `source`
     /// if this error belongs to `source` (no sibling file attached) and lacks line/column.
     pub fn resolve_byte(mut self, source: &str) -> Self {
-        if self.location.file.is_none()
-            && self.location.line.is_none()
-            && let Some(offset) = self.location.byte
+        if self.0.location.file.is_none()
+            && self.0.location.line.is_none()
+            && let Some(offset) = self.0.location.byte
             && let Some((line, column)) = line_col_at(source, offset)
         {
-            self.location.line = Some(line);
-            self.location.column = Some(column);
+            self.0.location.line = Some(line);
+            self.0.location.column = Some(column);
         }
         self
     }
 
     /// Attribute this error to a sibling file if no deeper file is already attached.
     pub fn with_file(mut self, file: impl Into<String>) -> Self {
-        if self.location.file.is_none() {
-            self.location.file = Some(file.into());
+        if self.0.location.file.is_none() {
+            self.0.location.file = Some(file.into());
         }
         self
     }
@@ -204,22 +272,22 @@ impl Error {
 
     /// Prefix the error message with additional context while preserving kind and location.
     pub(crate) fn context(mut self, prefix: impl fmt::Display) -> Self {
-        self.message = format!("{prefix}: {}", self.message);
+        self.0.message = format!("{prefix}: {}", self.0.message);
         self
     }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(file) = &self.location.file {
+        if let Some(file) = &self.0.location.file {
             write!(f, "{file}: ")?;
         }
-        if let (Some(line), Some(column)) = (self.location.line, self.location.column) {
+        if let (Some(line), Some(column)) = (self.0.location.line, self.0.location.column) {
             write!(f, "{line}:{column}: ")?;
-        } else if let Some(byte) = self.location.byte {
+        } else if let Some(byte) = self.0.location.byte {
             write!(f, "byte {byte}: ")?;
         }
-        f.write_str(&self.message)
+        f.write_str(&self.0.message)
     }
 }
 

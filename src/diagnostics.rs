@@ -11,6 +11,123 @@ fn is_single_normal_filename(name: &str) -> bool {
     matches!(components.next(), Some(std::path::Component::Normal(_)))
         && components.next().is_none()
 }
+fn candidate_json(candidate: &partup::SelectorCandidate) -> Value {
+    match candidate {
+        partup::SelectorCandidate::Edge(e) => json!({
+            "kind": "edge",
+            "edge_id": e.edge_id,
+            "distance_mm": e.distance_mm,
+            "midpoint_mm": e.midpoint_mm,
+            "start_mm": e.start_mm,
+            "end_mm": e.end_mm,
+            "length_mm": e.length_mm,
+            "curve_kind": e.curve_kind,
+            "radius_mm": e.radius_mm,
+            "dihedral_deg": e.dihedral_deg,
+            "sharp": e.sharp,
+            "adjacent_face_ids": e.adjacent_face_ids,
+        }),
+        partup::SelectorCandidate::Face(f) => json!({
+            "kind": "face",
+            "face_id": f.face_id,
+            "distance_mm": f.distance_mm,
+            "sample_point_mm": f.sample_point_mm,
+            "surface_kind": f.surface_kind,
+            "normal": f.normal,
+            "area_mm2": f.area_mm2,
+            "labels": f.labels,
+        }),
+    }
+}
+
+/// Return a compact one-line canonical Partdown 2/3 syntax or remediation hint for common errors.
+pub fn diagnostic_hint(code: &str, message: &str) -> Option<&'static str> {
+    let m = message.to_ascii_lowercase();
+    if m.contains("expected partdown") || m.contains("unsupported partdown version") {
+        return Some(
+            "start the file with `partdown 2` or `partdown 3`, followed by `part \"Name\" { ... }` or `assembly \"Name\" { ... }`",
+        );
+    }
+    if m.contains("unequal arc radii") {
+        return Some(
+            "for `arc(end, center: [cx, cy], way: cw|ccw)`, start and end must have equal distance to center; or use `arc(end, radius: R, way: cw|ccw)` / `arc(end, through: [mx, my])`",
+        );
+    }
+    if m.contains("expected through, center or radius") {
+        return Some(
+            "canonical arc forms: `arc([x, y], radius: R, way: cw|ccw)`, `arc([x, y], through: [mx, my])`, or `arc([x, y], center: [cx, cy], way: cw|ccw)`",
+        );
+    }
+    if code == "E_SYNTAX" {
+        return Some(
+            "run `partup docs` for canonical Partdown 2/3 syntax topics (e.g. `partup docs sketch`, `partup docs extrude`, `partup docs edges`)",
+        );
+    }
+    if m.contains("no edge at") || m.contains("ambiguous edge at") {
+        return Some(
+            "run `partup inspect FILE --edges --near X,Y,Z --radius R` to inspect edge midpoints, or pick a midpoint from `nearest` for `edges(near: [x, y, z])`",
+        );
+    }
+    if m.contains("no matching edges") {
+        return Some(
+            "check feature/face names and convexity (`convex`/`concave`), or run `partup inspect FILE --edges` (`partup docs edges`)",
+        );
+    }
+    if m.contains("no trimmed face at")
+        || m.contains("ambiguous face selection")
+        || m.contains("does not belong to")
+        || m.contains("interior cap witness")
+        || m.contains("outside the named cap")
+        || m.contains("drill centre is outside")
+        || m.contains("planar shell opening")
+        || m.contains("shell witness")
+    {
+        return Some(
+            "pass an interior point on the target face (not on an edge) via `feature.near([x, y, z])`, using a `sample_point_mm` from `nearest` or `partup inspect FILE --near X,Y,Z --radius R`",
+        );
+    }
+    if m.contains("unknown sketch") || m.contains("expected sketch") {
+        return Some(
+            "declare sketches with `sketch s on xy { profile = ... }` (or `xz`, `yz`, `feat.top`, `place(...)`) before referencing them (`partup docs sketch`)",
+        );
+    }
+    if m.contains("missing face") || m.contains("unknown face") || m.contains("ambiguous face") {
+        return Some(
+            "reference faces with `feat.top`, `feat.bottom`, `feat.start`, `feat.end`, `feat.sides`, or `feat.near([x, y, z])` (`partup docs faces`)",
+        );
+    }
+    if m.contains("unknown parameter") {
+        return Some(
+            "declare parameters with `param name: length = 10 mm` (or `param name = 10 mm` in Partdown 3) before passing `--set name=value`",
+        );
+    }
+    if m.contains("expected planar face") || m.contains("not on a planar face") {
+        return Some(
+            "sketches and planar caps require a flat face or datum plane (`xy`, `xz`, `yz`, or `place(origin: ..., z: ...)`); see `partup docs place`",
+        );
+    }
+    if m.contains("shell openings must share a feature") {
+        return Some(
+            "all open faces in `shell(open: f1 + f2, wall: t)` must currently belong to one feature (`partup docs shell`)",
+        );
+    }
+    if m.contains("fillet") || m.contains("chamfer") || m.contains("blend") {
+        return Some(
+            "try a smaller radius/distance, pick edges with `edges(near: [x, y, z])`, or inspect edges via `partup inspect FILE --edges` (`partup docs fillet`)",
+        );
+    }
+    if m.contains("removed all material")
+        || m.contains("removes all material")
+        || m.contains("empty solid")
+        || m.contains("no intersection")
+    {
+        return Some(
+            "check sketch plane placement (`on xy(z)`, `place(...)`) and feature direction/depth (`down: true`, `both: true`, or omit `depth:` for through cut)",
+        );
+    }
+    None
+}
+
 fn from_error(file: &Path, source: &str, code: &str, err: &partup::Error) -> Value {
     let mut path = file.to_owned();
     let position = if let Some(sibling) = err.file() {
@@ -21,10 +138,89 @@ fn from_error(file: &Path, source: &str, code: &str, err: &partup::Error) -> Val
     } else {
         err.location().resolve_line_col(source)
     };
-    if let Some((line, column)) = position {
+    let mut obj = if let Some((line, column)) = position {
         json!({"file":path.to_string_lossy(),"code":code,"line":line,"column":column,"message":err.message()})
     } else {
         diagnostic(&path, code, err.message()).remove(0)
+    };
+    let map = obj.as_object_mut().unwrap();
+    if let Some(hint) = err.hint().or_else(|| diagnostic_hint(code, err.message())) {
+        map.insert("hint".into(), json!(hint));
+    }
+    if !err.nearest().is_empty() {
+        map.insert(
+            "nearest".into(),
+            json!(err.nearest().iter().map(candidate_json).collect::<Vec<_>>()),
+        );
+    }
+    obj
+}
+
+pub fn print_error_human(d: &Value) {
+    let file = d["file"].as_str().unwrap_or_default();
+    let message = d["message"].as_str().unwrap_or_default();
+    if d["line"].is_null() {
+        eprintln!("error: {file}: {message}");
+    } else {
+        eprintln!("error: {file}:{}:{}: {message}", d["line"], d["column"]);
+    }
+    if let Some(nearest) = d.get("nearest").and_then(|v| v.as_array()) {
+        for cand in nearest.iter().take(3) {
+            match cand["kind"].as_str() {
+                Some("edge") => {
+                    let id = cand["edge_id"].as_u64().unwrap_or(0);
+                    let kind = cand["curve_kind"].as_str().unwrap_or("edge");
+                    let dist = cand["distance_mm"].as_f64().unwrap_or(0.0);
+                    let mid = cand["midpoint_mm"].as_array();
+                    let len = cand["length_mm"].as_f64().unwrap_or(0.0);
+                    let dihedral = cand["dihedral_deg"]
+                        .as_f64()
+                        .map_or(String::new(), |a| format!(", dihedral={a:.1}°"));
+                    let rad = cand["radius_mm"]
+                        .as_f64()
+                        .map_or(String::new(), |r| format!(", r={r:.3}"));
+                    if let Some(m) = mid
+                        && m.len() == 3
+                    {
+                        eprintln!(
+                            "  nearest edge #{id} ({kind}{rad}, dist={dist:.3} mm, mid=[{:.3}, {:.3}, {:.3}], len={len:.3} mm{dihedral})",
+                            m[0].as_f64().unwrap_or(0.0),
+                            m[1].as_f64().unwrap_or(0.0),
+                            m[2].as_f64().unwrap_or(0.0),
+                        );
+                    }
+                }
+                Some("face") => {
+                    let id = cand["face_id"].as_u64().unwrap_or(0);
+                    let kind = cand["surface_kind"].as_str().unwrap_or("face");
+                    let dist = cand["distance_mm"].as_f64().unwrap_or(0.0);
+                    let pt = cand["sample_point_mm"].as_array();
+                    let labels: Vec<&str> = cand["labels"]
+                        .as_array()
+                        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+                        .unwrap_or_default();
+                    let label_str = if labels.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", labels=[{}]", labels.join(", "))
+                    };
+                    if let Some(p) = pt
+                        && p.len() == 3
+                    {
+                        eprintln!(
+                            "  nearest face #{id} ({kind}, dist={dist:.3} mm, sample=[{:.3}, {:.3}, {:.3}]{label_str})",
+                            p[0].as_f64().unwrap_or(0.0),
+                            p[1].as_f64().unwrap_or(0.0),
+                            p[2].as_f64().unwrap_or(0.0),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some(hint) = d.get("hint").and_then(|v| v.as_str()) {
+        eprintln!("  hint: {hint}");
     }
 }
 pub fn format_warning(file: &Path, source: &str, warning: &partup::BuildWarning) -> String {
@@ -115,7 +311,14 @@ pub(super) fn check_names_for(
         .keys()
         .filter(|name| !names.contains(name))
         .take(16)
-        .flat_map(|name| diagnostic(input, "E_MODEL", format!("unknown parameter {name}")))
+        .map(|name| {
+            from_error(
+                input,
+                "",
+                "E_MODEL",
+                &partup::Error::model(format!("unknown parameter {name}")),
+            )
+        })
         .collect();
     if errors.is_empty() {
         Ok(())

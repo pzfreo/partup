@@ -310,16 +310,24 @@ pub(crate) fn witnessed_face_plane(
     point: [f64; 3],
 ) -> crate::Result<crate::ir::Frame> {
     let p_vec = vector(point);
+    let attach = |err: Error| {
+        err.with_nearest(crate::inspect::nearest_faces(
+            solid,
+            point,
+            Some(feature),
+            5,
+        ))
+    };
     let (id, d) = measure::face_at(solid, p_vec)
-        .ok_or_else(|| Error::model("expected an interior cap witness"))?;
+        .ok_or_else(|| attach(Error::model("expected an interior cap witness")))?;
     if d > springrep::tol::LINEAR
         || measure::edge_at(solid, p_vec).is_some_and(|(_, gap)| gap <= springrep::tol::LINEAR)
     {
-        return Err(Error::model("expected an interior cap witness"));
+        return Err(attach(Error::model("expected an interior cap witness")));
     }
     let face = solid.face(id);
     let Surface::Plane(p) = &face.surface else {
-        return Err(Error::model("witness is not on a planar face"));
+        return Err(attach(Error::model("witness is not on a planar face")));
     };
     let matches = match role {
         Some(role) => {
@@ -333,11 +341,11 @@ pub(crate) fn witnessed_face_plane(
         None => face.names.iter().any(|n| n.feature == feature),
     };
     if !matches {
-        return Err(Error::model(if role.is_some() {
+        return Err(attach(Error::model(if role.is_some() {
             "witness is outside the named cap".to_string()
         } else {
             format!("witness face does not belong to {feature}")
-        }));
+        })));
     }
     Ok(crate::ir::Frame {
         origin: array(p.frame.origin),
@@ -402,11 +410,14 @@ pub(super) fn verify_drill_cap(
         }
         Some(id)
     };
-    let selected = interior(vector(point)).ok_or("expected an interior cap witness")?;
     let (feature, role) = drill
         .support
         .rsplit_once('.')
         .ok_or("expected a cap support")?;
+    let selected = interior(vector(point)).ok_or_else(|| {
+        Error::kernel("expected an interior cap witness")
+            .with_nearest(crate::inspect::nearest_faces(b, point, Some(feature), 5))
+    })?;
     let alias = matches!(role, "top" | "bottom" | "start" | "end").then_some(if drill.top {
         "end"
     } else {
@@ -414,14 +425,22 @@ pub(super) fn verify_drill_cap(
     });
     let face = b.face(selected);
     let Surface::Plane(p) = &face.surface else {
-        return Err("witness is outside the named cap".into());
+        return Err(Error::kernel("witness is outside the named cap")
+            .with_nearest(crate::inspect::nearest_faces(b, point, Some(feature), 5))
+            .into());
     };
     if !face_matches_role(face, p, feature, role, alias) {
-        return Err("witness is outside the named cap".into());
+        return Err(Error::kernel("witness is outside the named cap")
+            .with_nearest(crate::inspect::nearest_faces(b, point, Some(feature), 5))
+            .into());
     }
     for &center in &drill.centers {
         if interior(vector(drill.plane.world(center, drill.start))) != Some(selected) {
-            return Err("drill centre is outside the selected cap fragment".into());
+            return Err(
+                Error::kernel("drill centre is outside the selected cap fragment")
+                    .with_nearest(crate::inspect::nearest_faces(b, point, Some(feature), 5))
+                    .into(),
+            );
         }
     }
     Ok(())
