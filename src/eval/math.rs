@@ -2,10 +2,11 @@
 use crate::{Error, Result, ast::*, ir::ParameterType};
 use std::collections::BTreeMap;
 
-type Dimension = [i32; 2];
-const LENGTH: Dimension = [1, 0];
-const ANGLE: Dimension = [0, 1];
-const SCALAR: Dimension = [0, 0];
+type Dimension = [i32; 3];
+const LENGTH: Dimension = [1, 0, 0];
+const ANGLE: Dimension = [0, 1, 0];
+const MASS: Dimension = [0, 0, 1];
+const SCALAR: Dimension = [0, 0, 0];
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Value {
     n: f64,
@@ -121,7 +122,7 @@ fn compatible(x: Value, y: Value) -> Result<Option<Dimension>> {
 }
 fn combine(a: Dimension, b: Dimension, divide: bool) -> Result<Dimension> {
     let mut d = SCALAR;
-    for i in 0..2 {
+    for i in 0..3 {
         d[i] = if divide {
             a[i].checked_sub(b[i])
         } else {
@@ -308,8 +309,11 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value> {
                 Unit::Mm => (*n, LENGTH),
                 Unit::Cm => (n * 10., LENGTH),
                 Unit::Metre => (n * 1000., LENGTH),
+                Unit::Inch => (n * 25.4, LENGTH),
                 Unit::Degree => (*n, ANGLE),
                 Unit::Radian => (n.to_degrees(), ANGLE),
+                Unit::Gram => (*n, MASS),
+                Unit::Kilogram => (n * 1000., MASS),
             };
             Value {
                 n,
@@ -396,6 +400,7 @@ pub(super) fn parameter(n: f64, kind: ParameterType) -> Result<Value> {
     let d = match kind {
         ParameterType::Length => LENGTH,
         ParameterType::Angle => ANGLE,
+        ParameterType::Mass => MASS,
         _ => SCALAR,
     };
     Ok(Value {

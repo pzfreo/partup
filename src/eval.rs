@@ -233,9 +233,96 @@ fn xyz(v: &[Expr; 3], env: &Env) -> Result<[f64; 3]> {
     ])
 }
 
-fn coil_motion(c: &Coil, env: &Env, wire: f64) -> Result<Motion> {
+fn expr_list_slice(e: &Expr) -> Option<&[Expr]> {
+    match &e.kind {
+        ExprKind::List(items) => Some(items.as_slice()),
+        ExprKind::Triple(items) => Some(items.as_slice()),
+        ExprKind::Pair(items) => Some(items.as_slice()),
+        _ => None,
+    }
+}
+
+fn eval_coil_pitch_and_turns(
+    pitch_expr: &Expr,
+    turns_expr: &Expr,
+    env: &Env,
+) -> Result<(f64, f64)> {
+    let pitch_items = expr_list_slice(pitch_expr);
+    let turns_items = expr_list_slice(turns_expr);
+    if pitch_items.is_none() && turns_items.is_none() {
+        return Ok((length(pitch_expr, env)?, scalar(turns_expr, env)?));
+    }
+    let pitches = match pitch_items {
+        Some(items) => items
+            .iter()
+            .map(|e| length(e, env))
+            .collect::<Result<Vec<_>>>()?,
+        None => vec![length(pitch_expr, env)?],
+    };
+    let turn_spans = match turns_items {
+        Some(items) => items
+            .iter()
+            .map(|e| scalar(e, env))
+            .collect::<Result<Vec<_>>>()?,
+        None => vec![scalar(turns_expr, env)?],
+    };
+    if pitches.is_empty()
+        || turn_spans.is_empty()
+        || pitches.iter().any(|&p| !p.is_finite() || p <= 0.)
+        || turn_spans.iter().any(|&t| !t.is_finite() || t <= 0.)
+    {
+        return Err(Error::model("invalid coil dimensions"));
+    }
+    if pitch_items.is_some()
+        && turns_items.is_some()
+        && pitches.len() != turn_spans.len() + 1
+        && pitches.len() != turn_spans.len()
+    {
+        return Err(Error::model(
+            "incompatible piecewise helix pitch and turn list lengths",
+        ));
+    }
+    let p0 = pitches[0];
+    let tol = 1e-9 * p0.max(1.0);
+    if pitches.iter().any(|&p| (p - p0).abs() > tol) {
+        return Err(Error::model(
+            "varying piecewise helix pitch is not yet supported",
+        ));
+    }
+    let total_turns: f64 = turn_spans.iter().sum();
+    Ok((p0, total_turns))
+}
+
+fn coil_motion(c: &Coil, part: &Part, env: &Env, wire: f64) -> Result<Motion> {
     let f = match &c.axis {
-        Some(p) => explicit_frame(p, env)?,
+        Some(CoilAxis::Placed(p)) => explicit_frame(p, env)?,
+        Some(CoilAxis::Named(about)) => match part
+            .frames
+            .iter()
+            .find(|f| f.name == *about)
+            .map(|f| &f.definition)
+        {
+            Some(p @ Placement::Explicit { .. }) => explicit_frame(p, env)?,
+            Some(_) => return Err(Error::model("helix requires an explicit axis frame")),
+            None => match about.as_str() {
+                "x" => Frame {
+                    origin: [0.; 3],
+                    x: [0., 1., 0.],
+                    z: [1., 0., 0.],
+                },
+                "y" => Frame {
+                    origin: [0.; 3],
+                    x: [1., 0., 0.],
+                    z: [0., 1., 0.],
+                },
+                "z" => Frame {
+                    origin: [0.; 3],
+                    x: [1., 0., 0.],
+                    z: [0., 0., 1.],
+                },
+                _ => return Err(Error::model("unknown helix axis")),
+            },
+        },
         None => Frame {
             origin: [0.; 3],
             x: [1., 0., 0.],
@@ -243,9 +330,8 @@ fn coil_motion(c: &Coil, env: &Env, wire: f64) -> Result<Motion> {
         },
     };
     let radius = length(&c.diameter, env)? / 2.;
-    let pitch = length(&c.pitch, env)?;
-    let turns = scalar(&c.turns, env)?;
-    if radius <= wire / 2. || pitch <= 0. || turns <= 0. || turns > 100. {
+    let (pitch, turns) = eval_coil_pitch_and_turns(&c.pitch, &c.turns, env)?;
+    if radius <= wire / 2. || pitch <= 0. || !turns.is_finite() || turns <= 0. || turns > 100. {
         return Err(Error::model("invalid coil dimensions"));
     }
     // The wire section is normal to the helix derivative at zero.
@@ -256,18 +342,19 @@ fn coil_motion(c: &Coil, env: &Env, wire: f64) -> Result<Motion> {
         z[2] * x[0] - z[0] * x[2],
         z[0] * x[1] - z[1] * x[0],
     ];
+    let hand_sign = if c.left { -1. } else { 1. };
     let section = Frame {
         origin: std::array::from_fn(|i| f.origin[i] + radius * x[i]),
         x,
         z: unit(std::array::from_fn(|i| {
-            radius * y[i] + pitch / std::f64::consts::TAU * z[i]
+            hand_sign * radius * y[i] + pitch / std::f64::consts::TAU * z[i]
         }))?,
     };
     Ok(Motion::Helix {
         placement: Some(Box::new(section)),
         origin: f.origin,
         axis: z,
-        left: false,
+        left: c.left,
         pitch,
         turns,
     })
@@ -2185,6 +2272,12 @@ fn history<'a, 'c>(
                         .collect::<Result<Vec<_>>>()?;
                     let diameter = length(diameter, env)?;
                     let bend = bend.as_ref().map(|e| length(e, env)).transpose()?;
+                    // A two-point straight tube has no interior corner; accept explicit `bend: 0`.
+                    let bend = if !*spline && points.len() == 2 && bend == Some(0.) {
+                        None
+                    } else {
+                        bend
+                    };
                     let bore = wall
                         .as_ref()
                         .map(|w| length(w, env).map(|w| diameter - 2. * w))
@@ -2213,7 +2306,7 @@ fn history<'a, 'c>(
                             if bend.is_some() || bore.is_some() {
                                 return Err(Error::model("unsupported coil option"));
                             }
-                            coil_motion(c, env, diameter)?
+                            coil_motion(c, part, env, diameter)?
                         } else {
                             Motion::Tube {
                                 points,

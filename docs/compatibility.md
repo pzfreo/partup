@@ -8,6 +8,15 @@ Source arguments keep their dimensions through sibling imports, imported tools a
 
 Rust callers can read `ast::Part::version` and `Assembly::version`. Code constructing a `Part` using a struct literal must now provide its language version.
 
+## Partdown 3 metadata, parameter units, grid order, and helical tube arguments (#212, #213, #214, #215, #221, #222, #223, #230)
+
+- **Material modulus in `GPa` (`#212`)**: `material ... (modulus: N GPa)` converts `N * 1000` to `modulus_mpa` (preserving `N × 10⁹ Pa`).
+- **Print route `layer:` units and `piece:` labels (`#213`, `#214`)**: `made by print(...)` accepts an optional `mm` unit (and `inch` in Partdown 3, converted by `25.4`) on `layer:` while diagnosing unsupported units explicitly, and retains `piece: "<label>"` on `ir::Process`.
+- **Partdown 3 `angle` and `mass` parameter inference (`#215`)**: Untyped Partdown 3 `param` declarations infer `ParameterType::Angle` from `deg`/`rad` literals and `ParameterType::Mass` from `g`/`kg` literals (canonical IR mass unit is grams, `1 kg = 1000 g`), and explicit `: mass` declarations are accepted with consistent dimensional range checking.
+- **Named-argument ordering for `grid(...)` (`#230`)**: `grid(center:, count:, step:)` accepts its three required named arguments in any order.
+- **Straight two-point `tube(..., bend: 0)` (`#221`)**: A two-point straight tube has no interior corner and treats explicit `bend: 0` identically to omitting `bend`; negative bends and `bend: 0` on multi-segment paths remain rejected.
+- **Flexible `tube(along: helix(...))` arguments (`#222`, `#223`)**: `helix(...)` inside `tube(along: ...)` accepts `d:`, `pitch:`, `turns:`, optional `about:`, and optional `hand: left|right` in any order. `about:` accepts an explicit `place(...)` frame, a declared explicit `frame` name, or a principal axis shorthand (`x` -> `z=[1,0,0], x=[0,1,0]`; `y` -> `z=[0,1,0], x=[1,0,0]`; `z` -> `z=[0,0,1], x=[1,0,0]`). Piecewise constant `pitch: [p, ...]` and `turns: [t, ...]` lists reduce to exact total turns at constant pitch `p`; varying piecewise pitch is diagnosed explicitly as unsupported pending an evidenced interpolation rule.
+
 ## Closing path arcs and compact multi-turn helical sweeps (#205, #206)
 
 - **Closing `path(...)` arcs (`#205`)**: When `arc(end, center: ...)` has a start/end radius mismatch within the accepted `1e-7 mm` tolerance (`0 < |r_start - r_end| <= 1e-7`), PartUp projects the center onto the chord's perpendicular bisector (when the center shift stays within `1e-6 mm`) so the arc hits its endpoint to machine precision, and avoids appending a degenerate closing line when the final step explicitly closes onto the start point within `1e-7 mm`.

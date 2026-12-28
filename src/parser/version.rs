@@ -73,7 +73,15 @@ impl LanguageVersion {
             expr = inner;
         }
         match (self, &expr.kind) {
-            (Self::V3, ExprKind::Quantity(_, Unit::Mm)) => Some(ParameterType::Length),
+            (Self::V3, ExprKind::Quantity(_, Unit::Mm | Unit::Cm | Unit::Metre | Unit::Inch)) => {
+                Some(ParameterType::Length)
+            }
+            (Self::V3, ExprKind::Quantity(_, Unit::Degree | Unit::Radian)) => {
+                Some(ParameterType::Angle)
+            }
+            (Self::V3, ExprKind::Quantity(_, Unit::Gram | Unit::Kilogram)) => {
+                Some(ParameterType::Mass)
+            }
             _ => None,
         }
     }

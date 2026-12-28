@@ -294,8 +294,28 @@ impl<'a> Reader<'a> {
     pub(crate) fn error(&self, message: &str) -> Error {
         self.error_at(self.offset(), message)
     }
-    fn error_at(&self, offset: usize, message: &str) -> Error {
+    pub(super) fn error_at(&self, offset: usize, message: &str) -> Error {
         Error::syntax(message).at_offset(self.source, offset)
+    }
+
+    pub(super) fn take_unit(&mut self, unit: &str) -> bool {
+        let saved = self.rest;
+        let trimmed = self.rest.trim_start_matches([' ', '\t']);
+        let Some(tail) = trimmed.strip_prefix(unit) else {
+            return false;
+        };
+        if tail.starts_with(ident_char) {
+            return false;
+        }
+        // Do not consume a following statement or named-argument identifier
+        // (e.g. `let d = 4 g = tube(...)` or `layer: 0.2 walls: 3`) as a unit.
+        let after = tail.trim_start_matches([' ', '\t']);
+        if after.starts_with(['=', ':', '(']) {
+            self.rest = saved;
+            return false;
+        }
+        self.rest = tail;
+        true
     }
 
     fn require_experimental(&self) -> Result<()> {
@@ -401,10 +421,12 @@ impl<'a> Reader<'a> {
         }
         let (value, tail) = self.rest.split_at(n);
         if tail.starts_with(ident_char)
-            && !["deg", "rad", "mm", "cm", "m", "inch"].iter().any(|unit| {
-                tail.strip_prefix(unit)
-                    .is_some_and(|t| !t.starts_with(ident_char))
-            })
+            && !["deg", "rad", "mm", "cm", "m", "inch", "kg", "g"]
+                .iter()
+                .any(|unit| {
+                    tail.strip_prefix(unit)
+                        .is_some_and(|t| !t.starts_with(ident_char))
+                })
         {
             return Err(self.error("unexpected numeric suffix"));
         }
@@ -421,6 +443,36 @@ impl<'a> Reader<'a> {
     }
     pub(crate) fn expr(&mut self) -> Result<Expr> {
         self.binary(0, 0)
+    }
+    fn expr_or_list(&mut self) -> Result<Expr> {
+        self.skip();
+        if self.rest.starts_with('[') {
+            let start = self.offset();
+            if let Some(items) = self.try_parse(|r| {
+                r.expect("[")?;
+                let mut items = Vec::new();
+                if !r.take("]") {
+                    loop {
+                        items.push(r.expr()?);
+                        if !r.take(",") {
+                            break;
+                        }
+                    }
+                    r.expect("]")?;
+                }
+                r.skip();
+                if r.rest.starts_with(['[', '+', '-', '*', '/']) {
+                    return Err(r.error("not a plain list"));
+                }
+                Ok(items)
+            }) {
+                return Ok(Expr {
+                    span: start..self.offset(),
+                    kind: ExprKind::List(items),
+                });
+            }
+        }
+        self.expr()
     }
     fn binary(&mut self, min: u8, depth: usize) -> Result<Expr> {
         if depth == 0 {
@@ -470,25 +522,27 @@ impl<'a> Reader<'a> {
                 ))
             }
         } else if self.rest.starts_with(|c: char| c.is_ascii_digit()) {
-            let mut n = self.number()?;
+            let n = self.number()?;
             let rest = self.rest;
-            let unit = if self.version == LanguageVersion::V3 && self.take("inch") {
-                // Lower per file before dimension and parameter checks.
-                n *= 25.4;
-                if !n.is_finite() {
+            let unit = if self.version == LanguageVersion::V3 && self.take_unit("inch") {
+                if !(n * 25.4).is_finite() {
                     return Err(self.error("inch length overflow"));
                 }
+                Some(Unit::Inch)
+            } else if self.take_unit("mm") {
                 Some(Unit::Mm)
-            } else if self.take("mm") {
-                Some(Unit::Mm)
-            } else if self.take("cm") {
+            } else if self.take_unit("cm") {
                 Some(Unit::Cm)
-            } else if self.take("m") {
+            } else if self.take_unit("m") {
                 Some(Unit::Metre)
-            } else if self.take("deg") {
+            } else if self.take_unit("deg") {
                 Some(Unit::Degree)
-            } else if self.take("rad") {
+            } else if self.take_unit("rad") {
                 Some(Unit::Radian)
+            } else if self.take_unit("kg") {
+                Some(Unit::Kilogram)
+            } else if self.take_unit("g") {
+                Some(Unit::Gram)
             } else {
                 self.rest = rest;
                 None
@@ -577,8 +631,22 @@ impl<'a> Reader<'a> {
         Ok(lhs)
     }
 }
-fn ident_char(c: char) -> bool {
+pub(super) fn ident_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
+}
+fn literal_unit(e: &Expr) -> Option<Unit> {
+    match &e.kind {
+        ExprKind::Quantity(_, u) => Some(*u),
+        ExprKind::Negate(inner) => literal_unit(inner),
+        _ => None,
+    }
+}
+fn apply_unit_to_bare_literal(e: &mut Expr, unit: Unit) {
+    match &mut e.kind {
+        ExprKind::Number(n) => e.kind = ExprKind::Quantity(*n, unit),
+        ExprKind::Negate(inner) => apply_unit_to_bare_literal(inner, unit),
+        _ => {}
+    }
 }
 struct Header {
     version: LanguageVersion,
@@ -602,6 +670,7 @@ pub(crate) fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> 
             "angle" => ParameterType::Angle,
             "count" => ParameterType::Count,
             "ratio" => ParameterType::Ratio,
+            "mass" => ParameterType::Mass,
             _ => return Err(r.error("unsupported parameter type")),
         })
     } else {
@@ -619,13 +688,17 @@ pub(crate) fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> 
             .ok_or_else(|| {
                 r.error_at(
                     value.span.start,
-                    "cannot infer parameter type: use an explicit type or a literal in mm or inch",
+                    "cannot infer parameter type: use an explicit type or a literal with a length, angle, or mass unit",
                 )
             })?;
         let range = if r.take("in") {
-            let low = r.expr()?;
+            let mut low = r.expr()?;
             r.expect("..")?;
-            Some([Box::new(low), Box::new(r.expr()?)])
+            let high = r.expr()?;
+            if let Some(unit) = literal_unit(&high) {
+                apply_unit_to_bare_literal(&mut low, unit);
+            }
+            Some([Box::new(low), Box::new(high)])
         } else {
             None
         };
@@ -1577,34 +1650,60 @@ pub fn parse(source: &str) -> Result<Part> {
                             r.expect(":")?;
                         }
                         let coil = if !positional && sketch.is_none() && r.take("helix") {
-                            for t in ["(", "d", ":"] {
-                                r.expect(t)?;
-                            }
-                            let diameter = r.expr()?;
-                            for t in [",", "pitch", ":"] {
-                                r.expect(t)?;
-                            }
-                            let pitch = r.expr()?;
-                            for t in [",", "turns", ":"] {
-                                r.expect(t)?;
-                            }
-                            let turns = r.expr()?;
-                            let axis = if r.take(",") {
-                                for t in ["about", ":", "place", "(", "origin"] {
-                                    r.expect(t)?;
+                            r.expect("(")?;
+                            let (mut diameter, mut pitch, mut turns, mut axis, mut left) =
+                                (None, None, None, None, None);
+                            loop {
+                                r.skip();
+                                let key_start = r.offset();
+                                let key = r.ident()?;
+                                r.expect(":")?;
+                                match key {
+                                    "d" if diameter.is_none() => diameter = Some(r.expr()?),
+                                    "pitch" if pitch.is_none() => pitch = Some(r.expr_or_list()?),
+                                    "turns" if turns.is_none() => turns = Some(r.expr_or_list()?),
+                                    "about" if axis.is_none() => {
+                                        if r.take("place") {
+                                            r.expect("(")?;
+                                            r.expect("origin")?;
+                                            let p = r.explicit_place()?;
+                                            r.expect(")")?;
+                                            axis = Some(CoilAxis::Placed(Box::new(p)));
+                                        } else {
+                                            axis = Some(CoilAxis::Named(r.ident()?.to_owned()));
+                                        }
+                                    }
+                                    "hand" if left.is_none() => {
+                                        let is_left = if r.take("left") {
+                                            true
+                                        } else {
+                                            r.expect("right")?;
+                                            false
+                                        };
+                                        left = Some(is_left);
+                                    }
+                                    _ => {
+                                        return Err(r.error_at(
+                                            key_start,
+                                            "unknown or duplicate tube helix option",
+                                        ));
+                                    }
                                 }
-                                let p = r.explicit_place()?;
-                                r.expect(")")?;
-                                Some(p)
-                            } else {
-                                None
-                            };
+                                if !r.take(",") {
+                                    break;
+                                }
+                            }
                             r.expect(")")?;
+                            let diameter =
+                                diameter.ok_or_else(|| r.error("missing helix diameter"))?;
+                            let pitch = pitch.ok_or_else(|| r.error("missing helix pitch"))?;
+                            let turns = turns.ok_or_else(|| r.error("missing helix turns"))?;
                             Some(Box::new(Coil {
                                 diameter,
                                 pitch,
                                 turns,
                                 axis,
+                                left: left.unwrap_or(false),
                             }))
                         } else {
                             None

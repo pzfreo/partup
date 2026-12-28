@@ -6,6 +6,7 @@ pub enum ParameterType {
     Angle,
     Count,
     Ratio,
+    Mass,
 }
 impl ParameterType {
     /// Stable wire-format name used in CLI JSON output and diagnostics.
@@ -15,6 +16,7 @@ impl ParameterType {
             Self::Angle => "Angle",
             Self::Count => "Count",
             Self::Ratio => "Ratio",
+            Self::Mass => "Mass",
         }
     }
 }
@@ -80,6 +82,7 @@ pub struct Process {
     pub stock: Option<String>,
     pub supports: Option<bool>,
     pub multicolor: Option<bool>,
+    pub piece: Option<String>,
     pub process: Option<String>,
     pub walls: Option<u32>,
     pub infill_percent: Option<f64>,
@@ -1068,6 +1071,7 @@ mod tests {
         assert_eq!(ParameterType::Angle.as_str(), "Angle");
         assert_eq!(ParameterType::Count.as_str(), "Count");
         assert_eq!(ParameterType::Ratio.as_str(), "Ratio");
+        assert_eq!(ParameterType::Mass.as_str(), "Mass");
         assert_eq!(format!("{}", ParameterType::Length), "Length");
 
         let mut m = sweep(
