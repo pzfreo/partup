@@ -62,6 +62,7 @@ pub(crate) struct PrefixHit {
     pub(crate) named: BTreeMap<String, Brep>,
     pub(crate) feature_kinds: BTreeMap<String, Boolean>,
     pub(crate) topology: Option<Topology>,
+    pub(crate) warnings: Vec<(usize, String)>,
 }
 
 struct CacheEntry {
@@ -75,6 +76,7 @@ struct CacheEntry {
     named: BTreeMap<String, Brep>,
     feature_kinds: BTreeMap<String, Boolean>,
     topology: Option<Topology>,
+    warnings: Vec<(usize, String)>,
     approx_bytes: usize,
     last_used: u64,
     created_gen: u64,
@@ -322,6 +324,7 @@ impl IncrementalCache {
                     named: entry.named.clone(),
                     feature_kinds: entry.feature_kinds.clone(),
                     topology: entry.topology.clone(),
+                    warnings: entry.warnings.clone(),
                 });
             }
         }
@@ -340,6 +343,7 @@ impl IncrementalCache {
         named: &BTreeMap<String, Brep>,
         feature_kinds: &BTreeMap<String, Boolean>,
         topology: Option<Topology>,
+        warnings: &[(usize, String)],
         scope: CheckpointScope,
     ) {
         if self.max_entries == 0 || self.max_bytes == 0 || solid.solid_ids().next().is_none() {
@@ -390,6 +394,7 @@ impl IncrementalCache {
                 if entry.topology.is_none() && topology.is_some() {
                     entry.topology = topology;
                 }
+                entry.warnings = warnings.to_vec();
                 entry.created_gen = self.compile_gen;
                 entry.last_used = self.tick;
                 self.evict_over_budget();
@@ -407,6 +412,7 @@ impl IncrementalCache {
             named: named.clone(),
             feature_kinds: feature_kinds.clone(),
             topology,
+            warnings: warnings.to_vec(),
             approx_bytes,
             last_used: self.tick,
             created_gen: self.compile_gen,
@@ -843,6 +849,7 @@ mod tests {
             &empty_named,
             &empty_kinds,
             None,
+            &[],
             CheckpointScope::TerminalOnly,
         );
         cache.finish_compile(2);
@@ -870,6 +877,7 @@ mod tests {
             &empty_named,
             &empty_kinds,
             None,
+            &[],
             CheckpointScope::NonTerminalOnly,
         );
         cache.finish_compile(3);
@@ -919,6 +927,7 @@ mod tests {
             &named_a,
             &BTreeMap::from([("a".into(), Boolean::Cut)]),
             None,
+            &[],
             CheckpointScope::Any,
         );
         cache.finish_compile(1);
@@ -934,6 +943,7 @@ mod tests {
             &named_b,
             &BTreeMap::new(),
             None,
+            &[],
             CheckpointScope::Any,
         );
         cache.finish_compile(1);

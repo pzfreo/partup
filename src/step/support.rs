@@ -124,13 +124,21 @@ impl SiblingSolids {
     }
 }
 
+struct CachedPrefix {
+    len: usize,
+    solid: Brep,
+    topology: Option<Topology>,
+    scope: crate::cache::CheckpointScope,
+    warnings: Vec<(usize, String)>,
+}
+
 /// Caches the intermediate B-rep (and lazily its topology) at a given
 /// `following.len()` so consecutive support queries (transverse sketches,
 /// drills, ribs) and the final inspection avoid rebuilding the same prefix
 /// from scratch. Optionally delegates to an [`IncrementalCache`] for
 /// cross-compilation prefix reuse.
 pub(crate) struct SupportCache<'a> {
-    cached: Option<(usize, Brep, Option<Topology>, crate::cache::CheckpointScope)>,
+    cached: Option<CachedPrefix>,
     version: crate::LanguageVersion,
     incremental: Option<&'a mut crate::cache::IncrementalCache>,
     pub(crate) siblings: SiblingSolids,
@@ -182,10 +190,10 @@ impl<'a> SupportCache<'a> {
         following: &[Operation],
     ) -> crate::Result<&Brep> {
         let len = following.len();
-        if self.cached.as_ref().is_none_or(|(n, _, _, _)| *n != len) {
+        if self.cached.as_ref().is_none_or(|c| c.len != len) {
             let m = support_model(first, following);
             let total = 1 + len;
-            let (solid, cached_topo, reused, scope) = build_located_with_cache_opt(
+            let (solid, cached_topo, reused, scope, op_warnings) = build_located_with_cache_opt(
                 &m,
                 self.version,
                 self.incremental.as_deref_mut(),
@@ -196,13 +204,19 @@ impl<'a> SupportCache<'a> {
             if let Some(inc) = self.incremental.as_deref_mut() {
                 inc.record_support_query(reused == total);
             }
-            self.cached = Some((len, solid, cached_topo, scope));
+            self.cached = Some(CachedPrefix {
+                len,
+                solid,
+                topology: cached_topo,
+                scope,
+                warnings: op_warnings,
+            });
             #[cfg(test)]
             {
                 self.builds += 1;
             }
         }
-        Ok(&self.cached.as_ref().unwrap().1)
+        Ok(&self.cached.as_ref().unwrap().solid)
     }
 
     fn ensure_with_topology(
@@ -211,20 +225,20 @@ impl<'a> SupportCache<'a> {
         following: &[Operation],
     ) -> crate::Result<(&Brep, &Topology)> {
         self.ensure_solid(first, following)?;
-        let (len, solid, topo, scope) = self.cached.as_mut().unwrap();
-        if topo.is_none() {
+        let cached = self.cached.as_mut().unwrap();
+        if cached.topology.is_none() {
             let m = support_model(first, following);
-            let computed = topology(solid, &m);
+            let computed = topology(&cached.solid, &m);
             if let Some(inc) = self.incremental.as_deref_mut() {
-                inc.attach_topology(self.version, &m, *len, *scope, &computed);
+                inc.attach_topology(self.version, &m, cached.len, cached.scope, &computed);
             }
-            *topo = Some(computed);
+            cached.topology = Some(computed);
             #[cfg(test)]
             {
                 self.topo_builds += 1;
             }
         }
-        Ok((solid, topo.as_ref().unwrap()))
+        Ok((&cached.solid, cached.topology.as_ref().unwrap()))
     }
 
     pub(crate) fn rib_section(
@@ -549,17 +563,23 @@ pub(super) fn topology(b: &Brep, m: &Model) -> Topology {
 }
 #[cfg(test)]
 pub(crate) fn inspect(m: &mut Model, cache: SupportCache<'_>) -> Result<Brep, BuildError> {
-    inspect_with(m, cache, false)
+    inspect_with(m, cache, false).map(|(b, _)| b)
 }
 
 pub(crate) fn inspect_with(
     m: &mut Model,
     mut cache: SupportCache<'_>,
     allow_empty: bool,
-) -> Result<Brep, BuildError> {
+) -> Result<(Brep, Vec<(usize, String)>), BuildError> {
     let total_steps = 1 + m.following.len();
-    let (b, topo) = match cache.cached.take() {
-        Some((len, solid, cached_topo, scope)) if len == m.following.len() && m.hole.is_none() => {
+    let (b, topo, op_warnings) = match cache.cached.take() {
+        Some(CachedPrefix {
+            len,
+            solid,
+            topology: cached_topo,
+            scope,
+            warnings: op_warnings,
+        }) if len == m.following.len() && m.hole.is_none() => {
             let topo = cached_topo.unwrap_or_else(|| {
                 let t = topology(&solid, m);
                 if let Some(inc) = cache.incremental.as_deref_mut() {
@@ -567,7 +587,7 @@ pub(crate) fn inspect_with(
                 }
                 t
             });
-            (solid, topo)
+            (solid, topo, op_warnings)
         }
         _ => {
             let res = build_located_with_cache_opt(
@@ -577,7 +597,7 @@ pub(crate) fn inspect_with(
                 allow_empty,
                 Some(&cache.siblings),
             );
-            let (b, cached_topo, _reused, scope) = match res {
+            let (b, cached_topo, _reused, scope, op_warnings) = match res {
                 Ok(ok) => ok,
                 Err(err) => {
                     if let Some(inc) = cache.incremental.as_deref_mut() {
@@ -593,7 +613,7 @@ pub(crate) fn inspect_with(
                 }
                 t
             });
-            (b, topo)
+            (b, topo, op_warnings)
         }
     };
     if let Some(inc) = cache.incremental.as_deref_mut() {
@@ -635,7 +655,7 @@ pub(crate) fn inspect_with(
             diameters: Vec::new(),
         });
     }
-    Ok(b)
+    Ok((b, op_warnings))
 }
 
 #[cfg(test)]

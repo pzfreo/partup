@@ -393,8 +393,8 @@ fn start_and_reversed_end_holes_on_xz_and_yz_match_back_and_left() {
         xz_world_and_frames.frames["f_back"].origin
     );
 
-    // 6. Repeated circular blind pockets cut upward from `xy` bottom: `circular_floors` and
-    //    `Statement::Drill` must both negate `v` (Y), never `u` (X).
+    // 6. Repeated circular blind pockets cut upward from `xy` bottom: both `sketch on plate.bottom`
+    //    and `hole(wells.floor, ...)` use local `(+X, -Y)` (#235).
     let up_pockets = build(
         r#"partdown 2 part "up_pockets" {
   sketch s on xy { r = rect(40, 30) }
@@ -405,7 +405,7 @@ fn start_and_reversed_end_holes_on_xz_and_yz_match_back_and_left() {
     both = c1 + c2
   }
   wells = cut(p, depth: 3)
-  bores = hole(wells.floor, at: [[-10, -6], [10, -6]], d: 4)
+  bores = hole(wells.floor, at: [[-10, 6], [10, 6]], d: 4)
 }"#,
     )
     .unwrap();

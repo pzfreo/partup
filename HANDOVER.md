@@ -1,5 +1,10 @@
 # PartUp and partdown-conformance handover
 
+## Right-handed named-face sketch frames & disjoint sketch cut warnings (#235, #236, post-0.2.17)
+
+- **Right-handed named-face sketch frames (`src/eval.rs`, `#235`)**: Added `mirror_section` (covering all `ir::Section` variants with exact CCW/CW loop and arc preservation) and applied it to `Statement::Sketch` (both `outline()` boundary and evaluated section) and face-sketch `Statement::Sweep` revolutions whenever `Support::Face(_)` faces the negative principal direction (`sign < 0.`: `bottom` `(+X, -Y)`, `left` `(-Y, +Z)`, `back` `(-X, +Z)`), matching `hole()` across all six cardinal faces in both Partdown 2 and Partdown 3.
+- **Disjoint sketch cut warnings (`src/lib.rs`, `src/cache.rs`, `src/step.rs`, `src/step/support.rs`, `src/eval.rs`, `src/diagnostics.rs`, `src/main.rs`, `#236`)**: Added `BuildWarning` on `Compiled::warnings()` (preserved across `IncrementalCache` and `SupportCache`) and exact `cut_missed_stock` detection (zero surviving feature faces + disjoint AABBs or strict `Meeting::Apart` via `springrep::overlap::between`, in both single and batched `Operation::Sweep` cuts) so disjoint sketch cuts emit located `file:line:col` warnings on stderr and JSON `warnings[]` while keeping exit code `0` and staying quiet on real/tiny cuts. Verified in `tests/face_frames_and_warnings.rs` and `tests/support_outline.rs`.
+
 ## Mixed arc/spline paths, grazing strokes, closed revolution shells, thickened STEP surfaces, and multi-solid spline junctions (#211, #219, #227, #228, #229, post-0.2.17)
 
 - **Closed revolution shells (`src/step/revolve.rs`, `src/step.rs`, `#211`)**: Added `revolve::closed_shell_cavity` computing the exact inward-parallel 2D meridian cavity for full-turn line-and-arc revolutions (including tangent two-arc sphere + spindle-torus egg profiles meeting at pointed poles) as a fallback when `springrep::edit::shell` cannot offset a singular pole.

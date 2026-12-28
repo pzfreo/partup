@@ -27,6 +27,20 @@ fn from_error(file: &Path, source: &str, code: &str, err: &partup::Error) -> Val
         diagnostic(&path, code, err.message()).remove(0)
     }
 }
+pub fn format_warning(file: &Path, source: &str, warning: &partup::BuildWarning) -> String {
+    let pos = warning.byte.and_then(|b| {
+        partup::Error::model("")
+            .with_byte(b)
+            .location()
+            .resolve_line_col(source)
+    });
+    if let Some((line, col)) = pos {
+        format!("{}:{line}:{col}: {}", file.display(), warning.message)
+    } else {
+        format!("{}: {}", file.display(), warning.message)
+    }
+}
+
 pub fn model(file: &Path, source: &str, error: &partup::Error) -> Failure {
     let code = if error.kind() == partup::ErrorKind::Syntax {
         "E_SYNTAX"

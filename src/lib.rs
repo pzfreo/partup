@@ -44,24 +44,47 @@ pub use step::{UuidPolicy, export_ap242, export_ap242_with_uuids, export_step};
 #[cfg(feature = "ap242")]
 mod ap242;
 
+/// A nonfatal build diagnostic attached to an optional source byte offset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildWarning {
+    pub message: String,
+    pub byte: Option<usize>,
+}
+
 /// An evaluated Partdown model paired with its built B-rep solid so callers can
 /// inspect, render, and export without rebuilding geometry from scratch.
 pub struct Compiled {
     model: Model,
     solid: springrep::topo::Brep,
+    warnings: Vec<BuildWarning>,
 }
 
 impl std::fmt::Debug for Compiled {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Compiled")
             .field("model", &self.model)
+            .field("warnings", &self.warnings)
             .finish_non_exhaustive()
     }
 }
 
 impl Compiled {
-    pub(crate) fn new(model: Model, solid: springrep::topo::Brep) -> Self {
-        Self { model, solid }
+    pub(crate) fn new(
+        model: Model,
+        solid: springrep::topo::Brep,
+        warnings: Vec<BuildWarning>,
+    ) -> Self {
+        Self {
+            model,
+            solid,
+            warnings,
+        }
+    }
+
+    /// Nonfatal build warnings emitted during compilation (for example, a
+    /// disjoint sketch cut that left the stock unchanged).
+    pub fn warnings(&self) -> &[BuildWarning] {
+        &self.warnings
     }
 
     /// Borrow the evaluated Partdown IR model.

@@ -1409,3 +1409,12 @@ Source-only syntax and defect observations tracked in PartUp issues [#211](https
 - **#229**: Multi-solid Boolean operations (such as a spline branch tube bridging disjoint flange pads and a curved spline header tube) fold single-solid Booleans sequentially using exact set-algebra associativity/distributivity when the combined multi-solid Boolean fails.
 
 All geometry, analytic volume/dimension checks, STEP round-trips, and negative diagnostic controls are derived independently and verified with original minimal fixtures in `tests/curves_shells_thicken.rs`.
+
+### Right-handed named-face sketch frames and disjoint sketch cut warnings (#235, #236, 2026-12-28)
+
+Source-only placement observations and CLI usability diagnostics tracked in PartUp issues [#235](https://github.com/pzfreo/partup/issues/235) and [#236](https://github.com/pzfreo/partup/issues/236) (accessed 2026-12-28 UTC, no external design text or STEP files copied):
+
+- **#235**: Named-face sketches (`sketch s on body.<face>`) use the same right-handed outward-normal local frame as `hole(body.<face>, ...)` across all six cardinal faces: `top` `(+X, +Y)`, `bottom` `(+X, -Y)`, `right` `(+Y, +Z)`, `left` `(-Y, +Z)`, `front` `(+X, +Z)`, and `back` `(-X, +Z)` (matching both Partdown 2 and Partdown 3 hole controls and the four public placement references cited in `#235`). Applies uniformly to cuts, additions, `outline()` boundaries, and face-sketch revolutions.
+- **#236**: Nonfatal CLI/library build warning (`BuildWarning`) naming the feature and source `file:line:col` when an ordinary subtractive sketch cut (`cut(...)`) is strictly disjoint from stock and leaves it unchanged, while keeping exit code `0`, preserving intentional no-op cuts, and staying silent on real cuts (including tiny corner nicks).
+
+Verified with 36 six-face hole/cut/addition controls, asymmetric arc/spline/`outline()` checks, and CLI/cache warning tests in `tests/face_frames_and_warnings.rs` and `tests/support_outline.rs`.
