@@ -57,7 +57,7 @@ fn help(cmd: &str) -> Result<(), String> {
             "Usage: partup heal INPUT.step -o OUTPUT.step [--force] [--json] [--tolerance MM] [--max-move MM] [--strict] [--max-import-bytes N]\n\nRun opt-in geometric/topological STEP repair passes, write a healed AP214 STEP file, and report before/after audit results.\n  -o, --output PATH      Destination path for the healed AP214 STEP file (required)\n  --force                Replace an existing regular output file after success\n  --tolerance MM         Initial sewing tolerance for open-shell fallback (default 0.001 mm)\n  --max-move MM          Maximum allowed geometric displacement in mm (default 0.5 mm)\n  --strict               Exit non-zero if post-export round-trip audit still finds fatal defects"
         ),
         "render" => println!(
-            "Usage: partup render FILE [-o OUTPUT.png] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--json] [--force] [--set NAME=VALUE]...\n\nWrite a 768 × 768 orthographic preview for a .part, .asm, or .step file. Use --force to replace an existing output.\n  --view VIEW          Camera preset: iso (default), iso-back, iso-bottom, front, back, right, left, top, bottom, sheet\n  --clip SPEC          Section half-space clip [+-]x|y|z[=<mm>] (repeatable; defaults to keeping <= offset)\n  --focus X,Y,Z        Frame tightly around [X,Y,Z] within --radius R (with ~15% padding)\n  --radius R           Half-extent radius in mm for --focus (positive)\n  --box X0,Y0,Z0,X1,Y1,Z1\n                       Frame tightly around an explicit 3D bounding box (with ~15% padding)\n  --edges / --no-edges Show or hide visible B-rep feature-edge overlays (default on for orthographic/sheet views)"
+            "Usage: partup render FILE [-o OUTPUT.png] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--line-art] [--grid] [--mm-per-px VAL] [--json] [--force] [--set NAME=VALUE]...\n\nWrite a 768 × 768 orthographic preview for a .part, .asm, or .step file. Use --force to replace an existing output.\n  --view VIEW          Camera preset: iso (default), iso-back, iso-bottom, front, back, right, left, top, bottom, sheet\n  --clip SPEC          Section half-space clip [+-]x|y|z[=<mm>] (repeatable; defaults to keeping <= offset)\n  --focus X,Y,Z        Frame tightly around [X,Y,Z] within --radius R (with ~15% padding)\n  --radius R           Half-extent radius in mm for --focus (positive)\n  --box X0,Y0,Z0,X1,Y1,Z1\n                       Frame tightly around an explicit 3D bounding box (with ~15% padding)\n  --edges / --no-edges Show or hide visible B-rep feature-edge overlays (default on for orthographic/sheet/line-art/hidden-lines views)\n  --hidden-lines       Draw occluded B-rep feature edges as dashed hidden lines\n  --line-art           White-background technical line-art mode (silhouettes and feature edges without shaded fill)\n  --grid               Draw calibrated world-space orthographic grid and scale bar\n  --mm-per-px VAL      Lock exact orthographic scale in mm per output pixel (and draw scale bar)"
         ),
         "info" => println!(
             "Usage: partup info FILE [--slices AXIS[:COUNT]] [--set NAME=VALUE]... [--json]\n\nShow the resolved dimensions, bounding box, volume, solid count, parameters and ranges for a .part, .asm, or .step file.\n  --slices AXIS[:COUNT]  Sample cross-section areas along x, y, or z (default {} stations)\n  --json                 Emit machine-readable output.",
@@ -70,10 +70,10 @@ fn help(cmd: &str) -> Result<(), String> {
             "Usage: partup survey FILE [--part N] [--set NAME=VALUE]... [--json]\n\nRecognize holes, bosses, pockets, slots, fillets, chamfers, repeated patterns and AP242 semantic PMI in plain terms for a .step, .part, or .asm file.\n  --part N             Select 0-based part definition in a multi-part STEP file"
         ),
         "diff" => println!(
-            "Usage: partup diff FILE_A FILE_B [--set NAME=VALUE]... [--json]\n\nCompare volume, bounding box, analytic surfaces, ranked feature/spatial differences (largest first), and AP242 PMI between two .step, .part, or .asm files."
+            "Usage: partup diff FILE_A FILE_B [--render OUTPUT.png] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--grid] [--mm-per-px VAL] [--force] [--set NAME=VALUE]... [--json]\n\nCompare volume, bounding box, analytic surfaces, ranked feature/spatial differences (largest first), and AP242 PMI between two .step, .part, or .asm files.\n  --render PATH        Write a visual geometric diff PNG (unchanged gray, added green, removed red)\n  --view VIEW          Camera preset for --render (default: iso; supports sheet, front, top, right, etc.)\n  --clip SPEC          Section clip for --render (repeatable)\n  --focus X,Y,Z        Close-up focus center for --render (requires --radius R)\n  --radius R           Half-extent radius in mm for --focus\n  --box X0,Y0,Z0,X1,Y1,Z1\n                       Close-up 3D bounding box for --render\n  --edges / --no-edges Toggle B-rep feature-edge overlay for --render\n  --hidden-lines       Draw occluded B-rep feature edges as dashed hidden lines in --render\n  --grid               Draw calibrated orthographic grid and scale bar in --render\n  --mm-per-px VAL      Lock exact orthographic scale in mm/px for --render\n  --force              Replace an existing regular --render output file"
         ),
         "build" => println!(
-            "Usage: partup build FILE [--json] [--force] [-o OUTPUT.step] [--verify] [--render OUTPUT.png] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--max-import-bytes N] [--set NAME=VALUE]... [--ap242] [--no-uuids | --uuid-namespace UUID]\n\n  -o, --output PATH      Write STEP to PATH (default: FILE with .step extension)\n  --verify               Round-trip readback and strict B-rep/mesh validity audit of the exported STEP\n  --render PATH          Also write a PNG preview from the same built B-rep\n  --view VIEW            Camera preset for --render\n  --clip SPEC            Section clip for --render (repeatable)\n  --focus X,Y,Z          Close-up focus center for --render (requires --radius R)\n  --radius R             Half-extent radius in mm for --focus\n  --box X0,Y0,Z0,X1,Y1,Z1\n                         Close-up 3D bounding box for --render\n  --edges / --no-edges   Toggle B-rep feature-edge overlay for --render\n  --ap242                Request AP242 even without manufacturing data\n  --no-uuids             Omit stable AP242 identifiers\n  --uuid-namespace UUID  Use this part namespace and select AP242\n\nUse --force to replace an existing output after success. Geometry defaults to AP214. PMI selects AP242.\nAssembly files produce a flat AP214 snapshot of the declared pose."
+            "Usage: partup build FILE [--json] [--force] [-o OUTPUT.step] [--verify] [--render OUTPUT.png] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--line-art] [--grid] [--mm-per-px VAL] [--max-import-bytes N] [--set NAME=VALUE]... [--ap242] [--no-uuids | --uuid-namespace UUID]\n\n  -o, --output PATH      Write STEP to PATH (default: FILE with .step extension)\n  --verify               Round-trip readback and strict B-rep/mesh validity audit of the exported STEP\n  --render PATH          Also write a PNG preview from the same built B-rep\n  --view VIEW            Camera preset for --render\n  --clip SPEC            Section clip for --render (repeatable)\n  --focus X,Y,Z          Close-up focus center for --render (requires --radius R)\n  --radius R             Half-extent radius in mm for --focus\n  --box X0,Y0,Z0,X1,Y1,Z1\n                         Close-up 3D bounding box for --render\n  --edges / --no-edges   Toggle B-rep feature-edge overlay for --render\n  --hidden-lines         Draw occluded B-rep feature edges as dashed hidden lines in --render\n  --line-art             White-background technical line-art mode for --render\n  --grid                 Draw calibrated orthographic grid and scale bar in --render\n  --mm-per-px VAL        Lock exact orthographic scale in mm/px for --render\n  --ap242                Request AP242 even without manufacturing data\n  --no-uuids             Omit stable AP242 identifiers\n  --uuid-namespace UUID  Use this part namespace and select AP242\n\nUse --force to replace an existing output after success. Geometry defaults to AP214. PMI selects AP242.\nAssembly files produce a flat AP214 snapshot of the declared pose."
         ),
         "example" => {
             println!(
@@ -105,6 +105,10 @@ struct Options {
     focus_box: Option<partup::RenderFocus>,
     render_focus: Option<partup::RenderFocus>,
     render_edges: Option<bool>,
+    render_hidden_lines: bool,
+    render_line_art: bool,
+    render_grid: bool,
+    render_mm_per_px: Option<f64>,
     render_output: Option<PathBuf>,
     slices: Option<(partup::ClipAxis, usize)>,
     inspect: partup::InspectOptions,
@@ -214,22 +218,28 @@ fn options() -> Result<Option<Options>, String> {
                     partup::UuidPolicy::Namespace(value.into_string().map_err(|_| "invalid UUID")?)
                 };
             }
-            "--render" if o.cmd == "build" && o.render_output.is_none() => {
+            "--render"
+                if matches!(o.cmd.as_str(), "build" | "diff") && o.render_output.is_none() =>
+            {
                 o.render_output = Some(
                     args.next()
                         .ok_or("expected output PNG path after --render")?
                         .into(),
                 );
             }
-            "--force" if matches!(o.cmd.as_str(), "build" | "render" | "heal") && !o.force => {
+            "--force"
+                if matches!(o.cmd.as_str(), "build" | "render" | "heal" | "diff") && !o.force =>
+            {
                 o.force = true
             }
-            "--view" if matches!(o.cmd.as_str(), "render" | "build") && o.view.is_none() => {
+            "--view"
+                if matches!(o.cmd.as_str(), "render" | "build" | "diff") && o.view.is_none() =>
+            {
                 let value = args.next().ok_or("expected view preset after --view")?;
                 let spec = value.to_str().ok_or("invalid view preset")?;
                 o.view = Some(partup::RenderView::parse(spec).map_err(|e| e.to_string())?);
             }
-            "--clip" if matches!(o.cmd.as_str(), "render" | "build") => {
+            "--clip" if matches!(o.cmd.as_str(), "render" | "build" | "diff") => {
                 let value = args.next().ok_or("expected clip spec after --clip")?;
                 let spec = value.to_str().ok_or("invalid clip spec")?;
                 let clip = partup::ClipPlane::parse(spec).map_err(|e| e.to_string())?;
@@ -249,13 +259,17 @@ fn options() -> Result<Option<Options>, String> {
             "--cones" if o.cmd == "inspect" && !o.inspect.cones => o.inspect.cones = true,
             "--tori" if o.cmd == "inspect" && !o.inspect.tori => o.inspect.tori = true,
             "--focus"
-                if matches!(o.cmd.as_str(), "render" | "build") && o.focus_point.is_none() =>
+                if matches!(o.cmd.as_str(), "render" | "build" | "diff")
+                    && o.focus_point.is_none() =>
             {
                 let value = args.next().ok_or("expected X,Y,Z after --focus")?;
                 let spec = value.to_str().ok_or("invalid --focus coordinates")?;
                 o.focus_point = Some(parse_point3(spec)?);
             }
-            "--box" if matches!(o.cmd.as_str(), "render" | "build") && o.focus_box.is_none() => {
+            "--box"
+                if matches!(o.cmd.as_str(), "render" | "build" | "diff")
+                    && o.focus_box.is_none() =>
+            {
                 let value = args
                     .next()
                     .ok_or("expected X0,Y0,Z0,X1,Y1,Z1 after --box")?;
@@ -264,14 +278,48 @@ fn options() -> Result<Option<Options>, String> {
                     Some(partup::RenderFocus::parse_box(spec).map_err(|e| e.to_string())?);
             }
             "--edges"
-                if matches!(o.cmd.as_str(), "render" | "build") && o.render_edges.is_none() =>
+                if matches!(o.cmd.as_str(), "render" | "build" | "diff")
+                    && o.render_edges.is_none() =>
             {
                 o.render_edges = Some(true);
             }
             "--no-edges"
-                if matches!(o.cmd.as_str(), "render" | "build") && o.render_edges.is_none() =>
+                if matches!(o.cmd.as_str(), "render" | "build" | "diff")
+                    && o.render_edges.is_none() =>
             {
                 o.render_edges = Some(false);
+            }
+            "--hidden-lines"
+                if matches!(o.cmd.as_str(), "render" | "build" | "diff")
+                    && !o.render_hidden_lines =>
+            {
+                o.render_hidden_lines = true;
+            }
+            "--line-art" if matches!(o.cmd.as_str(), "render" | "build") && !o.render_line_art => {
+                o.render_line_art = true;
+            }
+            "--grid" if matches!(o.cmd.as_str(), "render" | "build" | "diff") && !o.render_grid => {
+                o.render_grid = true;
+            }
+            "--mm-per-px"
+                if matches!(o.cmd.as_str(), "render" | "build" | "diff")
+                    && o.render_mm_per_px.is_none() =>
+            {
+                let value = args
+                    .next()
+                    .ok_or("expected positive mm/px scale after --mm-per-px")?;
+                let spec = value.to_str().ok_or("invalid --mm-per-px value")?;
+                let v = spec
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite() && (1e-9..=1e9).contains(n))
+                    .ok_or_else(|| {
+                        format!(
+                            "expected finite scale within 1e-9..=1e9 after --mm-per-px, got '{spec}'"
+                        )
+                    })?;
+                o.render_mm_per_px = Some(v);
             }
             "--near" if o.cmd == "inspect" && o.near_point.is_none() => {
                 let value = args.next().ok_or("expected X,Y,Z after --near")?;
@@ -279,7 +327,7 @@ fn options() -> Result<Option<Options>, String> {
                 o.near_point = Some(parse_point3(spec)?);
             }
             "--radius"
-                if matches!(o.cmd.as_str(), "inspect" | "render" | "build")
+                if matches!(o.cmd.as_str(), "inspect" | "render" | "build" | "diff")
                     && o.near_radius.is_none() =>
             {
                 let value = args.next().ok_or("expected radius in mm after --radius")?;
@@ -461,19 +509,21 @@ fn options() -> Result<Option<Options>, String> {
             return Err("heal requires -o OUTPUT.step".into());
         }
     }
-    if o.cmd == "build"
+    if matches!(o.cmd.as_str(), "build" | "diff")
         && o.render_output.is_none()
         && (o.view.is_some()
             || !o.clips.is_empty()
             || o.focus_point.is_some()
             || o.focus_box.is_some()
             || o.near_radius.is_some()
-            || o.render_edges.is_some())
+            || o.render_edges.is_some()
+            || o.render_hidden_lines
+            || o.render_line_art
+            || o.render_grid
+            || o.render_mm_per_px.is_some()
+            || (o.cmd == "diff" && o.force))
     {
-        return Err(
-            "--view, --clip, --focus, --box, --radius, and --edges on build require --render PATH"
-                .into(),
-        );
+        return Err(format!("render options on {} require --render PATH", o.cmd));
     }
     if o.cmd == "inspect" {
         match (o.near_point, o.near_radius) {
@@ -482,7 +532,7 @@ fn options() -> Result<Option<Options>, String> {
             (None, Some(_)) => return Err("--radius requires --near X,Y,Z".into()),
             (None, None) => {}
         }
-    } else if matches!(o.cmd.as_str(), "render" | "build") {
+    } else if matches!(o.cmd.as_str(), "render" | "build" | "diff") {
         if o.focus_box.is_some() && (o.focus_point.is_some() || o.near_radius.is_some()) {
             return Err("--box cannot be combined with --focus or --radius".into());
         }
@@ -535,7 +585,36 @@ fn options() -> Result<Option<Options>, String> {
     {
         return Err("--render path must differ from STEP output path".into());
     }
+    if o.cmd == "diff"
+        && let Some(render_out) = &o.render_output
+    {
+        let same_path = |target: &Path| {
+            render_out == target
+                || matches!(
+                    (canonical_target(render_out), canonical_target(target)),
+                    (Some(a), Some(b)) if a == b
+                )
+        };
+        if same_path(&o.input) || o.input_b.as_deref().is_some_and(same_path) {
+            return Err("--render path must differ from input file paths".into());
+        }
+    }
     Ok(Some(o))
+}
+
+impl Options {
+    fn render_options(&self) -> partup::RenderOptions {
+        partup::RenderOptions {
+            view: self.view.unwrap_or_default(),
+            clips: self.clips.clone(),
+            focus: self.render_focus,
+            edges: self.render_edges,
+            hidden_lines: self.render_hidden_lines,
+            line_art: self.render_line_art,
+            grid: self.render_grid,
+            mm_per_px: self.render_mm_per_px,
+        }
+    }
 }
 
 struct InfoReport<'a> {
@@ -858,6 +937,7 @@ fn print_diff(
     file_b: &Path,
     diff: &partup::DiffReport,
     #[cfg(feature = "survey")] ranked: Option<&partup::RankedDiffReport>,
+    render_output: Option<(&Path, &partup::RenderOptions)>,
     warnings: &[String],
     as_json: bool,
 ) {
@@ -868,7 +948,6 @@ fn print_diff(
     let unchanged = diff.unchanged;
 
     if as_json {
-        #[cfg_attr(not(feature = "survey"), allow(unused_mut))]
         let mut payload = json!({
             "ok": true,
             "command": "diff",
@@ -886,18 +965,32 @@ fn print_diff(
             "warnings": warnings,
             "errors": [],
         });
+        let map = payload.as_object_mut().unwrap();
         #[cfg(feature = "survey")]
         if let Some(r) = ranked {
-            payload
-                .as_object_mut()
-                .unwrap()
-                .insert("analysis".into(), cli_survey::ranked_diff_json(r));
+            map.insert("analysis".into(), cli_survey::ranked_diff_json(r));
+        }
+        if let Some((path, ro)) = render_output {
+            map.insert("render_output".into(), json!(path.to_string_lossy()));
+            map.insert("view".into(), json!(ro.view.as_str()));
+            if !ro.clips.is_empty() {
+                map.insert(
+                    "clips".into(),
+                    json!(ro.clips.iter().map(|c| c.to_spec()).collect::<Vec<_>>()),
+                );
+            }
+            if let Some(mpp) = ro.mm_per_px {
+                map.insert("mm_per_px".into(), json!(mpp));
+            }
         }
         println!("{payload}");
         return;
     }
     if unchanged {
         println!("Unchanged ({} vs {})", file_a.display(), file_b.display());
+        if let Some((path, _)) = render_output {
+            println!("Wrote {}", path.display());
+        }
         return;
     }
     println!(
@@ -929,6 +1022,9 @@ fn print_diff(
         for s in &diff.added_surfaces {
             println!("    + {}", s.summary);
         }
+    }
+    if let Some((path, _)) = render_output {
+        println!("Wrote {}", path.display());
     }
 }
 
@@ -1270,10 +1366,27 @@ fn run(o: &Options) -> Result<bool, Failure> {
     if o.cmd == "diff" {
         let mut warnings = Vec::new();
         let b_path = o.input_b.as_ref().unwrap();
+        let ro = o.render_options();
+        let render_pending = o
+            .render_output
+            .as_ref()
+            .map(|p| output::Pending::new(p, &o.input, o.force))
+            .transpose()?;
         let a = load_any(&o.input, &o.overrides, compile_opts, &mut warnings, o.json)?;
         let b = load_any(b_path, &o.overrides, compile_opts, &mut warnings, o.json)?;
         let diff = partup::diff_solids(a.as_solid_ref(), b.as_solid_ref())
             .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?;
+        if let Some(pending) = render_pending {
+            let rendered = partup::render_diff_report(a.as_solid_ref(), b.as_solid_ref(), &ro)
+                .map_err(|e| diagnostic(&o.input, "E_RENDER", e))?;
+            for w in &rendered.warnings {
+                if !o.json {
+                    eprintln!("warning: {w}");
+                }
+                warnings.push(w.clone());
+            }
+            pending.publish(&rendered.png)?;
+        }
         #[cfg(feature = "survey")]
         let ranked = match (a.step_bytes(), b.step_bytes()) {
             (Ok(sa), Ok(sb)) => match partup::diff_step_bytes_ranked(&sa, &sb) {
@@ -1302,6 +1415,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
             &diff,
             #[cfg(feature = "survey")]
             ranked.as_ref(),
+            o.render_output.as_deref().map(|p| (p, &ro)),
             &warnings,
             o.json,
         );
@@ -1344,12 +1458,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
         warnings.push(s.to_owned());
     };
     let render_err = |e: partup::Error| diagnostic(&o.input, "E_RENDER", e);
-    let ro = partup::RenderOptions {
-        view: o.view.unwrap_or_default(),
-        clips: o.clips.clone(),
-        focus: o.render_focus,
-        edges: o.render_edges,
-    };
+    let ro = o.render_options();
 
     if is_step_path(&o.input) {
         let bytes = read_step_file(&o.input, o.max_import_bytes)?;
@@ -1423,6 +1532,12 @@ fn run(o: &Options) -> Result<bool, Failure> {
                     "clips".into(),
                     json!(ro.clips.iter().map(|c| c.to_spec()).collect::<Vec<_>>()),
                 );
+            }
+            if let Some(mpp) = ro.mm_per_px {
+                payload
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("mm_per_px".into(), json!(mpp));
             }
             println!("{payload}");
         } else if let Some(path) = &o.output {
@@ -1747,6 +1862,9 @@ fn run(o: &Options) -> Result<bool, Failure> {
                     "clips".into(),
                     json!(ro.clips.iter().map(|c| c.to_spec()).collect::<Vec<_>>()),
                 );
+            }
+            if let Some(mpp) = ro.mm_per_px {
+                map.insert("mm_per_px".into(), json!(mpp));
             }
         }
         println!("{payload}");

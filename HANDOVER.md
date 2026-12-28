@@ -1,5 +1,10 @@
 # PartUp and partdown-conformance handover
 
+## Orthographic line-art, hidden lines, calibrated scale/grid, and visual diff rendering (#208 part 1, post-0.2.16)
+
+- **Technical line-art, hidden-line, grid, and exact-scale rendering (`src/render.rs`, `src/main.rs`, `#208`)**: Extended `RenderOptions` and `partup render` / `partup build --render` with `--line-art` (crisp white-background technical drawing silhouettes and feature edges without shaded fill), `--hidden-lines` (dashed occluded B-rep feature edges drawn before visible edges), `--grid` (world-aligned 1-2-5 mm orthographic coordinate grid + calibrated scale bar), and `--mm-per-px VAL` (exact locked pixel scale + scale bar, reported in `--json`), preserving byte-identical default `iso` output.
+- **Visual geometric diff rendering (`src/render.rs`, `src/inspect.rs`, `src/lib.rs`, `src/main.rs`, `#208`)**: Added `partup::render_diff_report` and `partup diff A B --render PATH` (supporting `--view`, `--clip`, `--focus`/`--radius`, `--box`, `--edges`/`--no-edges`, `--hidden-lines`, `--grid`, `--mm-per-px`, and `--force`) using pixel-exact shared-camera Z-buffer diffing (neutral gray unchanged, emerald green added, coral-red removed, with grazing-angle tolerance, feature-edge overlays, and color legend). Verified in `src/render.rs` and `tests/preview.rs`.
+
 ## PartUp 0.2.16
 
 Patch release from main through 69d1446. See CHANGELOG.md for rounded `edges(near:)` witnesses (`#201`), transverse start-cap drilling orientation (`#202`), optional `countersink_angle:` (`#203`), arc-closed path sliver tolerance (`#205`), compact multi-turn circular helical sweeps and sibling `Brep` caching (`#206`), and coaxial spheroid double-cover `project_near` matching with coedge-UV off-seam revolution guards (`#200`). The 0.3.0 milestone remains separate.

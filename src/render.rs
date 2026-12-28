@@ -9,10 +9,21 @@ use std::io::Write;
 const SIZE: usize = 768;
 const PANEL_SIZE: usize = SIZE / 2;
 const BG: [u8; 3] = [246, 248, 250];
+const WHITE_BG: [u8; 3] = [255, 255, 255];
 const OUTLINE: [u8; 3] = [26, 57, 82];
+const LINE_ART_INK: [u8; 3] = [20, 32, 46];
+const LINE_ART_CAP: [u8; 3] = [234, 238, 242];
+const HIDDEN_SHADED_RGB: [u8; 3] = [110, 128, 146];
+const HIDDEN_LINE_ART_RGB: [u8; 3] = [148, 158, 170];
+const GRID_MINOR_RGB: [u8; 3] = [224, 230, 236];
+const GRID_AXIS_RGB: [u8; 3] = [188, 198, 210];
 const SURFACE_RGB: [f64; 3] = [91., 171., 217.];
 const CUT_RGB: [f64; 3] = [214., 128., 84.];
 const BACKFACE_RGB: [f64; 3] = [68., 118., 150.];
+const DIFF_UNCHANGED_RGB: [f64; 3] = [178., 185., 194.];
+const DIFF_ADDED_RGB: [f64; 3] = [44., 178., 110.];
+const DIFF_REMOVED_RGB: [f64; 3] = [224., 72., 66.];
+const DIFF_REMOVED_GHOST_RGB: [f64; 3] = [232., 102., 94.];
 const BORDER_RGB: [u8; 3] = [180, 190, 200];
 const LABEL_RGB: [u8; 3] = [44, 62, 80];
 
@@ -489,9 +500,19 @@ pub struct RenderOptions {
     pub focus: Option<RenderFocus>,
     /// Optional B-rep feature-edge overlay override.
     /// When `None`, edges are drawn automatically on orthographic views (`front`, `back`,
-    /// `right`, `left`, `top`, `bottom`, `sheet`) and omitted on isometric views for
-    /// backward-compatible default output.
+    /// `right`, `left`, `top`, `bottom`, `sheet`) and in `line_art`/`hidden_lines` modes,
+    /// and omitted on default isometric views for backward-compatible output.
     pub edges: Option<bool>,
+    /// Draw occluded B-rep feature edges as dashed faint hidden lines.
+    pub hidden_lines: bool,
+    /// Render crisp white-background technical line art (silhouettes + feature edges)
+    /// without shaded surface fill.
+    pub line_art: bool,
+    /// Draw a calibrated world-space coordinate grid (on orthographic views) and scale bar.
+    pub grid: bool,
+    /// Optional exact scale in millimetres per output pixel (positive and finite).
+    /// When set, overrides auto-fit framing and draws a scale bar.
+    pub mm_per_px: Option<f64>,
 }
 
 /// Result of rendering a preview image, including any non-fatal fallback warnings.
@@ -654,6 +675,23 @@ pub(crate) fn render_report(body: &Brep, options: &RenderOptions) -> Result<Rend
         png,
         warnings: mesh.warnings,
     })
+}
+
+/// Render a visual geometric diff PNG comparing solid `a` (baseline) against solid `b`
+/// (candidate): unchanged surfaces render neutrally, added material (`B \ A`) highlights
+/// in green, and removed material (`A \ B`) highlights in coral-red.
+pub(crate) fn render_diff_report(
+    a: &Brep,
+    b: &Brep,
+    options: &RenderOptions,
+) -> Result<RenderOutput> {
+    validate_render_options(options)?;
+    let pa = tessellate_body_with_fallback(a)?;
+    let pb = tessellate_body_with_fallback(b)?;
+    let mut warnings = pa.warnings.clone();
+    warnings.extend(pb.warnings.iter().cloned());
+    let png = render_diff_meshes(&pa, &pb, options)?;
+    Ok(RenderOutput { png, warnings })
 }
 
 fn unwrap_periodic(prev: f64, val: f64, period: Option<f64>) -> f64 {
@@ -1135,6 +1173,48 @@ fn clip_segment_against_clips(mut a: Vec3, mut b: Vec3, clips: &[ClipPlane]) -> 
     Some([a, b])
 }
 
+fn validate_render_options(options: &RenderOptions) -> Result<()> {
+    if let Some(focus) = options.focus {
+        match focus {
+            RenderFocus::PointRadius { center, radius } => {
+                RenderFocus::point_radius(center, radius)?;
+            }
+            RenderFocus::Box { min, max } => {
+                RenderFocus::from_box(min, max)?;
+            }
+        }
+    }
+    if let Some(mm_per_px) = options.mm_per_px
+        && !(mm_per_px.is_finite() && (1e-9..=1e9).contains(&mm_per_px))
+    {
+        return Err(Error::usage(format!(
+            "mm-per-px must be finite and within 1e-9..=1e9, got {mm_per_px}"
+        )));
+    }
+    Ok(())
+}
+
+fn clip_preview_edges(
+    edge_segments: &[[Vec3; 2]],
+    cut_caps: &[CutCap],
+    clips: &[ClipPlane],
+) -> Vec<[Vec3; 2]> {
+    let mut out = Vec::with_capacity(edge_segments.len());
+    for &[a, b] in edge_segments {
+        if let Some(seg) = clip_segment_against_clips(a, b, clips) {
+            out.push(seg);
+        }
+    }
+    for cap in cut_caps {
+        for &[a, b] in cap.points_3d.as_chunks::<2>().0 {
+            if let Some(seg) = clip_segment_against_clips(a, b, clips) {
+                out.push(seg);
+            }
+        }
+    }
+    out
+}
+
 fn render_mesh(
     vertices: &[Vec3],
     triangles: &[[u32; 3]],
@@ -1146,17 +1226,7 @@ fn render_mesh(
             return Err(Error::render("invalid mesh index"));
         }
     }
-    if let Some(focus) = options.focus {
-        // Validate caller-constructed RenderFocus values cleanly.
-        match focus {
-            RenderFocus::PointRadius { center, radius } => {
-                RenderFocus::point_radius(center, radius)?;
-            }
-            RenderFocus::Box { min, max } => {
-                RenderFocus::from_box(min, max)?;
-            }
-        }
-    }
+    validate_render_options(options)?;
     let clips = dedup_clips(&options.clips)?;
     let clipped_storage;
     let (verts, tris, cut_caps): (&[Vec3], &[[u32; 3]], Vec<CutCap>) = if clips.is_empty() {
@@ -1172,36 +1242,28 @@ fn render_mesh(
     let active_edges: &[[Vec3; 2]] = if clips.is_empty() {
         edge_segments
     } else {
-        let mut out = Vec::with_capacity(edge_segments.len());
-        for &[a, b] in edge_segments {
-            if let Some(seg) = clip_segment_against_clips(a, b, &clips) {
-                out.push(seg);
-            }
-        }
-        for cap in &cut_caps {
-            for &[a, b] in cap.points_3d.as_chunks::<2>().0 {
-                if let Some(seg) = clip_segment_against_clips(a, b, &clips) {
-                    out.push(seg);
-                }
-            }
-        }
-        clipped_edges_storage = out;
+        clipped_edges_storage = clip_preview_edges(edge_segments, &cut_caps, &clips);
         &clipped_edges_storage
     };
     if options.view == RenderView::Sheet {
         render_sheet(verts, tris, active_edges, &cut_caps, &clips, options)
     } else {
-        let show_edges = options
-            .edges
-            .unwrap_or_else(|| options.view.is_orthographic());
+        let show_edges = options.edges.unwrap_or_else(|| {
+            options.view.is_orthographic() || options.line_art || options.hidden_lines
+        });
         let pixels = rasterize_panel(
             verts,
             tris,
-            if show_edges { active_edges } else { &[] },
+            if show_edges || options.hidden_lines {
+                active_edges
+            } else {
+                &[]
+            },
             &cut_caps,
             &clips,
             options.view,
-            options.focus,
+            options,
+            show_edges,
             SIZE,
         )?;
         encode_rgb(SIZE, SIZE, &pixels).map_err(|e| Error::render(e.to_string()))
@@ -1500,6 +1562,9 @@ fn row_span(
 /// Liang-Barsky clip of a 2D segment `(a, b)` against `[0, lim] × [0, lim]`.
 /// Returns clipped `(t0, t1)` in `[0, 1]` when any portion enters the viewport.
 fn clip_2d_viewport(a: Vec3, b: Vec3, lim: f64) -> Option<(f64, f64)> {
+    if !(a.x.is_finite() && a.y.is_finite() && b.x.is_finite() && b.y.is_finite()) {
+        return None;
+    }
     let dx = b.x - a.x;
     let dy = b.y - a.y;
     let mut t0 = 0.0_f64;
@@ -1527,6 +1592,500 @@ fn clip_2d_viewport(a: Vec3, b: Vec3, lim: f64) -> Option<(f64, f64)> {
     (t0 <= t1).then_some((t0, t1))
 }
 
+fn blend_rgb(dst: [u8; 3], src: [u8; 3], alpha: f64) -> [u8; 3] {
+    let inv = 1.0 - alpha;
+    [
+        (dst[0] as f64 * inv + src[0] as f64 * alpha).round() as u8,
+        (dst[1] as f64 * inv + src[1] as f64 * alpha).round() as u8,
+        (dst[2] as f64 * inv + src[2] as f64 * alpha).round() as u8,
+    ]
+}
+
+fn nice_step_mm(target: f64) -> f64 {
+    if !(target.is_finite() && target > 0.0) {
+        return 1.0;
+    }
+    let exp = target.log10().floor();
+    let base = 10.0_f64.powf(exp);
+    let frac = target / base;
+    let mult = if frac <= 1.0 {
+        1.0
+    } else if frac <= 2.0 {
+        2.0
+    } else if frac <= 5.0 {
+        5.0
+    } else {
+        10.0
+    };
+    mult * base
+}
+
+/// Largest `{1, 2, 5} × 10^k <= target`, guaranteeing `bar_px ∈ [0.4 * max_px, max_px]`.
+fn nice_step_floor_mm(target: f64) -> Option<f64> {
+    if !(target.is_finite() && target > 0.0) {
+        return None;
+    }
+    let exp = target.log10().floor();
+    let base = 10.0_f64.powf(exp);
+    if !(base.is_finite() && base > 0.0) {
+        return None;
+    }
+    let frac = target / base;
+    let mult = if frac >= 5.0 {
+        5.0
+    } else if frac >= 2.0 {
+        2.0
+    } else {
+        1.0
+    };
+    let step = mult * base;
+    (step.is_finite() && step > 0.0).then_some(step)
+}
+
+fn format_mm_label(mm: f64) -> Option<String> {
+    if !(mm.is_finite() && (1e-4..1e9).contains(&mm)) {
+        return None;
+    }
+    if mm >= 0.5 && (mm - mm.round()).abs() < 1e-6 {
+        Some(format!("{}MM", mm.round() as i64))
+    } else if mm >= 0.01 {
+        let s = format!("{mm:.2}");
+        let s = s.trim_end_matches('0').trim_end_matches('.');
+        (!s.is_empty()).then(|| format!("{s}MM"))
+    } else {
+        let s = format!("{mm:.4}");
+        let s = s.trim_end_matches('0').trim_end_matches('.');
+        (!s.is_empty()).then(|| format!("{s}MM"))
+    }
+}
+
+fn compute_camera_fit(
+    points: &[Vec3],
+    project: &impl Fn(Vec3) -> Vec3,
+    focus: Option<RenderFocus>,
+    mm_per_px: Option<f64>,
+    panel_size: usize,
+) -> Result<(f64, f64, f64)> {
+    let n = 2 * panel_size;
+    let (cx, cy, auto_scale) = if let Some(target) = focus {
+        let corners = target.corners().map(project);
+        let lo_x = corners.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+        let hi_x = corners
+            .iter()
+            .map(|p| p.x)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let lo_y = corners.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+        let hi_y = corners
+            .iter()
+            .map(|p| p.y)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let cx = (lo_x + hi_x) * 0.5;
+        let cy = (lo_y + hi_y) * 0.5;
+        let span_xy = (hi_x - lo_x).max(hi_y - lo_y);
+        let scale = n as f64 / (span_xy * 1.15);
+        (cx, cy, scale)
+    } else {
+        let bounds = |f: fn(&Vec3) -> f64| {
+            let lo = points.iter().map(f).fold(f64::INFINITY, f64::min);
+            let hi = points.iter().map(f).fold(f64::NEG_INFINITY, f64::max);
+            ((lo + hi) * 0.5, hi - lo)
+        };
+        let (cx, w) = bounds(|p| p.x);
+        let (cy, h) = bounds(|p| p.y);
+        let scale = n as f64 * 0.88 / w.max(h);
+        (cx, cy, scale)
+    };
+    let scale = if let Some(mpp) = mm_per_px {
+        // 2x supersampling: 1 output pixel = 2 subpixels = `mpp` mm.
+        2.0 / mpp
+    } else {
+        auto_scale
+    };
+    if !(cx.is_finite() && cy.is_finite() && scale.is_finite() && scale > 0.) {
+        return Err(Error::render("empty preview"));
+    }
+    Ok((cx, cy, scale))
+}
+
+fn draw_orthographic_grid(
+    colors: &mut [[u8; 3]],
+    depth: &[f64],
+    n: usize,
+    cx: f64,
+    cy: f64,
+    scale: f64,
+) {
+    let half = (n / 2) as f64;
+    let mm_per_px = 2.0 / scale;
+    let target = mm_per_px * 44.0;
+    if !(target.is_finite() && target > 0.0) {
+        return;
+    }
+    let step_mm = nice_step_mm(target);
+    if !(step_mm.is_finite() && step_mm > 0.0) {
+        return;
+    }
+    let sx_min = cx - half / scale;
+    let sx_max = cx + half / scale;
+    let sy_min = cy - half / scale;
+    let sy_max = cy + half / scale;
+    if !(sx_min.is_finite() && sx_max.is_finite() && sy_min.is_finite() && sy_max.is_finite()) {
+        return;
+    }
+
+    const MAX_EXACT_INT: f64 = (1i64 << 52) as f64;
+    let n_lim = n as f64 + 2.0;
+
+    let kx0_f = (sx_min / step_mm).floor();
+    let kx1_f = (sx_max / step_mm).ceil();
+    if kx0_f.is_finite()
+        && kx1_f.is_finite()
+        && kx1_f >= kx0_f
+        && (kx1_f - kx0_f) <= 256.0
+        && kx0_f.abs() <= MAX_EXACT_INT
+        && kx1_f.abs() <= MAX_EXACT_INT
+    {
+        for k in (kx0_f as i64)..=(kx1_f as i64) {
+            let gx = k as f64 * step_mm;
+            let px_f = ((gx - cx) * scale + half).round();
+            if !px_f.is_finite() || px_f < -2.0 || px_f > n_lim {
+                continue;
+            }
+            let px = px_f as isize;
+            let color = if k == 0 {
+                GRID_AXIS_RGB
+            } else {
+                GRID_MINOR_RGB
+            };
+            for dx in 0..=1isize {
+                let xx = px + dx;
+                if xx < 0 || xx >= n as isize {
+                    continue;
+                }
+                let x = xx as usize;
+                for y in 0..n {
+                    let idx = y * n + x;
+                    if !depth[idx].is_finite() {
+                        colors[idx] = color;
+                    }
+                }
+            }
+        }
+    }
+
+    let ky0_f = (sy_min / step_mm).floor();
+    let ky1_f = (sy_max / step_mm).ceil();
+    if ky0_f.is_finite()
+        && ky1_f.is_finite()
+        && ky1_f >= ky0_f
+        && (ky1_f - ky0_f) <= 256.0
+        && ky0_f.abs() <= MAX_EXACT_INT
+        && ky1_f.abs() <= MAX_EXACT_INT
+    {
+        for k in (ky0_f as i64)..=(ky1_f as i64) {
+            let gy = k as f64 * step_mm;
+            let py_f = ((gy - cy) * scale + half).round();
+            if !py_f.is_finite() || py_f < -2.0 || py_f > n_lim {
+                continue;
+            }
+            let py = py_f as isize;
+            let color = if k == 0 {
+                GRID_AXIS_RGB
+            } else {
+                GRID_MINOR_RGB
+            };
+            for dy in 0..=1isize {
+                let yy = py + dy;
+                if yy < 0 || yy >= n as isize {
+                    continue;
+                }
+                let row = yy as usize * n;
+                for x in 0..n {
+                    let idx = row + x;
+                    if !depth[idx].is_finite() {
+                        colors[idx] = color;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_edge_overlay(
+    colors: &mut [[u8; 3]],
+    depth: &[f64],
+    edge_segments: &[[Vec3; 2]],
+    project: &impl Fn(Vec3) -> Vec3,
+    cx: f64,
+    cy: f64,
+    scale: f64,
+    n: usize,
+    panel_size: usize,
+    outline_gap: f64,
+    visible_ink: [u8; 3],
+    hidden_rgb: [u8; 3],
+    hidden_alpha: f64,
+    draw_visible: bool,
+    draw_hidden: bool,
+    visible_mask: Option<&[bool]>,
+) {
+    if edge_segments.is_empty() || !(draw_visible || draw_hidden) {
+        return;
+    }
+    let half = panel_size as f64;
+    let lim = (n - 1) as f64;
+    let depth_bias = 1.0 * (panel_size as f64 / SIZE as f64).max(0.5);
+
+    // Draw hidden dashes into a coverage mask first so overlapping 2x2 brushes blend once
+    // at exact `hidden_alpha`, and visible edges always paint cleanly on top.
+    if draw_hidden {
+        let mut hidden_mask = vec![false; n * n];
+        let mut running_px = 0.0_f64;
+        let mut prev_end: Option<Vec3> = None;
+        for &[p0, p1] in edge_segments {
+            let a = (project(p0) - Vec3::new(cx, cy, 0.)) * scale + Vec3::new(half, half, 0.);
+            let b = (project(p1) - Vec3::new(cx, cy, 0.)) * scale + Vec3::new(half, half, 0.);
+            if !(a.z.is_finite() && b.z.is_finite()) {
+                prev_end = None;
+                running_px = 0.0;
+                continue;
+            }
+            if prev_end.is_none_or(|pe| pe.dist(p0) > 1e-9) {
+                running_px = 0.0;
+            }
+            let full_len_px = (b.x - a.x).hypot(b.y - a.y) * 0.5;
+            let seg_start_px = running_px;
+            if full_len_px.is_finite() {
+                running_px += full_len_px;
+            }
+            prev_end = Some(p1);
+
+            let Some((t0, t1)) = clip_2d_viewport(a, b, lim) else {
+                continue;
+            };
+            let s0 = a + (b - a) * t0;
+            let s1 = a + (b - a) * t1;
+            let steps = (s1.x - s0.x).abs().max((s1.y - s0.y).abs()).ceil().max(1.) as usize;
+            let steps = steps.min(n * 2);
+            for step in 0..=steps {
+                let t = step as f64 / steps as f64;
+                let dist_px = seg_start_px + (t0 + t * (t1 - t0)) * full_len_px;
+                if !dist_px.is_finite() || (dist_px % 10.0) >= 5.0 {
+                    continue;
+                }
+                let q = s0 + (s1 - s0) * t;
+                let ix = (q.x - 0.5).floor() as isize;
+                let iy = (q.y - 0.5).floor() as isize;
+                let cx_i = q.x.floor() as isize;
+                let cy_i = q.y.floor() as isize;
+                if cx_i < 0 || cy_i < 0 || cx_i >= n as isize || cy_i >= n as isize {
+                    continue;
+                }
+                let idx = cy_i as usize * n + cx_i as usize;
+                let center_d = depth[idx];
+                if !center_d.is_finite() {
+                    continue;
+                }
+                let mut ref_depth = center_d;
+                let x_lo = (cx_i - 1).max(0) as usize;
+                let x_hi = (cx_i + 1).min(n as isize - 1) as usize;
+                let y_lo = (cy_i - 1).max(0) as usize;
+                let y_hi = (cy_i + 1).min(n as isize - 1) as usize;
+                for yy in y_lo..=y_hi {
+                    for xx in x_lo..=x_hi {
+                        let d = depth[yy * n + xx];
+                        if d.is_finite() && (center_d - d).abs() <= outline_gap {
+                            ref_depth = ref_depth.min(d);
+                        }
+                    }
+                }
+                if q.z + depth_bias >= ref_depth {
+                    continue;
+                }
+                for dy in 0..=1isize {
+                    let yy = iy + dy;
+                    if yy < 0 || yy >= n as isize {
+                        continue;
+                    }
+                    for dx in 0..=1isize {
+                        let xx = ix + dx;
+                        if xx < 0 || xx >= n as isize {
+                            continue;
+                        }
+                        hidden_mask[yy as usize * n + xx as usize] = true;
+                    }
+                }
+            }
+        }
+        for (c, &covered) in colors.iter_mut().zip(&hidden_mask) {
+            if covered {
+                *c = blend_rgb(*c, hidden_rgb, hidden_alpha);
+            }
+        }
+    }
+
+    if draw_visible {
+        for &[p0, p1] in edge_segments {
+            let a = (project(p0) - Vec3::new(cx, cy, 0.)) * scale + Vec3::new(half, half, 0.);
+            let b = (project(p1) - Vec3::new(cx, cy, 0.)) * scale + Vec3::new(half, half, 0.);
+            if !(a.z.is_finite() && b.z.is_finite()) {
+                continue;
+            }
+            let Some((t0, t1)) = clip_2d_viewport(a, b, lim) else {
+                continue;
+            };
+            let s0 = a + (b - a) * t0;
+            let s1 = a + (b - a) * t1;
+            let steps = (s1.x - s0.x).abs().max((s1.y - s0.y).abs()).ceil().max(1.) as usize;
+            let steps = steps.min(n * 2);
+            for step in 0..=steps {
+                let t = step as f64 / steps as f64;
+                let q = s0 + (s1 - s0) * t;
+                let ix = (q.x - 0.5).floor() as isize;
+                let iy = (q.y - 0.5).floor() as isize;
+                let cx_i = q.x.floor() as isize;
+                let cy_i = q.y.floor() as isize;
+                if cx_i < 0 || cy_i < 0 || cx_i >= n as isize || cy_i >= n as isize {
+                    continue;
+                }
+                let idx = cy_i as usize * n + cx_i as usize;
+                let center_d = depth[idx];
+                if center_d.is_finite() {
+                    let mut ref_depth = center_d;
+                    let x_lo = (cx_i - 1).max(0) as usize;
+                    let x_hi = (cx_i + 1).min(n as isize - 1) as usize;
+                    let y_lo = (cy_i - 1).max(0) as usize;
+                    let y_hi = (cy_i + 1).min(n as isize - 1) as usize;
+                    for yy in y_lo..=y_hi {
+                        for xx in x_lo..=x_hi {
+                            let d = depth[yy * n + xx];
+                            if d.is_finite() && (center_d - d).abs() <= outline_gap {
+                                ref_depth = ref_depth.min(d);
+                            }
+                        }
+                    }
+                    if q.z + depth_bias < ref_depth {
+                        continue;
+                    }
+                } else if visible_mask.is_some() {
+                    continue;
+                }
+                for dy in 0..=1isize {
+                    let yy = iy + dy;
+                    if yy < 0 || yy >= n as isize {
+                        continue;
+                    }
+                    for dx in 0..=1isize {
+                        let xx = ix + dx;
+                        if xx < 0 || xx >= n as isize {
+                            continue;
+                        }
+                        let k = yy as usize * n + xx as usize;
+                        if visible_mask.is_none_or(|m| m[k]) {
+                            colors[k] = visible_ink;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn draw_scale_bar(pixels: &mut [[u8; 3]], width: usize, height: usize, scale: f64) {
+    let mm_per_px = 2.0 / scale;
+    let max_bar_px = (width / 3).clamp(48, 160) as f64;
+    let Some(bar_mm) = nice_step_floor_mm(mm_per_px * max_bar_px) else {
+        return;
+    };
+    let bar_px = (bar_mm / mm_per_px).round();
+    if !(bar_px.is_finite() && bar_px >= 8.0 && bar_px <= width.saturating_sub(28) as f64) {
+        return;
+    }
+    let Some(label) = format_mm_label(bar_mm) else {
+        return;
+    };
+    let bar_len = bar_px as usize;
+    let margin = 12usize;
+    if width < bar_len + margin * 2 || height < 30 {
+        return;
+    }
+    let x1 = width - margin;
+    let x0 = x1 - bar_len;
+    let y_bar = height - margin;
+    let label_w = label.len().saturating_mul(7).saturating_sub(2);
+    let lx = x1
+        .saturating_sub(label_w)
+        .min(x0 + bar_len.saturating_sub(label_w) / 2);
+
+    // Subtle translucent plate behind scale bar and label for readability over geometry.
+    let bx0 = x0.min(lx).saturating_sub(5);
+    let bx1 = (x1 + 4).min(width - 1);
+    let by0 = y_bar.saturating_sub(15);
+    let by1 = (y_bar + 4).min(height - 1);
+    for y in by0..=by1 {
+        for x in bx0..=bx1 {
+            let idx = y * width + x;
+            pixels[idx] = blend_rgb(pixels[idx], WHITE_BG, 0.78);
+        }
+    }
+    for x in x0..=x1 {
+        pixels[y_bar * width + x] = LABEL_RGB;
+        if y_bar > 0 {
+            pixels[(y_bar - 1) * width + x] = LABEL_RGB;
+        }
+    }
+    for dy in 0..=4usize {
+        if let Some(y) = y_bar.checked_sub(dy) {
+            pixels[y * width + x0] = LABEL_RGB;
+            pixels[y * width + x1] = LABEL_RGB;
+        }
+    }
+    let ly = y_bar.saturating_sub(12);
+    draw_label(pixels, width, lx, ly, &label);
+}
+
+fn draw_diff_legend(canvas: &mut [[u8; 3]], width: usize, height: usize) {
+    let entries: [([u8; 3], &str); 3] = [
+        (DIFF_ADDED_RGB.map(|v| (v * 0.85) as u8), "+ADD"),
+        (DIFF_REMOVED_RGB.map(|v| (v * 0.85) as u8), "-REM"),
+        (DIFF_UNCHANGED_RGB.map(|v| (v * 0.85) as u8), "SAME"),
+    ];
+    let box_w = 166usize;
+    let box_h = 19usize;
+    if width < box_w + 12 || height < box_h + 12 {
+        return;
+    }
+    let x0 = width - box_w - 8;
+    let y0 = 6usize;
+    for y in y0..y0 + box_h {
+        for x in x0..x0 + box_w {
+            let idx = y * width + x;
+            canvas[idx] = blend_rgb(canvas[idx], WHITE_BG, 0.86);
+        }
+    }
+    for x in x0..x0 + box_w {
+        canvas[y0 * width + x] = BORDER_RGB;
+        canvas[(y0 + box_h - 1) * width + x] = BORDER_RGB;
+    }
+    for y in y0..y0 + box_h {
+        canvas[y * width + x0] = BORDER_RGB;
+        canvas[y * width + (x0 + box_w - 1)] = BORDER_RGB;
+    }
+    let mut cx = x0 + 6;
+    let ty = y0 + 6;
+    for (swatch, text) in entries {
+        for dy in 0..7 {
+            for dx in 0..7 {
+                canvas[(ty + dy) * width + (cx + dx)] = swatch;
+            }
+        }
+        cx += 10;
+        draw_label(canvas, width, cx, ty, text);
+        cx += text.len() * 7 + 16;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn rasterize_panel(
     vertices: &[Vec3],
@@ -1535,7 +2094,8 @@ fn rasterize_panel(
     cut_caps: &[CutCap],
     clips: &[ClipPlane],
     preset: RenderView,
-    focus: Option<RenderFocus>,
+    options: &RenderOptions,
+    show_edges: bool,
     panel_size: usize,
 ) -> Result<Vec<[u8; 3]>> {
     let n = 2 * panel_size;
@@ -1554,45 +2114,26 @@ fn rasterize_panel(
         )
     };
     let mut points: Vec<_> = vertices.iter().map(|&p| project(p)).collect();
-    let (cx, cy, scale) = if let Some(target) = focus {
-        let corners = target.corners().map(project);
-        let lo_x = corners.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
-        let hi_x = corners
-            .iter()
-            .map(|p| p.x)
-            .fold(f64::NEG_INFINITY, f64::max);
-        let lo_y = corners.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
-        let hi_y = corners
-            .iter()
-            .map(|p| p.y)
-            .fold(f64::NEG_INFINITY, f64::max);
-        let cx = (lo_x + hi_x) * 0.5;
-        let cy = (lo_y + hi_y) * 0.5;
-        let span_xy = (hi_x - lo_x).max(hi_y - lo_y);
-        // ~15% padding around the requested focus region.
-        let scale = n as f64 / (span_xy * 1.15);
-        (cx, cy, scale)
-    } else {
-        let bounds = |f: fn(&Vec3) -> f64| {
-            let lo = points.iter().map(f).fold(f64::INFINITY, f64::min);
-            let hi = points.iter().map(f).fold(f64::NEG_INFINITY, f64::max);
-            ((lo + hi) * 0.5, hi - lo)
-        };
-        let (cx, w) = bounds(|p| p.x);
-        let (cy, h) = bounds(|p| p.y);
-        let scale = n as f64 * 0.88 / w.max(h);
-        (cx, cy, scale)
-    };
-    if !(scale.is_finite() && scale > 0.) {
-        return Err(Error::render("empty preview"));
-    }
+    let (cx, cy, scale) = compute_camera_fit(
+        &points,
+        &project,
+        options.focus,
+        options.mm_per_px,
+        panel_size,
+    )?;
     let half = panel_size as f64;
     for p in &mut points {
         *p = (*p - Vec3::new(cx, cy, 0.)) * scale + Vec3::new(half, half, 0.);
     }
 
+    let bg_color = if options.line_art { WHITE_BG } else { BG };
+    let ink_color = if options.line_art {
+        LINE_ART_INK
+    } else {
+        OUTLINE
+    };
     let mut depth = vec![f64::NEG_INFINITY; n * n];
-    let mut colors = vec![BG; n * n];
+    let mut colors = vec![bg_color; n * n];
     let has_clips = !clips.is_empty();
     let light = Vec3::new(-0.42, -0.72, 0.55);
 
@@ -1601,17 +2142,22 @@ fn rasterize_panel(
         let u = b - a;
         let v = c - a;
         let normal = u.cross(v);
-        if normal.z.abs() < 1e-10 {
+        let normal_norm = normal.norm();
+        if !(normal.z.is_finite() && normal.z.abs() >= 1e-10 && normal_norm.is_finite()) {
             continue;
         }
-        let n_screen = normal * (normal.z.signum() / normal.norm());
-        let shade = 0.48 + 0.52 * n_screen.dot(light).max(0.);
-        let base_rgb = if has_clips && normal.z > 0. {
-            BACKFACE_RGB
+        let color = if options.line_art {
+            WHITE_BG
         } else {
-            SURFACE_RGB
+            let n_screen = normal * (normal.z.signum() / normal_norm);
+            let shade = 0.48 + 0.52 * n_screen.dot(light).max(0.);
+            let base_rgb = if has_clips && normal.z > 0. {
+                BACKFACE_RGB
+            } else {
+                SURFACE_RGB
+            };
+            base_rgb.map(|t| (t * shade) as u8)
         };
-        let color = base_rgb.map(|t| (t * shade) as u8);
         let range = |x: f64, y: f64, z: f64| {
             let lo = x.min(y).min(z);
             let hi = x.max(y).max(z);
@@ -1694,9 +2240,13 @@ fn rasterize_panel(
             continue;
         }
 
-        let n_screen = Vec3::new(n_dot_r, -n_dot_u, n_dot_v);
-        let shade = 0.48 + 0.52 * n_screen.dot(light).max(0.);
-        let cap_color = CUT_RGB.map(|t| (t * shade) as u8);
+        let cap_color = if options.line_art {
+            LINE_ART_CAP
+        } else {
+            let n_screen = Vec3::new(n_dot_r, -n_dot_u, n_dot_v);
+            let shade = 0.48 + 0.52 * n_screen.dot(light).max(0.);
+            CUT_RGB.map(|t| (t * shade) as u8)
+        };
 
         for j in y0..y1 {
             let sy = (j as f64 + 0.5 - half) / scale + cy;
@@ -1729,70 +2279,386 @@ fn rasterize_panel(
         return Err(Error::render("no visible faces"));
     }
 
+    if options.grid && preset.is_orthographic() {
+        draw_orthographic_grid(&mut colors, &depth, n, cx, cy, scale);
+    }
+
     let outline_gap = 6. * (panel_size as f64 / SIZE as f64);
 
-    // Optional depth-tested B-rep feature-edge overlay onto the 2x supersampled color buffer.
-    if !edge_segments.is_empty() {
-        let lim = (n - 1) as f64;
-        let depth_bias = 1.0 * (panel_size as f64 / SIZE as f64).max(0.5);
-        for &[p0, p1] in edge_segments {
-            let a = (project(p0) - Vec3::new(cx, cy, 0.)) * scale + Vec3::new(half, half, 0.);
-            let b = (project(p1) - Vec3::new(cx, cy, 0.)) * scale + Vec3::new(half, half, 0.);
-            let Some((t0, t1)) = clip_2d_viewport(a, b, lim) else {
-                continue;
-            };
-            let s0 = a + (b - a) * t0;
-            let s1 = a + (b - a) * t1;
-            let steps = (s1.x - s0.x).abs().max((s1.y - s0.y).abs()).ceil().max(1.) as usize;
-            let steps = steps.min(n * 2);
-            for step in 0..=steps {
-                let t = step as f64 / steps as f64;
-                let q = s0 + (s1 - s0) * t;
-                let ix = (q.x - 0.5).floor() as isize;
-                let iy = (q.y - 0.5).floor() as isize;
-                let cx_i = q.x.floor() as isize;
-                let cy_i = q.y.floor() as isize;
-                if cx_i < 0 || cy_i < 0 || cx_i >= n as isize || cy_i >= n as isize {
+    // Optional depth-tested B-rep feature-edge overlay (dashed hidden lines + crisp visible edges).
+    let (hidden_rgb, hidden_alpha) = if options.line_art {
+        (HIDDEN_LINE_ART_RGB, 0.72)
+    } else {
+        (HIDDEN_SHADED_RGB, 0.55)
+    };
+    draw_edge_overlay(
+        &mut colors,
+        &depth,
+        edge_segments,
+        &project,
+        cx,
+        cy,
+        scale,
+        n,
+        panel_size,
+        outline_gap,
+        ink_color,
+        hidden_rgb,
+        hidden_alpha,
+        show_edges,
+        options.hidden_lines,
+        None,
+    );
+
+    let mut pixels = Vec::with_capacity(panel_size * panel_size);
+    for y in (0..n).step_by(2) {
+        for x in (0..n).step_by(2) {
+            let k = y * n + x;
+            let mut rgb = [0u16; 3];
+            for i in [k, k + 1, k + n, k + n + 1] {
+                let outline = depth[i].is_finite()
+                    && i > n
+                    && i + n < n * n
+                    && [i - 1, i + 1, i - n, i + n]
+                        .iter()
+                        .any(|&j| depth[i] - depth[j] > outline_gap);
+                let c = if outline { ink_color } else { colors[i] };
+                for ch in 0..3 {
+                    rgb[ch] += u16::from(c[ch]);
+                }
+            }
+            pixels.push(rgb.map(|v| (v / 4) as u8));
+        }
+    }
+    if options.grid || options.mm_per_px.is_some() {
+        draw_scale_bar(&mut pixels, panel_size, panel_size, scale);
+    }
+    Ok(pixels)
+}
+
+struct SurfaceBuffer {
+    depth: Vec<f64>,
+    shade: Vec<f64>,
+    nz: Vec<f64>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rasterize_surface_buffer(
+    vertices: &[Vec3],
+    triangles: &[[u32; 3]],
+    cut_caps: &[CutCap],
+    clips: &[ClipPlane],
+    project: &impl Fn(Vec3) -> Vec3,
+    r_hat: Vec3,
+    u_hat: Vec3,
+    v_hat: Vec3,
+    cx: f64,
+    cy: f64,
+    scale: f64,
+    panel_size: usize,
+) -> SurfaceBuffer {
+    let n = 2 * panel_size;
+    let half = panel_size as f64;
+    let light = Vec3::new(-0.42, -0.72, 0.55);
+    let points: Vec<Vec3> = vertices
+        .iter()
+        .map(|&p| (project(p) - Vec3::new(cx, cy, 0.)) * scale + Vec3::new(half, half, 0.))
+        .collect();
+
+    let mut depth = vec![f64::NEG_INFINITY; n * n];
+    let mut shade = vec![0.75_f64; n * n];
+    let mut nz = vec![1.0_f64; n * n];
+
+    for &triangle in triangles {
+        let [a, b, c] = triangle.map(|i| points[i as usize]);
+        let u = b - a;
+        let v = c - a;
+        let normal = u.cross(v);
+        let normal_norm = normal.norm();
+        if !(normal.z.is_finite() && normal.z.abs() >= 1e-10 && normal_norm.is_finite()) {
+            continue;
+        }
+        let n_screen = normal * (normal.z.signum() / normal_norm);
+        let tri_shade = 0.48 + 0.52 * n_screen.dot(light).max(0.);
+        let tri_nz = n_screen.z.abs();
+        let range = |x: f64, y: f64, z: f64| {
+            let lo = x.min(y).min(z);
+            let hi = x.max(y).max(z);
+            if hi <= 0. || lo >= n as f64 {
+                0..0
+            } else {
+                (lo.max(0.) as usize)..(hi.ceil() as usize).min(n)
+            }
+        };
+        let columns = range(a.x, b.x, c.x);
+        if columns.is_empty() {
+            continue;
+        }
+        let rows = range(a.y, b.y, c.y);
+        if rows.is_empty() {
+            continue;
+        }
+        let sign = normal.z.signum();
+        let edges = [(a, u * sign), (b, (c - b) * sign), (c, (a - c) * sign)];
+        let margin = 1e-10 * normal.z.abs() + 64. * f64::EPSILON * (n * n) as f64;
+        for j in rows {
+            let mut span = columns.clone();
+            if span.len() > 16 {
+                span = row_span(span, &edges, j as f64 + 0.5, margin);
+            }
+            for i in span {
+                let dx = i as f64 + 0.5 - a.x;
+                let dy = j as f64 + 0.5 - a.y;
+                let s = (dx * v.y - dy * v.x) / normal.z;
+                let t = (dy * u.x - dx * u.y) / normal.z;
+                if s.min(t) < -1e-10 || s + t > 1. + 1e-10 {
                     continue;
                 }
-                let idx = cy_i as usize * n + cx_i as usize;
-                // Sample only continuous 3x3 neighbors within `outline_gap` of `depth[idx]`
-                // so step drops / hole rims cannot expose hidden back-side edges.
-                let center_d = depth[idx];
-                if center_d.is_finite() {
-                    let mut ref_depth = center_d;
-                    let x_lo = (cx_i - 1).max(0) as usize;
-                    let x_hi = (cx_i + 1).min(n as isize - 1) as usize;
-                    let y_lo = (cy_i - 1).max(0) as usize;
-                    let y_hi = (cy_i + 1).min(n as isize - 1) as usize;
-                    for yy in y_lo..=y_hi {
-                        for xx in x_lo..=x_hi {
-                            let d = depth[yy * n + xx];
-                            if d.is_finite() && (center_d - d).abs() <= outline_gap {
-                                ref_depth = ref_depth.min(d);
-                            }
-                        }
-                    }
-                    if q.z + depth_bias < ref_depth {
-                        continue;
-                    }
-                }
-                // Stamp a centered 2x2 brush in the 2x supersampled buffer -> crisp 1px antialiased line.
-                for dy in 0..=1isize {
-                    let yy = iy + dy;
-                    if yy < 0 || yy >= n as isize {
-                        continue;
-                    }
-                    for dx in 0..=1isize {
-                        let xx = ix + dx;
-                        if xx < 0 || xx >= n as isize {
-                            continue;
-                        }
-                        colors[yy as usize * n + xx as usize] = OUTLINE;
-                    }
+                let k = j * n + i;
+                let z = a.z + s * u.z + t * v.z;
+                if z > depth[k] {
+                    depth[k] = z;
+                    shade[k] = tri_shade;
+                    nz[k] = tri_nz;
                 }
             }
         }
+    }
+
+    for cap in cut_caps {
+        let n_world = cap.plane.normal();
+        let n_dot_v = n_world.dot(v_hat);
+        if n_dot_v <= 1e-10 {
+            continue;
+        }
+        let n_dot_r = n_world.dot(r_hat);
+        let n_dot_u = n_world.dot(u_hat);
+        let d_plane = if cap.plane.keep_negative {
+            cap.plane.offset
+        } else {
+            -cap.plane.offset
+        };
+        let mut min_x = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for &p in &cap.points_3d {
+            let q = (project(p) - Vec3::new(cx, cy, 0.)) * scale + Vec3::new(half, half, 0.);
+            min_x = min_x.min(q.x);
+            max_x = max_x.max(q.x);
+            min_y = min_y.min(q.y);
+            max_y = max_y.max(q.y);
+        }
+        let x0 = (min_x.floor().max(0.) as usize).min(n);
+        let x1 = (max_x.ceil().max(0.) as usize).min(n);
+        let y0 = (min_y.floor().max(0.) as usize).min(n);
+        let y1 = (max_y.ceil().max(0.) as usize).min(n);
+        if x0 >= x1 || y0 >= y1 {
+            continue;
+        }
+        let n_screen = Vec3::new(n_dot_r, -n_dot_u, n_dot_v);
+        let cap_shade = 0.48 + 0.52 * n_screen.dot(light).max(0.);
+        let cap_nz = n_dot_v.abs();
+        for j in y0..y1 {
+            let sy = (j as f64 + 0.5 - half) / scale + cy;
+            for i in x0..x1 {
+                let sx = (i as f64 + 0.5 - half) / scale + cx;
+                let sz = (d_plane - sx * n_dot_r + sy * n_dot_u) / n_dot_v;
+                let z_buf = sz * scale;
+                let k = j * n + i;
+                if z_buf <= depth[k] + 1e-6 {
+                    continue;
+                }
+                let p = r_hat * sx - u_hat * sy + v_hat * sz;
+                if clips
+                    .iter()
+                    .any(|&other| other != cap.plane && other.signed_distance(p) > 1e-9)
+                {
+                    continue;
+                }
+                let v = p.dot(cap.e2);
+                let row = band(v, cap.uv_bounds, cap.bands.len());
+                if winding_nonzero(&cap.bands[row], cap.uv_bounds, p.dot(cap.e1), v) {
+                    depth[k] = z_buf;
+                    shade[k] = cap_shade;
+                    nz[k] = cap_nz;
+                }
+            }
+        }
+    }
+
+    SurfaceBuffer { depth, shade, nz }
+}
+
+struct DiffScene<'a> {
+    verts_a: &'a [Vec3],
+    tris_a: &'a [[u32; 3]],
+    edges_a: &'a [[Vec3; 2]],
+    caps_a: &'a [CutCap],
+    verts_b: &'a [Vec3],
+    tris_b: &'a [[u32; 3]],
+    edges_b: &'a [[Vec3; 2]],
+    caps_b: &'a [CutCap],
+    clips: &'a [ClipPlane],
+    world_span: f64,
+}
+
+fn rasterize_diff_panel(
+    scene: &DiffScene<'_>,
+    preset: RenderView,
+    options: &RenderOptions,
+    show_edges: bool,
+    panel_size: usize,
+) -> Result<Vec<[u8; 3]>> {
+    let n = 2 * panel_size;
+    let (view, right) = preset.camera();
+    let up = view.cross(right);
+    let right_norm = right.norm();
+    let up_norm = up.norm();
+    let view_norm = view.norm();
+    let r_hat = right * (1. / right_norm);
+    let u_hat = up * (1. / up_norm);
+    let v_hat = view * (1. / view_norm);
+
+    let project = |p: Vec3| {
+        Vec3::new(
+            p.dot(right) / right_norm,
+            -p.dot(up) / up_norm,
+            p.dot(view) / view_norm,
+        )
+    };
+    let mut union_pts = Vec::with_capacity(scene.verts_a.len() + scene.verts_b.len());
+    union_pts.extend(scene.verts_a.iter().map(|&p| project(p)));
+    union_pts.extend(scene.verts_b.iter().map(|&p| project(p)));
+    let (cx, cy, scale) = compute_camera_fit(
+        &union_pts,
+        &project,
+        options.focus,
+        options.mm_per_px,
+        panel_size,
+    )?;
+
+    let buf_a = rasterize_surface_buffer(
+        scene.verts_a,
+        scene.tris_a,
+        scene.caps_a,
+        scene.clips,
+        &project,
+        r_hat,
+        u_hat,
+        v_hat,
+        cx,
+        cy,
+        scale,
+        panel_size,
+    );
+    let buf_b = rasterize_surface_buffer(
+        scene.verts_b,
+        scene.tris_b,
+        scene.caps_b,
+        scene.clips,
+        &project,
+        r_hat,
+        u_hat,
+        v_hat,
+        cx,
+        cy,
+        scale,
+        panel_size,
+    );
+
+    let z_tol_world = (scene.world_span / 1200.0).max(1e-3);
+    let z_tol = (z_tol_world * scale).max(0.75);
+    let mut depth = vec![f64::NEG_INFINITY; n * n];
+    let mut colors = vec![BG; n * n];
+    let mut removed_mask = vec![false; n * n];
+    let mut any_visible = false;
+
+    for k in 0..(n * n) {
+        let da = buf_a.depth[k];
+        let db = buf_b.depth[k];
+        match (da.is_finite(), db.is_finite()) {
+            (false, false) => {}
+            (false, true) => {
+                any_visible = true;
+                depth[k] = db;
+                colors[k] = DIFF_ADDED_RGB.map(|c| (c * buf_b.shade[k]) as u8);
+            }
+            (true, false) => {
+                any_visible = true;
+                depth[k] = da;
+                removed_mask[k] = true;
+                colors[k] = DIFF_REMOVED_GHOST_RGB.map(|c| (c * buf_a.shade[k]) as u8);
+            }
+            (true, true) => {
+                any_visible = true;
+                let nz_min = buf_a.nz[k].min(buf_b.nz[k]).max(0.15);
+                let grazing = (1.0 / nz_min).min(4.0);
+                let tol = z_tol * grazing;
+                if (db - da).abs() <= tol {
+                    depth[k] = db;
+                    colors[k] = DIFF_UNCHANGED_RGB.map(|c| (c * buf_b.shade[k]) as u8);
+                } else if db > da + tol {
+                    depth[k] = db;
+                    colors[k] = DIFF_ADDED_RGB.map(|c| (c * buf_b.shade[k]) as u8);
+                } else {
+                    depth[k] = db;
+                    removed_mask[k] = true;
+                    colors[k] = DIFF_REMOVED_RGB.map(|c| (c * buf_b.shade[k]) as u8);
+                }
+            }
+        }
+    }
+    if !any_visible {
+        return Err(Error::render("no visible faces"));
+    }
+
+    if options.grid && preset.is_orthographic() {
+        draw_orthographic_grid(&mut colors, &depth, n, cx, cy, scale);
+    }
+
+    let outline_gap = 6. * (panel_size as f64 / SIZE as f64);
+    if show_edges || options.hidden_lines {
+        // Draw removed-region `A` edges strictly inside removed pixels (never bleeding onto
+        // added green or unchanged gray surfaces, or empty clipped space), then draw `B` edges.
+        if show_edges && (!scene.tris_a.is_empty() || !scene.caps_a.is_empty()) {
+            draw_edge_overlay(
+                &mut colors,
+                &buf_a.depth,
+                scene.edges_a,
+                &project,
+                cx,
+                cy,
+                scale,
+                n,
+                panel_size,
+                outline_gap,
+                [128, 34, 34],
+                HIDDEN_SHADED_RGB,
+                0.0,
+                true,
+                false,
+                Some(&removed_mask),
+            );
+        }
+        draw_edge_overlay(
+            &mut colors,
+            &buf_b.depth,
+            scene.edges_b,
+            &project,
+            cx,
+            cy,
+            scale,
+            n,
+            panel_size,
+            outline_gap,
+            OUTLINE,
+            HIDDEN_SHADED_RGB,
+            0.55,
+            show_edges,
+            options.hidden_lines,
+            None,
+        );
     }
 
     let mut pixels = Vec::with_capacity(panel_size * panel_size);
@@ -1815,7 +2681,97 @@ fn rasterize_panel(
             pixels.push(rgb.map(|v| (v / 4) as u8));
         }
     }
+    if options.grid || options.mm_per_px.is_some() {
+        draw_scale_bar(&mut pixels, panel_size, panel_size, scale);
+    }
     Ok(pixels)
+}
+
+fn render_diff_meshes(pa: &Preview, pb: &Preview, options: &RenderOptions) -> Result<Vec<u8>> {
+    let clips = dedup_clips(&options.clips)?;
+    let clipped_a;
+    let (verts_a, tris_a, caps_a): (&[Vec3], &[[u32; 3]], Vec<CutCap>) = if clips.is_empty() {
+        (&pa.positions, &pa.triangles, Vec::new())
+    } else {
+        clipped_a = clip_mesh(&pa.positions, &pa.triangles, &clips);
+        (&clipped_a.0, &clipped_a.1, clipped_a.2)
+    };
+    let clipped_b;
+    let (verts_b, tris_b, caps_b): (&[Vec3], &[[u32; 3]], Vec<CutCap>) = if clips.is_empty() {
+        (&pb.positions, &pb.triangles, Vec::new())
+    } else {
+        clipped_b = clip_mesh(&pb.positions, &pb.triangles, &clips);
+        (&clipped_b.0, &clipped_b.1, clipped_b.2)
+    };
+    if tris_a.is_empty() && tris_b.is_empty() {
+        return Err(Error::render("no visible faces"));
+    }
+    let edges_a_storage;
+    let edges_a: &[[Vec3; 2]] = if clips.is_empty() {
+        &pa.edge_segments
+    } else {
+        edges_a_storage = clip_preview_edges(&pa.edge_segments, &caps_a, &clips);
+        &edges_a_storage
+    };
+    let edges_b_storage;
+    let edges_b: &[[Vec3; 2]] = if clips.is_empty() {
+        &pb.edge_segments
+    } else {
+        edges_b_storage = clip_preview_edges(&pb.edge_segments, &caps_b, &clips);
+        &edges_b_storage
+    };
+    let mut bmin = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let mut bmax = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for &p in verts_a.iter().chain(verts_b.iter()) {
+        bmin = Vec3::new(bmin.x.min(p.x), bmin.y.min(p.y), bmin.z.min(p.z));
+        bmax = Vec3::new(bmax.x.max(p.x), bmax.y.max(p.y), bmax.z.max(p.z));
+    }
+    let world_span = (bmax - bmin).norm().max(1e-3);
+    let scene = DiffScene {
+        verts_a,
+        tris_a,
+        edges_a,
+        caps_a: &caps_a,
+        verts_b,
+        tris_b,
+        edges_b,
+        caps_b: &caps_b,
+        clips: &clips,
+        world_span,
+    };
+
+    if options.view == RenderView::Sheet {
+        let panels = [
+            (RenderView::Iso, "ISO", 0, 0),
+            (RenderView::Front, "FRONT", PANEL_SIZE, 0),
+            (RenderView::Top, "TOP", 0, PANEL_SIZE),
+            (RenderView::Right, "RIGHT", PANEL_SIZE, PANEL_SIZE),
+        ];
+        let mut canvas = vec![BG; SIZE * SIZE];
+        let show_edges = options.edges.unwrap_or(true);
+        for (view, label, ox, oy) in panels {
+            let panel = rasterize_diff_panel(&scene, view, options, show_edges, PANEL_SIZE)?;
+            for y in 0..PANEL_SIZE {
+                let dst = (oy + y) * SIZE + ox;
+                let src = y * PANEL_SIZE;
+                canvas[dst..dst + PANEL_SIZE].copy_from_slice(&panel[src..src + PANEL_SIZE]);
+            }
+            draw_label(&mut canvas, SIZE, ox + 10, oy + 10, label);
+        }
+        for i in 0..SIZE {
+            canvas[PANEL_SIZE * SIZE + i] = BORDER_RGB;
+            canvas[i * SIZE + PANEL_SIZE] = BORDER_RGB;
+        }
+        draw_diff_legend(&mut canvas, SIZE, SIZE);
+        encode_rgb(SIZE, SIZE, &canvas).map_err(|e| Error::render(e.to_string()))
+    } else {
+        let show_edges = options
+            .edges
+            .unwrap_or_else(|| options.view.is_orthographic() || options.hidden_lines);
+        let mut pixels = rasterize_diff_panel(&scene, options.view, options, show_edges, SIZE)?;
+        draw_diff_legend(&mut pixels, SIZE, SIZE);
+        encode_rgb(SIZE, SIZE, &pixels).map_err(|e| Error::render(e.to_string()))
+    }
 }
 
 fn render_sheet(
@@ -1832,17 +2788,23 @@ fn render_sheet(
         (RenderView::Top, "TOP", 0, PANEL_SIZE),
         (RenderView::Right, "RIGHT", PANEL_SIZE, PANEL_SIZE),
     ];
-    let mut canvas = vec![BG; SIZE * SIZE];
+    let bg = if options.line_art { WHITE_BG } else { BG };
+    let mut canvas = vec![bg; SIZE * SIZE];
     for (view, label, ox, oy) in panels {
         let show_edges = options.edges.unwrap_or(true);
         let panel = rasterize_panel(
             vertices,
             triangles,
-            if show_edges { edge_segments } else { &[] },
+            if show_edges || options.hidden_lines {
+                edge_segments
+            } else {
+                &[]
+            },
             cut_caps,
             clips,
             view,
-            options.focus,
+            options,
+            show_edges,
             PANEL_SIZE,
         )?;
         for y in 0..PANEL_SIZE {
@@ -1862,6 +2824,21 @@ fn render_sheet(
 
 fn glyph(ch: char) -> [u8; 7] {
     match ch {
+        'A' => [
+            0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        'B' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110,
+        ],
+        'C' => [
+            0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110,
+        ],
+        'D' => [
+            0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110,
+        ],
+        'E' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111,
+        ],
         'F' => [
             0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000,
         ],
@@ -1873,6 +2850,12 @@ fn glyph(ch: char) -> [u8; 7] {
         ],
         'I' => [
             0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        'L' => [
+            0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111,
+        ],
+        'M' => [
+            0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001,
         ],
         'N' => [
             0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001,
@@ -1891,6 +2874,57 @@ fn glyph(ch: char) -> [u8; 7] {
         ],
         'T' => [
             0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        'U' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'V' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100,
+        ],
+        'X' => [
+            0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001,
+        ],
+        '0' => [
+            0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110,
+        ],
+        '1' => [
+            0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        '2' => [
+            0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111,
+        ],
+        '3' => [
+            0b01110, 0b10001, 0b00001, 0b00110, 0b00001, 0b10001, 0b01110,
+        ],
+        '4' => [
+            0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
+        ],
+        '5' => [
+            0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
+        ],
+        '6' => [
+            0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        '7' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
+        ],
+        '8' => [
+            0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+        ],
+        '9' => [
+            0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110,
+        ],
+        '.' => [
+            0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100,
+        ],
+        '+' => [
+            0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000,
+        ],
+        '-' => [
+            0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000,
+        ],
+        '/' => [
+            0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000,
         ],
         _ => [0; 7],
     }
@@ -2535,5 +3569,471 @@ part "HoledFillet" {
         assert!(super::RenderFocus::parse_box("0,0,0,1,1").is_err());
         assert!(super::RenderFocus::parse_box("5,0,0,1,1,1").is_err());
         assert!(super::RenderFocus::parse_box("0,0,0,0,0,0").is_err());
+    }
+
+    #[test]
+    fn line_art_hidden_lines_grid_and_exact_mm_per_px_scale() {
+        // Plate with a blind underside pocket (invisible from +Z top except via hidden lines).
+        let model = evaluate(
+            &parse(
+                r#"partdown 2 part "UndersidePocket" {
+                    sketch base on xy { o = rect(40, 20) }
+                    plate = extrude(base, 10)
+                    sketch pk on plate.bottom { p = rect(16, 8) }
+                    pocket = cut(pk, depth: 5)
+                }"#,
+            )
+            .unwrap(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert!((model.measurements().volume - (40. * 20. * 10. - 16. * 8. * 5.)).abs() < 1e-4);
+
+        // 1. Line-art mode: pure white background, dark ink outlines, zero blue fill.
+        let la = render_png_with(
+            &model,
+            &RenderOptions {
+                view: RenderView::Iso,
+                line_art: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (w, h, la_px) = decode_rgb_png(&la);
+        assert_eq!((w, h), (SIZE, SIZE));
+        assert_eq!(la_px[0], super::WHITE_BG);
+        assert!(la_px.contains(&super::LINE_ART_INK));
+        let blue_fill = la_px
+            .iter()
+            .filter(|&&[r, g, b]| b > r.saturating_add(40) && g > r.saturating_add(30))
+            .count();
+        assert_eq!(blue_fill, 0, "line-art must not draw shaded blue fill");
+
+        // 2. Hidden lines from +Z top reveal the occluded underside pocket edges.
+        let top_plain = render_png_with(
+            &model,
+            &RenderOptions {
+                view: RenderView::Top,
+                line_art: true,
+                hidden_lines: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let top_hidden = render_png_with(
+            &model,
+            &RenderOptions {
+                view: RenderView::Top,
+                line_art: true,
+                hidden_lines: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_ne!(top_plain, top_hidden);
+        let (_, _, px_plain) = decode_rgb_png(&top_plain);
+        let (_, _, px_hidden) = decode_rgb_png(&top_hidden);
+        // Count non-white interior pixels inside the central pocket region (where top face is flat).
+        let center_nonwhite = |px: &[[u8; 3]]| {
+            let mut count = 0usize;
+            for y in 260..508 {
+                for x in 200..568 {
+                    if px[y * SIZE + x] != super::WHITE_BG {
+                        count += 1;
+                    }
+                }
+            }
+            count
+        };
+        assert_eq!(
+            center_nonwhite(&px_plain),
+            0,
+            "flat top face without hidden lines should have blank interior"
+        );
+        assert!(
+            center_nonwhite(&px_hidden) > 100,
+            "hidden lines must draw dashed occluded underside pocket edges"
+        );
+
+        // 3. Exact `--mm-per-px` controls projected pixel width linearly (40 mm @ 0.25 -> 160 px,
+        //    40 mm @ 0.5 -> 80 px).
+        let measure_width_px = |mpp: f64| {
+            let png = render_png_with(
+                &model,
+                &RenderOptions {
+                    view: RenderView::Top,
+                    line_art: true,
+                    mm_per_px: Some(mpp),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let (_, _, px) = decode_rgb_png(&png);
+            let y = SIZE / 2;
+            let first = (0..SIZE).find(|&x| px[y * SIZE + x] != super::WHITE_BG);
+            let last = (0..SIZE)
+                .rev()
+                .find(|&x| px[y * SIZE + x] != super::WHITE_BG);
+            (last.unwrap() - first.unwrap()) as f64
+        };
+        let w_fine = measure_width_px(0.25);
+        let w_coarse = measure_width_px(0.5);
+        assert!(
+            (w_fine - 160.0).abs() <= 3.0,
+            "expected ~160 px at 0.25 mm/px, got {w_fine}"
+        );
+        assert!(
+            (w_coarse - 80.0).abs() <= 3.0,
+            "expected ~80 px at 0.5 mm/px, got {w_coarse}"
+        );
+
+        // 4. Orthographic `--grid` draws background grid pixels + scale bar cleanly.
+        let top_grid = render_png_with(
+            &model,
+            &RenderOptions {
+                view: RenderView::Top,
+                line_art: true,
+                grid: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_ne!(top_plain, top_grid);
+        let (_, _, grid_px) = decode_rgb_png(&top_grid);
+        assert!(
+            grid_px.contains(&super::GRID_MINOR_RGB) || grid_px.contains(&super::GRID_AXIS_RGB),
+            "expected background grid lines on orthographic --grid render"
+        );
+
+        // 5. Invalid `mm_per_px` values fail with Usage error.
+        for bad in [0.0, -0.5, f64::NAN, f64::INFINITY] {
+            let err = render_png_with(
+                &model,
+                &RenderOptions {
+                    mm_per_px: Some(bad),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+            assert_eq!(err.kind(), crate::ErrorKind::Usage);
+        }
+    }
+
+    #[test]
+    fn visual_diff_highlights_added_removed_and_unchanged_geometry() {
+        let build = |src: &str| {
+            let parsed = parse(src).unwrap();
+            crate::compile(&parsed, &BTreeMap::new()).unwrap()
+        };
+        let base = build(
+            r#"partdown 2 part "Base" {
+                sketch s on xy { r = rect(24, 16) }
+                body = extrude(s, 8)
+            }"#,
+        );
+        let with_boss = build(
+            r#"partdown 2 part "WithBoss" {
+                sketch s on xy { r = rect(24, 16) }
+                body = extrude(s, 8)
+                sketch b on body.top { c = circle(d: 8) }
+                boss = extrude(b, 6)
+            }"#,
+        );
+        let with_hole = build(
+            r#"partdown 2 part "WithHole" {
+                sketch s on xy { r = rect(24, 16) }
+                body = extrude(s, 8)
+                sketch h on body.top { c = circle(d: 8) }
+                bore = cut(h)
+            }"#,
+        );
+
+        // Count green (added) and red (removed) pixels excluding the top-right legend strip.
+        let classify_pixels = |png: &[u8]| -> (usize, usize, usize) {
+            let (w, h, px) = decode_rgb_png(png);
+            assert_eq!((w, h), (SIZE, SIZE));
+            let (mut green, mut red, mut gray) = (0, 0, 0);
+            for y in 30..h {
+                for x in 0..w {
+                    let [r, g, b] = px[y * w + x];
+                    if g > r.saturating_add(40) && g > b.saturating_add(20) {
+                        green += 1;
+                    } else if r > g.saturating_add(40) && r > b.saturating_add(40) {
+                        red += 1;
+                    } else if (r as i32 - g as i32).abs() <= 14
+                        && (g as i32 - b as i32).abs() <= 18
+                        && r < 220
+                        && r > 70
+                    {
+                        gray += 1;
+                    }
+                }
+            }
+            (green, red, gray)
+        };
+
+        // Identical parts -> neutral gray only, zero added/removed highlights.
+        let same_out = crate::render_diff_report(
+            crate::SolidRef::Part(&base),
+            crate::SolidRef::Part(&base),
+            &RenderOptions {
+                view: RenderView::Top,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (sg, sr, sgray) = classify_pixels(&same_out.png);
+        assert_eq!(sg, 0, "identical diff should have 0 added pixels");
+        assert_eq!(sr, 0, "identical diff should have 0 removed pixels");
+        assert!(
+            sgray > 10_000,
+            "identical diff should show neutral gray solid"
+        );
+
+        // Added boss -> strong green highlight, zero red.
+        let add_out = crate::render_diff_report(
+            crate::SolidRef::Part(&base),
+            crate::SolidRef::Part(&with_boss),
+            &RenderOptions {
+                view: RenderView::Top,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (ag, ar, agray) = classify_pixels(&add_out.png);
+        assert!(
+            ag > 10_000,
+            "added boss should highlight in green, got {ag}"
+        );
+        assert_eq!(ar, 0, "added boss should have 0 removed pixels");
+        assert!(agray > 10_000, "unchanged base should remain neutral gray");
+
+        // Drilled through-hole -> strong coral-red highlight, zero green.
+        let rem_out = crate::render_diff_report(
+            crate::SolidRef::Part(&base),
+            crate::SolidRef::Part(&with_hole),
+            &RenderOptions {
+                view: RenderView::Top,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (rg, rr, rgray) = classify_pixels(&rem_out.png);
+        assert_eq!(rg, 0, "drilled hole should have 0 added pixels");
+        assert!(
+            rr > 10_000,
+            "drilled hole should highlight in red, got {rr}"
+        );
+        assert!(rgray > 10_000, "unchanged plate should remain neutral gray");
+
+        // Sheet mode + grid + hidden lines with simultaneous addition & removal (shifted boss).
+        let shifted_boss = build(
+            r#"partdown 2 part "ShiftedBoss" {
+                sketch s on xy { r = rect(24, 16) }
+                body = extrude(s, 8)
+                sketch b on body.top { c = circle(d: 8, center: [6, 0]) }
+                boss = extrude(b, 6)
+            }"#,
+        );
+        let sheet_out = crate::render_diff_report(
+            crate::SolidRef::Part(&with_boss),
+            crate::SolidRef::Part(&shifted_boss),
+            &RenderOptions {
+                view: RenderView::Sheet,
+                grid: true,
+                hidden_lines: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (shg, shr, _) = classify_pixels(&sheet_out.png);
+        assert!(
+            shg > 5_000 && shr > 5_000,
+            "expected both added ({shg}) and removed ({shr}) pixels in sheet diff"
+        );
+
+        // Addition-only vertical growth (`Front` view): `A`'s top edge at z=8 must NOT bleed
+        // dark-red pixels onto `B`'s green added band.
+        let taller = build(
+            r#"partdown 2 part "Taller" {
+                sketch s on xy { r = rect(24, 16) }
+                body = extrude(s, 14)
+            }"#,
+        );
+        let front_add = crate::render_diff_report(
+            crate::SolidRef::Part(&base),
+            crate::SolidRef::Part(&taller),
+            &RenderOptions {
+                view: RenderView::Front,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (fg, fr, _) = classify_pixels(&front_add.png);
+        assert!(
+            fg > 5_000,
+            "taller box should highlight added band in green"
+        );
+        assert_eq!(fr, 0, "addition-only diff must not bleed dark-red A edges");
+
+        // Identical `.part` vs round-tripped `.step` -> zero red/green pixels.
+        let base_step = base.export_step().unwrap();
+        let loaded_base = crate::load_step(base_step.as_bytes(), "base").unwrap();
+        let step_same = crate::render_diff_report(
+            crate::SolidRef::Part(&base),
+            crate::SolidRef::Step(&loaded_base),
+            &RenderOptions {
+                view: RenderView::Iso,
+                edges: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (stg, str_, _) = classify_pixels(&step_same.png);
+        assert_eq!(stg, 0, "identical part vs STEP should have 0 green pixels");
+        assert_eq!(str_, 0, "identical part vs STEP should have 0 red pixels");
+
+        // Clipping `A` completely away (`-z=8`) while `B` (`z=0..14`) remains visible:
+        // must succeed with green added region and zero phantom red `A` edges.
+        let clip_a_away = crate::render_diff_report(
+            crate::SolidRef::Part(&base),
+            crate::SolidRef::Part(&taller),
+            &RenderOptions {
+                view: RenderView::Front,
+                clips: vec![ClipPlane::parse("-z=8").unwrap()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (cg, cr, _) = classify_pixels(&clip_a_away.png);
+        assert!(cg > 5_000, "surviving B slice should render green");
+        assert_eq!(cr, 0, "clipped-away A must not draw phantom red edges");
+    }
+
+    #[test]
+    fn scale_bar_grid_bounds_and_curved_hidden_dashes_are_robust() {
+        // 1. 12.5 mm part with `--view sheet --grid` and `--mm-per-px 0.036` (guards against
+        //    5*0.45 rounding loop in scale bar sizing).
+        let part_12_5 = evaluate(
+            &parse(
+                r#"partdown 2 part "Box125" {
+                    sketch s on xy { r = rect(12.5, 12.5) }
+                    b = extrude(s, 12.5)
+                }"#,
+            )
+            .unwrap(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let sheet_grid = render_png_with(
+            &part_12_5,
+            &RenderOptions {
+                view: RenderView::Sheet,
+                grid: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(&sheet_grid[..8], b"\x89PNG\r\n\x1a\n");
+        let sheet_fixed = render_png_with(
+            &part_12_5,
+            &RenderOptions {
+                view: RenderView::Sheet,
+                mm_per_px: Some(0.036),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(&sheet_fixed[..8], b"\x89PNG\r\n\x1a\n");
+
+        // 2. Offset part with extreme valid/invalid `mm_per_px` never panics or overflows grid.
+        let offset_box = evaluate(
+            &parse(
+                r#"partdown 2 part "OffsetBox" {
+                    sketch s on xy { r = rect(20, 14, center: [-10, 0]) }
+                    b = extrude(s, 8)
+                }"#,
+            )
+            .unwrap(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        for bad in [1e-20, 1e-300, 1e307] {
+            let err = render_png_with(
+                &offset_box,
+                &RenderOptions {
+                    view: RenderView::Top,
+                    grid: true,
+                    mm_per_px: Some(bad),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+            assert_eq!(err.kind(), crate::ErrorKind::Usage);
+        }
+        // Extreme valid range ends (`1e-9` zoomed into center, `1e9` zoomed far out) don't panic.
+        let _ = render_png_with(
+            &offset_box,
+            &RenderOptions {
+                view: RenderView::Top,
+                grid: true,
+                mm_per_px: Some(1e-9),
+                ..Default::default()
+            },
+        );
+
+        // 3. Curved occluded edge (underside blind circular bore viewed from +Z) draws true
+        //    dashed hidden lines (both non-white dash pixels and white gap pixels along circle),
+        //    and `--no-edges --hidden-lines` still draws hidden dashes cleanly.
+        let bored = evaluate(
+            &parse(
+                r#"partdown 2 part "BlindCircle" {
+                    sketch s on xy { r = rect(40, 40) }
+                    plate = extrude(s, 10)
+                    sketch h on plate.bottom { c = circle(d: 20) }
+                    bore = cut(h, depth: 5)
+                }"#,
+            )
+            .unwrap(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let top_dashed = render_png_with(
+            &bored,
+            &RenderOptions {
+                view: RenderView::Top,
+                line_art: true,
+                edges: Some(false),
+                hidden_lines: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (_, _, px) = decode_rgb_png(&top_dashed);
+        // Sample along the projected circle of radius 10 mm centered at (SIZE/2, SIZE/2).
+        // Auto-fit scale on 40 mm box in 768 px: 40 mm -> 0.88 * 768 = 675.84 px => r = 168.96 px.
+        let r_px = 0.88 * SIZE as f64 * (10.0 / 40.0);
+        let mut hit_dash = 0usize;
+        let mut hit_gap = 0usize;
+        for k in 0..360 {
+            let ang = (k as f64).to_radians();
+            let mut dark_near = false;
+            for dr in [-1.0_f64, 0.0, 1.0] {
+                let x = (SIZE as f64 * 0.5 + (r_px + dr) * ang.cos()).round() as usize;
+                let y = (SIZE as f64 * 0.5 + (r_px + dr) * ang.sin()).round() as usize;
+                if px[y * SIZE + x] != super::WHITE_BG {
+                    dark_near = true;
+                }
+            }
+            if dark_near {
+                hit_dash += 1;
+            } else {
+                hit_gap += 1;
+            }
+        }
+        assert!(
+            hit_dash > 60 && hit_gap > 60,
+            "curved hidden circle must be dashed (dash={hit_dash}, gap={hit_gap})"
+        );
     }
 }
