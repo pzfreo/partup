@@ -1,5 +1,13 @@
 # PartUp releases
 
+## 0.2.19
+
+- Added named 3D world-point lists in solid `repeat(body, at: points)`, curved tensor-product B-spline `skin(...)` and `cut(surface: ..., toward: ...)` on non-planar rectangular grids (clamped not-a-knot interpolation with averaged chord-length fallback, single-pass thickening, and watertight 6-face swept curved cutters), omitted `blend:` default (`0`) and flexible option ordering on `sculpt([...], ...)`, turned/placed/paired `slab(...)` options, and exact analytical 2D ellipse signed distance in `sculpt` ([#52](https://github.com/pzfreo/partup/issues/52), [#53](https://github.com/pzfreo/partup/issues/53), [#240](https://github.com/pzfreo/partup/pull/240)).
+- Added fast conservative `step::hull_bbox` for internal tool sizing and broadphase culling, avoiding repeated nonlinear NURBS surface extrema searches while preserving exact `measure::bbox` for measurements, public IR, and geometric contact guards ([#241](https://github.com/pzfreo/partup/pull/241)).
+- Added contributing profile side provenance (`body.side(profile.member)`) across joined and combined sketches (`+`, `-`, `&`, `round`, implicit unions, `outline()`, interior hole loops, blind and through cuts, and mirrored face-supported sketches) in finishing selectors such as `edges(body.side(rest.edge[1]), body.side(foot.top))`, while rejecting fully consumed sides, duplicated/patterned profile instances, multi-island collisions, and post-extrusion splits ([#32](https://github.com/pzfreo/partup/issues/32), [#242](https://github.com/pzfreo/partup/pull/242)).
+
+The default CLI includes AP242 and `survey` (`quiddity` `0.7.4`) and keeps experimental features off.
+
 ## 0.2.18
 
 - Added closed `shell(wall: ...)` support on full-turn line-and-arc revolutions (including tangent two-arc pointed-pole profiles), mixed `line`/`arc`/`spline` closed `path(...)` outlines preserving exact circular arcs and arc tangents, thickened open STEP surface imports `import("surface.step", thick: <len>[, side: inside|outside|both])` (`OPEN_SHELL` / `SHELL_BASED_SURFACE_MODEL`), exact power-of-two working-scale retry for grazing stroke unions, and sequential single-solid folding fallback for multi-solid spline-tube Booleans ([#211](https://github.com/pzfreo/partup/issues/211), [#219](https://github.com/pzfreo/partup/issues/219), [#227](https://github.com/pzfreo/partup/issues/227), [#228](https://github.com/pzfreo/partup/issues/228), [#229](https://github.com/pzfreo/partup/issues/229), [#237](https://github.com/pzfreo/partup/pull/237)).
