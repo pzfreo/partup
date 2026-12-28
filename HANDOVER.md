@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Symmetric-tie alignment fix in `partup diff` (#250, post-0.2.19)
+
+- **File-frame preference & truthful alignment reporting (`src/survey/diff.rs`, `#250`)**: Fixed `diff_step_bytes_ranked` so a non-identity rigid alignment returned on a symmetric tie is validated against the file frame (identity) using area-normalized mean surface deviation and max surface deviation (`DeviationContext`, `is_aligned_identity` over bounding-box corners, `deviation_is_better`, `identity_beats_alignment`), probing wider anchor candidates (`anchor_candidates: 16`) when repeated patterns (>4 bosses/holes) exceed `quiddity`'s default cap and falling back cleanly to file-frame correspondence when identity wins. Also populated `unaligned_position` deltas, guarded `verdict` against unaligned `Verdict::Unchanged`, suppressed only zero-deviation carried-face symmetric recognizer axis ties, and emitted `"aligned via rigid transform (symmetric tie)"` whenever a non-identity transform is actually applied (reserving `"matched in file frame (symmetric part)"` strictly for identity alignment).
+
 ## General ellipse 2D Booleans, mixed arc+spline paths, and formula math (Phase 1B, #244, post-0.2.19)
 
 - **General `ellipse(...)` in 2D Booleans (`src/eval/planar/ellipse.rs`, `src/eval/planar.rs`, `#244`)**: Preserved exact analytic `ELLIPSE` STEP geometry in `try_elliptic_section` for standalone/analytic ellipse combinations (`EllipticRegion`, `RectUnion`, `NotchedRect`, `InsetEllipse`, including cardinal-tangency and curvature guards) while falling back cleanly to `ellipse_biarc_region` (symmetric quadrant-adaptive exact-tangent `G¹` incenter circular biarcs to `< 1e-5 mm` radial error) for general combinations (`ellipse - rect`, `(ellipse & rect) + rect`, `(ellipse & rect) - (ellipse & rect)`, `ellipse - circle`, crossing `ellipse - ellipse`, `ellipse & polygon`, transformed `turn`/`move(ellipse)`, and `formula`-returned ellipses).
