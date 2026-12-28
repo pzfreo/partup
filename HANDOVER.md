@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Partdown 2 reference docs: unmasked vs masked-side `offset` (#270, post-0.2.21)
+
+- **Guide clarification (`docs/guide/partdown-2/reference/drilling.md`, `examples.zip`, `README.md`, `#270`)**: Scoped the `within:` mask requirement strictly to `offset(feature.side(...), by: d, within: mask)` (`expected "," in offset(...)` when omitted) and added a dedicated `Offset a whole face` subsection with runnable example `face-offset.part` documenting unmasked `offset(feature.near(point)|named, by: d)` (`expected ")" in offset(...)` if `within:` is passed). Refreshed `docs/guide/partdown-2/reference/examples.zip` (`124` runnable examples, `125` archive entries).
+
 ## PartUp 0.2.21
 
 Patch release from main through 073d59e. See CHANGELOG.md for spatial-spline section sweeps (`#264`, PR `#265`), multi-agent assembly interface contracts & selective integration (`#256` Milestone 1, PR `#266`), and MCP quick-reference / batched & cheatsheet `docs` / pure-Rust `crop_image` (`#267`, `#269`, PR `#271`). The 0.3.0 milestone remains separate.
