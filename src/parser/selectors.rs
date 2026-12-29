@@ -152,6 +152,9 @@ impl Reader<'_> {
         if !lateral && second == "vertical" {
             return Ok(Some(EdgeSet::Vertical(feature.into())));
         }
+        if !lateral && second == "horizontal" {
+            return Ok(Some(EdgeSet::Horizontal(feature.into())));
+        }
         if !lateral && second == "circular" {
             self.restore(mark);
             return Ok(None);

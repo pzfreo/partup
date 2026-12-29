@@ -4,13 +4,13 @@
 
 ```ebnf
 fillet|chamfer(edges(selector) [+ edges(selector) ...], length)
-selector = feature | feature, vertical | feature, circular | near: triple
+selector = feature | feature, vertical | feature, horizontal | feature, circular | near: triple
 selector = faceGroup [, faceGroup] [, convex|concave]
 faceGroup = feature[.role] [+ feature[.role] ...]
 selector = pocket.floor, pocket.walls
 ```
 
-Face roles include `start`, `end`, `top`, `bottom`, `left`, `right`, `front`, `back`, `sides`, `walls` and `floor`. For a blind groove open at the ends, `edges(groove.floor,stock.sides)` selects where its floor meets the stock sides. Left and right follow world −X and +X. Front and back follow −Y and +Y. Vertical means parallel to world Z. A face group names a union of faces. An edge shared by two groups can match in either order. Smooth seams do not count as convex or concave.
+Face roles include `start`, `end`, `top`, `bottom`, `left`, `right`, `front`, `back`, `sides`, `walls` and `floor`. For a blind groove open at the ends, `edges(groove.floor,stock.sides)` selects where its floor meets the stock sides. Left and right follow world −X and +X. Front and back follow −Y and +Y. Vertical means parallel to world Z; horizontal means lying in a plane of constant world Z. A face group names a union of faces. An edge shared by two groups can match in either order. Smooth seams do not count as convex or concave.
 
 ## Every edge of a feature
 

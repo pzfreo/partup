@@ -709,6 +709,7 @@ fn eval_edge_set<'a>(
         }),
         EdgeSet::Near(p) if first.is_some() => Ok(EdgeSet::Near(xyz(p, env)?)),
         EdgeSet::Vertical(id) if names.contains(id) => Ok(EdgeSet::Vertical(id.clone())),
+        EdgeSet::Horizontal(id) if names.contains(id) => Ok(EdgeSet::Horizontal(id.clone())),
         EdgeSet::All(id) if names.contains(id) => Ok(EdgeSet::All(id.clone())),
         EdgeSet::Shared {
             first: f,
@@ -843,7 +844,7 @@ fn support_position(
     first: Option<&SweepFeature>,
     following: &[Operation],
     reversed: &BTreeSet<String>,
-    drills: Option<&[[f64; 2]]>,
+    drills: Option<crate::step::DrillPoints<'_>>,
     witness: Option<[f64; 3]>,
     cache: &mut crate::step::SupportCache,
 ) -> Result<(String, Plane, f64, bool)> {
@@ -2103,13 +2104,36 @@ fn history<'a, 'c>(
                     } else {
                         None
                     };
-                    let floor_points = if support.role == "floor"
+                    let local_points = if !support.role.is_empty()
                         && world.is_none()
                         && !matches!(at.as_ref(), Transform::World(_))
                     {
                         Some(planar::centers(at, env)?)
                     } else {
                         None
+                    };
+                    let world_eval = if !support.role.is_empty()
+                        && world.is_none()
+                        && let Transform::World(points) = at.as_ref()
+                    {
+                        if points.len() > 1024 {
+                            return Err(Error::model("too many hole locations"));
+                        }
+                        Some(
+                            points
+                                .iter()
+                                .map(|v| xyz(v, env))
+                                .collect::<Result<Vec<_>>>()?,
+                        )
+                    } else {
+                        None
+                    };
+                    let drill_points = if let Some(pts) = local_points.as_deref() {
+                        Some(crate::step::DrillPoints::Local(pts))
+                    } else if let Some(pts) = world {
+                        Some(crate::step::DrillPoints::World(pts))
+                    } else {
+                        world_eval.as_deref().map(crate::step::DrillPoints::World)
                     };
                     let witness_pt = witness.as_ref().map(|p| xyz(p, env)).transpose()?;
                     let (key, plane, start, top, placement) = if support.role.is_empty() {
@@ -2173,7 +2197,7 @@ fn history<'a, 'c>(
                             first.as_ref(),
                             &following,
                             &reversed,
-                            floor_points.as_deref(),
+                            drill_points,
                             witness_pt,
                             &mut cache,
                         )?;
@@ -2188,7 +2212,7 @@ fn history<'a, 'c>(
                         }
                         (key, plane, base + if top { height } else { 0. }, top, None)
                     };
-                    let mut centers = if let Some(points) = floor_points {
+                    let mut centers = if let Some(points) = local_points {
                         points
                     } else if let Some(points) = world {
                         points
@@ -2196,6 +2220,14 @@ fn history<'a, 'c>(
                             .map(|&p| {
                                 let [x, y, _] = plane.local(p);
                                 [x, y]
+                            })
+                            .collect()
+                    } else if let Some(points) = world_eval {
+                        points
+                            .into_iter()
+                            .map(|p| {
+                                let [u, v, _] = plane.local(p);
+                                [u, v]
                             })
                             .collect()
                     } else if let Transform::World(points) = at.as_ref() {
@@ -3681,12 +3713,13 @@ fn resolve(
                     };
                     following.push(Operation::Sweep(Box::new(tool)));
                 } else {
+                    let single = [center];
                     let (key, plane, start, top) = support_position(
                         &hole.support,
                         Some(&first),
                         &following,
                         &reversed,
-                        None,
+                        Some(crate::step::DrillPoints::Local(&single)),
                         None,
                         &mut cache,
                     )?;

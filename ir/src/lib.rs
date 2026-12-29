@@ -389,6 +389,7 @@ pub enum EdgeSet<P> {
     },
     Near(P),
     Vertical(String),
+    Horizontal(String),
     All(String),
     Shared {
         first: String,

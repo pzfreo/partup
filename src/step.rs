@@ -1,4 +1,5 @@
 mod bevel;
+mod cap_finish;
 mod cavity;
 pub(crate) use cavity::check_bounds;
 mod circular_loft;
@@ -43,9 +44,9 @@ use springrep::{
     sweep::extrude,
 };
 pub(crate) use support::{
-    SupportCache, has_surviving_cylinder, inspect_with, witnessed_face_plane,
+    DrillPoints, SupportCache, has_surviving_cylinder, inspect_with, witnessed_face_plane,
 };
-use support::{direction, topology, verify_drill_cap};
+use support::{coplanar_support_plane, direction, topology, verify_drill_cap};
 
 /// Fast conservative bounding box that is a guaranteed superset of `measure::bbox(b)`.
 /// Uses vertex points, analytic circle/ellipse extremes, in-domain NURBS curve/surface
@@ -296,6 +297,269 @@ fn collinear_spline_direction(pts: &[Vec3]) -> StepResult<Option<(Vec3, f64)>> {
     } else {
         Ok(None)
     }
+}
+
+fn is_sweep_fit_limit(err: &springrep::Error) -> bool {
+    if !matches!(err, springrep::Error::Numerical(_)) {
+        return false;
+    }
+    let msg = err.to_string();
+    msg.contains("path sweep misses its profile") || msg.contains("fit limit")
+}
+
+fn spline_split_param(path: &springrep::geom::Curve, (t0, t1): (f64, f64)) -> f64 {
+    let mid = 0.5 * (t0 + t1);
+    let eps = 1e-9 * (t1 - t0);
+    if let springrep::geom::Curve::BSpline(bs) = path
+        && let Some(&knot) = bs
+            .knots()
+            .iter()
+            .filter(|&&k| k > t0 + eps && k < t1 - eps)
+            .min_by(|a, b| (*a - mid).abs().total_cmp(&(*b - mid).abs()))
+    {
+        return knot;
+    }
+    mid
+}
+
+fn end_frame_of_sweep_chunk(
+    chunk: &Brep,
+    start_frame: &Frame,
+    path: &springrep::geom::Curve,
+    range: (f64, f64),
+) -> Option<Frame> {
+    use springrep::geom::Surface;
+    use std::collections::BTreeSet;
+
+    let mut start_cap = None;
+    let mut end_cap = None;
+    for fid in chunk.face_ids() {
+        let f = chunk.face(fid);
+        if f.names.iter().any(|n| n.face == "start") {
+            if start_cap.replace(fid).is_some() {
+                return None;
+            }
+        } else if f.names.iter().any(|n| n.face == "end") && end_cap.replace(fid).is_some() {
+            return None;
+        }
+    }
+    let (start_fid, end_fid) = (start_cap?, end_cap?);
+    let start_face = chunk.face(start_fid);
+    let end_face = chunk.face(end_fid);
+    let Surface::Plane(end_plane) = &end_face.surface else {
+        return None;
+    };
+    let n_end = util::plane_normal(end_face, end_plane);
+    let start_tan = path.d1(range.0).1;
+    let z_end = if start_frame.z.dot(start_tan) < 0.0 {
+        -n_end
+    } else {
+        n_end
+    };
+
+    let cap_verts = |fid| -> BTreeSet<_> {
+        let mut verts = BTreeSet::new();
+        for &lp in &chunk.face(fid).loops {
+            for &cid in &chunk.lp(lp).coedges {
+                let edge = chunk.edge(chunk.coedge(cid).edge);
+                verts.insert(edge.start);
+                verts.insert(edge.end);
+            }
+        }
+        verts
+    };
+    let start_verts = cap_verts(start_fid);
+    let end_verts = cap_verts(end_fid);
+
+    let mut seen_start = BTreeSet::new();
+    let mut pairs = Vec::new();
+    for eid in chunk.edge_ids() {
+        let e = chunk.edge(eid);
+        let (vs, ve) = if start_verts.contains(&e.start) && end_verts.contains(&e.end) {
+            (e.start, e.end)
+        } else if start_verts.contains(&e.end) && end_verts.contains(&e.start) {
+            (e.end, e.start)
+        } else {
+            continue;
+        };
+        if seen_start.insert(vs) {
+            pairs.push((chunk.vertex(vs).point, chunk.vertex(ve).point));
+        }
+    }
+    if pairs.len() == 1 {
+        let (p0, p1) = (path.d1(range.0).0, path.d1(range.1).0);
+        if (p0 - pairs[0].0).norm() > 1e-6 {
+            pairs.push((p0, p1));
+        } else {
+            let outer_circle = |f: &springrep::topo::Face| -> Option<Vec3> {
+                let lp = *f.loops.first()?;
+                let [cid] = chunk.lp(lp).coedges.as_slice() else {
+                    return None;
+                };
+                match &chunk.edge(chunk.coedge(*cid).edge).curve {
+                    Some(springrep::geom::Curve::Circle(c)) => Some(c.frame.origin),
+                    _ => None,
+                }
+            };
+            if let (Some(cs), Some(ce)) = (outer_circle(start_face), outer_circle(end_face)) {
+                pairs.push((cs, ce));
+            }
+        }
+    }
+    if pairs.len() < 2 {
+        return None;
+    }
+    let (v1_s, v1_e) = pairs[0];
+    let (v2_s, v2_e) = pairs[1..]
+        .iter()
+        .copied()
+        .max_by(|(a, _), (b, _)| (*a - v1_s).norm().total_cmp(&(*b - v1_s).norm()))?;
+
+    let d1 = v1_s - start_frame.origin;
+    let u1 = d1.dot(start_frame.x);
+    let v1 = d1.dot(start_frame.y);
+    let ds = v2_s - v1_s;
+    let du = ds.dot(start_frame.x);
+    let dv = ds.dot(start_frame.y);
+    let len = du.hypot(dv);
+    if len <= 1e-6 {
+        return None;
+    }
+    let de = v2_e - v1_e;
+    let e_hat = (de - z_end * de.dot(z_end)).unit()?;
+    let x_b = (e_hat * (du / len) - z_end.cross(e_hat) * (dv / len)).unit()?;
+    let y_b = z_end.cross(x_b);
+    let origin_b = v1_e - x_b * u1 - y_b * v1;
+    let frame_b = Frame::new(origin_b, z_end, x_b).ok()?;
+    for &(ps, pe) in &pairs {
+        let ds = ps - start_frame.origin;
+        let mapped =
+            frame_b.origin + frame_b.x * ds.dot(start_frame.x) + frame_b.y * ds.dot(start_frame.y);
+        if (mapped - pe).norm() > 1e-5 {
+            return None;
+        }
+    }
+    Some(frame_b)
+}
+
+struct SplineSweepSpec<'a> {
+    profile: &'a Profile,
+    path: &'a springrep::geom::Curve,
+    name: &'a str,
+    with_options: bool,
+}
+
+fn sweep_spline_chunks(
+    spec: &SplineSweepSpec<'_>,
+    start: &Frame,
+    range: (f64, f64),
+    depth: usize,
+    chunks: &mut Vec<Brep>,
+) -> StepResult<Option<Frame>> {
+    let attempt = if spec.with_options {
+        springrep::sweep::along_curve_with(
+            spec.profile,
+            start,
+            spec.path,
+            range,
+            &springrep::sweep::SweepOptions::default(),
+            spec.name,
+        )
+    } else {
+        springrep::sweep::along_curve(spec.profile, start, spec.path, range, 0., spec.name)
+    };
+    match attempt {
+        Ok(chunk) => {
+            let next_frame = end_frame_of_sweep_chunk(&chunk, start, spec.path, range);
+            chunks.push(chunk);
+            Ok(next_frame)
+        }
+        Err(err) if is_sweep_fit_limit(&err) && depth < 8 => {
+            let mid = spline_split_param(spec.path, range);
+            if mid <= range.0 + 1e-12 || mid >= range.1 - 1e-12 {
+                return Err(err.into());
+            }
+            let mid_frame = sweep_spline_chunks(spec, start, (range.0, mid), depth + 1, chunks)?
+                .ok_or_else(|| err.to_string())?;
+            sweep_spline_chunks(spec, &mid_frame, (mid, range.1), depth + 1, chunks)
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn sweep_along_spline(
+    profile: &Profile,
+    start: &Frame,
+    path: &springrep::geom::Curve,
+    range: (f64, f64),
+    name: &str,
+    with_options: bool,
+) -> StepResult<Brep> {
+    use springrep::sew::{Piece, Span};
+    let spec = SplineSweepSpec {
+        profile,
+        path,
+        name,
+        with_options,
+    };
+    let mut chunks = Vec::new();
+    sweep_spline_chunks(&spec, start, range, 0, &mut chunks)?;
+    if chunks.len() == 1 {
+        return Ok(chunks.pop().unwrap());
+    }
+    let (p_start, t_start) = path.d1(range.0);
+    let (p_end, t_end) = path.d1(range.1);
+    let closed_loop = (p_end - p_start).norm() <= springrep::tol::LINEAR
+        && t_start
+            .unit()
+            .zip(t_end.unit())
+            .is_some_and(|(a, b)| a.dot(b) > 1.0 - springrep::tol::ANGULAR);
+    let last_idx = chunks.len() - 1;
+    let mut pieces = Vec::new();
+    let mut labels = BTreeMap::new();
+    for (idx, chunk) in chunks.iter().enumerate() {
+        for fid in chunk.face_ids() {
+            let f = chunk.face(fid);
+            if (closed_loop || idx > 0) && f.names.iter().any(|n| n.face == "start") {
+                continue;
+            }
+            if (closed_loop || idx < last_idx) && f.names.iter().any(|n| n.face == "end") {
+                continue;
+            }
+            let loops: Vec<Vec<Span>> = f
+                .loops
+                .iter()
+                .map(|&lp| {
+                    chunk
+                        .lp(lp)
+                        .coedges
+                        .iter()
+                        .filter_map(|&cid| {
+                            let c = chunk.coedge(cid);
+                            let edge = chunk.edge(c.edge);
+                            let curve = edge.curve.clone()?;
+                            let (a, b) = edge.range;
+                            Some(if c.reversed {
+                                Span::new(curve, b, a)
+                            } else {
+                                Span::new(curve, a, b)
+                            })
+                        })
+                        .collect()
+                })
+                .collect();
+            let lbl = format!("c{}", labels.len());
+            labels.insert(lbl.clone(), f.names.clone());
+            pieces.push(Piece::bounded(f.surface.clone(), loops, &lbl));
+        }
+    }
+    let mut out = util::sew_valid_solid(
+        &pieces,
+        name,
+        "chunked spline sweep produced an invalid solid",
+    )?;
+    util::restore_face_names(&mut out, &labels);
+    Ok(out)
 }
 
 fn along_path(
@@ -974,14 +1238,7 @@ fn sweep_with(
                 .unit()
                 .ok_or("degenerate spline tangent")?;
             let start = Frame::new(pts[0], z, z.any_perpendicular())?;
-            return Ok(springrep::sweep::along_curve(
-                &profile,
-                &start,
-                &path,
-                range,
-                0.,
-                &model.feature,
-            )?);
+            return sweep_along_spline(&profile, &start, &path, range, &model.feature, false);
         }
         return along_path(points, *bend, &profile, &model.feature, None);
     }
@@ -1016,14 +1273,7 @@ fn sweep_with(
             let curve = smooth::interpolate_natural_cubic(&pts)?;
             let range = curve.domain();
             let path = springrep::geom::Curve::BSpline(curve);
-            return Ok(springrep::sweep::along_curve_with(
-                profile,
-                &sketch,
-                &path,
-                range,
-                &springrep::sweep::SweepOptions::default(),
-                &model.feature,
-            )?);
+            return sweep_along_spline(profile, &sketch, &path, range, &model.feature, true);
         }
         return along_path(points, *bend, profile, &model.feature, Some(frame));
     }
@@ -3945,10 +4195,24 @@ pub(crate) fn build_located_with_cache_opt(
                 if selected.is_empty() || seen.len() != caps.len() {
                     return Err(format!("missing or duplicate edge selection for {feature}").into());
                 }
+                let finish_ctx = cap_finish::CapFinishCtx {
+                    m,
+                    op_index,
+                    solid: &solid,
+                    selected: &selected,
+                    feature,
+                    caps,
+                    radius: *radius,
+                    fillet: *fillet,
+                    name,
+                    version,
+                    siblings,
+                };
                 let result = if *fillet {
                     match springrep::blend::fillet_edges(&solid, &selected, *radius, name) {
                         Ok(body) => body,
                         Err(e) => ellipse::finish(&solid, &selected, *radius, name)
+                            .or_else(|| cap_finish::overlapping_circle_union_finish(&finish_ctx))
                             .or_else(|| {
                                 blend_options_fallback(
                                     &solid, &selected, *radius, name, true, false, &e,
@@ -3959,9 +4223,26 @@ pub(crate) fn build_located_with_cache_opt(
                                     &solid, &selected, *radius, name, true, false, &e,
                                 )
                             })
+                            .or_else(|| cap_finish::pre_cut_cap_finish(&finish_ctx, &e))
                             .finish(e)?,
                     }
                 } else {
+                    let chamfer_fallbacks = |e: springrep::Error| {
+                        cap_finish::overlapping_circle_union_finish(&finish_ctx)
+                            .or_else(|| cap_finish::spline_cap_chamfer(&finish_ctx, &e))
+                            .or_else(|| {
+                                blend_options_fallback(
+                                    &solid, &selected, *radius, name, false, false, &e,
+                                )
+                            })
+                            .or_else(|| {
+                                sequential_component_finish(
+                                    &solid, &selected, *radius, name, false, false, &e,
+                                )
+                            })
+                            .or_else(|| cap_finish::pre_cut_cap_finish(&finish_ctx, &e))
+                            .finish(e)
+                    };
                     match springrep::blend::chamfer_edges(&solid, &selected, *radius, name) {
                         Ok(body) => body,
                         Err(e)
@@ -3969,46 +4250,28 @@ pub(crate) fn build_located_with_cache_opt(
                                 && feature == &m.first.feature
                                 && caps == &["end"] =>
                         {
-                            scope = CheckpointScope::TerminalOnly;
-                            scallop::bevel(m, *radius, name).or_else(|_| {
-                                blend_options_fallback(
-                                    &solid, &selected, *radius, name, false, false, &e,
-                                )
-                                .or_else(|| {
-                                    sequential_component_finish(
-                                        &solid, &selected, *radius, name, false, false, &e,
-                                    )
-                                })
-                                .finish(e)
-                            })?
+                            match scallop::bevel(m, *radius, name) {
+                                Ok(body) => {
+                                    scope = CheckpointScope::TerminalOnly;
+                                    body
+                                }
+                                Err(_) => chamfer_fallbacks(e)?,
+                            }
                         }
                         Err(e)
                             if op_index + 1 == m.following.len()
                                 && feature == &m.first.feature
                                 && caps == &["start"] =>
                         {
-                            scope = CheckpointScope::TerminalOnly;
-                            bevel_base(m, op_index, *radius).or_else(|_| {
-                                blend_options_fallback(
-                                    &solid, &selected, *radius, name, false, false, &e,
-                                )
-                                .or_else(|| {
-                                    sequential_component_finish(
-                                        &solid, &selected, *radius, name, false, false, &e,
-                                    )
-                                })
-                                .finish(e)
-                            })?
+                            match bevel_base(m, op_index, *radius) {
+                                Ok(body) => {
+                                    scope = CheckpointScope::TerminalOnly;
+                                    body
+                                }
+                                Err(_) => chamfer_fallbacks(e)?,
+                            }
                         }
-                        Err(e) => blend_options_fallback(
-                            &solid, &selected, *radius, name, false, false, &e,
-                        )
-                        .or_else(|| {
-                            sequential_component_finish(
-                                &solid, &selected, *radius, name, false, false, &e,
-                            )
-                        })
-                        .finish(e)?,
+                        Err(e) => chamfer_fallbacks(e)?,
                     }
                 };
                 if needed.contains(name.as_str()) {
@@ -4045,8 +4308,11 @@ pub(crate) fn build_located_with_cache_opt(
                         adjusted.plane = crate::ir::Plane::Xy;
                         adjusted.base += roof - (stock.base + stock.height);
                         f = &adjusted;
-                    } else {
-                        t.face(key)?;
+                    } else if let Err(err) = t.face(key)
+                        && !(t.faces.get(key).is_some_and(|&c| c > 1)
+                            && coplanar_support_plane(&solid, m, key).is_some())
+                    {
+                        return Err(err.into());
                     }
                 }
                 let tool =

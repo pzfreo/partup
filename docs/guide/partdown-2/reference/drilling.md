@@ -226,7 +226,7 @@ The 16 × 10 × 6 mm block starts at 960 mm³. Offsetting the `+X` face outward 
 
 ## Thread pilots
 
-Replace `d:3.3` with `thread:"M4"` to record a tapped-hole designation and drill a 3.3 mm pilot. Use `thread:"M5"` for a 4.2 mm pilot. Add `depth:5` for a blind 5 mm bore. The STEP shape contains only the pilot and the designation stays in the evaluated model. Other thread sizes require an explicit pilot diameter instead of shorthand.
+Replace `d:3.3` with `thread:"M4"` to record a tapped-hole designation and drill a 3.3 mm pilot. Supported ISO metric coarse tapping-drill pilots are `"M3"` (2.5 mm), `"M4"` (3.3 mm), `"M5"` (4.2 mm), `"M6"` (5.0 mm), `"M8"` (6.8 mm), `"M10"` (8.5 mm), and `"M12"` (10.2 mm). Add `depth:5` for a blind 5 mm bore. The STEP shape contains only the pilot and the designation stays in the evaluated model. Other thread sizes require an explicit pilot diameter instead of shorthand.
 
 **`thread-pilots.part`**
 

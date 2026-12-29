@@ -118,6 +118,26 @@ pub(super) fn resolve_unique_faces(
     }
     Ok(ids)
 }
+fn is_horizontal_edge(edge: &springrep::topo::Edge) -> bool {
+    use springrep::geom::Curve;
+    let Some(curve) = &edge.curve else {
+        return false;
+    };
+    match curve {
+        Curve::Line(l) => l.dir.z.abs() <= 1e-10,
+        Curve::Circle(c) => c.frame.z.x.hypot(c.frame.z.y) <= 1e-10,
+        Curve::Ellipse(e) => e.frame.z.x.hypot(e.frame.z.y) <= 1e-10,
+        other => {
+            let (t0, t1) = edge.range;
+            let z0 = other.eval(t0).z;
+            (1..=16).all(|k| {
+                let t = t0 + (t1 - t0) * (k as f64 / 16.0);
+                (other.eval(t).z - z0).abs() <= springrep::tol::LINEAR
+            })
+        }
+    }
+}
+
 /// Maximum witness-point rounding offset accepted by `edges(near: ...)` / `edges(at: ...)`
 /// when a single physical edge is unambiguously nearest (#201).
 const NEAR_EDGE_TOL: f64 = 1e-3;
@@ -262,6 +282,9 @@ pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> StepResu
                     && has(c, f, false)
                     && matches!(&b.edge(id).curve,Some(springrep::geom::Curve::Line(l)) if l.dir.x.hypot(l.dir.y)<1e-10)
             }
+            EdgeSet::Horizontal(f) => {
+                has(a, f, false) && has(c, f, false) && is_horizontal_edge(b.edge(id))
+            }
             EdgeSet::All(f) => has(a, f, false) && has(c, f, false),
             EdgeSet::Shared {
                 first,
@@ -292,10 +315,15 @@ pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> StepResu
                 Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)
             )
         };
-        let seam_candidate = matches!(set, EdgeSet::All(_))
+        let seam_candidate = (matches!(set, EdgeSet::All(_))
             && matches!(b.edge(id).curve, Some(springrep::geom::Curve::Line(_)))
             && ruled(a)
-            && ruled(c);
+            && ruled(c))
+            || (matches!(set, EdgeSet::Horizontal(_))
+                && matches!(
+                    b.edge(id).curve,
+                    Some(springrep::geom::Curve::Line(_) | springrep::geom::Curve::Circle(_))
+                ));
         if filter.is_some() || seam_candidate {
             // A smooth junction is neither convex nor concave.
             let e = b.edge(id);
