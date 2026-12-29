@@ -57,7 +57,7 @@ pub(super) fn apply(
         ("shell", _, &[d]) => edit::shell(b, &faces()?, d, edit::Wall::Inward, name)?,
         ("thicken", [_, ..], &[d]) => edit::thicken(b, &faces()?, d)?,
         ("offset_faces", [_, ..], &[d]) => {
-            edit::offset_faces(b, &faces()?.into_iter().map(|i| (i, d)).collect())?
+            super::offset_faces_bounded(b, &faces()?.into_iter().map(|i| (i, d)).collect(), name)?
         }
         ("delete_faces", [_, ..], []) => edit::delete_faces(b, &faces()?)?,
         ("draft", [_, ..], &[x, y, z, u, v, w, angle]) => edit::draft(
