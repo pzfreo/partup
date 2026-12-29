@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.23
+
+Patch release from main through 6a94791. See CHANGELOG.md for local sharp-straight `edges(near:)` continuation recovery with located warnings (`#273`, PR `#277`), exact read-only trimmed edge/face distance queries (`#274`, PR `#277`), and chunked spline sweeps / split-face disambiguation / horizontal & cap finishes / M3–M12 thread pilots (PR `#276`). The 0.3.0 milestone remains separate.
+
 ## Local sharp-straight `edges(near:)` continuation & exact trimmed distance queries (#273, #274, post-0.2.22)
 
 - **Trimmed straight-edge `edges(near:)` continuation with located warnings (`src/step/select.rs`, `src/step.rs`, `src/step/finish.rs`, `#273`)**: Kept ordinary unique finite hits (`<= 1e-3 mm`) and ambiguous-hit refusals first. On a true finite miss, `edge_with_continuation` checks sharp manifold straight edges whose infinite supporting line passes within `10 * tol::LINEAR` (`1e-6 mm`) of the witness and whose nearer endpoint lies within `NEAR_EDGE_CONTINUATION_MAX_OVERRUN_MM` (`1.0 mm`, configurable independently of numerical precision). A unique match recovers the edge and attaches a located `BuildWarning` (with source line/column, requested XYZ, finite miss distance, edge ID/endpoints, and suggested on-edge midpoint) across `EdgeFinish`, `VariableFillet`, `AsymmetricChamfer`, and seam-rotation fallbacks; off-line, smooth-seam, distant, and ambiguous collinear continuations refuse cleanly, and face selectors remain separate.

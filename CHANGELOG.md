@@ -1,5 +1,13 @@
 # PartUp releases
 
+## 0.2.23
+
+- Added local sharp-straight `edges(near:)` continuation recovery (`1.0 mm` endpoint overrun guard separate from `10 * tol::LINEAR` line precision) with located warnings reporting source `line:col`, requested coordinates, finite miss distance, edge ID/endpoints, and suggested on-edge midpoint across `fillet`, `chamfer`, variable fillets, asymmetric chamfers, and seam/prism fallbacks while keeping finite hits first and refusing off-line, smooth-seam, distant, and ambiguous collinear picks ([#273](https://github.com/pzfreo/partup/issues/273), [#277](https://github.com/pzfreo/partup/pull/277)).
+- Added exact, read-only point-to-edge and point-to-face distance queries over trimmed B-rep solids (`Compiled::exact_distance`, `LoadedStep::exact_distance`, `Assembly::exact_distance`, `partup inspect FILE --exact [--edges] [--faces] --near X,Y,Z --radius R [--json]`, and session/MCP `inspect` with `"exact": true`) respecting endpoints, outer loops, inner holes, curved/freeform trimmed faces, `status: "complete" | "indeterminate"`, `1e-9 mm` nearest-tie detection, and resolved usable addresses ([#274](https://github.com/pzfreo/partup/issues/274), [#277](https://github.com/pzfreo/partup/pull/277)).
+- Added chunked spatial spline sweeps along interior `C²` knots, coplanar multi-fragment planar face resolution and outermost-wall parallel tie breaking, `edges(feature, horizontal)` plus overlapping-circle / pre-cut / spline cap-finish fallbacks, and ISO 2306 metric coarse thread pilots `M3`–`M12` ([#276](https://github.com/pzfreo/partup/pull/276)).
+
+The default CLI includes AP242 and `survey` (`quiddity` `0.7.4`) and keeps experimental features off.
+
 ## 0.2.22
 
 - Cut curved-junction rolling-ball NURBS `audit` (`21.7s -> 0.38s`) and `verify_step_roundtrip` (`22.6s -> 0.92s`) latency by gating `haecceity` STEP re-parse and gap projection lazily behind B-rep/mesh validity and `> 1e-3 mm` tolerance/healing checks, added closed-cycle and interior rolling-ball fallback bailouts (`8×–24×` faster failure bailout while preserving `RimOther::Extend` on rim-spill loops), and added `Segment::Ellipse` support to `along_path` polyline+bend sweeps ([#268](https://github.com/pzfreo/partup/issues/268), [#275](https://github.com/pzfreo/partup/pull/275)).
