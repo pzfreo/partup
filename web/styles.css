@@ -281,6 +281,12 @@ html, body {
   text-decoration: underline;
 }
 
+.btn-docs-link {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+
 /* WORKSPACE SPLIT */
 .workspace {
   height: calc(100% - 52px);

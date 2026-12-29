@@ -2,9 +2,27 @@ name: Documentation
 on:
   push:
     branches: [main]
-    paths: ['docs/guide/**', 'docs/requirements.txt', 'mkdocs.yml', '.github/workflows/pages.yml']
+    paths:
+      - 'docs/guide/**'
+      - 'docs/requirements.txt'
+      - 'mkdocs.yml'
+      - 'web/**'
+      - 'src/**'
+      - 'ir/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/pages.yml'
   pull_request:
-    paths: ['docs/guide/**', 'docs/requirements.txt', 'mkdocs.yml', '.github/workflows/pages.yml']
+    paths:
+      - 'docs/guide/**'
+      - 'docs/requirements.txt'
+      - 'mkdocs.yml'
+      - 'web/**'
+      - 'src/**'
+      - 'ir/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/pages.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,8 +36,38 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install -r docs/requirements.txt
-      - run: python -m mkdocs build --strict
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build Partdown documentation
+        run: |
+          python -m pip install -r docs/requirements.txt
+          python -m mkdocs build --strict
+      - name: Set up Rust wasm32 toolchain
+        run: |
+          rustup update stable --no-self-update
+          rustup target add wasm32-unknown-unknown --toolchain stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            web/wasm -> web/wasm/target
+      - name: Cache wasm-bindgen CLI
+        id: cache-wasm-bindgen
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-cli-0.2.130-${{ runner.os }}-${{ runner.arch }}
+      - name: Install wasm-bindgen CLI
+        if: steps.cache-wasm-bindgen.outputs.cache-hit != 'true'
+        run: cargo +stable install --locked wasm-bindgen-cli --version 0.2.130
+      - name: Build and verify WebAssembly browser playground
+        run: |
+          ./web/build.sh
+          node web/test_wasm.mjs
+          node web/test_webmcp.mjs
+      - name: Stage browser playground into site/playground
+        run: ./web/stage_pages.sh site/playground
       - uses: actions/upload-pages-artifact@v3
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:

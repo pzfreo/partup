@@ -28,3 +28,7 @@ python3 web/serve.py --port 8080
 ```
 
 Then open [http://127.0.0.1:8080/](http://127.0.0.1:8080/) in a WebGL2-capable browser.
+
+## GitHub Pages Deployment
+
+The [Documentation workflow](../.github/workflows/pages.yml) builds the MkDocs site into `site/`, compiles and verifies `web/pkg/` with `./web/build.sh`, `node web/test_wasm.mjs`, and `node web/test_webmcp.mjs`, and stages the runtime playground files into `site/playground/` via `./web/stage_pages.sh` so the playground deploys alongside the Partdown docs at `https://pzfreo.github.io/partup/playground/`.

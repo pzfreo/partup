@@ -12,6 +12,7 @@ fi
 
 echo "Building partup-wasm for wasm32-unknown-unknown (release)..."
 cargo build \
+  --locked \
   --manifest-path "$WASM_DIR/Cargo.toml" \
   --target wasm32-unknown-unknown \
   --release

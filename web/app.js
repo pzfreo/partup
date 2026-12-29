@@ -95,7 +95,7 @@ const state = {
 };
 
 const viewport = new CadViewport(els.glCanvas, els.gizmoCanvas);
-const worker = new Worker("./worker.js", { type: "module" });
+const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
 
 function escapeHtml(text) {
   return String(text)
