@@ -10,11 +10,13 @@ export const EXAMPLES = [
     source: `partdown 2
 part "Drilling jig" {
     param pitch: length = 20 in 16..30 "Hole pitch"
-    let blank = formula(w, is: rect(w, 18, corner: 2))
+    param depth: length = 6 in 5..40 "Depth"
+    param holed: length = 4 in 1..6 "Hole Diameter"
+    let blank = formula(w, is: rect(w, max(18, 2 * holed), corner: 2))
     let stations = [[-pitch / 2, 0], [pitch / 2, 0]]
     sketch face on xy { outline = blank(pitch + 14) }
-    plate = extrude(face, 6)
-    bores = hole(plate.top, at: stations, d: 4, countersink_d: 8)
+    plate = extrude(face, depth)
+    bores = hole(plate.top, at: stations, d: holed, countersink_d: 2 * holed)
     frame axes = axis(bores, at: plate.top)
 }`,
   },

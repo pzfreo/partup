@@ -63,23 +63,24 @@ for (const ex of EXAMPLES) {
   }
 }
 
-// Parameter override, frame_sets & exact dimension check on drilling jig
+// Parameter overrides, frame_sets & exact dimension check on drilling jig
 {
   const jig = EXAMPLES.find((e) => e.id === "jig");
-  const r = compiler.compile(jig.source, JSON.stringify({ pitch: 26 }));
+  const r = compiler.compile(jig.source, JSON.stringify({ pitch: 26, depth: 12, holed: 6 }));
   const rep = JSON.parse(r.take_report_json());
   r.free();
   if (
     !rep.ok ||
     Math.abs(rep.dimensions_mm[0] - 40.0) > 1e-5 ||
+    Math.abs(rep.dimensions_mm[2] - 12.0) > 1e-5 ||
     !Array.isArray(rep.frames) ||
     rep.frames.length !== 2
   ) {
-    console.error("FAIL jig override pitch=26 or frame_sets:", rep.dimensions_mm, rep.frames);
+    console.error("FAIL jig override or frame_sets:", rep.dimensions_mm, rep.frames);
     failures++;
   } else {
     console.log(
-      "OK jig pitch=26 dims:",
+      "OK jig override dims:",
       rep.dimensions_mm.map((x) => Number(x.toFixed(2))),
       "frames:",
       rep.frames.map((f) => f.name)
