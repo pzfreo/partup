@@ -23,23 +23,35 @@ To build or serve the playground locally, see [web/README.md](web/README.md).
 
 ## Try it locally
 
-Choose one installation method.
+### Install from PyPI
 
-- **PyPI (recommended, no Rust toolchain needed).** Install prebuilt native wheels for Linux (`x86_64`, `aarch64`), macOS (`arm64`, `x86_64`), or Windows (`x64`) with:
-  ```sh
-  python -m pip install partup
-  ```
-  (or `uv tool install partup` / `pipx install partup`). Tagged releases publish automatically to PyPI via Trusted Publishing. You can also download wheels directly from [GitHub Releases](https://github.com/pzfreo/partup/releases/latest) or a [CLI wheels run](https://github.com/pzfreo/partup/actions/workflows/wheels.yml).
-- **Python from source.** With Python 3.9+, Git and stable Rust, run `python -m pip install "git+https://github.com/pzfreo/partup.git"`. This compiles the native CLI.
-- **Cargo.** With stable Rust, run `cargo install --locked --git https://github.com/pzfreo/partup.git partup`.
-
-Run these commands in an empty directory. The first writes a bundled [drilling jig](examples/jig.part) to a file. The last two produce separate STEP models from the same design.
+PartUp is published on [PyPI](https://pypi.org/project/partup/) with prebuilt native wheels for macOS (Apple Silicon & Intel), Linux (`x86_64` & `aarch64`), and Windows (`x64`) — no Rust toolchain required:
 
 ```sh
+pip install partup
+```
+
+You can also install it into an isolated CLI environment with `uv tool install partup` or `pipx install partup`. New releases publish automatically to PyPI on every tagged release.
+
+<details>
+<summary>Other installation methods (GitHub Releases, source, Cargo)</summary>
+
+- **GitHub Releases wheel:** Download a `.whl` from [GitHub Releases](https://github.com/pzfreo/partup/releases/latest) or a [CLI wheels run](https://github.com/pzfreo/partup/actions/workflows/wheels.yml) and run `python -m pip install path/to/file.whl`.
+- **Python from Git source:** With Python 3.9+, Git, and stable Rust, run `python -m pip install "git+https://github.com/pzfreo/partup.git"`.
+- **Cargo:** With stable Rust, run `cargo install --locked --git https://github.com/pzfreo/partup.git partup`.
+
+</details>
+
+### Getting started
+
+Run these commands in an empty directory. The first writes a bundled [drilling jig](examples/jig.part) to a file; the rest validate it, inspect its measurements, render a preview sheet, and export two STEP variants.
+
+```sh
+partup --version
 partup example jig > jig.part
 partup check jig.part
 partup info jig.part --json
-partup build jig.part -o jig.step
+partup build jig.part -o jig.step --render jig.png --view sheet
 partup build jig.part --set pitch=26 -o wide-jig.step
 ```
 
