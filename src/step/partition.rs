@@ -63,7 +63,13 @@ fn plane(b: &Brep, i: FaceId) -> Option<(Vec3, Vec3)> {
 
 // Never sew disconnected solids together. A single plane per solid
 // bounds the extra work and avoids repeatedly trimming the same face.
+// Never split-and-resew a tolerant solid (e.g. an imported STEP solid),
+// which would strip stored pcurves and local tolerances across untouched faces.
 pub(super) fn partition(b: &Brep) -> Option<Brep> {
+    let (vt, et) = b.tolerant();
+    if !vt.is_empty() || !et.is_empty() {
+        return None;
+    }
     let mut replacements = BTreeMap::new();
     for id in b.solid_ids() {
         if b.solid(id).shells.len() != 1 {

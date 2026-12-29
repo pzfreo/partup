@@ -2922,7 +2922,7 @@ pub(crate) fn build_located_with_cache_opt(
                 } else {
                     let map: std::collections::HashMap<_, _> =
                         ids.into_iter().map(|id| (id, *by)).collect();
-                    let out = springrep::edit::offset_faces(&solid, &map)?;
+                    let out = offset_faces_bounded(&solid, &map, name)?;
                     if out.solid_ids().count() < solid.solid_ids().count()
                         || !springrep::check::check(&out).is_empty()
                     {
@@ -4077,7 +4077,7 @@ pub(crate) fn build_located_with_cache_opt(
                     }
                 }
                 if !changes.is_empty() {
-                    result = springrep::edit::offset_faces(&result, &changes)?;
+                    result = offset_faces_bounded(&result, &changes, name)?;
                 }
                 if needed.contains(name.as_str()) {
                     named.insert(name.clone(), result.clone());
@@ -4458,6 +4458,94 @@ pub(crate) fn build_located_with_cache_opt(
     }
     Ok((solid, cached_topo, reused_steps, last_scope, op_warnings))
 }
+/// Default wall-clock budget for direct face `offset(...)` re-trimming before bailing out with an
+/// actionable `E_MODEL` diagnostic (overridable via `PARTUP_OFFSET_TIMEOUT_MS` for tests).
+#[cfg(not(target_arch = "wasm32"))]
+const DEFAULT_OFFSET_TIMEOUT_MS: u64 = 12_000;
+
+fn offset_faces_bounded(
+    solid: &Brep,
+    map: &std::collections::HashMap<springrep::topo::FaceId, f64>,
+    name: &str,
+) -> StepResult<Brep> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = name;
+        Ok(springrep::edit::offset_faces(solid, map)?)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        struct TimerGuard {
+            done: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+            handle: Option<std::thread::JoinHandle<()>>,
+        }
+        impl Drop for TimerGuard {
+            fn drop(&mut self) {
+                let (lock, cvar) = &*self.done;
+                let mut finished = lock.lock().unwrap_or_else(|e| e.into_inner());
+                *finished = true;
+                cvar.notify_one();
+                drop(finished);
+                if let Some(handle) = self.handle.take() {
+                    let _ = handle.join();
+                }
+            }
+        }
+
+        let timeout_ms = std::env::var("PARTUP_OFFSET_TIMEOUT_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(DEFAULT_OFFSET_TIMEOUT_MS);
+        let ctx = springrep::ctx::Ctx::new();
+        let res = if timeout_ms == 0 {
+            ctx.cancel();
+            springrep::ctx::edit::offset_faces(&ctx, solid, map)
+        } else {
+            let cancel = ctx.clone();
+            let done =
+                std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+            let done_timer = std::sync::Arc::clone(&done);
+            let deadline = std::time::Duration::from_millis(timeout_ms);
+            let handle = std::thread::spawn(move || {
+                let (lock, cvar) = &*done_timer;
+                let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let (finished, _) = cvar
+                    .wait_timeout_while(guard, deadline, |finished| !*finished)
+                    .unwrap_or_else(|e| e.into_inner());
+                if !*finished {
+                    cancel.cancel();
+                }
+            });
+            let _guard = TimerGuard {
+                done,
+                handle: Some(handle),
+            };
+            springrep::ctx::edit::offset_faces(&ctx, solid, map)
+        };
+        match res {
+            Ok(out) => Ok(out),
+            Err(springrep::Error::Canceled) => Err(Error::model(format!(
+                "{name}: direct face offset exceeded {:.1}s while re-trimming adjacent faces; \
+                 use an additive extrude(...) or subtractive cut(...) on that face instead",
+                timeout_ms as f64 / 1000.0
+            ))
+            .into()),
+            Err(err) => Err(err.into()),
+        }
+    }
+}
+
+fn is_zero_edit_step_import(m: &Model) -> bool {
+    m.following.is_empty()
+        && match &m.first.motion {
+            Motion::StepStock(..) | Motion::StepStockScaled { .. } | Motion::StepFile(..) => true,
+            Motion::Imported(sub) | Motion::ImportedScaled { model: sub, .. } => {
+                is_zero_edit_step_import(sub)
+            }
+            _ => false,
+        }
+}
+
 fn spring_step_from(m: &Model, body: &Brep, partition_geometry: bool) -> crate::Result<String> {
     if let Some(text) =
         cavity::write(m, body).map_err(|e| e.into_error().with_kind(ErrorKind::Export))?
@@ -4465,8 +4553,11 @@ fn spring_step_from(m: &Model, body: &Brep, partition_geometry: bool) -> crate::
         return Ok(text);
     }
     check_bounds(body)?;
-    // PMI references unique source faces. Partition geometry-only exports.
+    // PMI references unique source faces. Partition geometry-only exports,
+    // skipping zero-edit imported STEP passthroughs so untouched faces keep
+    // their original surfaces and pcurves verbatim.
     if partition_geometry
+        && !is_zero_edit_step_import(m)
         && let Some(divided) = partition::partition(body)
         && let Ok(text) = step::write(&divided, &m.name)
     {
