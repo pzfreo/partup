@@ -447,6 +447,8 @@ export async function initWebMcp(bridge, options = {}) {
   const doc = options.document ?? globalThis.document;
   const nav = options.navigator ?? globalThis.navigator;
   const onActivity = typeof options.onActivity === "function" ? options.onActivity : null;
+  const onStatusChange =
+    typeof options.onStatusChange === "function" ? options.onStatusChange : null;
 
   const rawTools = buildPartUpTools(bridge);
   const log = [];
@@ -492,7 +494,7 @@ export async function initWebMcp(bridge, options = {}) {
   }));
 
   const toolMap = new Map(wrappedTools.map((t) => [t.name, t]));
-  const { host, source } = detectModelContext(doc, nav);
+  let { host, source } = detectModelContext(doc, nav);
   let controller = new AbortController();
   let mode = "standby";
   const registeredNames = [];
@@ -573,14 +575,32 @@ export async function initWebMcp(bridge, options = {}) {
 
   await registerAll();
 
+  const reconnect = async () => {
+    if (host && registeredNames.length > 0) return true;
+    const detected = detectModelContext(doc, nav);
+    if (!detected.host) return false;
+    host = detected.host;
+    source = detected.source;
+    await registerAll();
+    const ok = Boolean(host && registeredNames.length > 0);
+    if (ok && onStatusChange) onStatusChange();
+    return ok;
+  };
+
+  const onLoad = () => {
+    if (!host || registeredNames.length === 0) {
+      reconnect();
+    }
+  };
   const onPageHide = () => unregisterAll();
   const onPageShow = (event) => {
-    if (event?.persisted && host && registeredNames.length === 0) {
-      registerAll();
+    if (event?.persisted && registeredNames.length === 0) {
+      reconnect();
     }
   };
 
   if (typeof globalThis.addEventListener === "function") {
+    globalThis.addEventListener("load", onLoad, { once: true });
     globalThis.addEventListener("pagehide", onPageHide);
     globalThis.addEventListener("pageshow", onPageShow);
   }
@@ -588,6 +608,7 @@ export async function initWebMcp(bridge, options = {}) {
   const dispose = () => {
     unregisterAll();
     if (typeof globalThis.removeEventListener === "function") {
+      globalThis.removeEventListener("load", onLoad);
       globalThis.removeEventListener("pagehide", onPageHide);
       globalThis.removeEventListener("pageshow", onPageShow);
     }
@@ -597,12 +618,17 @@ export async function initWebMcp(bridge, options = {}) {
     get available() {
       return Boolean(host && registeredNames.length > 0);
     },
-    hostSource: source,
-    registrationMode: mode,
+    get hostSource() {
+      return source;
+    },
+    get registrationMode() {
+      return mode;
+    },
     tools: wrappedTools.map(({ execute: _exec, ...meta }) => meta),
     registeredNames,
     registrationErrors,
     getLog: () => [...log],
+    reconnect,
     invokeTool: async (name, args = {}) => {
       const tool = toolMap.get(name);
       if (!tool) {
