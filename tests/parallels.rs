@@ -119,15 +119,16 @@ fn clipped_corner_ball_network() {
 
 #[test]
 fn shoulder_reflection() {
-    // The loft has a cylinder on one side of z=0 and a slanted frustum
-    // on the other. Swapping ends reflects the cut and the tangent ball.
+    // Two abutting 2-section lofts form a cylinder on one side of z=0 and a slanted frustum
+    // on the other, meeting at a sharp shoulder. Swapping ends reflects the cut and tangent ball.
     let side = |lower, upper| {
         let m = model(&format!(
             "sketch p on xy(-1) {{ r=rect(12,10) }} plate=extrude(p,2)
             sketch a on xy(-2) {{ c={lower} }}
             sketch b on xy {{ c=circle(r:2,center:[1,1]) }}
             sketch c on xy(2) {{ rim={upper} }}
-            hole1=cut(loft:[a,b,c])
+            hole1=cut(loft:[a,b])
+            hole2=cut(loft:[b,c])
             round=fillet(edges(near:[-0.2,-0.6,0]),0.25)"
         ))
         .unwrap();

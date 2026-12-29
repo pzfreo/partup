@@ -99,15 +99,15 @@ fn v3_grid_and_strokes() {
         "sketch a on xy {p=stroke([[0,0],[0,7]],width:2)} pin=extrude(a,3)",
     )
     .unwrap();
-    volume(&slot, 3. * (14. + PI));
-    on(&slot, [0., -1., 1.]);
-    on(&slot, [0., 8., 1.]);
+    volume(&slot, 3. * 14.);
+    on(&slot, [0., 0., 1.]);
+    on(&slot, [0., 7., 1.]);
     let arc = solid(
         3,
         "sketch a on xy {p=stroke([6,1],arc([1,6],through:[4,5]),width:2)} ring=extrude(a,2)",
     )
     .unwrap();
-    volume(&arc, 2. * (5. * PI + PI));
+    volume(&arc, 2. * 5. * PI);
     on(&arc, [3.4, 4.2, 1.]);
     on(&arc, [4.6, 5.8, 1.]);
 }

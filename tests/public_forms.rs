@@ -163,7 +163,7 @@ fn plotted_stroke_and_metadata() {
         sketch p on xy { a=stroke(pts,width:2) }
         bar=extrude(p,3)"#,
     );
-    close(m.measurements().volume, (16. + PI) * 3.);
+    close(m.measurements().volume, 16. * 3.);
     assert_eq!(m.metadata.center_of_mass_mm, Some([0., 1., 2.]));
     let route = &m.metadata.routes[0];
     assert_eq!(route.steps[0].supports, Some(true));

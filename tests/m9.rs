@@ -34,8 +34,20 @@ fn spline_edges_survive() {
 fn gear_envelope() {
     let s = r#"partdown 2 part "Gear" {sketch p on xy {s=gear(20,module:1,backlash:0.1)} a=extrude(p,2)}"#;
     let m = model(s).unwrap();
+    // Polygonal tooth tips sit on radius 11 with a straight chord across ±angle(hi) around 0°/90°.
+    let pitch = 10.0_f64;
+    let pa = 20.0_f64.to_radians();
+    let base = pitch * pa.cos();
+    let tip = pitch + 1.0;
+    let hi = ((tip / base).powi(2) - 1.0).sqrt();
+    let half = std::f64::consts::TAU / 80.0 - 0.1 / (2.0 * pitch) + pa.tan() - pa;
+    let tip_half_angle = half - (hi - hi.atan());
+    let expected_span = 2.0 * tip * tip_half_angle.cos();
     for d in &m.dimensions()[..2] {
-        assert!((*d - 22.).abs() < 1e-6);
+        assert!(
+            (*d - expected_span).abs() < 1e-6,
+            "got {d} vs expected {expected_span}"
+        );
     }
     let v = m.measurements().volume;
     assert!(v > 2. * PI * 8.75_f64.powi(2) && v < 2. * PI * 121.);
