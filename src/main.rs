@@ -7,32 +7,6 @@ use std::{
     process::ExitCode,
 };
 
-const USAGE: &str = "PartUp  |  Partdown 2 and Partdown 3 preview to STEP
-
-Usage: partup <command> [options]
-
-  example  List bundled designs or print their source
-  check    Validate a design, run declared checks, and show dimensions
-  audit    Warn about thin walls, suspect fillets, slivers, and solid gaps (.part, .asm, .step)
-  heal     Opt-in geometric/topological STEP repair with before/after audit (.step)
-  info     Inspect parameters, ranges, bounds and geometry
-  inspect  Summarize analytic B-rep surfaces (.step, .part, .asm)
-  survey   Survey recognized features, patterns and AP242 PMI (.step, .part, .asm)
-  diff     Compare geometry, ranked features and PMI of two files
-  build    Write a STEP file (and optional PNG preview)
-  render   Write a PNG preview (.part, .asm, .step)
-  session  Persistent JSONL session worker (stdio or --socket to a daemon)
-  daemon   Local Unix-socket daemon keeping warm incremental B-rep/STEP caches
-  mcp      Native stdio MCP server (build_verify_render, inspect, diff, docs, crop_image, assembly_contract, assembly_integrate)
-  docs     Show canonical Partdown 2/3 syntax reference by topic (or `cheatsheet`)
-
-Quick start
-  partup example jig > jig.part
-  partup info jig.part
-  partup build jig.part --set pitch=26 -o wide.step
-
-Use partup <command> --help for options, or --version for the version.";
-
 const EXAMPLES: &[(&str, &str)] = &[
     ("blank", include_str!("../examples/blank.part")),
     ("jig", include_str!("../examples/jig.part")),
@@ -51,8 +25,20 @@ const EXAMPLES: &[(&str, &str)] = &[
 
 fn help(cmd: &str) -> Result<(), String> {
     match cmd {
+        "new" => {
+            println!(
+                "Usage: partup new FILE [--v3 | --from EXAMPLE] [--force]\n\nScaffold a new starter .part file without overwriting an existing file.\n  --v3            Generate a Partdown 3 starter (unit-inferred params, material, checks)\n  --from EXAMPLE  Initialize from a bundled example (run `partup example` to list names)\n  --force         Replace an existing regular file"
+            );
+            return Ok(());
+        }
+        "completions" => {
+            println!(
+                "Usage: partup completions <bash|zsh|fish|powershell>\n\nPrint a shell completion script to stdout (includes dynamic `--set` parameter completion).\n\nInstall examples:\n  Zsh:        eval \"$(partup completions zsh)\"\n  Bash:       eval \"$(partup completions bash)\"\n  Fish:       partup completions fish > ~/.config/fish/completions/partup.fish\n  PowerShell: partup completions powershell | Out-String | Invoke-Expression"
+            );
+            return Ok(());
+        }
         "check" => println!(
-            "Usage: partup check FILE [--min-wall MM] [--max-solids N] [--audit] [--min-fillet MM] [--json] [--compact] [--set NAME=VALUE]...\n\nBuild the model in memory, evaluate all declared and CLI checks, and print dimensions in mm. No file is written.\n  --min-wall MM        Require minimum wall thickness >= MM\n  --max-solids N       Require at most N disconnected solids\n  --audit              Also run geometric quality audit and include warnings\n  --min-fillet MM      Minimum fillet radius threshold when --audit is set (default 0.15)\n  --compact            With --json, emit token-lean structured output"
+            "Usage: partup check FILE [-w|--watch] [--min-wall MM] [--max-solids N] [--audit] [--min-fillet MM] [--json] [--compact] [--set NAME=VALUE]...\n\nBuild the model in memory, evaluate all declared and CLI checks, and print dimensions in mm. No file is written.\n  -w, --watch          Watch input (and imported files) and incrementally rebuild on save\n  --min-wall MM        Require minimum wall thickness >= MM\n  --max-solids N       Require at most N disconnected solids\n  --audit              Also run geometric quality audit and include warnings\n  --min-fillet MM      Minimum fillet radius threshold when --audit is set (default 0.15)\n  --compact            With --json, emit token-lean structured output"
         ),
         "audit" => println!(
             "Usage: partup audit FILE [--min-wall MM] [--min-fillet MM] [--max-solids N] [--strict] [--json] [--compact] [--set NAME=VALUE]...\n\nAudit a .part, .asm, or .step solid for B-rep/mesh validity, thin walls, tiny/suspect fillets, sliver faces, and vanished finishes.\n  --min-wall MM        Warn when minimum wall thickness < MM (default 0.8; 0 disables)\n  --min-fillet MM      Warn when fillet/blend radius < MM (default 0.15; 0 disables)\n  --max-solids N       Warn when solid count exceeds N (default 1)\n  --strict             Exit non-zero if any audit warning or check failure is found\n  --compact            With --json, emit token-lean structured output"
@@ -61,7 +47,7 @@ fn help(cmd: &str) -> Result<(), String> {
             "Usage: partup heal INPUT.step -o OUTPUT.step [--force] [--json] [--tolerance MM] [--max-move MM] [--strict] [--max-import-bytes N]\n\nRun opt-in geometric/topological STEP repair passes, write a healed AP214 STEP file, and report before/after audit results.\n  -o, --output PATH      Destination path for the healed AP214 STEP file (required)\n  --force                Replace an existing regular output file after success\n  --tolerance MM         Initial sewing tolerance for open-shell fallback (default 0.001 mm)\n  --max-move MM          Maximum allowed geometric displacement in mm (default 0.5 mm)\n  --strict               Exit non-zero if post-export round-trip audit still finds fatal defects"
         ),
         "render" => println!(
-            "Usage: partup render FILE [-o OUTPUT.png] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--line-art] [--grid] [--mm-per-px VAL] [--json] [--force] [--set NAME=VALUE]...\n\nWrite a 768 × 768 orthographic preview for a .part, .asm, or .step file. Use --force to replace an existing output.\n  --view VIEW          Camera preset: iso (default), iso-back, iso-bottom, front, back, right, left, top, bottom, sheet\n  --clip SPEC          Section half-space clip [+-]x|y|z[=<mm>] (repeatable; defaults to keeping <= offset)\n  --focus X,Y,Z        Frame tightly around [X,Y,Z] within --radius R (with ~15% padding)\n  --radius R           Half-extent radius in mm for --focus (positive)\n  --box X0,Y0,Z0,X1,Y1,Z1\n                       Frame tightly around an explicit 3D bounding box (with ~15% padding)\n  --edges / --no-edges Show or hide visible B-rep feature-edge overlays (default on for orthographic/sheet/line-art/hidden-lines views)\n  --hidden-lines       Draw occluded B-rep feature edges as dashed hidden lines\n  --line-art           White-background technical line-art mode (silhouettes and feature edges without shaded fill)\n  --grid               Draw calibrated world-space orthographic grid and scale bar\n  --mm-per-px VAL      Lock exact orthographic scale in mm per output pixel (and draw scale bar)"
+            "Usage: partup render FILE [-o OUTPUT.png] [-w|--watch] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--line-art] [--grid] [--mm-per-px VAL] [--json] [--force] [--set NAME=VALUE]...\n\nWrite a 768 × 768 orthographic preview for a .part, .asm, or .step file. Use --force to replace an existing output.\n  -w, --watch          Watch input (and imported files) and overwrite output PNG on every save\n  --view VIEW          Camera preset: iso (default), iso-back, iso-bottom, front, back, right, left, top, bottom, sheet\n  --clip SPEC          Section half-space clip [+-]x|y|z[=<mm>] (repeatable; defaults to keeping <= offset)\n  --focus X,Y,Z        Frame tightly around [X,Y,Z] within --radius R (with ~15% padding)\n  --radius R           Half-extent radius in mm for --focus (positive)\n  --box X0,Y0,Z0,X1,Y1,Z1\n                       Frame tightly around an explicit 3D bounding box (with ~15% padding)\n  --edges / --no-edges Show or hide visible B-rep feature-edge overlays (default on for orthographic/sheet/line-art/hidden-lines views)\n  --hidden-lines       Draw occluded B-rep feature edges as dashed hidden lines\n  --line-art           White-background technical line-art mode (silhouettes and feature edges without shaded fill)\n  --grid               Draw calibrated world-space orthographic grid and scale bar\n  --mm-per-px VAL      Lock exact orthographic scale in mm per output pixel (and draw scale bar)"
         ),
         "info" => println!(
             "Usage: partup info FILE [--slices AXIS[:COUNT]] [--set NAME=VALUE]... [--json] [--compact]\n\nShow the resolved dimensions, bounding box, volume, mass (when material density is declared), solid count, parameters and ranges for a .part, .asm, or .step file.\n  --slices AXIS[:COUNT]  Sample cross-section areas along x, y, or z (default {} stations)\n  --json                 Emit machine-readable output.\n  --compact              With --json, emit token-lean structured output.",
@@ -77,7 +63,7 @@ fn help(cmd: &str) -> Result<(), String> {
             "Usage: partup diff FILE_A FILE_B [--render OUTPUT.png] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--grid] [--mm-per-px VAL] [--force] [--set NAME=VALUE]... [--json] [--compact]\n\nCompare volume, bounding box, analytic surfaces, ranked feature/spatial differences (largest first), and AP242 PMI between two .step, .part, or .asm files.\n  --render PATH        Write a visual geometric diff PNG (unchanged gray, added green, removed red)\n  --view VIEW          Camera preset for --render (default: iso; supports sheet, front, top, right, etc.)\n  --clip SPEC          Section clip for --render (repeatable)\n  --focus X,Y,Z        Close-up focus center for --render (requires --radius R)\n  --radius R           Half-extent radius in mm for --focus\n  --box X0,Y0,Z0,X1,Y1,Z1\n                       Close-up 3D bounding box for --render\n  --edges / --no-edges Toggle B-rep feature-edge overlay for --render\n  --hidden-lines       Draw occluded B-rep feature edges as dashed hidden lines in --render\n  --grid               Draw calibrated orthographic grid and scale bar in --render\n  --mm-per-px VAL      Lock exact orthographic scale in mm/px for --render\n  --force              Replace an existing regular --render output file\n  --compact            With --json, emit token-lean structured output"
         ),
         "build" => println!(
-            "Usage: partup build FILE [--json] [--compact] [--force] [-o OUTPUT.step] [--verify] [--render OUTPUT.png] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--line-art] [--grid] [--mm-per-px VAL] [--max-import-bytes N] [--set NAME=VALUE]... [--ap242] [--no-uuids | --uuid-namespace UUID]\n\n  -o, --output PATH      Write STEP to PATH (default: FILE with .step extension)\n  --verify               Round-trip readback and strict B-rep/mesh validity audit of the exported STEP\n  --render PATH          Also write a PNG preview from the same built B-rep\n  --view VIEW            Camera preset for --render\n  --clip SPEC            Section clip for --render (repeatable)\n  --focus X,Y,Z          Close-up focus center for --render (requires --radius R)\n  --radius R             Half-extent radius in mm for --focus\n  --box X0,Y0,Z0,X1,Y1,Z1\n                         Close-up 3D bounding box for --render\n  --edges / --no-edges   Toggle B-rep feature-edge overlay for --render\n  --hidden-lines         Draw occluded B-rep feature edges as dashed hidden lines in --render\n  --line-art             White-background technical line-art mode for --render\n  --grid                 Draw calibrated orthographic grid and scale bar in --render\n  --mm-per-px VAL        Lock exact orthographic scale in mm/px for --render\n  --ap242                Request AP242 even without manufacturing data\n  --no-uuids             Omit stable AP242 identifiers\n  --uuid-namespace UUID  Use this part namespace and select AP242\n  --compact              With --json, emit token-lean structured output\n\nUse --force to replace an existing output after success. Geometry defaults to AP214. PMI selects AP242.\nAssembly files produce a flat AP214 snapshot of the declared pose."
+            "Usage: partup build FILE [-w|--watch] [--json] [--compact] [--force] [-o OUTPUT.step] [--verify] [--render OUTPUT.png] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--line-art] [--grid] [--mm-per-px VAL] [--max-import-bytes N] [--set NAME=VALUE]... [--ap242] [--no-uuids | --uuid-namespace UUID]\n\n  -o, --output PATH      Write STEP to PATH (default: FILE with .step extension)\n  -w, --watch            Watch input (and imported files) and rebuild output on every save\n  --verify               Round-trip readback and strict B-rep/mesh validity audit of the exported STEP\n  --render PATH          Also write a PNG preview from the same built B-rep\n  --view VIEW            Camera preset for --render\n  --clip SPEC            Section clip for --render (repeatable)\n  --focus X,Y,Z          Close-up focus center for --render (requires --radius R)\n  --radius R             Half-extent radius in mm for --focus\n  --box X0,Y0,Z0,X1,Y1,Z1\n                         Close-up 3D bounding box for --render\n  --edges / --no-edges   Toggle B-rep feature-edge overlay for --render\n  --hidden-lines         Draw occluded B-rep feature edges as dashed hidden lines in --render\n  --line-art             White-background technical line-art mode for --render\n  --grid                 Draw calibrated orthographic grid and scale bar in --render\n  --mm-per-px VAL        Lock exact orthographic scale in mm/px for --render\n  --ap242                Request AP242 even without manufacturing data\n  --no-uuids             Omit stable AP242 identifiers\n  --uuid-namespace UUID  Use this part namespace and select AP242\n  --compact              With --json, emit token-lean structured output\n\nUse --force to replace an existing output after success. Geometry defaults to AP214. PMI selects AP242.\nAssembly files produce a flat AP214 snapshot of the declared pose."
         ),
         "example" => {
             println!(
@@ -109,7 +95,10 @@ fn help(cmd: &str) -> Result<(), String> {
             );
             return Ok(());
         }
-        _ => return Err(format!("unknown command '{cmd}'")),
+        _ => {
+            let suggestion = cli_style::did_you_mean_suffix(cmd, cli_completions::command_names());
+            return Err(format!("unknown command '{cmd}'{suggestion}"));
+        }
     }
     if cmd != "info" {
         println!("  --json                 Write one JSON result with warnings and located errors");
@@ -121,49 +110,52 @@ fn help(cmd: &str) -> Result<(), String> {
 }
 
 #[derive(Default)]
-struct Options {
-    cmd: String,
-    ap242: bool,
-    uuids: partup::UuidPolicy,
-    json: bool,
-    compact: bool,
-    force: bool,
-    view: Option<partup::RenderView>,
-    clips: Vec<partup::ClipPlane>,
-    focus_point: Option<[f64; 3]>,
-    focus_box: Option<partup::RenderFocus>,
-    render_focus: Option<partup::RenderFocus>,
-    render_edges: Option<bool>,
-    render_hidden_lines: bool,
-    render_line_art: bool,
-    render_grid: bool,
-    render_mm_per_px: Option<f64>,
-    render_output: Option<PathBuf>,
-    slices: Option<(partup::ClipAxis, usize)>,
-    inspect: partup::InspectOptions,
-    inspect_contract: bool,
-    inspect_exact: bool,
-    inspect_faces: bool,
-    near_point: Option<[f64; 3]>,
-    near_radius: Option<f64>,
-    part_index: Option<usize>,
-    audit: bool,
-    strict: bool,
-    verify: bool,
-    heal_tolerance: Option<f64>,
-    heal_max_move: Option<f64>,
-    max_import_bytes: Option<u64>,
-    max_cache_mb: Option<usize>,
-    socket: Option<PathBuf>,
-    idle_secs: Option<u64>,
-    min_wall: Option<f64>,
-    min_fillet: Option<f64>,
-    max_solids: Option<usize>,
-    input: PathBuf,
-    input_b: Option<PathBuf>,
-    doc_topics: Vec<String>,
-    output: Option<PathBuf>,
-    overrides: BTreeMap<String, f64>,
+pub(crate) struct Options {
+    pub(crate) cmd: String,
+    pub(crate) ap242: bool,
+    pub(crate) uuids: partup::UuidPolicy,
+    pub(crate) json: bool,
+    pub(crate) compact: bool,
+    pub(crate) force: bool,
+    pub(crate) watch: bool,
+    pub(crate) new_v3: bool,
+    pub(crate) new_from: Option<String>,
+    pub(crate) view: Option<partup::RenderView>,
+    pub(crate) clips: Vec<partup::ClipPlane>,
+    pub(crate) focus_point: Option<[f64; 3]>,
+    pub(crate) focus_box: Option<partup::RenderFocus>,
+    pub(crate) render_focus: Option<partup::RenderFocus>,
+    pub(crate) render_edges: Option<bool>,
+    pub(crate) render_hidden_lines: bool,
+    pub(crate) render_line_art: bool,
+    pub(crate) render_grid: bool,
+    pub(crate) render_mm_per_px: Option<f64>,
+    pub(crate) render_output: Option<PathBuf>,
+    pub(crate) slices: Option<(partup::ClipAxis, usize)>,
+    pub(crate) inspect: partup::InspectOptions,
+    pub(crate) inspect_contract: bool,
+    pub(crate) inspect_exact: bool,
+    pub(crate) inspect_faces: bool,
+    pub(crate) near_point: Option<[f64; 3]>,
+    pub(crate) near_radius: Option<f64>,
+    pub(crate) part_index: Option<usize>,
+    pub(crate) audit: bool,
+    pub(crate) strict: bool,
+    pub(crate) verify: bool,
+    pub(crate) heal_tolerance: Option<f64>,
+    pub(crate) heal_max_move: Option<f64>,
+    pub(crate) max_import_bytes: Option<u64>,
+    pub(crate) max_cache_mb: Option<usize>,
+    pub(crate) socket: Option<PathBuf>,
+    pub(crate) idle_secs: Option<u64>,
+    pub(crate) min_wall: Option<f64>,
+    pub(crate) min_fillet: Option<f64>,
+    pub(crate) max_solids: Option<usize>,
+    pub(crate) input: PathBuf,
+    pub(crate) input_b: Option<PathBuf>,
+    pub(crate) doc_topics: Vec<String>,
+    pub(crate) output: Option<PathBuf>,
+    pub(crate) overrides: BTreeMap<String, f64>,
 }
 
 fn parse_point3(spec: &str) -> Result<[f64; 3], String> {
@@ -184,7 +176,7 @@ fn parse_point3(spec: &str) -> Result<[f64; 3], String> {
     Ok(out)
 }
 
-fn is_step_path(path: &Path) -> bool {
+pub(crate) fn is_step_path(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("step") || e.eq_ignore_ascii_case("stp"))
@@ -205,12 +197,15 @@ pub(crate) fn canonical_target(path: &Path) -> Option<PathBuf> {
 fn options() -> Result<Option<Options>, String> {
     let mut args = env::args_os().skip(1).peekable();
     let Some(cmd) = args.next() else {
-        return Err(USAGE.into());
+        return Err(cli_completions::format_usage(cli_style::Style::stderr()));
     };
     let cmd = cmd.into_string().map_err(|_| "invalid command")?;
     match cmd.as_str() {
         "-h" | "--help" => {
-            println!("{USAGE}");
+            println!(
+                "{}",
+                cli_completions::format_usage(cli_style::Style::stdout())
+            );
             return Ok(None);
         }
         "-V" | "--version" => {
@@ -221,13 +216,34 @@ fn options() -> Result<Option<Options>, String> {
             if let Some(topic) = args.next() {
                 help(topic.to_str().ok_or("invalid command")?)?;
             } else {
-                println!("{USAGE}");
+                println!(
+                    "{}",
+                    cli_completions::format_usage(cli_style::Style::stdout())
+                );
             }
             return Ok(None);
         }
-        "example" | "docs" | "render" | "build" | "check" | "audit" | "heal" | "info"
-        | "inspect" | "survey" | "diff" | "mcp" | "session" | "daemon" => {}
-        _ => return Err(format!("unknown command '{cmd}'")),
+        "__complete-params" => {
+            let mut path: Option<PathBuf> = None;
+            let mut names_only = false;
+            for arg in args {
+                if arg == "--names-only" {
+                    names_only = true;
+                } else if path.is_none() {
+                    path = Some(arg.into());
+                }
+            }
+            if let Some(p) = path {
+                cli_completions::print_param_completions(&p, names_only);
+            }
+            return Ok(None);
+        }
+        "new" | "completions" | "example" | "docs" | "render" | "build" | "check" | "audit"
+        | "heal" | "info" | "inspect" | "survey" | "diff" | "mcp" | "session" | "daemon" => {}
+        _ => {
+            let suggestion = cli_style::did_you_mean_suffix(&cmd, cli_completions::command_names());
+            return Err(format!("unknown command '{cmd}'{suggestion}"));
+        }
     }
     let mut o = Options {
         cmd,
@@ -264,9 +280,20 @@ fn options() -> Result<Option<Options>, String> {
                 );
             }
             "--force"
-                if matches!(o.cmd.as_str(), "build" | "render" | "heal" | "diff") && !o.force =>
+                if matches!(o.cmd.as_str(), "new" | "build" | "render" | "heal" | "diff")
+                    && !o.force =>
             {
                 o.force = true
+            }
+            "-w" | "--watch"
+                if matches!(o.cmd.as_str(), "check" | "build" | "render") && !o.watch =>
+            {
+                o.watch = true
+            }
+            "--v3" if o.cmd == "new" && !o.new_v3 => o.new_v3 = true,
+            "--from" if o.cmd == "new" && o.new_from.is_none() => {
+                let value = args.next().ok_or("expected example name after --from")?;
+                o.new_from = Some(value.into_string().map_err(|_| "invalid example name")?);
             }
             "--view"
                 if matches!(o.cmd.as_str(), "render" | "build" | "diff") && o.view.is_none() =>
@@ -429,7 +456,7 @@ fn options() -> Result<Option<Options>, String> {
             }
             "--verify" if o.cmd == "build" && !o.verify => o.verify = true,
             "--max-import-bytes"
-                if !matches!(o.cmd.as_str(), "example" | "docs")
+                if !matches!(o.cmd.as_str(), "new" | "completions" | "example" | "docs")
                     && o.max_import_bytes.is_none() =>
             {
                 let value = args
@@ -541,8 +568,10 @@ fn options() -> Result<Option<Options>, String> {
                 o.idle_secs = Some(n);
             }
             "--json"
-                if !matches!(o.cmd.as_str(), "example" | "mcp" | "session" | "daemon")
-                    && !o.json =>
+                if !matches!(
+                    o.cmd.as_str(),
+                    "new" | "completions" | "example" | "mcp" | "session" | "daemon"
+                ) && !o.json =>
             {
                 o.json = true
             }
@@ -562,7 +591,14 @@ fn options() -> Result<Option<Options>, String> {
             "--set"
                 if !matches!(
                     o.cmd.as_str(),
-                    "example" | "docs" | "heal" | "mcp" | "session" | "daemon"
+                    "new"
+                        | "completions"
+                        | "example"
+                        | "docs"
+                        | "heal"
+                        | "mcp"
+                        | "session"
+                        | "daemon"
                 ) =>
             {
                 let pair = args.next().ok_or("expected NAME=VALUE after --set")?;
@@ -580,7 +616,12 @@ fn options() -> Result<Option<Options>, String> {
                 }
             }
             f if f.starts_with('-') => {
-                return Err(format!("unknown or repeated option '{f}' for {}", o.cmd));
+                let suggestion =
+                    cli_style::did_you_mean_suffix(f, cli_completions::flags_for(&o.cmd));
+                return Err(format!(
+                    "unknown or repeated option '{f}' for {}{suggestion}",
+                    o.cmd
+                ));
             }
             _ if o.cmd == "docs" => {
                 let topic = arg.into_string().map_err(|_| "invalid docs topic")?;
@@ -591,16 +632,47 @@ fn options() -> Result<Option<Options>, String> {
             _ => return Err(format!("unexpected argument '{flag}'")),
         }
     }
+    if o.cmd == "completions" {
+        if o.input.as_os_str().is_empty() {
+            return Err(format!(
+                "missing shell for completions (expected one of: {})",
+                cli_completions::SHELLS.join(", ")
+            ));
+        }
+        let shell = o.input.to_str().ok_or("invalid shell name")?;
+        let example_names: Vec<&str> = EXAMPLES.iter().map(|(n, _)| *n).collect();
+        let docs_topics = cli_docs::topic_names();
+        let script = cli_completions::generate_completion(shell, &example_names, &docs_topics)?;
+        print!("{script}");
+        return Ok(None);
+    }
+    if o.cmd == "new" {
+        if o.input.as_os_str().is_empty() {
+            return Err("missing output file path for new (e.g. `partup new bracket.part`)".into());
+        }
+        if o.new_v3 && o.new_from.is_some() {
+            return Err("--v3 cannot be combined with --from".into());
+        }
+        return Ok(Some(o));
+    }
     if o.cmd == "example" {
         if o.input.as_os_str().is_empty() {
             for (name, _) in EXAMPLES {
                 println!("{name}");
             }
         } else {
+            let requested = o.input.to_string_lossy();
             let (_, source) = EXAMPLES
                 .iter()
                 .find(|(name, _)| o.input.as_os_str() == *name)
-                .ok_or("unknown example. Run 'partup example' to list names")?;
+                .ok_or_else(|| {
+                    let names: Vec<&str> = EXAMPLES.iter().map(|(n, _)| *n).collect();
+                    let suggestion =
+                        cli_style::did_you_mean_suffix(&requested, names.iter().copied());
+                    format!(
+                        "unknown example '{requested}'{suggestion}. Run 'partup example' to list names"
+                    )
+                })?;
             print!("{source}");
         }
         return Ok(None);
@@ -780,7 +852,7 @@ fn options() -> Result<Option<Options>, String> {
 }
 
 impl Options {
-    fn render_options(&self) -> partup::RenderOptions {
+    pub(crate) fn render_options(&self) -> partup::RenderOptions {
         partup::RenderOptions {
             view: self.view.unwrap_or_default(),
             clips: self.clips.clone(),
@@ -795,15 +867,15 @@ impl Options {
 }
 
 #[derive(Clone, Copy, Default)]
-struct MassInfo {
-    density_kg_m3: Option<f64>,
-    mass_g: Option<f64>,
-    mass_lb: Option<f64>,
+pub(crate) struct MassInfo {
+    pub(crate) density_kg_m3: Option<f64>,
+    pub(crate) mass_g: Option<f64>,
+    pub(crate) mass_lb: Option<f64>,
 }
 
 const GRAMS_PER_LB: f64 = 453.592_37;
 
-fn mass_from_model(model: &partup::Model, volume_mm3: f64) -> MassInfo {
+pub(crate) fn mass_from_model(model: &partup::Model, volume_mm3: f64) -> MassInfo {
     if let Some(density_g_mm3) = model
         .metadata
         .material
@@ -1813,7 +1885,10 @@ impl LoadedInput {
     }
 }
 
-fn read_step_file(path: &Path, max_import_bytes: Option<u64>) -> Result<Vec<u8>, Failure> {
+pub(crate) fn read_step_file(
+    path: &Path,
+    max_import_bytes: Option<u64>,
+) -> Result<Vec<u8>, Failure> {
     if let Some(limit) = max_import_bytes {
         use std::io::Read;
         let meta = fs::metadata(path).map_err(|e| diagnostic(path, "E_INPUT", e))?;
@@ -1894,17 +1969,20 @@ fn load_any(
 }
 
 mod cli_audit;
+mod cli_completions;
 mod cli_crop;
 mod cli_docs;
 mod cli_mcp;
 mod cli_session;
+mod cli_style;
 #[cfg(feature = "survey")]
 mod cli_survey;
+mod cli_watch;
 mod diagnostics;
 mod output;
 use diagnostics::{Failure, diagnostic};
 
-fn audit_options_from(o: &Options, is_assembly: bool) -> partup::AuditOptions {
+pub(crate) fn audit_options_from(o: &Options, is_assembly: bool) -> partup::AuditOptions {
     let mut ao = if is_assembly {
         partup::AuditOptions::for_assembly()
     } else {
@@ -1922,7 +2000,7 @@ fn audit_options_from(o: &Options, is_assembly: bool) -> partup::AuditOptions {
     ao
 }
 
-fn verify_exported_step(
+pub(crate) fn verify_exported_step(
     path: &Path,
     step_bytes: &[u8],
     name: &str,
@@ -2827,20 +2905,26 @@ fn run(o: &Options) -> Result<bool, Failure> {
         }
         println!("{payload}");
     } else if let Some(path) = &o.output {
-        if let Some(rp) = &o.render_output {
-            println!("Wrote {} and {}", path.display(), rp.display());
+        let style = cli_style::Style::stdout();
+        let badge = if style.is_colored() {
+            format!("{} ", style.bold_green("✓"))
         } else {
-            println!("Wrote {}", path.display());
+            String::new()
+        };
+        if let Some(rp) = &o.render_output {
+            println!("{badge}Wrote {} and {}", path.display(), rp.display());
+        } else {
+            println!("{badge}Wrote {}", path.display());
         }
         if let Some(vs) = valid_step {
             if vs {
                 if let Some(ref rep) = audit_report {
                     println!(
-                        "Verified STEP: valid ({} solid(s), {} face(s))",
+                        "{badge}Verified STEP: valid ({} solid(s), {} face(s))",
                         rep.solids, rep.faces
                     );
                 } else {
-                    println!("Verified STEP: valid");
+                    println!("{badge}Verified STEP: valid");
                 }
             } else {
                 for d in &all_errors {
@@ -2850,8 +2934,18 @@ fn run(o: &Options) -> Result<bool, Failure> {
             }
         }
     } else {
+        let style = cli_style::Style::stdout();
+        let badge = if style.is_colored() {
+            if checks_ok {
+                format!("{} ", style.bold_green("✓"))
+            } else {
+                format!("{} ", style.bold_red("✗"))
+            }
+        } else {
+            String::new()
+        };
         let [w, d, h] = g.dimensions;
-        println!("{name}: {w} x {d} x {h} mm");
+        println!("{badge}{name}: {w} x {d} x {h} mm");
         println!("topology: {}", topology.format_short());
         if let (Some(mass_g), Some(mass_lb)) = (mass.mass_g, mass.mass_lb) {
             println!("mass: {mass_g:.3} g ({mass_lb:.4} lb)");
@@ -2895,11 +2989,48 @@ fn main() -> ExitCode {
                     json!({"ok":false,"command":cmd.to_string_lossy(),"errors":[{"file":null,"line":null,"column":null,"message":e,"code":"E_USAGE"}],"warnings":[]})
                 );
             } else {
-                eprintln!("error: {e}\nRun 'partup --help' for usage.")
+                let style = cli_style::Style::stderr();
+                if e.starts_with("PartUp") || e.starts_with("\x1b[") {
+                    eprintln!("{e}");
+                } else {
+                    eprintln!(
+                        "{} {e}\nRun 'partup --help' for usage.",
+                        style.bold_red("error:")
+                    );
+                }
             }
             return ExitCode::from(2);
         }
     };
+    if o.cmd == "new" {
+        return match cli_watch::run_new(
+            &o.input,
+            o.new_v3,
+            o.new_from.as_deref(),
+            EXAMPLES,
+            o.force,
+        ) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(errors) => {
+                for d in errors {
+                    diagnostics::print_error_human(&d);
+                }
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if o.watch {
+        return match cli_watch::run_watch(&o) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::FAILURE,
+            Err(errors) => {
+                for d in errors {
+                    diagnostics::print_error_human(&d);
+                }
+                ExitCode::FAILURE
+            }
+        };
+    }
     if matches!(o.cmd.as_str(), "mcp" | "session" | "daemon") {
         let max_cache_bytes = o
             .max_cache_mb

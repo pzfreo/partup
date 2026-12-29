@@ -159,12 +159,25 @@ fn from_error(file: &Path, source: &str, code: &str, err: &partup::Error) -> Val
 }
 
 pub fn print_error_human(d: &Value) {
+    let style = crate::cli_style::Style::stderr();
     let file = d["file"].as_str().unwrap_or_default();
     let message = d["message"].as_str().unwrap_or_default();
+    let err_label = style.bold_red("error:");
     if d["line"].is_null() {
-        eprintln!("error: {file}: {message}");
+        eprintln!("{err_label} {file}: {message}");
     } else {
-        eprintln!("error: {file}:{}:{}: {message}", d["line"], d["column"]);
+        let loc = format!("{file}:{}:{}", d["line"], d["column"]);
+        eprintln!("{err_label} {}: {message}", style.bold(&loc));
+        if let (Some(line), Some(col)) = (d["line"].as_u64(), d["column"].as_u64())
+            && let Some(snippet) = crate::cli_style::format_source_snippet(
+                Path::new(file),
+                line as usize,
+                col as usize,
+                style,
+            )
+        {
+            eprintln!("{snippet}");
+        }
     }
     if let Some(nearest) = d.get("nearest").and_then(|v| v.as_array()) {
         for cand in nearest.iter().take(3) {
@@ -222,7 +235,7 @@ pub fn print_error_human(d: &Value) {
         }
     }
     if let Some(hint) = d.get("hint").and_then(|v| v.as_str()) {
-        eprintln!("  hint: {hint}");
+        eprintln!("  {} {hint}", style.bold_cyan("hint:"));
     }
 }
 pub fn format_warning(file: &Path, source: &str, warning: &partup::BuildWarning) -> String {
@@ -309,16 +322,19 @@ pub(super) fn check_names_for(
         .filter(|b| matches!(b.kind, BindingKind::Parameter { .. }))
         .map(|b| &b.name)
         .collect::<std::collections::BTreeSet<_>>();
+    let candidate_names: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
     let errors: Failure = overrides
         .keys()
         .filter(|name| !names.contains(name))
         .take(16)
         .map(|name| {
+            let suggestion =
+                crate::cli_style::did_you_mean_suffix(name, candidate_names.iter().copied());
             from_error(
                 input,
                 "",
                 "E_MODEL",
-                &partup::Error::model(format!("unknown parameter {name}")),
+                &partup::Error::model(format!("unknown parameter {name}{suggestion}")),
             )
         })
         .collect();

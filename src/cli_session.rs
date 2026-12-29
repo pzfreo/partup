@@ -3639,7 +3639,10 @@ fn collect_profile_imports(profile: &partup::ast::Profile, out: &mut BTreeSet<(S
     }
 }
 
-fn collect_part_ast_names(part: &partup::ast::Part, names: &mut BTreeSet<(String, bool)>) {
+pub(crate) fn collect_part_ast_names(
+    part: &partup::ast::Part,
+    names: &mut BTreeSet<(String, bool)>,
+) {
     use partup::ast::{PartRef, Statement};
     for imp in &part.imports {
         names.insert((imp.file.clone(), true));

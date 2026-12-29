@@ -1,0 +1,1369 @@
+//! Canonical CLI command metadata, grouped usage rendering, shell completions
+//! (`bash`, `zsh`, `fish`, `powershell`), and dynamic `--set` parameter completion.
+
+use crate::cli_style::{Style, did_you_mean_suffix};
+use std::{collections::BTreeMap, fmt::Write as _, fs, path::Path};
+
+pub const SHELLS: &[&str] = &["bash", "zsh", "fish", "powershell"];
+
+pub const VIEWS: &[&str] = &[
+    "iso",
+    "iso-back",
+    "iso-bottom",
+    "front",
+    "back",
+    "right",
+    "left",
+    "top",
+    "bottom",
+    "sheet",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    Author,
+    Inspect,
+    Agents,
+    Reference,
+}
+
+impl Group {
+    const ALL: &[Self] = &[Self::Author, Self::Inspect, Self::Agents, Self::Reference];
+
+    fn heading(self) -> &'static str {
+        match self {
+            Self::Author => "Author & Build",
+            Self::Inspect => "Inspect & Verify",
+            Self::Agents => "Agents & Automation",
+            Self::Reference => "Reference & Shell",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueKind {
+    None,
+    Path,
+    View,
+    Example,
+    ParamSet,
+    Number,
+    String,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct FlagSpec {
+    pub long: &'static str,
+    pub short: Option<&'static str>,
+    pub value: ValueKind,
+    pub description: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PositionalKind {
+    None,
+    PartOrAsm,
+    AnyModel,
+    StepOnly,
+    TwoModels,
+    NewFile,
+    ExampleName,
+    DocsTopics,
+    ShellName,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CommandSpec {
+    pub name: &'static str,
+    pub group: Group,
+    pub summary: &'static str,
+    pub positional: PositionalKind,
+    pub flags: &'static [FlagSpec],
+}
+
+const FLAG_JSON: FlagSpec = FlagSpec {
+    long: "--json",
+    short: None,
+    value: ValueKind::None,
+    description: "Emit structured JSON output",
+};
+const FLAG_COMPACT: FlagSpec = FlagSpec {
+    long: "--compact",
+    short: None,
+    value: ValueKind::None,
+    description: "With --json, emit token-lean output",
+};
+const FLAG_FORCE: FlagSpec = FlagSpec {
+    long: "--force",
+    short: None,
+    value: ValueKind::None,
+    description: "Replace an existing output file",
+};
+const FLAG_WATCH: FlagSpec = FlagSpec {
+    long: "--watch",
+    short: Some("-w"),
+    value: ValueKind::None,
+    description: "Rebuild automatically when files change",
+};
+const FLAG_SET: FlagSpec = FlagSpec {
+    long: "--set",
+    short: None,
+    value: ValueKind::ParamSet,
+    description: "Override a parameter (NAME=VALUE)",
+};
+const FLAG_MAX_IMPORT_BYTES: FlagSpec = FlagSpec {
+    long: "--max-import-bytes",
+    short: None,
+    value: ValueKind::Number,
+    description: "Maximum byte size for imported STEP/STL files",
+};
+const FLAG_OUTPUT: FlagSpec = FlagSpec {
+    long: "--output",
+    short: Some("-o"),
+    value: ValueKind::Path,
+    description: "Output file path",
+};
+const FLAG_VIEW: FlagSpec = FlagSpec {
+    long: "--view",
+    short: None,
+    value: ValueKind::View,
+    description: "Camera preset (iso, front, top, sheet, ...)",
+};
+const FLAG_CLIP: FlagSpec = FlagSpec {
+    long: "--clip",
+    short: None,
+    value: ValueKind::String,
+    description: "Section clip [+-]x|y|z[=mm]",
+};
+const FLAG_FOCUS: FlagSpec = FlagSpec {
+    long: "--focus",
+    short: None,
+    value: ValueKind::String,
+    description: "Close-up center X,Y,Z (requires --radius)",
+};
+const FLAG_RADIUS: FlagSpec = FlagSpec {
+    long: "--radius",
+    short: None,
+    value: ValueKind::Number,
+    description: "Search or framing radius in mm",
+};
+const FLAG_BOX: FlagSpec = FlagSpec {
+    long: "--box",
+    short: None,
+    value: ValueKind::String,
+    description: "Explicit framing box X0,Y0,Z0,X1,Y1,Z1",
+};
+const FLAG_EDGES: FlagSpec = FlagSpec {
+    long: "--edges",
+    short: None,
+    value: ValueKind::None,
+    description: "Include B-rep feature edges",
+};
+const FLAG_NO_EDGES: FlagSpec = FlagSpec {
+    long: "--no-edges",
+    short: None,
+    value: ValueKind::None,
+    description: "Hide B-rep feature-edge overlays",
+};
+const FLAG_HIDDEN_LINES: FlagSpec = FlagSpec {
+    long: "--hidden-lines",
+    short: None,
+    value: ValueKind::None,
+    description: "Draw occluded feature edges as dashed lines",
+};
+const FLAG_LINE_ART: FlagSpec = FlagSpec {
+    long: "--line-art",
+    short: None,
+    value: ValueKind::None,
+    description: "White-background technical line-art mode",
+};
+const FLAG_GRID: FlagSpec = FlagSpec {
+    long: "--grid",
+    short: None,
+    value: ValueKind::None,
+    description: "Draw calibrated orthographic grid and scale bar",
+};
+const FLAG_MM_PER_PX: FlagSpec = FlagSpec {
+    long: "--mm-per-px",
+    short: None,
+    value: ValueKind::Number,
+    description: "Lock exact orthographic scale in mm per pixel",
+};
+const FLAG_MIN_WALL: FlagSpec = FlagSpec {
+    long: "--min-wall",
+    short: None,
+    value: ValueKind::Number,
+    description: "Minimum wall thickness threshold in mm",
+};
+const FLAG_MIN_FILLET: FlagSpec = FlagSpec {
+    long: "--min-fillet",
+    short: None,
+    value: ValueKind::Number,
+    description: "Minimum fillet radius threshold in mm",
+};
+const FLAG_MAX_SOLIDS: FlagSpec = FlagSpec {
+    long: "--max-solids",
+    short: None,
+    value: ValueKind::Number,
+    description: "Maximum allowed disconnected solid count",
+};
+const FLAG_MAX_CACHE_MB: FlagSpec = FlagSpec {
+    long: "--max-cache-mb",
+    short: None,
+    value: ValueKind::Number,
+    description: "In-memory cache budget in MiB",
+};
+const FLAG_SOCKET: FlagSpec = FlagSpec {
+    long: "--socket",
+    short: None,
+    value: ValueKind::Path,
+    description: "Daemon Unix socket path",
+};
+
+const NEW_FLAGS: &[FlagSpec] = &[
+    FlagSpec {
+        long: "--v3",
+        short: None,
+        value: ValueKind::None,
+        description: "Generate a Partdown 3 starter file",
+    },
+    FlagSpec {
+        long: "--from",
+        short: None,
+        value: ValueKind::Example,
+        description: "Initialize from a bundled example",
+    },
+    FLAG_FORCE,
+];
+
+const CHECK_FLAGS: &[FlagSpec] = &[
+    FLAG_WATCH,
+    FLAG_MIN_WALL,
+    FLAG_MAX_SOLIDS,
+    FlagSpec {
+        long: "--audit",
+        short: None,
+        value: ValueKind::None,
+        description: "Also run geometric quality audit",
+    },
+    FLAG_MIN_FILLET,
+    FLAG_JSON,
+    FLAG_COMPACT,
+    FLAG_MAX_IMPORT_BYTES,
+    FLAG_SET,
+];
+
+const BUILD_FLAGS: &[FlagSpec] = &[
+    FLAG_OUTPUT,
+    FLAG_FORCE,
+    FLAG_WATCH,
+    FlagSpec {
+        long: "--verify",
+        short: None,
+        value: ValueKind::None,
+        description: "Round-trip audit exported STEP file",
+    },
+    FlagSpec {
+        long: "--render",
+        short: None,
+        value: ValueKind::Path,
+        description: "Also write a PNG preview from the built B-rep",
+    },
+    FLAG_VIEW,
+    FLAG_CLIP,
+    FLAG_FOCUS,
+    FLAG_RADIUS,
+    FLAG_BOX,
+    FLAG_EDGES,
+    FLAG_NO_EDGES,
+    FLAG_HIDDEN_LINES,
+    FLAG_LINE_ART,
+    FLAG_GRID,
+    FLAG_MM_PER_PX,
+    FlagSpec {
+        long: "--ap242",
+        short: None,
+        value: ValueKind::None,
+        description: "Export AP242 even without semantic PMI",
+    },
+    FlagSpec {
+        long: "--no-uuids",
+        short: None,
+        value: ValueKind::None,
+        description: "Omit stable AP242 identifiers",
+    },
+    FlagSpec {
+        long: "--uuid-namespace",
+        short: None,
+        value: ValueKind::String,
+        description: "UUID namespace (selects AP242)",
+    },
+    FLAG_JSON,
+    FLAG_COMPACT,
+    FLAG_MAX_IMPORT_BYTES,
+    FLAG_SET,
+];
+
+const RENDER_FLAGS: &[FlagSpec] = &[
+    FLAG_OUTPUT,
+    FLAG_FORCE,
+    FLAG_WATCH,
+    FLAG_VIEW,
+    FLAG_CLIP,
+    FLAG_FOCUS,
+    FLAG_RADIUS,
+    FLAG_BOX,
+    FLAG_EDGES,
+    FLAG_NO_EDGES,
+    FLAG_HIDDEN_LINES,
+    FLAG_LINE_ART,
+    FLAG_GRID,
+    FLAG_MM_PER_PX,
+    FLAG_JSON,
+    FLAG_MAX_IMPORT_BYTES,
+    FLAG_SET,
+];
+
+const INFO_FLAGS: &[FlagSpec] = &[
+    FlagSpec {
+        long: "--slices",
+        short: None,
+        value: ValueKind::String,
+        description: "Sample cross-sections along AXIS[:COUNT]",
+    },
+    FLAG_JSON,
+    FLAG_COMPACT,
+    FLAG_MAX_IMPORT_BYTES,
+    FLAG_SET,
+];
+
+const INSPECT_FLAGS: &[FlagSpec] = &[
+    FlagSpec {
+        long: "--planes",
+        short: None,
+        value: ValueKind::None,
+        description: "Include grouped planar faces",
+    },
+    FlagSpec {
+        long: "--cylinders",
+        short: None,
+        value: ValueKind::None,
+        description: "Include cylindrical faces",
+    },
+    FlagSpec {
+        long: "--cones",
+        short: None,
+        value: ValueKind::None,
+        description: "Include conical faces",
+    },
+    FlagSpec {
+        long: "--tori",
+        short: None,
+        value: ValueKind::None,
+        description: "Include toroidal faces",
+    },
+    FLAG_EDGES,
+    FlagSpec {
+        long: "--faces",
+        short: None,
+        value: ValueKind::None,
+        description: "With --exact, restrict query to trimmed faces",
+    },
+    FlagSpec {
+        long: "--exact",
+        short: None,
+        value: ValueKind::None,
+        description: "Exact trimmed point-to-edge/face distance query",
+    },
+    FlagSpec {
+        long: "--stacks",
+        short: None,
+        value: ValueKind::None,
+        description: "Include coaxial stepped-bore and shaft stacks",
+    },
+    FlagSpec {
+        long: "--blends",
+        short: None,
+        value: ValueKind::None,
+        description: "Include tangent constant-radius fillet chains",
+    },
+    FlagSpec {
+        long: "--cavities",
+        short: None,
+        value: ValueKind::None,
+        description: "Include boss/wall over cavity pairings",
+    },
+    FlagSpec {
+        long: "--contract",
+        short: None,
+        value: ValueKind::None,
+        description: "Extract assembly interface contract",
+    },
+    FlagSpec {
+        long: "--near",
+        short: None,
+        value: ValueKind::String,
+        description: "Filter geometry near X,Y,Z (requires --radius)",
+    },
+    FLAG_RADIUS,
+    FLAG_JSON,
+    FLAG_COMPACT,
+    FLAG_MAX_IMPORT_BYTES,
+    FLAG_SET,
+];
+
+const SURVEY_FLAGS: &[FlagSpec] = &[
+    FlagSpec {
+        long: "--part",
+        short: None,
+        value: ValueKind::Number,
+        description: "0-based part index in multi-part STEP",
+    },
+    FLAG_JSON,
+    FLAG_COMPACT,
+    FLAG_MAX_IMPORT_BYTES,
+    FLAG_SET,
+];
+
+const AUDIT_FLAGS: &[FlagSpec] = &[
+    FLAG_MIN_WALL,
+    FLAG_MIN_FILLET,
+    FLAG_MAX_SOLIDS,
+    FlagSpec {
+        long: "--strict",
+        short: None,
+        value: ValueKind::None,
+        description: "Exit non-zero if any warning or check fails",
+    },
+    FLAG_JSON,
+    FLAG_COMPACT,
+    FLAG_MAX_IMPORT_BYTES,
+    FLAG_SET,
+];
+
+const HEAL_FLAGS: &[FlagSpec] = &[
+    FLAG_OUTPUT,
+    FLAG_FORCE,
+    FlagSpec {
+        long: "--tolerance",
+        short: None,
+        value: ValueKind::Number,
+        description: "Initial sewing tolerance in mm",
+    },
+    FlagSpec {
+        long: "--max-move",
+        short: None,
+        value: ValueKind::Number,
+        description: "Maximum allowed displacement in mm",
+    },
+    FlagSpec {
+        long: "--strict",
+        short: None,
+        value: ValueKind::None,
+        description: "Exit non-zero if fatal defects remain",
+    },
+    FLAG_JSON,
+    FLAG_MAX_IMPORT_BYTES,
+];
+
+const DIFF_FLAGS: &[FlagSpec] = &[
+    FlagSpec {
+        long: "--render",
+        short: None,
+        value: ValueKind::Path,
+        description: "Write visual geometric diff PNG",
+    },
+    FLAG_VIEW,
+    FLAG_CLIP,
+    FLAG_FOCUS,
+    FLAG_RADIUS,
+    FLAG_BOX,
+    FLAG_EDGES,
+    FLAG_NO_EDGES,
+    FLAG_HIDDEN_LINES,
+    FLAG_GRID,
+    FLAG_MM_PER_PX,
+    FLAG_FORCE,
+    FLAG_JSON,
+    FLAG_COMPACT,
+    FLAG_MAX_IMPORT_BYTES,
+    FLAG_SET,
+];
+
+const MCP_FLAGS: &[FlagSpec] = &[FLAG_MAX_CACHE_MB, FLAG_MAX_IMPORT_BYTES];
+
+const SESSION_FLAGS: &[FlagSpec] = &[FLAG_SOCKET, FLAG_MAX_CACHE_MB, FLAG_MAX_IMPORT_BYTES];
+
+const DAEMON_FLAGS: &[FlagSpec] = &[
+    FLAG_SOCKET,
+    FlagSpec {
+        long: "--idle-secs",
+        short: None,
+        value: ValueKind::Number,
+        description: "Exit after N idle seconds",
+    },
+    FLAG_MAX_CACHE_MB,
+    FLAG_MAX_IMPORT_BYTES,
+];
+
+const DOCS_FLAGS: &[FlagSpec] = &[FLAG_JSON];
+
+pub const COMMANDS: &[CommandSpec] = &[
+    CommandSpec {
+        name: "new",
+        group: Group::Author,
+        summary: "Scaffold a new starter .part file (or copy a bundled example)",
+        positional: PositionalKind::NewFile,
+        flags: NEW_FLAGS,
+    },
+    CommandSpec {
+        name: "check",
+        group: Group::Author,
+        summary: "Validate a design, run declared checks, and show dimensions (--watch)",
+        positional: PositionalKind::PartOrAsm,
+        flags: CHECK_FLAGS,
+    },
+    CommandSpec {
+        name: "build",
+        group: Group::Author,
+        summary: "Write a STEP file and optional PNG preview (--watch)",
+        positional: PositionalKind::PartOrAsm,
+        flags: BUILD_FLAGS,
+    },
+    CommandSpec {
+        name: "render",
+        group: Group::Author,
+        summary: "Write a PNG preview (.part, .asm, .step) (--watch)",
+        positional: PositionalKind::AnyModel,
+        flags: RENDER_FLAGS,
+    },
+    CommandSpec {
+        name: "info",
+        group: Group::Inspect,
+        summary: "Inspect parameters, ranges, bounds and geometry",
+        positional: PositionalKind::AnyModel,
+        flags: INFO_FLAGS,
+    },
+    CommandSpec {
+        name: "inspect",
+        group: Group::Inspect,
+        summary: "Summarize analytic B-rep surfaces (.step, .part, .asm)",
+        positional: PositionalKind::AnyModel,
+        flags: INSPECT_FLAGS,
+    },
+    CommandSpec {
+        name: "survey",
+        group: Group::Inspect,
+        summary: "Survey recognized features, patterns and AP242 PMI",
+        positional: PositionalKind::AnyModel,
+        flags: SURVEY_FLAGS,
+    },
+    CommandSpec {
+        name: "audit",
+        group: Group::Inspect,
+        summary: "Warn about thin walls, suspect fillets, slivers, and solid gaps",
+        positional: PositionalKind::AnyModel,
+        flags: AUDIT_FLAGS,
+    },
+    CommandSpec {
+        name: "heal",
+        group: Group::Inspect,
+        summary: "Opt-in geometric/topological STEP repair with before/after audit",
+        positional: PositionalKind::StepOnly,
+        flags: HEAL_FLAGS,
+    },
+    CommandSpec {
+        name: "diff",
+        group: Group::Inspect,
+        summary: "Compare geometry, ranked features and PMI of two files",
+        positional: PositionalKind::TwoModels,
+        flags: DIFF_FLAGS,
+    },
+    CommandSpec {
+        name: "mcp",
+        group: Group::Agents,
+        summary: "Native stdio MCP server with warm incremental B-rep/STEP caches",
+        positional: PositionalKind::None,
+        flags: MCP_FLAGS,
+    },
+    CommandSpec {
+        name: "session",
+        group: Group::Agents,
+        summary: "Persistent JSONL session worker (stdio or --socket to a daemon)",
+        positional: PositionalKind::None,
+        flags: SESSION_FLAGS,
+    },
+    CommandSpec {
+        name: "daemon",
+        group: Group::Agents,
+        summary: "Local Unix-socket daemon keeping warm incremental caches",
+        positional: PositionalKind::None,
+        flags: DAEMON_FLAGS,
+    },
+    CommandSpec {
+        name: "example",
+        group: Group::Reference,
+        summary: "List bundled designs or print their source",
+        positional: PositionalKind::ExampleName,
+        flags: &[],
+    },
+    CommandSpec {
+        name: "docs",
+        group: Group::Reference,
+        summary: "Show canonical Partdown 2/3 syntax reference by topic (or `cheatsheet`)",
+        positional: PositionalKind::DocsTopics,
+        flags: DOCS_FLAGS,
+    },
+    CommandSpec {
+        name: "completions",
+        group: Group::Reference,
+        summary: "Generate shell completion scripts (bash, zsh, fish, powershell)",
+        positional: PositionalKind::ShellName,
+        flags: &[],
+    },
+];
+
+pub fn command_names() -> impl Iterator<Item = &'static str> {
+    COMMANDS
+        .iter()
+        .map(|c| c.name)
+        .chain(std::iter::once("help"))
+}
+
+pub fn flags_for(cmd: &str) -> Vec<&'static str> {
+    let mut out = vec!["--help", "-h"];
+    if let Some(spec) = COMMANDS.iter().find(|c| c.name == cmd) {
+        for flag in spec.flags {
+            out.push(flag.long);
+            if let Some(short) = flag.short {
+                out.push(short);
+            }
+        }
+    }
+    out
+}
+
+pub fn format_usage(style: Style) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "{}  |  Partdown 2 and Partdown 3 preview to STEP\n",
+        style.bold("PartUp")
+    );
+    let _ = writeln!(out, "{} partup <command> [options]", style.bold("Usage:"));
+    for &group in Group::ALL {
+        let _ = writeln!(out, "\n{}", style.bold_cyan(group.heading()));
+        for cmd in COMMANDS.iter().filter(|c| c.group == group) {
+            let name = style.bold(&format!("{:<12}", cmd.name));
+            let _ = writeln!(out, "  {name} {}", cmd.summary);
+        }
+    }
+    let _ = writeln!(out, "\n{}", style.bold_cyan("Quick start"));
+    let _ = writeln!(out, "  partup new bracket.part");
+    let _ = writeln!(out, "  partup check bracket.part --watch");
+    let _ = writeln!(
+        out,
+        "  partup build bracket.part --set width=60 -o wide.step"
+    );
+    let _ = writeln!(out, "  partup completions zsh");
+    let _ = write!(
+        out,
+        "\nUse {} for options, or {} for the version.",
+        style.bold("partup <command> --help"),
+        style.bold("--version")
+    );
+    out
+}
+
+pub fn generate_completion(
+    shell: &str,
+    examples: &[&str],
+    docs_topics: &[&str],
+) -> Result<String, String> {
+    match shell.trim().to_ascii_lowercase().as_str() {
+        "bash" => Ok(generate_bash(examples, docs_topics)),
+        "zsh" => Ok(generate_zsh(examples, docs_topics)),
+        "fish" => Ok(generate_fish(examples, docs_topics)),
+        "powershell" | "pwsh" => Ok(generate_powershell(examples, docs_topics)),
+        other => {
+            let suggestion = did_you_mean_suffix(other, SHELLS.iter().copied());
+            Err(format!(
+                "unsupported shell '{other}'{suggestion}. Supported shells: {}",
+                SHELLS.join(", ")
+            ))
+        }
+    }
+}
+
+fn generate_bash(examples: &[&str], docs_topics: &[&str]) -> String {
+    let mut s = String::new();
+    let cmds = command_names().collect::<Vec<_>>().join(" ");
+    let views = VIEWS.join(" ");
+    let exs = examples.join(" ");
+    let topics = docs_topics.join(" ");
+    let shells = SHELLS.join(" ");
+
+    let _ = writeln!(
+        s,
+        "# Bash completion for partup (generated by `partup completions bash`)\n\
+         # Install: eval \"$(partup completions bash)\"\n\
+         \n\
+         _partup_find_input_file() {{\n\
+             local i w\n\
+             for ((i = 2; i < COMP_CWORD; i++)); do\n\
+                 w=\"${{COMP_WORDS[i]}}\"\n\
+                 case \"$w\" in\n\
+                     -*) continue ;;\n\
+                     *.part|*.asm|*.part.txt|*.asm.txt)\n\
+                         if [[ -f \"$w\" ]]; then\n\
+                             printf '%s' \"$w\"\n\
+                             return 0\n\
+                         fi\n\
+                         ;;\n\
+                 esac\n\
+             done\n\
+             return 1\n\
+         }}\n\
+         \n\
+         _partup_completions() {{\n\
+             local cur prev cmd\n\
+             cur=\"${{COMP_WORDS[COMP_CWORD]}}\"\n\
+             prev=\"${{COMP_WORDS[COMP_CWORD-1]}}\"\n\
+             if [[ $COMP_CWORD -eq 1 ]]; then\n\
+                 COMPREPLY=( $(compgen -W \"{cmds} --help --version\" -- \"$cur\") )\n\
+                 return 0\n\
+             fi\n\
+             cmd=\"${{COMP_WORDS[1]}}\"\n\
+             case \"$prev\" in\n\
+                 --view)\n\
+                     COMPREPLY=( $(compgen -W \"{views}\" -- \"$cur\") )\n\
+                     return 0\n\
+                     ;;\n\
+                 --from)\n\
+                     COMPREPLY=( $(compgen -W \"{exs}\" -- \"$cur\") )\n\
+                     return 0\n\
+                     ;;\n\
+                 --set)\n\
+                     local src params\n\
+                     src=\"$(_partup_find_input_file)\"\n\
+                     if [[ -n \"$src\" ]]; then\n\
+                         params=\"$(partup __complete-params \"$src\" --names-only 2>/dev/null)\"\n\
+                         if [[ -n \"$params\" ]]; then\n\
+                             compopt -o nospace 2>/dev/null\n\
+                             COMPREPLY=( $(compgen -W \"$params\" -- \"$cur\") )\n\
+                             return 0\n\
+                         fi\n\
+                     fi\n\
+                     return 0\n\
+                     ;;\n\
+                 -o|--output|--render|--socket)\n\
+                     COMPREPLY=( $(compgen -f -- \"$cur\") )\n\
+                     return 0\n\
+                     ;;\n\
+             esac\n\
+             case \"$cmd\" in\n\
+                 help)\n\
+                     COMPREPLY=( $(compgen -W \"{cmds}\" -- \"$cur\") )\n\
+                     return 0\n\
+                     ;;\n\
+                 example)\n\
+                     COMPREPLY=( $(compgen -W \"{exs} --help\" -- \"$cur\") )\n\
+                     return 0\n\
+                     ;;\n\
+                 docs)\n\
+                     COMPREPLY=( $(compgen -W \"{topics} --json --help\" -- \"$cur\") )\n\
+                     return 0\n\
+                     ;;\n\
+                 completions)\n\
+                     COMPREPLY=( $(compgen -W \"{shells} --help\" -- \"$cur\") )\n\
+                     return 0\n\
+                     ;;"
+    );
+
+    for cmd in COMMANDS {
+        if matches!(cmd.name, "example" | "docs" | "completions") {
+            continue;
+        }
+        let mut flag_words = vec!["--help", "-h"];
+        for f in cmd.flags {
+            flag_words.push(f.long);
+            if let Some(short) = f.short {
+                flag_words.push(short);
+            }
+        }
+        let flags_str = flag_words.join(" ");
+        let file_pattern = match cmd.positional {
+            PositionalKind::PartOrAsm => "*.@(part|asm)",
+            PositionalKind::AnyModel | PositionalKind::TwoModels => "*.@(part|asm|step|stp)",
+            PositionalKind::StepOnly => "*.@(step|stp)",
+            PositionalKind::None | PositionalKind::NewFile => "",
+            PositionalKind::ExampleName
+            | PositionalKind::DocsTopics
+            | PositionalKind::ShellName => "",
+        };
+        let _ = writeln!(
+            s,
+            "        {})\n\
+             if [[ \"$cur\" == -* ]]; then\n\
+                 COMPREPLY=( $(compgen -W \"{flags_str}\" -- \"$cur\") )\n\
+             else",
+            cmd.name
+        );
+        if file_pattern.is_empty() {
+            let _ = writeln!(s, "                COMPREPLY=( $(compgen -f -- \"$cur\") )");
+        } else {
+            let _ = writeln!(
+                s,
+                "                COMPREPLY=( $(compgen -f -X '!{file_pattern}' -- \"$cur\") $(compgen -d -- \"$cur\") )"
+            );
+        }
+        let _ = writeln!(s, "            fi\n            return 0\n            ;;");
+    }
+
+    let _ = writeln!(
+        s,
+        "    esac\n\
+         }}\n\
+         complete -F _partup_completions partup"
+    );
+    s
+}
+
+fn zsh_escape(s: &str) -> String {
+    s.replace('\'', "'\\''")
+        .replace('[', "\\[")
+        .replace(']', "\\]")
+        .replace(':', "\\:")
+}
+
+fn generate_zsh(examples: &[&str], docs_topics: &[&str]) -> String {
+    let mut s = String::new();
+    let views = VIEWS.join(" ");
+    let exs = examples.join(" ");
+    let topics = docs_topics.join(" ");
+    let shells = SHELLS.join(" ");
+
+    let _ = writeln!(
+        s,
+        "#compdef partup\n\
+         # Zsh completion for partup (generated by `partup completions zsh`)\n\
+         # Install: eval \"$(partup completions zsh)\"\n\
+         #   or save to a directory in $fpath as _partup\n\
+         \n\
+         _partup_params() {{\n\
+             local w src line name desc\n\
+             local -a items\n\
+             for w in \"${{words[@]:2}}\"; do\n\
+                 case \"$w\" in\n\
+                     -*) continue ;;\n\
+                     *.part|*.asm|*.part.txt|*.asm.txt)\n\
+                         if [[ -f \"$w\" ]]; then\n\
+                             src=\"$w\"\n\
+                             break\n\
+                         fi\n\
+                         ;;\n\
+                 esac\n\
+             done\n\
+             if [[ -z \"$src\" ]]; then\n\
+                 _message 'NAME=VALUE'\n\
+                 return 0\n\
+             fi\n\
+             while IFS=$'\\t' read -r name desc; do\n\
+                 [[ -n \"$name\" ]] && items+=(\"${{name}}:${{desc}}\")\n\
+             done < <(partup __complete-params \"$src\" 2>/dev/null)\n\
+             if (( ${{#items[@]}} > 0 )); then\n\
+                 _describe -t params 'parameter' items -S ''\n\
+             else\n\
+                 _message 'NAME=VALUE'\n\
+             fi\n\
+         }}\n\
+         \n\
+         _partup() {{\n\
+             local -a commands\n\
+             commands=("
+    );
+    for cmd in COMMANDS {
+        let _ = writeln!(s, "        '{}:{}'", cmd.name, zsh_escape(cmd.summary));
+    }
+    let _ = writeln!(s, "        'help:Show help for a command'");
+    let _ = writeln!(
+        s,
+        "    )\n\
+         \n\
+             _arguments -C \\\n\
+                 '(-h --help)'{{-h,--help}}'[Show help]' \\\n\
+                 '(-V --version)'{{-V,--version}}'[Show version]' \\\n\
+                 '1:command:->cmd' \\\n\
+                 '*::arg:->args'\n\
+         \n\
+             case $state in\n\
+                 cmd)\n\
+                     _describe -t commands 'partup command' commands\n\
+                     ;;\n\
+                 args)\n\
+                     case $words[1] in\n\
+                         help)\n\
+                             _describe -t commands 'partup command' commands\n\
+                             ;;\n\
+                         example)\n\
+                             _arguments '(-h --help)'{{-h,--help}}'[Show help]' '1:example:({exs})'\n\
+                             ;;\n\
+                         docs)\n\
+                             _arguments '(-h --help)'{{-h,--help}}'[Show help]' '--json[Emit JSON output]' '*:topic:({topics})'\n\
+                             ;;\n\
+                         completions)\n\
+                             _arguments '(-h --help)'{{-h,--help}}'[Show help]' '1:shell:({shells})'\n\
+                             ;;"
+    );
+
+    for cmd in COMMANDS {
+        if matches!(cmd.name, "example" | "docs" | "completions") {
+            continue;
+        }
+        let _ = writeln!(s, "                        {})", cmd.name);
+        let _ = writeln!(s, "                            _arguments \\");
+        let _ = writeln!(
+            s,
+            "                                '(-h --help)'{{-h,--help}}'[Show help]' \\"
+        );
+        for f in cmd.flags {
+            let desc = zsh_escape(f.description);
+            let repeat = if matches!(f.long, "--set" | "--clip") {
+                "*"
+            } else {
+                ""
+            };
+            let val_spec = match f.value {
+                ValueKind::None => String::new(),
+                ValueKind::Path => ":file:_files".to_owned(),
+                ValueKind::View => format!(":view:({views})"),
+                ValueKind::Example => format!(":example:({exs})"),
+                ValueKind::ParamSet => ":param:_partup_params".to_owned(),
+                ValueKind::Number => ":number: ".to_owned(),
+                ValueKind::String => ":value: ".to_owned(),
+            };
+            if let Some(short) = f.short {
+                let _ = writeln!(
+                    s,
+                    "                                '{repeat}({short} {}){{{short},{}}}[{desc}]{val_spec}' \\",
+                    f.long, f.long
+                );
+            } else {
+                let _ = writeln!(
+                    s,
+                    "                                '{repeat}{}[{desc}]{val_spec}' \\",
+                    f.long
+                );
+            }
+        }
+        match cmd.positional {
+            PositionalKind::PartOrAsm => {
+                let _ = writeln!(
+                    s,
+                    "                                '1:design:_files -g \"*.(part|asm|part.txt|asm.txt)\"'"
+                );
+            }
+            PositionalKind::AnyModel => {
+                let _ = writeln!(
+                    s,
+                    "                                '1:model:_files -g \"*.(part|asm|step|stp)\"'"
+                );
+            }
+            PositionalKind::StepOnly => {
+                let _ = writeln!(
+                    s,
+                    "                                '1:step file:_files -g \"*.(step|stp)\"'"
+                );
+            }
+            PositionalKind::TwoModels => {
+                let _ = writeln!(
+                    s,
+                    "                                '1:first model:_files -g \"*.(part|asm|step|stp)\"' \\\n\
+                                                     '2:second model:_files -g \"*.(part|asm|step|stp)\"'"
+                );
+            }
+            PositionalKind::NewFile => {
+                let _ = writeln!(s, "                                '1:output file:_files'");
+            }
+            PositionalKind::None
+            | PositionalKind::ExampleName
+            | PositionalKind::DocsTopics
+            | PositionalKind::ShellName => {
+                let _ = writeln!(s, "                                '*: : '");
+            }
+        }
+        let _ = writeln!(s, "                            ;;");
+    }
+
+    let _ = writeln!(
+        s,
+        "                    esac\n\
+                     ;;\n\
+             esac\n\
+         }}\n\
+         \n\
+         if [[ \"${{funcstack[1]}}\" == \"_partup\" ]]; then\n\
+             _partup \"$@\"\n\
+         else\n\
+             compdef _partup partup\n\
+         fi"
+    );
+    s
+}
+
+fn fish_escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('\'', "\\'")
+}
+
+fn generate_fish(examples: &[&str], docs_topics: &[&str]) -> String {
+    let mut s = String::new();
+    let views = VIEWS.join(" ");
+    let exs = examples.join(" ");
+    let topics = docs_topics.join(" ");
+    let shells = SHELLS.join(" ");
+
+    let _ = writeln!(
+        s,
+        "# Fish completion for partup (generated by `partup completions fish`)\n\
+         # Install: partup completions fish | source\n\
+         #   or: partup completions fish > ~/.config/fish/completions/partup.fish\n\
+         \n\
+         function __partup_complete_params\n\
+             set -l tokens (commandline -opc)\n\
+             for tok in $tokens[3..-1]\n\
+                 if string match -qr '\\.(part|asm)(\\.txt)?$' -- $tok; and test -f $tok\n\
+                     partup __complete-params $tok 2>/dev/null\n\
+                     return 0\n\
+                 end\n\
+             end\n\
+         end\n\
+         \n\
+         complete -c partup -f\n\
+         complete -c partup -n '__fish_use_subcommand' -s h -l help -d 'Show help'\n\
+         complete -c partup -n '__fish_use_subcommand' -s V -l version -d 'Show version'"
+    );
+
+    for cmd in COMMANDS {
+        let _ = writeln!(
+            s,
+            "complete -c partup -n '__fish_use_subcommand' -a '{}' -d '{}'",
+            cmd.name,
+            fish_escape(cmd.summary)
+        );
+    }
+    let _ = writeln!(
+        s,
+        "complete -c partup -n '__fish_use_subcommand' -a 'help' -d 'Show help for a command'"
+    );
+
+    // Subcommand-specific completions.
+    let help_cmds = command_names().collect::<Vec<_>>().join(" ");
+    let _ = writeln!(
+        s,
+        "complete -c partup -n '__fish_seen_subcommand_from help' -a '{help_cmds}'\n\
+         complete -c partup -n '__fish_seen_subcommand_from example' -a '{exs}'\n\
+         complete -c partup -n '__fish_seen_subcommand_from docs' -a '{topics}'\n\
+         complete -c partup -n '__fish_seen_subcommand_from completions' -a '{shells}'"
+    );
+
+    for cmd in COMMANDS {
+        let cond = format!("__fish_seen_subcommand_from {}", cmd.name);
+        let _ = writeln!(
+            s,
+            "complete -c partup -n '{cond}' -s h -l help -d 'Show help'"
+        );
+        match cmd.positional {
+            PositionalKind::PartOrAsm
+            | PositionalKind::AnyModel
+            | PositionalKind::StepOnly
+            | PositionalKind::TwoModels
+            | PositionalKind::NewFile => {
+                let _ = writeln!(s, "complete -c partup -n '{cond}' -F");
+            }
+            _ => {}
+        }
+        for f in cmd.flags {
+            let long = f.long.trim_start_matches('-');
+            let short_part = f
+                .short
+                .map(|sh| format!(" -s {}", sh.trim_start_matches('-')))
+                .unwrap_or_default();
+            let desc = fish_escape(f.description);
+            let value_part = match f.value {
+                ValueKind::None => String::new(),
+                ValueKind::Path => " -r -F".to_owned(),
+                ValueKind::View => format!(" -r -a '{views}'"),
+                ValueKind::Example => format!(" -r -a '{exs}'"),
+                ValueKind::ParamSet => " -r -a '(__partup_complete_params)'".to_owned(),
+                ValueKind::Number | ValueKind::String => " -r".to_owned(),
+            };
+            let _ = writeln!(
+                s,
+                "complete -c partup -n '{cond}'{short_part} -l {long}{value_part} -d '{desc}'"
+            );
+        }
+    }
+    s
+}
+
+fn ps_escape(s: &str) -> String {
+    s.replace('\'', "''")
+}
+
+fn generate_powershell(examples: &[&str], docs_topics: &[&str]) -> String {
+    let mut s = String::new();
+    let views = VIEWS
+        .iter()
+        .map(|v| format!("'{v}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let exs = examples
+        .iter()
+        .map(|e| format!("'{}'", ps_escape(e)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let topics = docs_topics
+        .iter()
+        .map(|t| format!("'{}'", ps_escape(t)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let shells = SHELLS
+        .iter()
+        .map(|sh| format!("'{sh}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let _ = writeln!(
+        s,
+        "# PowerShell completion for partup (generated by `partup completions powershell`)\n\
+         # Install: partup completions powershell | Out-String | Invoke-Expression\n\
+         \n\
+         Register-ArgumentCompleter -Native -CommandName partup -ScriptBlock {{\n\
+             param($wordToComplete, $commandAst, $cursorPosition)\n\
+             $tokens = $commandAst.CommandElements | ForEach-Object {{ $_.ToString() }}\n\
+             $commands = @("
+    );
+    for cmd in COMMANDS {
+        let _ = writeln!(
+            s,
+            "        @{{ Name = '{}'; Desc = '{}' }}",
+            cmd.name,
+            ps_escape(cmd.summary)
+        );
+    }
+    let _ = writeln!(
+        s,
+        "        @{{ Name = 'help'; Desc = 'Show help for a command' }}\n\
+             )\n\
+             if ($tokens.Count -le 2 -and ($tokens.Count -eq 1 -or $wordToComplete -ne '')) {{\n\
+                 $commands | Where-Object {{ $_.Name -like \"$wordToComplete*\" }} | ForEach-Object {{\n\
+                     [System.Management.Automation.CompletionResult]::new($_.Name, $_.Name, 'ParameterValue', $_.Desc)\n\
+                 }}\n\
+                 return\n\
+             }}\n\
+             $cmd = $tokens[1]\n\
+             $prev = if ($wordToComplete -eq '') {{ $tokens[-1] }} elseif ($tokens.Count -ge 2) {{ $tokens[-2] }} else {{ '' }}\n\
+             if ($prev -eq '--view') {{\n\
+                 @({views}) | Where-Object {{ $_ -like \"$wordToComplete*\" }} | ForEach-Object {{\n\
+                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', \"View preset $_\")\n\
+                 }}\n\
+                 return\n\
+             }}\n\
+             if ($prev -eq '--from' -or $cmd -eq 'example') {{\n\
+                 @({exs}) | Where-Object {{ $_ -like \"$wordToComplete*\" }} | ForEach-Object {{\n\
+                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', \"Bundled example $_\")\n\
+                 }}\n\
+                 return\n\
+             }}\n\
+             if ($cmd -eq 'docs' -and -not $wordToComplete.StartsWith('-')) {{\n\
+                 @({topics}) | Where-Object {{ $_ -like \"$wordToComplete*\" }} | ForEach-Object {{\n\
+                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', \"Docs topic $_\")\n\
+                 }}\n\
+                 return\n\
+             }}\n\
+             if ($cmd -eq 'completions') {{\n\
+                 @({shells}) | Where-Object {{ $_ -like \"$wordToComplete*\" }} | ForEach-Object {{\n\
+                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', \"Shell $_\")\n\
+                 }}\n\
+                 return\n\
+             }}\n\
+             if ($prev -eq '--set') {{\n\
+                 $src = $tokens[2..($tokens.Count - 1)] | Where-Object {{ $_ -match '\\.(part|asm)(\\.txt)?$' -and (Test-Path $_) }} | Select-Object -First 1\n\
+                 if ($src) {{\n\
+                     & partup __complete-params $src 2>$null | ForEach-Object {{\n\
+                         $parts = $_ -split \"`t\", 2\n\
+                         $name = $parts[0]\n\
+                         $desc = if ($parts.Count -gt 1) {{ $parts[1] }} else {{ 'Parameter' }}\n\
+                         if ($name -like \"$wordToComplete*\") {{\n\
+                             [System.Management.Automation.CompletionResult]::new($name, $name, 'ParameterValue', $desc)\n\
+                         }}\n\
+                     }}\n\
+                 }}\n\
+                 return\n\
+             }}\n\
+             $flagsByCmd = @{{"
+    );
+
+    for cmd in COMMANDS {
+        let mut entries = vec!["@{ Name = '--help'; Desc = 'Show help' }".to_owned()];
+        for f in cmd.flags {
+            entries.push(format!(
+                "@{{ Name = '{}'; Desc = '{}' }}",
+                f.long,
+                ps_escape(f.description)
+            ));
+            if let Some(short) = f.short {
+                entries.push(format!(
+                    "@{{ Name = '{short}'; Desc = '{}' }}",
+                    ps_escape(f.description)
+                ));
+            }
+        }
+        let _ = writeln!(s, "        '{}' = @({})", cmd.name, entries.join(", "));
+    }
+
+    let _ = writeln!(
+        s,
+        "    }}\n\
+             if ($flagsByCmd.ContainsKey($cmd) -and $wordToComplete.StartsWith('-')) {{\n\
+                 $flagsByCmd[$cmd] | Where-Object {{ $_.Name -like \"$wordToComplete*\" }} | ForEach-Object {{\n\
+                     [System.Management.Automation.CompletionResult]::new($_.Name, $_.Name, 'ParameterName', $_.Desc)\n\
+                 }}\n\
+             }}\n\
+         }}"
+    );
+    s
+}
+
+fn format_simple_expr(expr: &partup::ast::Expr) -> Option<String> {
+    use partup::ast::ExprKind;
+    match &expr.kind {
+        ExprKind::Number(n) => Some(format!("{n}")),
+        ExprKind::Quantity(n, unit) => Some(format!("{n} {unit:?}").to_ascii_lowercase()),
+        ExprKind::Negate(inner) => format_simple_expr(inner).map(|s| format!("-{s}")),
+        _ => None,
+    }
+}
+
+/// Extract parameter completions (`name=`, description) from a `.part` or `.asm` file
+/// without building 3D geometry. Returns empty vec on any IO or parse error so shell
+/// tab-completion never disrupts the user's prompt.
+pub fn extract_param_completions(path: &Path) -> Vec<(String, String)> {
+    let Ok(source) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(header) = partup::document_header(&source) else {
+        return Vec::new();
+    };
+    if header.kind == partup::DocumentKind::Assembly {
+        let Ok(contract) = partup::inspect_assembly_contract(
+            &source,
+            path,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            partup::CompileOptions::default(),
+        ) else {
+            return Vec::new();
+        };
+        return contract
+            .parameters
+            .into_iter()
+            .map(|p| {
+                let mut desc = format!("{} = {}", p.kind.as_str(), p.default);
+                if p.bounded {
+                    let _ = write!(desc, " ({}..{})", p.range[0], p.range[1]);
+                }
+                if !p.label.is_empty() {
+                    let _ = write!(desc, " {}", p.label);
+                }
+                (format!("{}=", p.name), desc)
+            })
+            .collect();
+    }
+
+    let Ok(part) = partup::parse(&source) else {
+        return Vec::new();
+    };
+    use partup::ast::{BindingKind, Statement};
+    let mut out = Vec::new();
+    for b in part
+        .bindings
+        .iter()
+        .chain(part.history.iter().filter_map(|s| match s {
+            Statement::Parameter(b) => Some(b.as_ref()),
+            _ => None,
+        }))
+    {
+        if let BindingKind::Parameter { kind, range, label } = &b.kind {
+            let mut desc = kind.as_str().to_owned();
+            if let Some(def) = format_simple_expr(&b.value) {
+                let _ = write!(desc, " = {def}");
+            }
+            if let Some([lo, hi]) = range
+                && let (Some(lo_s), Some(hi_s)) = (format_simple_expr(lo), format_simple_expr(hi))
+            {
+                let _ = write!(desc, " ({lo_s}..{hi_s})");
+            }
+            if !label.is_empty() {
+                let _ = write!(desc, " {}", label.replace(['\t', '\n', '\r'], " "));
+            }
+            out.push((format!("{}=", b.name), desc));
+        }
+    }
+    out
+}
+
+pub fn print_param_completions(path: &Path, names_only: bool) {
+    for (name_eq, desc) in extract_param_completions(path) {
+        if names_only {
+            println!("{name_eq}");
+        } else {
+            println!("{name_eq}\t{desc}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generates_all_shells_with_commands_and_dynamic_params() {
+        let examples = ["blank", "jig"];
+        let topics = ["cheatsheet", "sketch", "fillet"];
+        for &shell in SHELLS {
+            let script = generate_completion(shell, &examples, &topics).unwrap();
+            assert!(!script.is_empty(), "empty completion for {shell}");
+            assert!(
+                script.contains("__complete-params"),
+                "{shell} missing dynamic param completion"
+            );
+            for cmd in COMMANDS {
+                assert!(
+                    script.contains(cmd.name),
+                    "{shell} completion missing command '{}'",
+                    cmd.name
+                );
+            }
+            assert!(script.contains("jig"), "{shell} missing example");
+            assert!(script.contains("cheatsheet"), "{shell} missing docs topic");
+            assert!(script.contains("iso-bottom"), "{shell} missing view preset");
+        }
+        let err = generate_completion("tcsh", &examples, &topics).unwrap_err();
+        assert!(err.contains("unsupported shell 'tcsh'"));
+        let err_typo = generate_completion("fsh", &examples, &topics).unwrap_err();
+        assert!(err_typo.contains("did you mean 'fish'?"));
+    }
+
+    #[test]
+    fn grouped_usage_lists_all_commands() {
+        let plain = format_usage(Style::plain());
+        for cmd in COMMANDS {
+            assert!(plain.contains(cmd.name), "USAGE missing '{}'", cmd.name);
+        }
+        assert!(plain.contains("Author & Build"));
+        assert!(plain.contains("Inspect & Verify"));
+        assert!(plain.contains("Agents & Automation"));
+        assert!(plain.contains("Reference & Shell"));
+    }
+}

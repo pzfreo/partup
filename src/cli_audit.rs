@@ -273,14 +273,18 @@ pub fn print_audit(v: &AuditView<'_>) -> bool {
         return strict_ok;
     }
 
+    let style = crate::cli_style::Style::stdout();
     let status = if v.report.passed && checks_passed {
-        "OK"
+        style.bold_green("OK")
     } else {
-        "WARN"
+        style.bold_yellow("WARN")
     };
     println!(
         "{} [{status}]: {} solid(s), {} face(s), valid={}",
-        v.name, v.report.solids, v.report.faces, v.report.solid_valid
+        style.bold(v.name),
+        v.report.solids,
+        v.report.faces,
+        v.report.solid_valid
     );
     println!("  topology: {}", v.report.topology.format_short());
     if let Some(w) = &v.report.min_wall {
@@ -320,9 +324,14 @@ pub fn print_checks_human(checks: &[CheckResult], source: Option<&str>) {
     if checks.is_empty() {
         return;
     }
+    let style = crate::cli_style::Style::stdout();
     println!("Checks ({}):", checks.len());
     for c in checks {
-        let status = if c.passed { "PASS" } else { "FAIL" };
+        let status = if c.passed {
+            style.bold_green("PASS")
+        } else {
+            style.bold_red("FAIL")
+        };
         let loc = match resolve_check_line_col(source, c.byte) {
             (Some(l), Some(col)) => format!(" (line {l}:{col})"),
             _ => String::new(),
