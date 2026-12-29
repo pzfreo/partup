@@ -6,6 +6,12 @@
 // viewport, and STEP export tools so browser-embedded AI agents can drive the
 // PartUp WebAssembly compiler directly inside the active user session.
 
+const VALID_VIEWS = new Set([
+  "iso", "iso-back", "front", "back", "right", "left", "top", "bottom", "fit",
+]);
+const VALID_MODES = new Set(["shaded-edges", "shaded", "xray", "line-art"]);
+const VALID_CLIP_AXES = new Set(["off", "x", "y", "z"]);
+
 function textResult(payload, isError = false) {
   const text = typeof payload === "string" ? payload : JSON.stringify(payload, null, 2);
   const res = {
@@ -13,6 +19,20 @@ function textResult(payload, isError = false) {
   };
   if (isError) res.isError = true;
   return res;
+}
+
+function validateOverridesObject(overrides, fieldName = "overrides") {
+  if (typeof overrides !== "object" || overrides === null || Array.isArray(overrides)) {
+    return { error: `\`${fieldName}\` must be a JSON object mapping parameter names to finite numbers.` };
+  }
+  const clean = {};
+  for (const [k, v] of Object.entries(overrides)) {
+    if (typeof v !== "number" || !Number.isFinite(v)) {
+      return { error: `Parameter override '${k}' must be a finite number.` };
+    }
+    clean[k] = v;
+  }
+  return { overrides: clean };
 }
 
 /**
@@ -138,9 +158,17 @@ export function buildPartUpTools(bridge) {
         if (typeof args.source !== "string" || !args.source.trim()) {
           return textResult({ ok: false, error: "`source` must be a non-empty Partdown string." }, true);
         }
+        let cleanOverrides = undefined;
+        if (args.overrides !== undefined) {
+          const check = validateOverridesObject(args.overrides, "overrides");
+          if (check.error) {
+            return textResult({ ok: false, error: check.error }, true);
+          }
+          cleanOverrides = check.overrides;
+        }
         const out = await bridge.compilePartdown({
           source: args.source,
-          overrides: args.overrides,
+          overrides: cleanOverrides,
           autoFit: args.autoFit !== false,
         });
         return textResult(out, !out.ok);
@@ -171,10 +199,11 @@ export function buildPartUpTools(bridge) {
         readOnlyHint: false,
       },
       execute: async (args = {}) => {
-        if (!args.overrides || typeof args.overrides !== "object" || Array.isArray(args.overrides)) {
-          return textResult({ ok: false, error: "`overrides` must be an object mapping parameter names to numbers." }, true);
+        const check = validateOverridesObject(args.overrides, "overrides");
+        if (check.error) {
+          return textResult({ ok: false, error: check.error }, true);
         }
-        const out = await bridge.setParameters(args.overrides, Boolean(args.resetOthers));
+        const out = await bridge.setParameters(check.overrides, Boolean(args.resetOthers));
         return textResult(out, !out.ok);
       },
     },
@@ -188,12 +217,12 @@ export function buildPartUpTools(bridge) {
         properties: {
           view: {
             type: "string",
-            enum: ["iso", "iso-back", "front", "back", "right", "left", "top", "bottom", "fit"],
+            enum: [...VALID_VIEWS],
             description: "Camera preset to snap to.",
           },
           mode: {
             type: "string",
-            enum: ["shaded-edges", "shaded", "xray", "line-art"],
+            enum: [...VALID_MODES],
             description: "Surface and edge display mode.",
           },
           orthographic: {
@@ -210,7 +239,7 @@ export function buildPartUpTools(bridge) {
             properties: {
               axis: {
                 type: "string",
-                enum: ["off", "x", "y", "z"],
+                enum: [...VALID_CLIP_AXES],
                 description: "Section cut axis or 'off' to disable.",
               },
               fraction: {
@@ -232,7 +261,42 @@ export function buildPartUpTools(bridge) {
       annotations: {
         readOnlyHint: false,
       },
-      execute: async (args = {}) => textResult(bridge.setViewport(args)),
+      execute: async (args = {}) => {
+        if (args.view !== undefined && !VALID_VIEWS.has(args.view)) {
+          return textResult(
+            { ok: false, error: `Invalid view '${args.view}'. Expected one of: ${[...VALID_VIEWS].join(", ")}` },
+            true
+          );
+        }
+        if (args.mode !== undefined && !VALID_MODES.has(args.mode)) {
+          return textResult(
+            { ok: false, error: `Invalid mode '${args.mode}'. Expected one of: ${[...VALID_MODES].join(", ")}` },
+            true
+          );
+        }
+        if (args.clip !== undefined) {
+          if (typeof args.clip !== "object" || args.clip === null || Array.isArray(args.clip)) {
+            return textResult({ ok: false, error: "`clip` must be an object." }, true);
+          }
+          if (args.clip.axis !== undefined && !VALID_CLIP_AXES.has(args.clip.axis)) {
+            return textResult(
+              { ok: false, error: `Invalid clip.axis '${args.clip.axis}'. Expected off, x, y, or z.` },
+              true
+            );
+          }
+          if (
+            args.clip.fraction !== undefined &&
+            (typeof args.clip.fraction !== "number" ||
+              !Number.isFinite(args.clip.fraction) ||
+              args.clip.fraction < 0 ||
+              args.clip.fraction > 1)
+          ) {
+            return textResult({ ok: false, error: "`clip.fraction` must be a finite number in 0..1." }, true);
+          }
+        }
+        const out = bridge.setViewport(args);
+        return textResult(out, !out.ok);
+      },
     },
     {
       name: "capture_viewport",
@@ -306,10 +370,20 @@ export function buildPartUpTools(bridge) {
         readOnlyHint: false,
       },
       execute: async (args = {}) => {
+        let maxChars = 64000;
+        if (args.maxChars !== undefined) {
+          if (typeof args.maxChars !== "number" || !Number.isFinite(args.maxChars) || args.maxChars < 256) {
+            return textResult(
+              { ok: false, error: "`maxChars` must be a finite integer between 256 and 2000000." },
+              true
+            );
+          }
+          maxChars = Math.min(2000000, Math.floor(args.maxChars));
+        }
         const out = await bridge.exportStep({
           download: Boolean(args.download),
           includeText: args.includeText !== false,
-          maxChars: typeof args.maxChars === "number" ? args.maxChars : 64000,
+          maxChars,
         });
         return textResult(out, !out.ok);
       },
@@ -377,9 +451,6 @@ export async function initWebMcp(bridge, options = {}) {
   const rawTools = buildPartUpTools(bridge);
   const log = [];
 
-  // Wrap every tool's execute handler so invocations are logged and surfaced
-  // cleanly in the UI regardless of whether called by a browser WebMCP agent
-  // or by the built-in inspector.
   const wrappedTools = rawTools.map((tool) => ({
     ...tool,
     execute: async (args = {}, client) => {
@@ -422,29 +493,48 @@ export async function initWebMcp(bridge, options = {}) {
 
   const toolMap = new Map(wrappedTools.map((t) => [t.name, t]));
   const { host, source } = detectModelContext(doc, nav);
-  const controller = new AbortController();
+  let controller = new AbortController();
   let mode = "standby";
   const registeredNames = [];
   const registrationErrors = [];
 
-  if (host) {
+  const registerAll = async () => {
+    registeredNames.length = 0;
+    registrationErrors.length = 0;
+    if (!host) return;
+    controller = new AbortController();
+
     if (typeof host.registerTool === "function") {
       mode = "registerTool";
+      const prefersOneArg = host.registerTool.length === 1;
       for (const tool of wrappedTools) {
         try {
-          await host.registerTool(tool, { signal: controller.signal });
+          if (prefersOneArg) {
+            await host.registerTool(tool);
+          } else {
+            await host.registerTool(tool, { signal: controller.signal });
+          }
           registeredNames.push(tool.name);
         } catch (err) {
-          // Some early runtimes expect 1-arg registerTool(tool) without AbortSignal options.
-          try {
-            await host.registerTool(tool);
-            registeredNames.push(tool.name);
-          } catch (innerErr) {
-            registrationErrors.push({
-              tool: tool.name,
-              error: innerErr instanceof Error ? innerErr.message : String(innerErr || err),
-            });
+          // Only fall back to 1-arg registration on arity/options TypeError so
+          // real schema or duplicate-name errors are surfaced faithfully.
+          if (!prefersOneArg && err instanceof TypeError) {
+            try {
+              await host.registerTool(tool);
+              registeredNames.push(tool.name);
+              continue;
+            } catch (innerErr) {
+              registrationErrors.push({
+                tool: tool.name,
+                error: innerErr instanceof Error ? innerErr.message : String(innerErr),
+              });
+              continue;
+            }
           }
+          registrationErrors.push({
+            tool: tool.name,
+            error: err instanceof Error ? err.message : String(err),
+          });
         }
       }
     } else if (typeof host.provideContext === "function") {
@@ -459,9 +549,9 @@ export async function initWebMcp(bridge, options = {}) {
         });
       }
     }
-  }
+  };
 
-  const dispose = () => {
+  const unregisterAll = () => {
     controller.abort();
     if (host && typeof host.unregisterTool === "function") {
       for (const name of registeredNames) {
@@ -478,14 +568,35 @@ export async function initWebMcp(bridge, options = {}) {
         // Ignore cleanup errors on unload.
       }
     }
+    registeredNames.length = 0;
+  };
+
+  await registerAll();
+
+  const onPageHide = () => unregisterAll();
+  const onPageShow = (event) => {
+    if (event?.persisted && host && registeredNames.length === 0) {
+      registerAll();
+    }
   };
 
   if (typeof globalThis.addEventListener === "function") {
-    globalThis.addEventListener("pagehide", dispose, { once: true });
+    globalThis.addEventListener("pagehide", onPageHide);
+    globalThis.addEventListener("pageshow", onPageShow);
   }
 
+  const dispose = () => {
+    unregisterAll();
+    if (typeof globalThis.removeEventListener === "function") {
+      globalThis.removeEventListener("pagehide", onPageHide);
+      globalThis.removeEventListener("pageshow", onPageShow);
+    }
+  };
+
   return {
-    available: Boolean(host && registeredNames.length > 0),
+    get available() {
+      return Boolean(host && registeredNames.length > 0);
+    },
     hostSource: source,
     registrationMode: mode,
     tools: wrappedTools.map(({ execute: _exec, ...meta }) => meta),

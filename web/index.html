@@ -123,7 +123,7 @@
         <div class="panel-header">
           <div>
             <h3>Partdown 2 &amp; 3 Reference</h3>
-            <p>Text-based parametric CAD compiled locally in your browser with Rust + WebAssembly (SpringRep B-rep kernel + Haecceity AP242).</p>
+            <p>Text-based parametric CAD compiled locally in your browser with Rust + WebAssembly (SpringRep B-rep kernel).</p>
           </div>
         </div>
         <div id="guide-container" class="guide-container"></div>
@@ -148,11 +148,11 @@
 
           <div class="vp-divider"></div>
 
-          <button id="btn-ortho" class="vp-btn" title="Toggle Perspective / Orthographic projection">Persp</button>
-          <button id="btn-grid" class="vp-btn active" title="Toggle millimeter ground grid">Grid</button>
-          <button id="btn-bbox" class="vp-btn" title="Toggle 3D bounding box">BBox</button>
-          <button id="btn-frames" class="vp-btn active" title="Toggle named coordinate frames">Frames</button>
-          <button id="btn-color" class="vp-btn active" title="Use Partdown declared color when present">Color</button>
+          <button id="btn-ortho" class="vp-btn" aria-pressed="false" title="Toggle Perspective / Orthographic projection">Persp</button>
+          <button id="btn-grid" class="vp-btn active" aria-pressed="true" title="Toggle millimeter ground grid">Grid</button>
+          <button id="btn-bbox" class="vp-btn" aria-pressed="false" title="Toggle 3D bounding box">BBox</button>
+          <button id="btn-frames" class="vp-btn active" aria-pressed="true" title="Toggle named coordinate frames">Frames</button>
+          <button id="btn-color" class="vp-btn active" aria-pressed="true" title="Use Partdown declared color when present">Color</button>
         </div>
 
         <!-- Floating top-right camera presets -->
@@ -195,11 +195,11 @@
       <!-- BOTTOM INSPECTOR DRAWER -->
       <section class="inspector">
         <div class="inspector-tabs" role="tablist">
-          <button class="tab active" data-insp-tab="metrics" role="tab">Geometry &amp; Metrics</button>
-          <button class="tab" data-insp-tab="diagnostics" role="tab">
+          <button class="tab active" data-insp-tab="metrics" role="tab" aria-selected="true">Geometry &amp; Metrics</button>
+          <button class="tab" data-insp-tab="diagnostics" role="tab" aria-selected="false">
             Diagnostics <span id="diag-badge" class="tab-count">0</span>
           </button>
-          <button class="tab" data-insp-tab="checks" role="tab">
+          <button class="tab" data-insp-tab="checks" role="tab" aria-selected="false">
             Checks, PMI &amp; Frames <span id="checks-badge" class="tab-count">0</span>
           </button>
         </div>

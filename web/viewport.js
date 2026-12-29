@@ -1,7 +1,8 @@
 // Dependency-free WebGL2 CAD 3D Viewport (Z-up) for PartUp B-rep meshes.
 // Supports smooth per-face studio shading, crisp B-rep feature edges, X-Ray,
 // technical line art, live X/Y/Z section clipping, perspective/orthographic
-// cameras, adaptive ground grid, bounding box, named frames, and a 3D gizmo.
+// cameras, adaptive ground grid, bounding box, named frames, multi-touch
+// orbit/pinch-zoom, context-loss recovery, and a 3D orientation gizmo.
 
 const MESH_VS = `#version 300 es
 precision highp float;
@@ -27,6 +28,8 @@ in vec3 vWorldPos;
 in vec3 vNormal;
 
 uniform vec3 uCameraPos;
+uniform vec3 uViewDir;    // Normalized eye -> target reversed (points toward camera) for ortho
+uniform int uOrtho;       // 0 = perspective, 1 = orthographic
 uniform vec3 uBaseColor;
 uniform vec3 uCutColor;
 uniform int uMode;        // 0=shaded+edges, 1=shaded, 2=xray, 3=lineart
@@ -45,7 +48,7 @@ void main() {
   }
 
   vec3 N = normalize(vNormal);
-  vec3 V = normalize(uCameraPos - vWorldPos);
+  vec3 V = uOrtho == 1 ? normalize(uViewDir) : normalize(uCameraPos - vWorldPos);
   bool front = gl_FrontFacing;
   if (!front) N = -N;
 
@@ -137,7 +140,6 @@ void main() {
 }
 `;
 
-// Minimal 4x4 column-major matrix math
 function mat4Multiply(a, b) {
   const out = new Float32Array(16);
   for (let c = 0; c < 4; c++) {
@@ -187,7 +189,6 @@ function mat4LookAt(eye, target, up) {
   let xz = up[0] * zy - up[1] * zx;
   len = Math.hypot(xx, xy, xz);
   if (len < 1e-6) {
-    // Fallback when looking directly along Z
     xx = 1; xy = 0; xz = 0;
   } else {
     xx /= len; xy /= len; xz /= len;
@@ -241,10 +242,11 @@ function createProgram(gl, vsSrc, fsSrc) {
 }
 
 export class CadViewport {
-  constructor(canvas, gizmoCanvas) {
+  constructor(canvas, gizmoCanvas, { onContextChange } = {}) {
     this.canvas = canvas;
     this.gizmoCanvas = gizmoCanvas;
     this.gizmoCtx = gizmoCanvas ? gizmoCanvas.getContext("2d") : null;
+    this.onContextChange = typeof onContextChange === "function" ? onContextChange : null;
 
     const gl = canvas.getContext("webgl2", {
       antialias: true,
@@ -255,14 +257,59 @@ export class CadViewport {
       throw new Error("WebGL2 is not supported in this browser.");
     }
     this.gl = gl;
+    this.contextLost = false;
 
-    // Programs
+    // Cached CPU-side geometry for WebGL context-loss recovery
+    this.cachedModel = null;
+
+    // Scene state
+    this.bboxMin = [-20, -20, 0];
+    this.bboxMax = [20, 20, 20];
+    this.modelRadius = 30;
+    this.hasModel = false;
+    this.frames = [];
+    this.partColor = null;
+
+    // Display options
+    this.mode = "shaded-edges";
+    this.orthographic = false;
+    this.showGrid = true;
+    this.showBbox = false;
+    this.showFrames = true;
+    this.usePartColor = true;
+    this.clipAxis = 0;
+    this.clipFraction = 0.5;
+    this.clipSign = 1;
+
+    // Camera state (Z-up spherical orbit)
+    this.target = [0, 0, 5];
+    this.azimuth = -Math.PI * 0.30;
+    this.elevation = Math.PI * 0.21;
+    this.distance = 80;
+    this.goal = null;
+    this.dirty = true;
+
+    this._initGlResources();
+    this._initGridBuffers();
+    this._bindEvents();
+    this._resize();
+
+    this.resizeObserver = new ResizeObserver(() => this._resize());
+    this.resizeObserver.observe(canvas.parentElement || canvas);
+
+    this._startLoop();
+  }
+
+  _initGlResources() {
+    const gl = this.gl;
     this.meshProg = createProgram(gl, MESH_VS, MESH_FS);
     this.lineProg = createProgram(gl, LINE_VS, LINE_FS);
 
     this.meshLoc = {
       uViewProj: gl.getUniformLocation(this.meshProg, "uViewProj"),
       uCameraPos: gl.getUniformLocation(this.meshProg, "uCameraPos"),
+      uViewDir: gl.getUniformLocation(this.meshProg, "uViewDir"),
+      uOrtho: gl.getUniformLocation(this.meshProg, "uOrtho"),
       uBaseColor: gl.getUniformLocation(this.meshProg, "uBaseColor"),
       uCutColor: gl.getUniformLocation(this.meshProg, "uCutColor"),
       uMode: gl.getUniformLocation(this.meshProg, "uMode"),
@@ -280,7 +327,6 @@ export class CadViewport {
       uClipSign: gl.getUniformLocation(this.lineProg, "uClipSign"),
     };
 
-    // Geometry VAOs
     this.meshVao = gl.createVertexArray();
     this.posBuf = gl.createBuffer();
     this.normBuf = gl.createBuffer();
@@ -300,47 +346,10 @@ export class CadViewport {
     this.overlayPosBuf = gl.createBuffer();
     this.overlayColBuf = gl.createBuffer();
     this.overlayVertexCount = 0;
-
-    // Scene state
-    this.bboxMin = [-20, -20, 0];
-    this.bboxMax = [20, 20, 20];
-    this.modelRadius = 30;
-    this.hasModel = false;
-    this.frames = [];
-    this.partColor = null;
-
-    // Display options
-    this.mode = "shaded-edges"; // shaded-edges | shaded | xray | line-art
-    this.orthographic = false;
-    this.showGrid = true;
-    this.showBbox = false;
-    this.showFrames = true;
-    this.usePartColor = true;
-    this.clipAxis = 0; // 0=off, 1=X, 2=Y, 3=Z
-    this.clipFraction = 0.5;
-    this.clipSign = 1;
-
-    // Camera state (Z-up spherical orbit)
-    this.target = [0, 0, 5];
-    this.azimuth = -Math.PI * 0.30;
-    this.elevation = Math.PI * 0.21;
-    this.distance = 80;
-
-    // Smooth camera animation goal
-    this.goal = null;
-    this.dirty = true;
-
-    this._initGridBuffers();
-    this._bindEvents();
-    this._resize();
-
-    this.resizeObserver = new ResizeObserver(() => this._resize());
-    this.resizeObserver.observe(canvas.parentElement || canvas);
-
-    this._startLoop();
   }
 
-  setModel({ positions, normals, indices, edges, bboxMin, bboxMax, color, frames, autoFit = false }) {
+  _uploadMeshBuffers(positions, normals, indices, edges) {
+    if (this.contextLost) return;
     const gl = this.gl;
 
     gl.bindVertexArray(this.meshVao);
@@ -367,6 +376,11 @@ export class CadViewport {
     this.edgeVertexCount = edges.length / 3;
 
     gl.bindVertexArray(null);
+  }
+
+  setModel({ positions, normals, indices, edges, bboxMin, bboxMax, color, frames, autoFit = false }) {
+    this.cachedModel = { positions, normals, indices, edges };
+    this._uploadMeshBuffers(positions, normals, indices, edges);
 
     this.bboxMin = bboxMin || [-10, -10, 0];
     this.bboxMax = bboxMax || [10, 10, 10];
@@ -378,7 +392,7 @@ export class CadViewport {
     this.frames = Array.isArray(frames) ? frames : [];
 
     const firstModel = !this.hasModel;
-    this.hasModel = this.indexCount > 0;
+    this.hasModel = indices.length > 0;
 
     this._initGridBuffers();
     this._rebuildOverlays();
@@ -390,7 +404,11 @@ export class CadViewport {
   }
 
   setMode(mode) {
+    const prevLineArt = this.mode === "line-art";
     this.mode = mode;
+    if (prevLineArt !== (mode === "line-art")) {
+      this._rebuildOverlays();
+    }
     this.dirty = true;
   }
 
@@ -504,6 +522,7 @@ export class CadViewport {
       showBbox: this.showBbox,
       showFrames: this.showFrames,
       usePartColor: this.usePartColor,
+      contextLost: this.contextLost,
       clip: {
         axis: axisNames[this.clipAxis] || "off",
         fraction: this.clipFraction,
@@ -514,6 +533,9 @@ export class CadViewport {
   }
 
   capturePngDataUrl() {
+    if (this.contextLost || this.canvas.width === 0 || this.canvas.height === 0) {
+      return { width: 0, height: 0, dataUrl: "" };
+    }
     if (this.goal) {
       this.azimuth = this.goal.azimuth;
       this.elevation = this.goal.elevation;
@@ -531,16 +553,17 @@ export class CadViewport {
   }
 
   _initGridBuffers() {
+    if (this.contextLost) return;
     const gl = this.gl;
     const span = Math.max(this.modelRadius * 3.0, 40);
-    // Pick clean 1-2-5 millimeter step
     const rawStep = span / 14;
     const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
     const norm = rawStep / mag;
     const step = (norm < 1.5 ? 1 : norm < 3.5 ? 2 : norm < 7.5 ? 5 : 10) * mag;
     const halfCount = Math.max(6, Math.min(24, Math.ceil(span / step)));
     const extent = halfCount * step;
-    const z0 = Math.min(0, this.bboxMin[2]);
+    // Slight negative Z bias prevents coplanar Z-fighting with bottom faces resting on z = 0.
+    const z0 = Math.min(0, this.bboxMin[2]) - Math.max(1e-3, this.modelRadius * 5e-4);
 
     const pos = [];
     const col = [];
@@ -553,19 +576,17 @@ export class CadViewport {
       const v = i * step;
       const major = i % 5 === 0;
       if (i === 0) continue;
-      const c = major ? 0.34 : 0.23;
-      const a = major ? 0.55 : 0.30;
+      const c = major ? 0.36 : 0.25;
+      const a = major ? 0.50 : 0.28;
       pushSeg(-extent, v, z0, extent, v, z0, c, c + 0.03, c + 0.07, a);
       pushSeg(v, -extent, z0, v, extent, z0, c, c + 0.03, c + 0.07, a);
     }
 
-    // Center grid axes on z0
-    pushSeg(-extent, 0, z0, extent, 0, z0, 0.72, 0.30, 0.30, 0.70);
-    pushSeg(0, -extent, z0, 0, extent, z0, 0.28, 0.68, 0.42, 0.70);
+    pushSeg(-extent, 0, z0, extent, 0, z0, 0.72, 0.30, 0.30, 0.65);
+    pushSeg(0, -extent, z0, 0, extent, z0, 0.28, 0.68, 0.42, 0.65);
 
-    // Subtle +Z origin vertical stem
     const axisLen = Math.max(step * 2.0, this.modelRadius * 0.45);
-    pushSeg(0, 0, z0, 0, 0, z0 + axisLen, 0.30, 0.56, 0.90, 0.78);
+    pushSeg(0, 0, z0, 0, 0, z0 + axisLen, 0.30, 0.56, 0.90, 0.72);
 
     gl.bindVertexArray(this.gridVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.gridPosBuf);
@@ -583,6 +604,7 @@ export class CadViewport {
   }
 
   _rebuildOverlays() {
+    if (this.contextLost) return;
     const gl = this.gl;
     const pos = [];
     const col = [];
@@ -594,7 +616,10 @@ export class CadViewport {
     if (this.showBbox && this.hasModel) {
       const [x0, y0, z0] = this.bboxMin;
       const [x1, y1, z1] = this.bboxMax;
-      const c = [0.96, 0.76, 0.28, 0.80];
+      // High-contrast color against both dark studio and light line-art backgrounds
+      const c = this.mode === "line-art"
+        ? [0.76, 0.36, 0.05, 0.90]
+        : [0.96, 0.76, 0.28, 0.84];
       const corners = [
         [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
         [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
@@ -626,9 +651,9 @@ export class CadViewport {
             rgba
           );
         };
-        addAxis(x, [0.95, 0.36, 0.36, 0.95]);
-        addAxis(y, [0.34, 0.86, 0.52, 0.95]);
-        addAxis(z, [0.34, 0.66, 0.98, 0.95]);
+        addAxis(x, [0.92, 0.26, 0.26, 0.95]);
+        addAxis(y, [0.18, 0.74, 0.40, 0.95]);
+        addAxis(z, [0.20, 0.54, 0.94, 0.95]);
       }
     }
 
@@ -655,7 +680,9 @@ export class CadViewport {
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
       this.canvas.height = h;
-      this.gl.viewport(0, 0, w, h);
+      if (!this.contextLost) {
+        this.gl.viewport(0, 0, w, h);
+      }
       this.dirty = true;
     }
     if (this.gizmoCanvas) {
@@ -663,6 +690,7 @@ export class CadViewport {
       if (this.gizmoCanvas.width !== gw || this.gizmoCanvas.height !== gw) {
         this.gizmoCanvas.width = gw;
         this.gizmoCanvas.height = gw;
+        this.dirty = true;
       }
     }
   }
@@ -685,13 +713,11 @@ export class CadViewport {
     const fl = Math.hypot(fx, fy, fz) || 1;
     fx /= fl; fy /= fl; fz /= fl;
 
-    // Right = forward x Z-up
     let rx = fy * 1 - fz * 0, ry = fz * 0 - fx * 1, rz = 0;
     let rl = Math.hypot(rx, ry, rz);
     if (rl < 1e-5) { rx = 1; ry = 0; rz = 0; }
     else { rx /= rl; ry /= rl; rz /= rl; }
 
-    // Screen-up = right x forward
     const ux = ry * fz - rz * fy;
     const uy = rz * fx - rx * fz;
     const uz = rx * fy - ry * fx;
@@ -705,49 +731,99 @@ export class CadViewport {
   }
 
   _bindEvents() {
-    let dragging = false;
-    let mode = "orbit";
-    let lastX = 0;
-    let lastY = 0;
+    const pointers = new Map();
+    let singleMode = "orbit";
+    let lastPinchDist = null;
+    let lastPinchCenter = null;
 
     this.canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
+    this.canvas.addEventListener("webglcontextlost", (e) => {
+      e.preventDefault();
+      this.contextLost = true;
+      if (this.onContextChange) this.onContextChange(false);
+    });
+
+    this.canvas.addEventListener("webglcontextrestored", () => {
+      this.contextLost = false;
+      this._initGlResources();
+      this.gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      if (this.cachedModel) {
+        const { positions, normals, indices, edges } = this.cachedModel;
+        this._uploadMeshBuffers(positions, normals, indices, edges);
+      }
+      this._initGridBuffers();
+      this._rebuildOverlays();
+      this.dirty = true;
+      if (this.onContextChange) this.onContextChange(true);
+    });
+
     this.canvas.addEventListener("pointerdown", (e) => {
       this.goal = null;
-      dragging = true;
-      mode = (e.button === 2 || e.button === 1 || e.shiftKey) ? "pan" : "orbit";
-      lastX = e.clientX;
-      lastY = e.clientY;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pointers.size === 1) {
+        singleMode = (e.button === 2 || e.button === 1 || e.shiftKey) ? "pan" : "orbit";
+        lastPinchDist = null;
+        lastPinchCenter = null;
+      } else if (pointers.size === 2) {
+        const [a, b] = [...pointers.values()];
+        lastPinchDist = Math.hypot(b.x - a.x, b.y - a.y);
+        lastPinchCenter = [(a.x + b.x) * 0.5, (a.y + b.y) * 0.5];
+      }
       this.canvas.setPointerCapture(e.pointerId);
     });
 
     this.canvas.addEventListener("pointermove", (e) => {
-      if (!dragging) return;
-      const dx = e.clientX - lastX;
-      const dy = e.clientY - lastY;
-      lastX = e.clientX;
-      lastY = e.clientY;
+      const prev = pointers.get(e.pointerId);
+      if (!prev) return;
+      const dx = e.clientX - prev.x;
+      const dy = e.clientY - prev.y;
+      prev.x = e.clientX;
+      prev.y = e.clientY;
 
-      if (mode === "orbit") {
-        this.azimuth -= dx * 0.008;
-        this.elevation = Math.max(
-          -Math.PI * 0.495,
-          Math.min(Math.PI * 0.495, this.elevation + dy * 0.008)
-        );
-        this.dirty = true;
-      } else {
-        this._pan(dx, dy);
+      if (pointers.size === 1) {
+        if (singleMode === "orbit") {
+          this.azimuth -= dx * 0.008;
+          this.elevation = Math.max(
+            -Math.PI * 0.495,
+            Math.min(Math.PI * 0.495, this.elevation + dy * 0.008)
+          );
+          this.dirty = true;
+        } else {
+          this._pan(dx, dy);
+        }
+      } else if (pointers.size >= 2) {
+        const [a, b] = [...pointers.values()];
+        const dist = Math.hypot(b.x - a.x, b.y - a.y);
+        const center = [(a.x + b.x) * 0.5, (a.y + b.y) * 0.5];
+        if (lastPinchDist && dist > 1) {
+          const factor = lastPinchDist / dist;
+          this.distance = Math.max(
+            this.modelRadius * 0.25,
+            Math.min(this.modelRadius * 28, this.distance * factor)
+          );
+          this.dirty = true;
+        }
+        if (lastPinchCenter) {
+          this._pan(center[0] - lastPinchCenter[0], center[1] - lastPinchCenter[1]);
+        }
+        lastPinchDist = dist;
+        lastPinchCenter = center;
       }
     });
 
-    const stopDrag = (e) => {
-      dragging = false;
+    const stopPointer = (e) => {
+      pointers.delete(e.pointerId);
+      if (pointers.size < 2) {
+        lastPinchDist = null;
+        lastPinchCenter = null;
+      }
       if (this.canvas.hasPointerCapture(e.pointerId)) {
         this.canvas.releasePointerCapture(e.pointerId);
       }
     };
-    this.canvas.addEventListener("pointerup", stopDrag);
-    this.canvas.addEventListener("pointercancel", stopDrag);
+    this.canvas.addEventListener("pointerup", stopPointer);
+    this.canvas.addEventListener("pointercancel", stopPointer);
 
     this.canvas.addEventListener(
       "wheel",
@@ -768,12 +844,13 @@ export class CadViewport {
   }
 
   _startLoop() {
+    const TAU = Math.PI * 2;
     const tick = () => {
       if (this.goal) {
         const k = 0.22;
         const g = this.goal;
-        // Shortest angular delta for azimuth
-        let da = ((g.azimuth - this.azimuth + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+        // Euclidean modulo ensures shortest rotation path even after multi-turn orbits.
+        const da = ((((g.azimuth - this.azimuth + Math.PI) % TAU) + TAU) % TAU) - Math.PI;
         this.azimuth += da * k;
         this.elevation += (g.elevation - this.elevation) * k;
         this.distance += (g.distance - this.distance) * k;
@@ -799,7 +876,7 @@ export class CadViewport {
         this.dirty = true;
       }
 
-      if (this.dirty) {
+      if (this.dirty && !this.contextLost) {
         this._render();
         this.dirty = false;
       }
@@ -809,6 +886,7 @@ export class CadViewport {
   }
 
   _render() {
+    if (this.contextLost) return;
     const gl = this.gl;
     const isLineArt = this.mode === "line-art";
     if (isLineArt) {
@@ -823,21 +901,30 @@ export class CadViewport {
     const aspect = this.canvas.width / Math.max(this.canvas.height, 1);
     const eye = this._cameraEye();
     const view = mat4LookAt(eye, this.target, [0, 0, 1]);
-    const near = Math.max(this.distance * 0.004, 0.05);
-    const far = Math.max(this.distance * 25, this.modelRadius * 50);
+
+    // Direction from target toward camera for orthographic specular/Fresnel shading
+    let vdx = eye[0] - this.target[0];
+    let vdy = eye[1] - this.target[1];
+    let vdz = eye[2] - this.target[2];
+    const vdl = Math.hypot(vdx, vdy, vdz) || 1;
+    vdx /= vdl; vdy /= vdl; vdz /= vdl;
 
     let proj;
     if (this.orthographic) {
       const halfH = this.distance * Math.tan((38 * Math.PI) / 360);
       const halfW = halfH * aspect;
-      proj = mat4Ortho(-halfW, halfW, -halfH, halfH, near, far);
+      // Symmetric negative/positive near/far prevents front clipping on deep ortho zoom.
+      const orthoDepth = Math.max(this.distance * 10, this.modelRadius * 20);
+      proj = mat4Ortho(-halfW, halfW, -halfH, halfH, -orthoDepth, orthoDepth);
     } else {
+      const near = Math.max(this.distance * 0.004, 0.05);
+      const far = Math.max(this.distance * 25, this.modelRadius * 50);
       proj = mat4Perspective((38 * Math.PI) / 180, aspect, near, far);
     }
     const viewProj = mat4Multiply(proj, view);
     const clipOffset = this.getClipWorldOffset();
 
-    // 1. Ground grid (unclipped)
+    // 1. Ground grid (translucent, no depth write so it never Z-fights or occludes X-Ray edges)
     if (this.showGrid && this.gridVertexCount > 0) {
       gl.useProgram(this.lineProg);
       gl.uniformMatrix4fv(this.lineLoc.uViewProj, false, viewProj);
@@ -846,8 +933,10 @@ export class CadViewport {
       gl.uniform1i(this.lineLoc.uClipAxis, 0);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.depthMask(false);
       gl.bindVertexArray(this.gridVao);
       gl.drawArrays(gl.LINES, 0, this.gridVertexCount);
+      gl.depthMask(true);
       gl.disable(gl.BLEND);
     }
 
@@ -862,6 +951,8 @@ export class CadViewport {
       gl.useProgram(this.meshProg);
       gl.uniformMatrix4fv(this.meshLoc.uViewProj, false, viewProj);
       gl.uniform3fv(this.meshLoc.uCameraPos, eye);
+      gl.uniform3f(this.meshLoc.uViewDir, vdx, vdy, vdz);
+      gl.uniform1i(this.meshLoc.uOrtho, this.orthographic ? 1 : 0);
       const baseCol = (this.usePartColor && this.partColor) ? this.partColor : [0.35, 0.65, 0.85];
       gl.uniform3fv(this.meshLoc.uBaseColor, baseCol);
       gl.uniform3f(this.meshLoc.uCutColor, 0.86, 0.49, 0.31);
@@ -875,7 +966,6 @@ export class CadViewport {
       gl.bindVertexArray(this.meshVao);
 
       if (modeCode === 2) {
-        // X-Ray translucent pass
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         gl.depthMask(false);
@@ -911,7 +1001,7 @@ export class CadViewport {
       gl.disable(gl.BLEND);
     }
 
-    // 4. BBox & Named Frame triads (drawn on top of solid without clipping)
+    // 4. BBox & Named Frame triads
     if (this.overlayVertexCount > 0) {
       gl.useProgram(this.lineProg);
       gl.uniformMatrix4fv(this.lineLoc.uViewProj, false, viewProj);
@@ -940,7 +1030,6 @@ export class CadViewport {
     const cy = h * 0.5;
     const radius = 31 * dpr;
 
-    // Subtle circular dial backdrop
     ctx.beginPath();
     ctx.arc(cx, cy, 41 * dpr, 0, Math.PI * 2);
     ctx.fillStyle = isLineArt ? "rgba(255,255,255,0.82)" : "rgba(18,24,33,0.72)";

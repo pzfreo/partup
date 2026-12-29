@@ -70,17 +70,20 @@ const els = {
 };
 
 const state = {
+  worker: null,
   workerReady: false,
-  readyResolvers: [],
+  readyWaiters: [],
   compiling: false,
   pendingCompile: null,
-  activeCompileId: null,
   compileWaiters: new Map(),
+  compileAutoFit: new Map(),
   stepWaiters: new Map(),
   cacheWaiters: new Map(),
   nextRequestId: 1,
   activeExampleId: EXAMPLES[0].id,
   overrides: {},
+  paramSchemaKey: "",
+  draggingParam: null,
   lastReport: null,
   lastStepText: null,
   lastStepName: "part",
@@ -90,12 +93,28 @@ const state = {
   clipFraction: 0.5,
   clipSign: 1,
   debounceTimer: null,
-  autoFitNext: true,
+  dirtySource: false,
   webmcp: null,
+  webglError: null,
 };
 
-const viewport = new CadViewport(els.glCanvas, els.gizmoCanvas);
-const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+let viewport = null;
+try {
+  viewport = new CadViewport(els.glCanvas, els.gizmoCanvas, {
+    onContextChange: (restored) => {
+      if (!restored) {
+        els.vpErrorBanner.classList.remove("hidden");
+        els.vpErrorBanner.textContent = "WebGL2 context was lost. Waiting for browser GPU recovery…";
+      } else if (state.lastReport?.ok) {
+        els.vpErrorBanner.classList.add("hidden");
+      }
+    },
+  });
+} catch (err) {
+  state.webglError = err instanceof Error ? err.message : String(err);
+  els.vpErrorBanner.classList.remove("hidden");
+  els.vpErrorBanner.textContent = `${state.webglError} Editor, WASM compilation, metrics, STEP export, and WebMCP remain available.`;
+}
 
 function escapeHtml(text) {
   return String(text)
@@ -119,9 +138,26 @@ function unitForParamKind(kind) {
   }
 }
 
-function stepForParam(p) {
+function boundsForParam(p) {
+  if (p.bounded) {
+    return [p.range[0], p.range[1]];
+  }
+  if (p.kind === "Ratio") {
+    if (p.default >= 0 && p.default <= 1) return [0, 1];
+    return [0, Math.max(2, Math.abs(p.default) * 2)];
+  }
+  if (p.kind === "Angle") {
+    return [Math.min(-180, p.default - 90), Math.max(180, p.default + 90)];
+  }
+  const mag = Math.max(Math.abs(p.default || 10), 10);
+  const lo = p.default >= 0 ? Math.max(0, p.default - mag) : p.default - mag;
+  const hi = p.default + mag;
+  return [lo, hi];
+}
+
+function stepForParam(p, min, max) {
   if (p.kind === "Count") return 1;
-  const span = p.bounded ? Math.abs(p.range[1] - p.range[0]) : Math.abs(p.default || 10);
+  const span = Math.abs(max - min);
   if (span <= 2) return 0.05;
   if (span <= 10) return 0.1;
   if (span <= 50) return 0.5;
@@ -131,6 +167,31 @@ function stepForParam(p) {
 function setStatus(kind, text) {
   els.statusPill.className = `status-pill status-${kind}`;
   els.statusText.textContent = text;
+}
+
+/**
+ * Extract declared `param <name>` identifiers from Partdown source so stale
+ * overrides from a previous design are pruned on freeform editor edits.
+ */
+function declaredParamNames(source) {
+  const names = new Set();
+  const re = /^\s*param\s+([A-Za-z_][A-Za-z0-9_]*)\b/gm;
+  let m;
+  while ((m = re.exec(source)) !== null) {
+    names.add(m[1]);
+  }
+  return names;
+}
+
+function pruneStaleOverridesForSource(source) {
+  const keys = Object.keys(state.overrides);
+  if (keys.length === 0) return;
+  const declared = declaredParamNames(source);
+  for (const key of keys) {
+    if (!declared.has(key)) {
+      delete state.overrides[key];
+    }
+  }
 }
 
 function updateEditorPresentation() {
@@ -157,7 +218,6 @@ function syncEditorScroll() {
 }
 
 function jumpToLine(line, col = 1) {
-  // Switch left tab to code
   activateLeftTab("code");
   const src = els.editorInput.value;
   const lines = src.split("\n");
@@ -175,19 +235,85 @@ function jumpToLine(line, col = 1) {
 
 function waitForWorkerReady() {
   if (state.workerReady) return Promise.resolve();
-  return new Promise((resolve) => state.readyResolvers.push(resolve));
+  return new Promise((resolve, reject) => state.readyWaiters.push({ resolve, reject }));
+}
+
+function failAllPendingWorkerRequests(message) {
+  for (const w of state.readyWaiters.splice(0)) w.reject(new Error(message));
+  for (const waiters of state.compileWaiters.values()) {
+    for (const resolve of waiters) {
+      resolve({ ok: false, errors: [{ kind: "runtime", message }] });
+    }
+  }
+  state.compileWaiters.clear();
+  state.compileAutoFit.clear();
+  if (state.pendingCompile?.waiters?.length) {
+    for (const resolve of state.pendingCompile.waiters) {
+      resolve({ ok: false, errors: [{ kind: "runtime", message }] });
+    }
+  }
+  state.pendingCompile = null;
+  for (const w of state.stepWaiters.values()) w.reject(new Error(message));
+  state.stepWaiters.clear();
+  for (const resolve of state.cacheWaiters.values()) {
+    resolve({ ok: false, error: message });
+  }
+  state.cacheWaiters.clear();
+  state.compiling = false;
+}
+
+function spawnWorker() {
+  if (state.worker) {
+    try {
+      state.worker.terminate();
+    } catch {
+      // Ignore already-terminated worker.
+    }
+  }
+  state.workerReady = false;
+  state.compiling = false;
+
+  const w = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+  state.worker = w;
+
+  w.onmessage = (event) => {
+    if (w !== state.worker) return;
+    handleWorkerMessage(event.data);
+  };
+
+  w.onerror = (err) => {
+    if (w !== state.worker) return;
+    const message = `Could not initialize PartUp WebAssembly worker (${err.message || "check that web/pkg/partup_wasm.js is built via ./web/build.sh"}).`;
+    setStatus("error", "Worker failed");
+    els.vpErrorBanner.classList.remove("hidden");
+    els.vpErrorBanner.textContent = message;
+    failAllPendingWorkerRequests(message);
+  };
+
+  w.postMessage({ type: "init" });
+}
+
+function drainPendingCompile() {
+  if (!state.workerReady || state.compiling || !state.pendingCompile) return;
+  const next = state.pendingCompile;
+  state.pendingCompile = null;
+  dispatchCompile(next);
 }
 
 function requestCompile({ autoFit = false, resolve = null } = {}) {
-  if (autoFit) state.autoFitNext = true;
+  state.dirtySource = false;
   const payload = {
     source: els.editorInput.value,
     overridesJson: JSON.stringify(state.overrides),
+    autoFit: Boolean(autoFit),
     waiters: resolve ? [resolve] : [],
   };
   if (!state.workerReady || state.compiling) {
-    if (state.pendingCompile && state.pendingCompile.waiters.length > 0) {
-      payload.waiters = [...state.pendingCompile.waiters, ...payload.waiters];
+    if (state.pendingCompile) {
+      payload.autoFit = state.pendingCompile.autoFit || payload.autoFit;
+      if (state.pendingCompile.waiters.length > 0) {
+        payload.waiters = [...state.pendingCompile.waiters, ...payload.waiters];
+      }
     }
     state.pendingCompile = payload;
     return;
@@ -198,12 +324,12 @@ function requestCompile({ autoFit = false, resolve = null } = {}) {
 function dispatchCompile(payload) {
   state.compiling = true;
   const id = state.nextRequestId++;
-  state.activeCompileId = id;
+  state.compileAutoFit.set(id, Boolean(payload.autoFit));
   if (payload.waiters && payload.waiters.length > 0) {
     state.compileWaiters.set(id, payload.waiters);
   }
   setStatus("loading", "Compiling B-rep…");
-  worker.postMessage({
+  state.worker.postMessage({
     type: "compile",
     id,
     source: payload.source,
@@ -217,12 +343,24 @@ function compileAndWait({ autoFit = false } = {}) {
   });
 }
 
+async function flushPendingEditsIfNeeded() {
+  if (state.debounceTimer) {
+    clearTimeout(state.debounceTimer);
+    state.debounceTimer = null;
+  }
+  if (state.dirtySource || state.compiling || state.pendingCompile) {
+    return compileAndWait({ autoFit: false });
+  }
+  return state.lastReport;
+}
+
 async function exportStepAndWait() {
   await waitForWorkerReady();
+  await flushPendingEditsIfNeeded();
   const id = state.nextRequestId++;
   return new Promise((resolve, reject) => {
     state.stepWaiters.set(id, { resolve, reject });
-    worker.postMessage({
+    state.worker.postMessage({
       type: "export_step",
       id,
       action: "programmatic",
@@ -235,14 +373,18 @@ async function clearCacheAndWait() {
   const id = state.nextRequestId++;
   return new Promise((resolve) => {
     state.cacheWaiters.set(id, resolve);
-    worker.postMessage({ type: "clear_cache", id });
+    state.worker.postMessage({ type: "clear_cache", id });
   });
 }
 
 function scheduleAutoCompile(delayMs = 240) {
+  state.dirtySource = true;
   if (!els.autoCompile.checked) return;
   clearTimeout(state.debounceTimer);
-  state.debounceTimer = setTimeout(() => requestCompile({ autoFit: false }), delayMs);
+  state.debounceTimer = setTimeout(() => {
+    state.debounceTimer = null;
+    requestCompile({ autoFit: false });
+  }, delayMs);
 }
 
 function sanitizeFilename(name) {
@@ -276,8 +418,35 @@ function updateClipReadout() {
   els.btnClipFlip.classList.remove("hidden");
   const axisName = ["", "X", "Y", "Z"][state.clipAxis];
   const op = state.clipSign > 0 ? "≤" : "≥";
-  const mm = viewport.getClipWorldOffset();
+  const mm = viewport ? viewport.getClipWorldOffset() : 0;
   els.clipReadout.textContent = `${axisName} ${op} ${fmtNum(mm, 1)} mm`;
+}
+
+function parameterSchemaKey(list) {
+  return list
+    .map((p) => {
+      const [min, max] = boundsForParam(p);
+      return `${p.name}|${p.kind}|${p.bounded ? 1 : 0}|${min}|${max}|${p.label || ""}`;
+    })
+    .join(";");
+}
+
+function syncParameterValuesInPlace(list) {
+  for (const p of list) {
+    const val = state.overrides[p.name] ?? p.value;
+    const escaped = CSS.escape(p.name);
+    document.querySelectorAll(`[data-param-range="${escaped}"]`).forEach((el) => {
+      if (state.draggingParam === p.name && el === document.activeElement) return;
+      if (state.draggingParam !== p.name) {
+        el.value = String(val);
+      }
+    });
+    document.querySelectorAll(`[data-param-num="${escaped}"]`).forEach((el) => {
+      if (el !== document.activeElement) {
+        el.value = fmtNum(val, p.kind === "Count" ? 0 : 2);
+      }
+    });
+  }
 }
 
 function renderParameters(params) {
@@ -285,6 +454,7 @@ function renderParameters(params) {
   els.paramCountBadge.textContent = String(list.length);
 
   if (list.length === 0) {
+    state.paramSchemaKey = "";
     els.quickParams.classList.add("hidden");
     els.paramsContainer.innerHTML = `<div class="empty-state">This part declares no <code>param</code> inputs. Add <code>param w: length = 40 in 20..80</code> to create live controls.</div>`;
     return;
@@ -292,13 +462,21 @@ function renderParameters(params) {
 
   els.quickParams.classList.remove("hidden");
 
+  // Reconcile in place when the parameter schema is unchanged so active slider
+  // drags and focused numeric inputs never lose pointer capture or focus.
+  const nextKey = parameterSchemaKey(list);
+  if (nextKey === state.paramSchemaKey) {
+    syncParameterValuesInPlace(list);
+    return;
+  }
+  state.paramSchemaKey = nextKey;
+
   const bindControl = (container, compact) => {
     container.innerHTML = "";
     for (const p of list) {
       const unit = unitForParamKind(p.kind);
-      const step = stepForParam(p);
-      const min = p.bounded ? p.range[0] : Math.min(p.default * 0.25, p.default - 20);
-      const max = p.bounded ? p.range[1] : Math.max(p.default * 2.5, p.default + 20);
+      const [min, max] = boundsForParam(p);
+      const step = stepForParam(p, min, max);
       const val = state.overrides[p.name] ?? p.value;
 
       const row = document.createElement("div");
@@ -326,23 +504,38 @@ function renderParameters(params) {
         if (p.kind === "Count") num = Math.round(num);
         if (p.bounded) num = Math.max(min, Math.min(max, num));
         state.overrides[p.name] = num;
-        // Keep mirrored controls across quick strip & full tab synchronized
-        document.querySelectorAll(`[data-param-range="${p.name}"]`).forEach((el) => {
-          el.value = String(num);
+        const escaped = CSS.escape(p.name);
+        document.querySelectorAll(`[data-param-range="${escaped}"]`).forEach((el) => {
+          if (el !== rangeInput) el.value = String(num);
         });
-        document.querySelectorAll(`[data-param-num="${p.name}"]`).forEach((el) => {
+        document.querySelectorAll(`[data-param-num="${escaped}"]`).forEach((el) => {
           if (el !== document.activeElement) {
             el.value = fmtNum(num, p.kind === "Count" ? 0 : 2);
           }
         });
-        if (immediate) requestCompile({ autoFit: false });
-        else scheduleAutoCompile(50);
+        if (immediate) {
+          clearTimeout(state.debounceTimer);
+          state.debounceTimer = null;
+          requestCompile({ autoFit: false });
+        } else {
+          scheduleAutoCompile(45);
+        }
       };
 
       rangeInput.dataset.paramRange = p.name;
       numInput.dataset.paramNum = p.name;
+      rangeInput.addEventListener("pointerdown", () => { state.draggingParam = p.name; });
+      const endDrag = () => {
+        if (state.draggingParam === p.name) state.draggingParam = null;
+      };
+      rangeInput.addEventListener("pointerup", endDrag);
+      rangeInput.addEventListener("pointercancel", endDrag);
+      rangeInput.addEventListener("blur", endDrag);
       rangeInput.addEventListener("input", () => applyValue(rangeInput.value, false));
-      rangeInput.addEventListener("change", () => applyValue(rangeInput.value, true));
+      rangeInput.addEventListener("change", () => {
+        endDrag();
+        applyValue(rangeInput.value, true);
+      });
       numInput.addEventListener("change", () => applyValue(numInput.value, true));
 
       const numWrap = document.createElement("div");
@@ -400,7 +593,6 @@ function renderInspector(report, elapsedMs) {
   for (const w of warnings) if (typeof w.line === "number") state.warnLines.add(w.line);
   updateEditorPresentation();
 
-  // Diagnostics badge & list
   const diagTotal = errors.length + warnings.length;
   els.diagBadge.textContent = String(diagTotal);
   els.diagBadge.className = `tab-count ${errors.length > 0 ? "has-error" : ""}`;
@@ -468,7 +660,9 @@ function renderInspector(report, elapsedMs) {
     return;
   }
 
-  els.vpErrorBanner.classList.add("hidden");
+  if (!state.webglError && (!viewport || !viewport.contextLost)) {
+    els.vpErrorBanner.classList.add("hidden");
+  }
   els.btnExportStep.disabled = false;
   els.btnPreviewStep.disabled = false;
   state.lastStepName = report.name || "part";
@@ -487,7 +681,6 @@ function renderInspector(report, elapsedMs) {
     setStatus("ok", `Compiled · ${fmtNum(elapsedMs, 0)} ms`);
   }
 
-  // Incremental cache badge
   const cache = report.cache;
   if (cache && cache.reused_steps > 0) {
     els.cacheBadge.textContent = `Cache: ${cache.reused_steps}/${cache.total_steps} steps reused`;
@@ -556,7 +749,6 @@ function renderInspector(report, elapsedMs) {
     )
     .join("");
 
-  // Checks, PMI & Frames panel
   const pmi = report.pmi || { datums: [], fits: [], position: null };
   const frames = report.frames || [];
   const badgeCount = checks.length + pmi.datums.length + pmi.fits.length + (pmi.position ? 1 : 0) + frames.length;
@@ -624,19 +816,15 @@ function renderInspector(report, elapsedMs) {
   renderParameters(report.parameters);
 }
 
-// Worker messages
-worker.onmessage = (event) => {
-  const msg = event.data;
+function handleWorkerMessage(msg) {
   if (!msg) return;
 
   if (msg.type === "ready") {
     state.workerReady = true;
     els.versionBadge.textContent = `PartUp v${msg.version} · WASM`;
-    for (const resolve of state.readyResolvers.splice(0)) resolve();
+    for (const w of state.readyWaiters.splice(0)) w.resolve();
     if (state.pendingCompile) {
-      const next = state.pendingCompile;
-      state.pendingCompile = null;
-      dispatchCompile(next);
+      drainPendingCompile();
     } else {
       requestCompile({ autoFit: true });
     }
@@ -654,11 +842,12 @@ worker.onmessage = (event) => {
 
   if (msg.type === "compiled") {
     state.compiling = false;
+    const autoFit = Boolean(state.compileAutoFit.get(msg.id));
+    state.compileAutoFit.delete(msg.id);
+
     const { report, elapsedMs, positions, normals, indices, edges } = msg;
     renderInspector(report, elapsedMs);
-    if (report.ok) {
-      const autoFit = state.autoFitNext;
-      state.autoFitNext = false;
+    if (report.ok && viewport) {
       viewport.setModel({
         positions,
         normals,
@@ -672,16 +861,15 @@ worker.onmessage = (event) => {
       });
       updateClipReadout();
     }
+
     const waiters = state.compileWaiters.get(msg.id);
     if (waiters) {
       state.compileWaiters.delete(msg.id);
-      for (const resolve of waiters) resolve({ ...report, compile_ms: Number(elapsedMs.toFixed(1)) });
+      for (const resolve of waiters) {
+        resolve({ ...report, compile_ms: Number(elapsedMs.toFixed(1)) });
+      }
     }
-    if (state.pendingCompile) {
-      const next = state.pendingCompile;
-      state.pendingCompile = null;
-      dispatchCompile(next);
-    }
+    drainPendingCompile();
     return;
   }
 
@@ -710,28 +898,46 @@ worker.onmessage = (event) => {
   }
 
   if (msg.type === "error") {
-    state.compiling = false;
-    setStatus("error", "WASM error");
-    els.vpErrorBanner.classList.remove("hidden");
-    els.vpErrorBanner.textContent = msg.message;
-    const waiters = state.compileWaiters.get(msg.id);
-    if (waiters) {
-      state.compileWaiters.delete(msg.id);
-      for (const resolve of waiters) resolve({ ok: false, errors: [{ kind: "runtime", message: msg.message }] });
+    if (msg.requestType === "export_step") {
+      const stepWaiter = state.stepWaiters.get(msg.id);
+      if (stepWaiter) {
+        state.stepWaiters.delete(msg.id);
+        stepWaiter.reject(new Error(msg.message));
+      } else {
+        els.vpErrorBanner.classList.remove("hidden");
+        els.vpErrorBanner.textContent = `STEP export failed: ${msg.message}`;
+      }
+    } else if (msg.requestType === "clear_cache") {
+      const resolve = state.cacheWaiters.get(msg.id);
+      if (resolve) {
+        state.cacheWaiters.delete(msg.id);
+        resolve({ ok: false, error: msg.message });
+      }
+    } else {
+      state.compiling = false;
+      state.compileAutoFit.delete(msg.id);
+      setStatus("error", "WASM error");
+      els.vpErrorBanner.classList.remove("hidden");
+      els.vpErrorBanner.textContent = msg.message;
+      const waiters = state.compileWaiters.get(msg.id);
+      if (waiters) {
+        state.compileWaiters.delete(msg.id);
+        for (const resolve of waiters) {
+          resolve({ ok: false, errors: [{ kind: "runtime", message: msg.message }] });
+        }
+      }
     }
-    const stepWaiter = state.stepWaiters.get(msg.id);
-    if (stepWaiter) {
-      state.stepWaiters.delete(msg.id);
-      stepWaiter.reject(new Error(msg.message));
-    }
-  }
-};
 
-worker.onerror = (err) => {
-  setStatus("error", "Worker failed to load");
-  els.vpErrorBanner.classList.remove("hidden");
-  els.vpErrorBanner.textContent = `Could not initialize PartUp WebAssembly worker (${err.message || "check that web/pkg/partup_wasm.js is built via ./web/build.sh"}).`;
-};
+    // If a WASM panic poisoned linear memory, respawn a clean worker automatically.
+    if (msg.trapped) {
+      failAllPendingWorkerRequests(`WASM runtime trap recovered: ${msg.message}`);
+      spawnWorker();
+      return;
+    }
+
+    drainPendingCompile();
+  }
+}
 
 // Populate examples dropdown grouped by category
 function initExamples() {
@@ -758,11 +964,14 @@ function loadExample(id) {
   const ex = EXAMPLES.find((item) => item.id === id) || EXAMPLES[0];
   state.activeExampleId = ex.id;
   state.overrides = {};
+  state.paramSchemaKey = "";
   els.exampleSelect.value = ex.id;
   els.exampleTitle.textContent = ex.title;
   els.exampleSubtitle.textContent = ex.subtitle;
   els.editorInput.value = ex.source;
   updateEditorPresentation();
+  clearTimeout(state.debounceTimer);
+  state.debounceTimer = null;
   requestCompile({ autoFit: true });
 }
 
@@ -786,6 +995,7 @@ function initLanguageGuide() {
       const before = input.value.slice(0, start);
       const after = input.value.slice(end);
       input.value = before + "\n" + card.snippet + "\n" + after;
+      pruneStaleOverridesForSource(input.value);
       activateLeftTab("code");
       updateEditorPresentation();
       scheduleAutoCompile(120);
@@ -813,7 +1023,9 @@ document.querySelectorAll("[data-insp-tab]").forEach((btn) => {
   btn.addEventListener("click", () => {
     const name = btn.dataset.inspTab;
     document.querySelectorAll("[data-insp-tab]").forEach((b) => {
-      b.classList.toggle("active", b.dataset.inspTab === name);
+      const active = b.dataset.inspTab === name;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-selected", String(active));
     });
     document.querySelectorAll(".insp-panel").forEach((p) => p.classList.remove("active"));
     document.getElementById(`insp-${name}`)?.classList.add("active");
@@ -822,6 +1034,7 @@ document.querySelectorAll("[data-insp-tab]").forEach((btn) => {
 
 // Editor interactions
 els.editorInput.addEventListener("input", () => {
+  pruneStaleOverridesForSource(els.editorInput.value);
   updateEditorPresentation();
   scheduleAutoCompile(260);
 });
@@ -832,6 +1045,8 @@ els.editorInput.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
     e.preventDefault();
     clearTimeout(state.debounceTimer);
+    state.debounceTimer = null;
+    pruneStaleOverridesForSource(els.editorInput.value);
     requestCompile({ autoFit: false });
     return;
   }
@@ -842,6 +1057,7 @@ els.editorInput.addEventListener("keydown", (e) => {
     const v = els.editorInput.value;
     els.editorInput.value = v.slice(0, start) + "    " + v.slice(end);
     els.editorInput.selectionStart = els.editorInput.selectionEnd = start + 4;
+    pruneStaleOverridesForSource(els.editorInput.value);
     updateEditorPresentation();
     scheduleAutoCompile(260);
   }
@@ -849,6 +1065,8 @@ els.editorInput.addEventListener("keydown", (e) => {
 
 els.btnCompile.addEventListener("click", () => {
   clearTimeout(state.debounceTimer);
+  state.debounceTimer = null;
+  pruneStaleOverridesForSource(els.editorInput.value);
   requestCompile({ autoFit: false });
 });
 
@@ -856,27 +1074,33 @@ els.exampleSelect.addEventListener("change", (e) => loadExample(e.target.value))
 
 const resetOverrides = () => {
   state.overrides = {};
+  state.paramSchemaKey = "";
+  clearTimeout(state.debounceTimer);
+  state.debounceTimer = null;
   requestCompile({ autoFit: false });
 };
 els.btnResetParams.addEventListener("click", resetOverrides);
 els.btnResetParamsInline.addEventListener("click", resetOverrides);
 
-// STEP Export & Preview
-els.btnExportStep.addEventListener("click", () => {
-  worker.postMessage({
-    type: "export_step",
-    id: state.nextRequestId++,
-    action: "download",
-  });
-});
+// STEP Export & Preview (flush any pending debounced edits first)
+async function triggerStepUiAction(action) {
+  try {
+    const rep = await flushPendingEditsIfNeeded();
+    if (!rep?.ok) return;
+    await waitForWorkerReady();
+    state.worker.postMessage({
+      type: "export_step",
+      id: state.nextRequestId++,
+      action,
+    });
+  } catch (err) {
+    els.vpErrorBanner.classList.remove("hidden");
+    els.vpErrorBanner.textContent = err instanceof Error ? err.message : String(err);
+  }
+}
 
-els.btnPreviewStep.addEventListener("click", () => {
-  worker.postMessage({
-    type: "export_step",
-    id: state.nextRequestId++,
-    action: "preview",
-  });
-});
+els.btnExportStep.addEventListener("click", () => triggerStepUiAction("download"));
+els.btnPreviewStep.addEventListener("click", () => triggerStepUiAction("preview"));
 
 const closeStepModal = () => els.stepModal.classList.add("hidden");
 const closeWebMcpModal = () => els.webmcpModal.classList.add("hidden");
@@ -896,10 +1120,10 @@ els.btnCopyStep.addEventListener("click", async () => {
   try {
     await navigator.clipboard.writeText(state.lastStepText);
     els.btnCopyStep.textContent = "Copied!";
-    setTimeout(() => { els.btnCopyStep.textContent = "Copy STEP"; }, 1400);
   } catch {
     els.btnCopyStep.textContent = "Copy failed";
   }
+  setTimeout(() => { els.btnCopyStep.textContent = "Copy STEP"; }, 1400);
 });
 
 els.btnDownloadStepModal.addEventListener("click", () => {
@@ -911,43 +1135,53 @@ els.btnDownloadStepModal.addEventListener("click", () => {
 document.querySelectorAll("[data-mode]").forEach((btn) => {
   btn.addEventListener("click", () => {
     document.querySelectorAll("[data-mode]").forEach((b) => b.classList.toggle("active", b === btn));
-    viewport.setMode(btn.dataset.mode);
+    viewport?.setMode(btn.dataset.mode);
   });
 });
 
 document.querySelectorAll("[data-view]").forEach((btn) => {
-  btn.addEventListener("click", () => viewport.setViewPreset(btn.dataset.view));
+  btn.addEventListener("click", () => viewport?.setViewPreset(btn.dataset.view));
 });
 
 els.btnOrtho.addEventListener("click", () => {
+  if (!viewport) return;
   const next = !viewport.orthographic;
   viewport.setOrthographic(next);
   els.btnOrtho.classList.toggle("active", next);
+  els.btnOrtho.setAttribute("aria-pressed", String(next));
   els.btnOrtho.textContent = next ? "Ortho" : "Persp";
 });
 
 els.btnGrid.addEventListener("click", () => {
+  if (!viewport) return;
   const next = !viewport.showGrid;
   viewport.setShowGrid(next);
   els.btnGrid.classList.toggle("active", next);
+  els.btnGrid.setAttribute("aria-pressed", String(next));
 });
 
 els.btnBbox.addEventListener("click", () => {
+  if (!viewport) return;
   const next = !viewport.showBbox;
   viewport.setShowBbox(next);
   els.btnBbox.classList.toggle("active", next);
+  els.btnBbox.setAttribute("aria-pressed", String(next));
 });
 
 els.btnFrames.addEventListener("click", () => {
+  if (!viewport) return;
   const next = !viewport.showFrames;
   viewport.setShowFrames(next);
   els.btnFrames.classList.toggle("active", next);
+  els.btnFrames.setAttribute("aria-pressed", String(next));
 });
 
 els.btnColor.addEventListener("click", () => {
+  if (!viewport) return;
   const next = !viewport.usePartColor;
   viewport.setUsePartColor(next);
   els.btnColor.classList.toggle("active", next);
+  els.btnColor.setAttribute("aria-pressed", String(next));
 });
 
 // Section clip plane controls
@@ -955,24 +1189,24 @@ document.querySelectorAll("[data-clip]").forEach((btn) => {
   btn.addEventListener("click", () => {
     document.querySelectorAll("[data-clip]").forEach((b) => b.classList.toggle("active", b === btn));
     state.clipAxis = Number(btn.dataset.clip);
-    viewport.setClip(state.clipAxis, state.clipFraction, state.clipSign);
+    viewport?.setClip(state.clipAxis, state.clipFraction, state.clipSign);
     updateClipReadout();
   });
 });
 
 els.clipSlider.addEventListener("input", () => {
   state.clipFraction = Number(els.clipSlider.value);
-  viewport.setClip(state.clipAxis, state.clipFraction, state.clipSign);
+  viewport?.setClip(state.clipAxis, state.clipFraction, state.clipSign);
   updateClipReadout();
 });
 
 els.btnClipFlip.addEventListener("click", () => {
   state.clipSign = -state.clipSign;
-  viewport.setClip(state.clipAxis, state.clipFraction, state.clipSign);
+  viewport?.setClip(state.clipAxis, state.clipFraction, state.clipSign);
   updateClipReadout();
 });
 
-// Draggable split pane
+// Draggable split pane (uses CSS custom property so narrow-screen media queries stay intact)
 {
   let dragging = false;
   els.splitter.addEventListener("pointerdown", (e) => {
@@ -984,7 +1218,7 @@ els.btnClipFlip.addEventListener("click", () => {
     if (!dragging) return;
     const rect = els.workspace.getBoundingClientRect();
     const pct = ((e.clientX - rect.left) / rect.width) * 100;
-    els.paneLeft.style.width = `${Math.max(24, Math.min(68, pct))}%`;
+    els.workspace.style.setProperty("--left-pane-width", `${Math.max(24, Math.min(68, pct))}%`);
   });
   const stop = (e) => {
     dragging = false;
@@ -1076,6 +1310,7 @@ els.btnWebMcp.addEventListener("click", () => {
     els.webmcpTestArgs.value = JSON.stringify(sample, null, 2);
   }
   els.webmcpModal.classList.remove("hidden");
+  els.webmcpTestTool.focus();
 });
 
 els.btnWebMcpRun.addEventListener("click", async () => {
@@ -1114,12 +1349,14 @@ function createWebMcpBridge() {
       if (!ex) return { ok: false, error: `Unknown example '${id}'` };
       state.activeExampleId = ex.id;
       state.overrides = {};
+      state.paramSchemaKey = "";
       els.exampleSelect.value = ex.id;
       els.exampleTitle.textContent = ex.title;
       els.exampleSubtitle.textContent = ex.subtitle;
       els.editorInput.value = ex.source;
       updateEditorPresentation();
       clearTimeout(state.debounceTimer);
+      state.debounceTimer = null;
       return compileAndWait({ autoFit: true });
     },
 
@@ -1128,17 +1365,16 @@ function createWebMcpBridge() {
       overrides: { ...state.overrides },
       source: includeSource ? els.editorInput.value : undefined,
       report: state.lastReport,
-      viewport: viewport.getState(),
+      viewport: viewport ? viewport.getState() : { available: false, error: state.webglError },
     }),
 
     compilePartdown: async ({ source, overrides, autoFit }) => {
       clearTimeout(state.debounceTimer);
+      state.debounceTimer = null;
+      state.activeExampleId = null;
+      state.overrides = overrides ? { ...overrides } : {};
+      state.paramSchemaKey = "";
       els.editorInput.value = source;
-      if (overrides && typeof overrides === "object") {
-        state.overrides = { ...overrides };
-      } else {
-        state.overrides = {};
-      }
       els.exampleTitle.textContent = "Custom Partdown";
       els.exampleSubtitle.textContent = "Authored via WebMCP";
       updateEditorPresentation();
@@ -1147,17 +1383,25 @@ function createWebMcpBridge() {
 
     setParameters: async (overrides, resetOthers) => {
       clearTimeout(state.debounceTimer);
+      state.debounceTimer = null;
+      const prevOverrides = { ...state.overrides };
       const next = resetOthers ? {} : { ...state.overrides };
       for (const [k, v] of Object.entries(overrides)) {
-        if (typeof v === "number" && Number.isFinite(v)) {
-          next[k] = v;
-        }
+        next[k] = v;
       }
       state.overrides = next;
-      return compileAndWait({ autoFit: false });
+      const result = await compileAndWait({ autoFit: false });
+      // Roll back invalid overrides so a bad agent call never poisons subsequent compiles.
+      if (!result.ok) {
+        state.overrides = prevOverrides;
+      }
+      return result;
     },
 
     setViewport: (opts) => {
+      if (!viewport) {
+        return { ok: false, error: state.webglError || "WebGL2 viewport unavailable." };
+      }
       if (opts.mode) {
         viewport.setMode(opts.mode);
         document.querySelectorAll("[data-mode]").forEach((b) => {
@@ -1167,23 +1411,28 @@ function createWebMcpBridge() {
       if (typeof opts.orthographic === "boolean") {
         viewport.setOrthographic(opts.orthographic);
         els.btnOrtho.classList.toggle("active", opts.orthographic);
+        els.btnOrtho.setAttribute("aria-pressed", String(opts.orthographic));
         els.btnOrtho.textContent = opts.orthographic ? "Ortho" : "Persp";
       }
       if (typeof opts.showGrid === "boolean") {
         viewport.setShowGrid(opts.showGrid);
         els.btnGrid.classList.toggle("active", opts.showGrid);
+        els.btnGrid.setAttribute("aria-pressed", String(opts.showGrid));
       }
       if (typeof opts.showBbox === "boolean") {
         viewport.setShowBbox(opts.showBbox);
         els.btnBbox.classList.toggle("active", opts.showBbox);
+        els.btnBbox.setAttribute("aria-pressed", String(opts.showBbox));
       }
       if (typeof opts.showFrames === "boolean") {
         viewport.setShowFrames(opts.showFrames);
         els.btnFrames.classList.toggle("active", opts.showFrames);
+        els.btnFrames.setAttribute("aria-pressed", String(opts.showFrames));
       }
       if (typeof opts.usePartColor === "boolean") {
         viewport.setUsePartColor(opts.usePartColor);
         els.btnColor.classList.toggle("active", opts.usePartColor);
+        els.btnColor.setAttribute("aria-pressed", String(opts.usePartColor));
       }
       if (opts.clip && typeof opts.clip === "object") {
         const axisMap = { off: 0, x: 1, y: 2, z: 3 };
@@ -1208,17 +1457,20 @@ function createWebMcpBridge() {
     },
 
     captureViewport: () => {
+      if (!viewport) {
+        return { ok: false, error: state.webglError || "WebGL2 viewport unavailable." };
+      }
       try {
         const shot = viewport.capturePngDataUrl();
         const prefix = "data:image/png;base64,";
-        const base64Png = shot.dataUrl.startsWith(prefix)
-          ? shot.dataUrl.slice(prefix.length)
-          : shot.dataUrl;
+        if (!shot.dataUrl || !shot.dataUrl.startsWith(prefix)) {
+          return { ok: false, error: "Viewport canvas is empty or WebGL context is lost." };
+        }
         return {
           ok: true,
           width: shot.width,
           height: shot.height,
-          base64Png,
+          base64Png: shot.dataUrl.slice(prefix.length),
           viewport: viewport.getState(),
         };
       } catch (err) {
@@ -1293,5 +1545,5 @@ async function setupWebMcp() {
 initExamples();
 initLanguageGuide();
 loadExample(EXAMPLES[0].id);
-worker.postMessage({ type: "init" });
+spawnWorker();
 setupWebMcp();

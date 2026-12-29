@@ -5,7 +5,6 @@ import argparse
 import functools
 import http.server
 import pathlib
-import socketserver
 
 
 class WasmRequestHandler(http.server.SimpleHTTPRequestHandler):
@@ -38,8 +37,8 @@ def main() -> None:
         )
 
     handler = functools.partial(WasmRequestHandler, directory=str(web_dir))
-    socketserver.TCPServer.allow_reuse_address = True
-    with socketserver.TCPServer((args.host, args.port), handler) as httpd:
+    http.server.ThreadingHTTPServer.allow_reuse_address = True
+    with http.server.ThreadingHTTPServer((args.host, args.port), handler) as httpd:
         print(f"Serving PartUp browser demo at http://{args.host}:{args.port}/")
         print("Press Ctrl+C to stop.")
         try:

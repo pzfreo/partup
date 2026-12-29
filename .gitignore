@@ -11,3 +11,4 @@
 /site/
 /web/pkg/
 /web/wasm/target/
+__pycache__/

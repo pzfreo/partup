@@ -1,6 +1,6 @@
 # PartUp Browser Demonstration
 
-Run the **Partdown 2 & 3** CAD language and **PartUp** Rust compiler directly in your browser using WebAssembly — with zero backend server, zero external CDN dependencies, an interactive WebGL2 3D viewport, live parameter sliders, and instant AP214/AP242 STEP export.
+Run the **Partdown 2 & 3** CAD language and **PartUp** Rust compiler directly in your browser using WebAssembly — with zero backend server, zero external CDN dependencies, an interactive WebGL2 3D viewport, live parameter sliders, and instant AP214 STEP export.
 
 ## Features
 

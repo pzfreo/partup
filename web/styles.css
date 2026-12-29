@@ -37,20 +37,26 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 
+body {
+  display: flex;
+  flex-direction: column;
+}
+
 .hidden {
   display: none !important;
 }
 
 /* TOP BAR */
 .topbar {
-  height: 52px;
+  min-height: 52px;
+  flex-shrink: 0;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 0 14px;
+  padding: 6px 14px;
 }
 
 .brand {
@@ -130,21 +136,6 @@ html, body {
   display: flex;
   align-items: center;
   gap: 8px;
-}
-
-.step-schema-toggle {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 12px;
-  color: var(--text-muted);
-  cursor: pointer;
-  user-select: none;
-  margin-right: 2px;
-}
-
-.step-schema-toggle input {
-  accent-color: var(--accent);
 }
 
 /* PILLS & BUTTONS */
@@ -289,7 +280,8 @@ html, body {
 
 /* WORKSPACE SPLIT */
 .workspace {
-  height: calc(100% - 52px);
+  --left-pane-width: 44%;
+  flex: 1;
   display: flex;
   min-height: 0;
 }
@@ -302,7 +294,7 @@ html, body {
 }
 
 .pane-left {
-  width: 44%;
+  width: var(--left-pane-width);
   min-width: 320px;
   max-width: 72%;
   background: var(--bg-panel);
@@ -517,6 +509,7 @@ html, body {
 .editor-highlight {
   pointer-events: none;
   color: var(--text);
+  overflow: hidden;
 }
 
 .editor-input {
@@ -530,11 +523,11 @@ html, body {
   background: rgba(56, 189, 248, 0.28);
 }
 
-/* Syntax token palette */
-.tok-comment { color: #64748b; font-style: italic; }
+/* Syntax token palette (uniform weight/style keeps caret aligned across all monospace fonts) */
+.tok-comment { color: #64748b; }
 .tok-string  { color: #a5f3fc; }
 .tok-number  { color: #fbbf24; }
-.tok-keyword { color: #c084fc; font-weight: 600; }
+.tok-keyword { color: #c084fc; }
 .tok-builtin { color: #38bdf8; }
 .tok-type    { color: #34d399; }
 .tok-arg     { color: #f472b6; }
@@ -744,6 +737,7 @@ html, body {
   height: 100%;
   display: block;
   cursor: grab;
+  touch-action: none;
 }
 
 .gl-canvas:active {
@@ -1315,23 +1309,32 @@ html, body {
   gap: 8px;
 }
 
+@media (max-width: 1200px) {
+  .vp-bar-right {
+    top: 54px;
+    right: 12px;
+  }
+}
+
 @media (max-width: 960px) {
   .webmcp-cols {
     grid-template-columns: 1fr;
   }
   .topbar {
-    height: auto;
     flex-wrap: wrap;
     padding: 8px 10px;
   }
   .workspace {
     flex-direction: column;
-    height: calc(100% - 88px);
   }
   .pane-left {
     width: 100%;
+    min-width: 0;
     max-width: none;
     height: 44%;
+  }
+  .pane-right {
+    min-width: 0;
   }
   .splitter {
     display: none;

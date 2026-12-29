@@ -21,11 +21,11 @@ for (const ex of EXAMPLES) {
   const t0 = performance.now();
   const res = compiler.compile(ex.source, "{}");
   const dt = (performance.now() - t0).toFixed(1);
-  const report = JSON.parse(res.report_json);
-  const posLen = res.positions.length;
-  const normLen = res.normals.length;
-  const idxLen = res.indices.length;
-  const edgeLen = res.edges.length;
+  const report = JSON.parse(res.take_report_json());
+  const posLen = res.take_positions().length;
+  const normLen = res.take_normals().length;
+  const idxLen = res.take_indices().length;
+  const edgeLen = res.take_edges().length;
   res.free();
 
   if (!report.ok) {
@@ -63,17 +63,27 @@ for (const ex of EXAMPLES) {
   }
 }
 
-// Parameter override & exact dimension check on drilling jig
+// Parameter override, frame_sets & exact dimension check on drilling jig
 {
   const jig = EXAMPLES.find((e) => e.id === "jig");
   const r = compiler.compile(jig.source, JSON.stringify({ pitch: 26 }));
-  const rep = JSON.parse(r.report_json);
+  const rep = JSON.parse(r.take_report_json());
   r.free();
-  if (!rep.ok || Math.abs(rep.dimensions_mm[0] - 40.0) > 1e-5) {
-    console.error("FAIL jig override pitch=26:", rep.dimensions_mm);
+  if (
+    !rep.ok ||
+    Math.abs(rep.dimensions_mm[0] - 40.0) > 1e-5 ||
+    !Array.isArray(rep.frames) ||
+    rep.frames.length !== 2
+  ) {
+    console.error("FAIL jig override pitch=26 or frame_sets:", rep.dimensions_mm, rep.frames);
     failures++;
   } else {
-    console.log("OK jig pitch=26 dims:", rep.dimensions_mm.map((x) => Number(x.toFixed(2))));
+    console.log(
+      "OK jig pitch=26 dims:",
+      rep.dimensions_mm.map((x) => Number(x.toFixed(2))),
+      "frames:",
+      rep.frames.map((f) => f.name)
+    );
   }
 }
 

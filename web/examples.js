@@ -288,7 +288,7 @@ part "Bracket" {
   },
   {
     title: "AP242 Semantic PMI & Frames",
-    desc: "Declare coordinate frames, datums, ISO 286 size fits (H7, m6, ...), and positional tolerances — PartUp automatically upgrades STEP export to AP242.",
+    desc: "Declare coordinate frames, datums, ISO 286 size fits (H7, m6, ...), and positional tolerances. The browser playground parses and displays PMI metadata while exporting AP214 geometry; the native PartUp CLI emits full AP242 STEP files.",
     snippet: `    frame mount = axis(bores, at: body.top)
     datum A = face(body.bottom)
     tolerance fit = size(bores.wall, fit: "H7")

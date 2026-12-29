@@ -19,7 +19,7 @@ part "Spacer" {
 }
 ```
 
-With [PartUp installed](https://github.com/pzfreo/partup#try-it-locally), inspect the default part, then make a version with a 10 mm bore.
+With [PartUp installed](https://github.com/pzfreo/partup#try-it-locally), inspect the default part, then make a version with a 10 mm bore — or paste the spacer straight into the [live browser playground](https://pzfreo.github.io/partup/playground/) to inspect it in 3D and export STEP with no installation.
 
 ```sh
 partup check spacer.part

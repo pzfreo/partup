@@ -30,6 +30,31 @@ pub struct CompileResult {
 
 #[wasm_bindgen]
 impl CompileResult {
+    /// Take ownership of the interleaved vertex positions (`[x, y, z, ...]`).
+    pub fn take_positions(&mut self) -> Vec<f32> {
+        std::mem::take(&mut self.positions)
+    }
+
+    /// Take ownership of the interleaved unit vertex normals (`[nx, ny, nz, ...]`).
+    pub fn take_normals(&mut self) -> Vec<f32> {
+        std::mem::take(&mut self.normals)
+    }
+
+    /// Take ownership of the triangle vertex indices.
+    pub fn take_indices(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.indices)
+    }
+
+    /// Take ownership of the B-rep feature-edge line-segment endpoints.
+    pub fn take_edges(&mut self) -> Vec<f32> {
+        std::mem::take(&mut self.edges)
+    }
+
+    /// Take ownership of the structured compilation report JSON.
+    pub fn take_report_json(&mut self) -> String {
+        std::mem::take(&mut self.report_json)
+    }
+
     #[wasm_bindgen(getter)]
     pub fn positions(&self) -> Vec<f32> {
         self.positions.clone()
@@ -251,7 +276,7 @@ impl PartUpCompiler {
             })
             .collect();
 
-        let frames: Vec<Value> = model
+        let mut frames: Vec<Value> = model
             .frames
             .iter()
             .map(|(name, f)| {
@@ -263,6 +288,16 @@ impl PartUpCompiler {
                 })
             })
             .collect();
+        for (name, list) in &model.frame_sets {
+            for (idx, f) in list.iter().enumerate() {
+                frames.push(json!({
+                    "name": format!("{name}[{idx}]"),
+                    "origin": f.origin,
+                    "x": f.x,
+                    "z": f.z,
+                }));
+            }
+        }
 
         let material_json = model.metadata.material.as_ref().map(|m| {
             json!({
@@ -441,7 +476,11 @@ fn format_error(err: &Error) -> Value {
 }
 
 fn byte_to_line_col(source: &str, offset: usize) -> Option<(usize, usize)> {
-    let before = source.get(..offset)?;
+    let mut clamped = offset.min(source.len());
+    while clamped > 0 && !source.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
+    let before = source.get(..clamped)?;
     let line = before.bytes().filter(|&b| b == b'\n').count() + 1;
     let column = before.rsplit('\n').next()?.chars().count() + 1;
     Some((line, column))
@@ -452,7 +491,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compiles_jig_with_overrides_and_exports_step() {
+    fn compiles_jig_with_overrides_frame_sets_and_exports_step() {
         let source = include_str!("../../../examples/jig.part");
         let mut compiler = PartUpCompiler::new();
         let res = compiler.compile_internal(source, r#"{"pitch": 26}"#);
@@ -464,6 +503,10 @@ mod tests {
         assert!(!res.edges.is_empty());
         let dims = report["dimensions_mm"].as_array().unwrap();
         assert!((dims[0].as_f64().unwrap() - 40.0).abs() < 1e-6);
+        let frames = report["frames"].as_array().unwrap();
+        assert_eq!(frames.len(), 2, "expected frame_sets axes[0..1] in frames");
+        assert_eq!(frames[0]["name"], "axes[0]");
+        assert_eq!(frames[1]["name"], "axes[1]");
 
         let step = compiler
             .last_compiled
@@ -495,11 +538,29 @@ mod tests {
     }
 
     #[test]
-    fn reports_located_syntax_errors() {
+    fn reports_located_syntax_errors_and_rejects_bad_overrides_and_assemblies() {
         let mut compiler = PartUpCompiler::new();
         let res = compiler.compile_internal("partdown 2\npart \"Broken\" {\n  oops\n}", "{}");
         let report: Value = serde_json::from_str(&res.report_json).unwrap();
         assert_eq!(report["ok"], false);
         assert!(!report["errors"].as_array().unwrap().is_empty());
+
+        let bad_ov = compiler.compile_internal("partdown 2\npart \"A\" {}", "[1,2]");
+        let bad_ov_rep: Value = serde_json::from_str(&bad_ov.report_json).unwrap();
+        assert_eq!(bad_ov_rep["ok"], false);
+        assert_eq!(bad_ov_rep["errors"][0]["kind"], "usage");
+
+        let asm = compiler.compile_internal(include_str!("../../../examples/pair.asm"), "{}");
+        let asm_rep: Value = serde_json::from_str(&asm.report_json).unwrap();
+        assert_eq!(asm_rep["ok"], false);
+        assert_eq!(asm_rep["errors"][0]["kind"], "model");
+    }
+
+    #[test]
+    fn byte_to_line_col_handles_multibyte_and_oob_offsets() {
+        let src = "a\nØb";
+        // 'Ø' occupies bytes 2..4; byte 3 is mid-character and clamps safely to col 1.
+        assert_eq!(byte_to_line_col(src, 3), Some((2, 1)));
+        assert_eq!(byte_to_line_col(src, 999), Some((2, 3)));
     }
 }

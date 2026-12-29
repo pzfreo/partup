@@ -59,7 +59,7 @@ export function highlightPartdown(source) {
     if (ch === '"') {
       let j = i + 1;
       while (j < n && source[j] !== '"' && source[j] !== "\n") {
-        if (source[j] === "\\" && j + 1 < n) j += 2;
+        if (source[j] === "\\" && j + 1 < n && source[j + 1] !== "\n") j += 2;
         else j++;
       }
       if (j < n && source[j] === '"') j++;

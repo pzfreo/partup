@@ -5,8 +5,16 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WASM_DIR="$SCRIPT_DIR/wasm"
 OUT_DIR="$SCRIPT_DIR/pkg"
 
+REQUIRED_WBG="0.2.130"
 if ! command -v wasm-bindgen >/dev/null 2>&1; then
-  echo "error: wasm-bindgen CLI not found. Install with: cargo install wasm-bindgen-cli --version 0.2.130" >&2
+  echo "error: wasm-bindgen CLI not found. Install with: cargo install --locked wasm-bindgen-cli --version $REQUIRED_WBG" >&2
+  exit 1
+fi
+
+ACTUAL_WBG="$(wasm-bindgen --version | awk '{print $2}')"
+if [[ "$ACTUAL_WBG" != "$REQUIRED_WBG" ]]; then
+  echo "error: wasm-bindgen CLI version mismatch (found $ACTUAL_WBG, expected $REQUIRED_WBG)." >&2
+  echo "Install matching version: cargo install --locked wasm-bindgen-cli --version $REQUIRED_WBG" >&2
   exit 1
 fi
 

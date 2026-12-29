@@ -41,12 +41,16 @@ self.onmessage = async (event) => {
       const res = c.compile(msg.source ?? "", msg.overridesJson ?? "{}");
       const elapsedMs = performance.now() - t0;
 
-      const report = JSON.parse(res.report_json);
-      const positions = res.positions;
-      const normals = res.normals;
-      const indices = res.indices;
-      const edges = res.edges;
-      res.free();
+      let report, positions, normals, indices, edges;
+      try {
+        report = JSON.parse(res.take_report_json());
+        positions = res.take_positions();
+        normals = res.take_normals();
+        indices = res.take_indices();
+        edges = res.take_edges();
+      } finally {
+        res.free();
+      }
 
       self.postMessage(
         {
@@ -79,9 +83,17 @@ self.onmessage = async (event) => {
       return;
     }
   } catch (err) {
+    const trapped =
+      err instanceof WebAssembly.RuntimeError ||
+      /unreachable|memory access out of bounds/i.test(String(err));
+    if (trapped) {
+      compiler = null;
+    }
     self.postMessage({
       type: "error",
       id: msg.id,
+      requestType: msg.type,
+      trapped,
       message: err instanceof Error ? err.message : String(err),
     });
   }

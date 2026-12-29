@@ -211,17 +211,53 @@ part "WebMCP Block" {
   const cacheRes = JSON.parse((await call("clear_compiler_cache")).content[0].text);
   assert.equal(cacheRes.ok, true);
 
-  // Error handling check
-  const badRes = await call("load_example", { id: "nonexistent" });
-  assert.equal(badRes.isError, true);
+  // Input validation & error handling checks
+  const badEx = await call("load_example", { id: "nonexistent" });
+  assert.equal(badEx.isError, true);
 
-  assert.equal(activities.length, 11);
+  const badOverrides = await call("set_parameters", { overrides: { width: Number.NaN } });
+  assert.equal(badOverrides.isError, true);
+
+  const badCompileOv = await call("compile_partdown", { source: "partdown 2\npart \"A\" {}", overrides: [1, 2] });
+  assert.equal(badCompileOv.isError, true);
+
+  const badVpMode = await call("set_viewport", { mode: "wireframe_invalid" });
+  assert.equal(badVpMode.isError, true);
+
+  const badClipFrac = await call("set_viewport", { clip: { axis: "z", fraction: Number.NaN } });
+  assert.equal(badClipFrac.isError, true);
+
+  const badMaxChars = await call("export_step", { maxChars: -10 });
+  assert.equal(badMaxChars.isError, true);
+
+  assert.equal(activities.length, 16);
 
   // AbortSignal unregistration on dispose
   wm.dispose();
   assert.equal(registered.size, 0);
   bridge.compiler.free();
-  console.log("OK document.modelContext registerTool + 10 tools + AbortSignal dispose");
+  console.log("OK document.modelContext registerTool + 10 tools + validation + AbortSignal dispose");
+}
+
+// 1b. Non-TypeError registration failure is surfaced rather than silently retried
+{
+  let calls = 0;
+  const mockDoc = {
+    modelContext: {
+      registerTool(tool, _opts) {
+        calls++;
+        throw new Error(`duplicate tool ${tool.name}`);
+      },
+    },
+  };
+  const bridge = createRealWasmBridge();
+  const wm = await initWebMcp(bridge, { document: mockDoc, navigator: {} });
+  assert.equal(calls, 10, "non-TypeError errors should not double-call registerTool");
+  assert.equal(wm.registrationErrors.length, 10);
+  assert.equal(wm.available, false);
+  wm.dispose();
+  bridge.compiler.free();
+  console.log("OK non-TypeError registerTool errors surfaced without blind retry");
 }
 
 // 2. Test navigator.modelContext fallback with provideContext + clearContext
