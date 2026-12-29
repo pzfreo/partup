@@ -68,7 +68,7 @@ fn help(cmd: &str) -> Result<(), String> {
             partup::DEFAULT_SLICE_COUNT
         ),
         "inspect" => println!(
-            "Usage: partup inspect FILE [--planes] [--cylinders] [--cones] [--tori] [--edges] [--stacks] [--blends] [--cavities] [--contract] [--near X,Y,Z --radius R] [--set NAME=VALUE]... [--json] [--compact]\n\nSummarize analytic B-rep surfaces, edges, and structural geometry (planes, cylinders, cones, tori, edges, coaxial stacks, blend chains, cavity pairings) for a .step, .part, or .asm file, or extract an assembly's published/required interface contract.\n  --planes             Include grouped planar faces\n  --cylinders          Include cylindrical faces with axial span and convex/concave sense\n  --cones              Include conical faces\n  --tori               Include toroidal faces\n  --edges              Include B-rep feature edges (midpoints, lengths, curve kinds, radii, dihedral angles, sharp/smooth)\n  --stacks             Include coaxial stepped-bore and shaft stacks\n  --blends             Include tangent constant-radius fillet/round chains\n  --cavities           Include boss/wall over interior pocket/cavity pairings\n  --contract           Extract an assembly's published/required frames, parameters, joints, and check contract without building 3D geometry\n  --near X,Y,Z         Filter faces/edges/structures within --radius R of [X,Y,Z]\n  --radius R           Search radius in mm (requires --near)\n  --compact            With --json, emit token-lean structured output"
+            "Usage: partup inspect FILE [--planes] [--cylinders] [--cones] [--tori] [--edges] [--stacks] [--blends] [--cavities] [--contract] [--exact [--edges] [--faces]] [--near X,Y,Z --radius R] [--set NAME=VALUE]... [--json] [--compact]\n\nSummarize analytic B-rep surfaces, edges, and structural geometry (planes, cylinders, cones, tori, edges, coaxial stacks, blend chains, cavity pairings) for a .step, .part, or .asm file, extract an assembly's interface contract, or run an exact trimmed point-to-edge/face distance query.\n  --planes             Include grouped planar faces\n  --cylinders          Include cylindrical faces with axial span and convex/concave sense\n  --cones              Include conical faces\n  --tori               Include toroidal faces\n  --edges              Include B-rep feature edges (or restrict --exact to edges)\n  --faces              With --exact, restrict exact distance query to trimmed faces\n  --exact              Exact read-only trimmed point-to-edge/face distance query (requires --near and --radius)\n  --stacks             Include coaxial stepped-bore and shaft stacks\n  --blends             Include tangent constant-radius fillet/round chains\n  --cavities           Include boss/wall over interior pocket/cavity pairings\n  --contract           Extract an assembly's published/required frames, parameters, joints, and check contract without building 3D geometry\n  --near X,Y,Z         Filter faces/edges/structures within --radius R of [X,Y,Z]\n  --radius R           Search radius in mm (requires --near; 0 allowed)\n  --compact            With --json, emit token-lean structured output"
         ),
         "survey" => println!(
             "Usage: partup survey FILE [--part N] [--set NAME=VALUE]... [--json] [--compact]\n\nRecognize holes, bosses, pockets, slots, fillets, chamfers, repeated patterns and AP242 semantic PMI in plain terms for a .step, .part, or .asm file.\n  --part N             Select 0-based part definition in a multi-part STEP file\n  --compact            With --json, emit token-lean structured output"
@@ -142,6 +142,8 @@ struct Options {
     slices: Option<(partup::ClipAxis, usize)>,
     inspect: partup::InspectOptions,
     inspect_contract: bool,
+    inspect_exact: bool,
+    inspect_faces: bool,
     near_point: Option<[f64; 3]>,
     near_radius: Option<f64>,
     part_index: Option<usize>,
@@ -296,6 +298,8 @@ fn options() -> Result<Option<Options>, String> {
             "--blends" if o.cmd == "inspect" && !o.inspect.blends => o.inspect.blends = true,
             "--cavities" if o.cmd == "inspect" && !o.inspect.cavities => o.inspect.cavities = true,
             "--edges" if o.cmd == "inspect" && !o.inspect.edges => o.inspect.edges = true,
+            "--faces" if o.cmd == "inspect" && !o.inspect_faces => o.inspect_faces = true,
+            "--exact" if o.cmd == "inspect" && !o.inspect_exact => o.inspect_exact = true,
             "--contract" if o.cmd == "inspect" && !o.inspect_contract => {
                 o.inspect_contract = true;
             }
@@ -659,6 +663,9 @@ fn options() -> Result<Option<Options>, String> {
         return Err(format!("render options on {} require --render PATH", o.cmd));
     }
     if o.cmd == "inspect" {
+        if o.inspect_faces && !o.inspect_exact {
+            return Err("--faces on inspect requires --exact".into());
+        }
         if o.inspect_contract
             && (o.inspect.planes
                 || o.inspect.cylinders
@@ -668,11 +675,27 @@ fn options() -> Result<Option<Options>, String> {
                 || o.inspect.stacks
                 || o.inspect.blends
                 || o.inspect.cavities
+                || o.inspect_exact
+                || o.inspect_faces
                 || o.near_point.is_some()
                 || o.near_radius.is_some())
         {
             return Err(
-                "--contract cannot be combined with B-rep geometry filters (--planes, --cylinders, --cones, --tori, --edges, --stacks, --blends, --cavities, --near, --radius)"
+                "--contract cannot be combined with B-rep geometry filters (--planes, --cylinders, --cones, --tori, --edges, --faces, --exact, --stacks, --blends, --cavities, --near, --radius)"
+                    .into(),
+            );
+        }
+        if o.inspect_exact
+            && (o.inspect.planes
+                || o.inspect.cylinders
+                || o.inspect.cones
+                || o.inspect.tori
+                || o.inspect.stacks
+                || o.inspect.blends
+                || o.inspect.cavities)
+        {
+            return Err(
+                "--exact cannot be combined with summary filters (--planes, --cylinders, --cones, --tori, --stacks, --blends, --cavities); use --edges and/or --faces"
                     .into(),
             );
         }
@@ -680,7 +703,11 @@ fn options() -> Result<Option<Options>, String> {
             (Some(pt), Some(r)) => o.inspect.near = Some((pt, r)),
             (Some(_), None) => return Err("--near requires --radius R".into()),
             (None, Some(_)) => return Err("--radius requires --near X,Y,Z".into()),
-            (None, None) => {}
+            (None, None) => {
+                if o.inspect_exact {
+                    return Err("--exact requires --near X,Y,Z and --radius R".into());
+                }
+            }
         }
     } else if matches!(o.cmd.as_str(), "render" | "build" | "diff") {
         if o.focus_box.is_some() && (o.focus_point.is_some() || o.near_radius.is_some()) {
@@ -1763,6 +1790,19 @@ impl LoadedInput {
         }
     }
 
+    fn exact_distance(
+        &self,
+        point: [f64; 3],
+        radius_mm: f64,
+        kind: partup::DistanceKind,
+    ) -> partup::DistanceQueryReport {
+        match self {
+            Self::Part(c) => c.exact_distance(point, radius_mm, kind),
+            Self::Assembly(a) => a.exact_distance(point, radius_mm, kind),
+            Self::Step(s) => s.exact_distance(point, radius_mm, kind),
+        }
+    }
+
     #[cfg(feature = "survey")]
     fn step_bytes(&self) -> partup::Result<Vec<u8>> {
         match self {
@@ -2192,6 +2232,91 @@ fn run(o: &Options) -> Result<bool, Failure> {
         }
         let mut warnings = Vec::new();
         let loaded = load_any(&o.input, &o.overrides, compile_opts, &mut warnings, o.json)?;
+        if o.inspect_exact {
+            let (pt, radius) = o
+                .inspect
+                .near
+                .expect("--exact requires --near and --radius");
+            let kind = match (o.inspect.edges, o.inspect_faces) {
+                (true, false) => partup::DistanceKind::Edge,
+                (false, true) => partup::DistanceKind::Face,
+                _ => partup::DistanceKind::Both,
+            };
+            let report = loaded.exact_distance(pt, radius, kind);
+            if o.json {
+                let mut payload = cli_session::exact_distance_payload_json(
+                    &o.input,
+                    loaded.name(),
+                    &report,
+                    &warnings,
+                );
+                if let Some(map) = payload.as_object_mut() {
+                    map.insert("command".into(), serde_json::json!("inspect"));
+                }
+                println!("{payload}");
+            } else {
+                println!(
+                    "Exact distance query: {} ({}) status={} point=[{:.6}, {:.6}, {:.6}] radius={:.9} mm",
+                    loaded.name(),
+                    report.kind.as_str(),
+                    report.status.as_str(),
+                    report.point_mm[0],
+                    report.point_mm[1],
+                    report.point_mm[2],
+                    report.radius_mm
+                );
+                if !report.reasons.is_empty() {
+                    for r in &report.reasons {
+                        println!("  indeterminate: {r}");
+                    }
+                }
+                if report.kind.include_edges() {
+                    println!(
+                        "  edges: {} hit(s){}",
+                        report.edges.len(),
+                        if report.edge_tie { " [TIE]" } else { "" }
+                    );
+                    for e in &report.edges {
+                        println!(
+                            "    edge #{} ({}) d={:.9} mm closest=[{:.6}, {:.6}, {:.6}] mid=[{:.6}, {:.6}, {:.6}] t={:.6} adj={:?}",
+                            e.edge_id,
+                            e.curve_kind,
+                            e.distance_mm,
+                            e.closest_point_mm[0],
+                            e.closest_point_mm[1],
+                            e.closest_point_mm[2],
+                            e.midpoint_mm[0],
+                            e.midpoint_mm[1],
+                            e.midpoint_mm[2],
+                            e.parameter,
+                            e.adjacent_face_ids
+                        );
+                    }
+                }
+                if report.kind.include_faces() {
+                    println!(
+                        "  faces: {} hit(s){}",
+                        report.faces.len(),
+                        if report.face_tie { " [TIE]" } else { "" }
+                    );
+                    for f in &report.faces {
+                        println!(
+                            "    face #{} ({}) d={:.9} mm closest=[{:.6}, {:.6}, {:.6}] uv=[{:.6}, {:.6}] boundary={}",
+                            f.face_id,
+                            f.surface_kind,
+                            f.distance_mm,
+                            f.closest_point_mm[0],
+                            f.closest_point_mm[1],
+                            f.closest_point_mm[2],
+                            f.uv[0],
+                            f.uv[1],
+                            f.on_boundary
+                        );
+                    }
+                }
+            }
+            return Ok(true);
+        }
         let g = loaded.measurements();
         let report = loaded.inspect(&o.inspect);
         print_inspect(

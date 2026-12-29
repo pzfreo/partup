@@ -210,6 +210,17 @@ impl LoadedStep {
         inspect_brep(&self.solid, options)
     }
 
+    /// Run an exact, read-only point-to-edge / point-to-face distance query
+    /// over the loaded STEP solid without authoring snap or extension tolerances (#274).
+    pub fn exact_distance(
+        &self,
+        point: [f64; 3],
+        radius_mm: f64,
+        kind: crate::DistanceKind,
+    ) -> crate::DistanceQueryReport {
+        crate::distance::query_exact_distance(&self.solid, point, radius_mm, kind)
+    }
+
     /// Compute exact Euler-Poincaré topology (`genus`, `voids`, `shells`, `per_solid`).
     pub fn topology(&self) -> crate::TopologySummary {
         crate::audit::topology_of(&self.solid)

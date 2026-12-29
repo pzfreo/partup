@@ -17,6 +17,7 @@ pub mod ast;
 mod audit;
 mod brep_analysis;
 mod cache;
+mod distance;
 mod error;
 mod eval;
 mod heal;
@@ -36,6 +37,10 @@ pub use audit::{
 };
 pub use brep_analysis::{BlendChain, CavityPairing, CoaxialSegment, CoaxialStack};
 pub use cache::{BuildStats, DEFAULT_MAX_BYTES, DEFAULT_MAX_ENTRIES, IncrementalCache};
+pub use distance::{
+    DistanceKind, DistanceQueryReport, EXACT_TIE_TOLERANCE_MM, EdgeDistanceHit, FaceDistanceHit,
+    QueryStatus,
+};
 pub use error::{Error, ErrorKind, Location, NearestEdge, NearestFace, Result, SelectorCandidate};
 pub use eval::{
     CompileOptions, check_preamble, compile, compile_at, compile_at_report,
@@ -163,6 +168,17 @@ impl Compiled {
     /// Inspect analytic surfaces (planes, cylinders, cones, tori) of the cached B-rep.
     pub fn inspect(&self, options: &InspectOptions) -> InspectReport {
         inspect::inspect_brep(&self.solid, options)
+    }
+
+    /// Run an exact, read-only point-to-edge / point-to-face distance query
+    /// over the trimmed B-rep without authoring snap or extension tolerances (#274).
+    pub fn exact_distance(
+        &self,
+        point: [f64; 3],
+        radius_mm: f64,
+        kind: DistanceKind,
+    ) -> DistanceQueryReport {
+        distance::query_exact_distance(&self.solid, point, radius_mm, kind)
     }
 
     /// Measure minimum solid wall thickness without running a full audit or STEP export.

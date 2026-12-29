@@ -108,6 +108,14 @@ impl Assembly {
     pub fn inspect(&self, options: &crate::InspectOptions) -> crate::InspectReport {
         crate::inspect::inspect_brep(&self.solid, options)
     }
+    pub fn exact_distance(
+        &self,
+        point: [f64; 3],
+        radius_mm: f64,
+        kind: crate::DistanceKind,
+    ) -> crate::DistanceQueryReport {
+        crate::distance::query_exact_distance(&self.solid, point, radius_mm, kind)
+    }
     pub fn measure_min_wall(&self) -> Option<crate::WallMeasurement> {
         crate::audit::measure_min_wall(&self.solid)
     }
