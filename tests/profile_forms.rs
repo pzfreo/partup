@@ -222,19 +222,23 @@ fn coincident_spline_endpoints_do_not_request_periodic_interpolation() {
 
 #[test]
 fn standalone_spline_region() {
-    // Equal chords interpolate y=3(1-x²/4), area 8, centroid y=6/5.
+    // Open `path(..., spline(...))` closes with a straight chord: y=3(1-x²/4), area 8, centroid y=6/5.
     let samples = "[[-2,0],[0,3],[2,0]]";
-    for profile in [
-        "spline(stations)",
-        "spline([[2,0],[0,3],[-2,0]])",
-        "path([-2,0],spline([[0,3],[2,0]]))",
-    ] {
-        let m = model(&format!(
-            "let stations={samples} sketch s on xy {{a={profile}}} plate=extrude(s,4)"
-        ))
-        .unwrap();
-        check(&m, 32., [0., 1.2, 2.]);
-    }
+    let open =
+        model("sketch s on xy {a=path([-2,0],spline([[0,3],[2,0]]))} plate=extrude(s,4)").unwrap();
+    check(&open, 32., [0., 1.2, 2.]);
+
+    // Standalone `spline([...])` produces a closed periodic centripetal cubic loop, invariant
+    // under reversal and strictly smooth (larger area than the straight-chord closure).
+    let fwd = model(&format!(
+        "let stations={samples} sketch s on xy {{a=spline(stations)}} plate=extrude(s,4)"
+    ))
+    .unwrap();
+    let rev = model("sketch s on xy {a=spline([[2,0],[0,3],[-2,0]])} plate=extrude(s,4)").unwrap();
+    assert!(fwd.measurements().volume > 32.);
+    near(fwd.measurements().volume, rev.measurements().volume);
+    near(fwd.measurements().centroid[0], 0.);
+    near(fwd.measurements().centroid[2], 2.);
     for points in [
         "[[0,0],[1,1]]",
         "[[0,0],[1,1],[0,0]]",
@@ -698,8 +702,8 @@ fn c2_multi_span_boss_chamfer_traverses_short_tip_spans() {
 
 #[test]
 fn partdown_3_multi_station_open_spline_uses_centripetal_not_a_knot() {
-    // 9-station uneven arch (#175): Partdown 3 uses centripetal not-a-knot (355.246710825 mm³),
-    // while Partdown 2 keeps chord-length Bessel (~354.331371 mm³).
+    // 9-station uneven arch (#175): both Partdown 2 and Partdown 3 use centripetal
+    // not-a-knot cubic interpolation (355.246710825 mm³).
     let body = r#"
 part "Uneven arch" {
   sketch panel on xy {
@@ -728,8 +732,8 @@ part "Uneven arch" {
     let v2_part = parse(&format!("partdown 2\n{body}")).unwrap();
     let v2 = evaluate(&v2_part, &Default::default()).unwrap();
     assert!(
-        (v2.measurements().volume - 354.331371456).abs() < 1e-4,
-        "V2 arch should keep Bessel volume ~354.331371, got {}",
+        (v2.measurements().volume - expected_v3).abs() < 1e-5,
+        "V2 arch should match centripetal not-a-knot volume ~{expected_v3}, got {}",
         v2.measurements().volume
     );
 
@@ -760,7 +764,7 @@ part "Holder" {
     );
 
     // Reverse mixed-version import: a Partdown 3 parent importing a Partdown 2 sibling
-    // must preserve the V2 sibling's Bessel interpolation.
+    // produces the same centripetal not-a-knot volume.
     let v2_child = dir.join("arch_v2.part");
     let v3_parent = dir.join("holder_v3.part");
     std::fs::write(&v2_child, format!("partdown 2\n{body}")).unwrap();
@@ -778,15 +782,15 @@ part "HolderV3" {
     let v3_c = partup::compile_at(&v3_p, &Default::default(), &v3_parent).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(
-        (v3_c.model().measurements().volume - 354.331371456).abs() < 1e-4,
-        "imported V2 sibling in V3 parent should keep Bessel volume, got {}",
+        (v3_c.model().measurements().volume - expected_v3).abs() < 1e-5,
+        "imported V2 sibling in V3 parent should match centripetal not-a-knot volume, got {}",
         v3_c.model().measurements().volume
     );
 
-    // Standalone Partdown 3 `spline([[...]])` (>= 5 stations, closed by a chord) also
-    // uses centripetal not-a-knot interpolation, distinct from Partdown 2 Bessel.
+    // Standalone `spline([[...]])` (>= 3 stations) produces the same closed periodic
+    // centripetal cubic region in both Partdown 2 and Partdown 3.
     let standalone_body = r#"
-part "Chord arch" {
+part "Periodic arch" {
   sketch panel on xy {
     outline = spline([[24 mm, 3 mm], [22 mm, 6 mm], [17 mm, 7 mm], [14 mm, 9 mm],
                       [11 mm, 10 mm], [8 mm, 8 mm], [5 mm, 7 mm], [1 mm, 6 mm], [0, 4 mm]])
@@ -805,8 +809,8 @@ part "Chord arch" {
     )
     .unwrap();
     assert!(
-        (sv3.measurements().volume - sv2.measurements().volume).abs() > 0.5,
-        "expected V3 standalone open spline to differ from V2 Bessel ({} vs {})",
+        (sv3.measurements().volume - sv2.measurements().volume).abs() < 1e-9,
+        "expected V3 and V2 standalone periodic splines to agree ({} vs {})",
         sv3.measurements().volume,
         sv2.measurements().volume
     );

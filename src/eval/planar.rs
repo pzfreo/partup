@@ -690,15 +690,6 @@ fn stroke_polyline(pts: &[V], w: f64) -> R<Region> {
     if clean.len() < 2 {
         return Err(Error::model("degenerate stroke"));
     }
-    if clean.len() == 2 {
-        return stroke(
-            Geom::Line {
-                a: clean[0],
-                b: clean[1],
-            },
-            w,
-        );
-    }
     // Collapse forward-collinear interior vertices.
     let mut reduced: Vec<V> = Vec::with_capacity(clean.len());
     reduced.push(clean[0]);
@@ -715,22 +706,33 @@ fn stroke_polyline(pts: &[V], w: f64) -> R<Region> {
     }
     reduced.push(*clean.last().unwrap());
 
+    let closed = reduced.len() >= 4
+        && reduced.first().unwrap().dist(*reduced.last().unwrap()) <= springrep::tol::LINEAR;
     let fallback = || {
-        let pieces: Vec<Region> = reduced
-            .windows(2)
-            .filter(|p| p[0].dist(p[1]) > springrep::tol::LINEAR)
-            .map(|p| stroke(Geom::Line { a: p[0], b: p[1] }, w))
-            .collect::<R<_>>()?;
+        let mut pieces: Vec<Region> = Vec::with_capacity(reduced.len() * 2);
+        for p in reduced.windows(2) {
+            if p[0].dist(p[1]) > springrep::tol::LINEAR {
+                pieces.push(stroke(Geom::Line { a: p[0], b: p[1] }, w)?);
+            }
+        }
         if pieces.is_empty() {
             return Err(Error::model("degenerate stroke"));
+        }
+        // Fill non-tangent interior joints (and the closing joint for closed polylines)
+        // so acute/miter-exceeding bends do not leave V-shaped outer notches.
+        let joints: Vec<V> = if closed {
+            reduced[..reduced.len() - 1].to_vec()
+        } else {
+            reduced[1..reduced.len() - 1].to_vec()
+        };
+        for pt in joints {
+            pieces.push(Region::of(&Native::circle(pt, w)).map_err(error)?);
         }
         union(pieces)
     };
 
     // Closed polyline (first == last, at least 3 distinct vertices): build mitered ring.
-    if reduced.len() >= 4
-        && reduced.first().unwrap().dist(*reduced.last().unwrap()) <= springrep::tol::LINEAR
-    {
+    if closed {
         let verts = &reduced[..reduced.len() - 1];
         let m = verts.len();
         let mut normals = Vec::with_capacity(m);
@@ -766,16 +768,33 @@ fn stroke_polyline(pts: &[V], w: f64) -> R<Region> {
                 .sum::<f64>()
                 * 0.5
         };
+        let preserves_edges = |ring: &[V]| -> bool {
+            (0..m).all(|i| {
+                let orig = verts[(i + 1) % m] - verts[i];
+                let off_e = ring[(i + 1) % m] - ring[i];
+                off_e.dot(orig) > springrep::tol::LINEAR * orig.norm()
+            })
+        };
+        let orig_area = signed_area(verts);
         let (outer, inner) = if signed_area(&left).abs() >= signed_area(&right).abs() {
             (left, right)
         } else {
             (right, left)
         };
-        if let (Ok(out_r), Ok(in_r)) = (polygon(&outer, &[]), polygon(&inner, &[]))
-            && let Ok(ring) = combine(out_r, in_r, Bool::Cut)
-            && !ring.loops.is_empty()
-        {
-            return Ok(ring);
+        let outer_ok = preserves_edges(&outer) && signed_area(&outer) * orig_area > 0.0;
+        let inner_ok = preserves_edges(&inner) && signed_area(&inner) * orig_area > 0.0;
+        if outer_ok {
+            if inner_ok
+                && let (Ok(out_r), Ok(in_r)) = (polygon(&outer, &[]), polygon(&inner, &[]))
+                && let Ok(ring) = combine(out_r, in_r, Bool::Cut)
+                && !ring.loops.is_empty()
+            {
+                return Ok(ring);
+            } else if !inner_ok && let Ok(solid_out) = polygon(&outer, &[]) {
+                // Inward offset collapsed/inverted (stroke width >= interior clearance):
+                // the stroke fills the entire interior without carving a phantom hole.
+                return Ok(solid_out);
+            }
         }
         return fallback();
     }
@@ -816,48 +835,266 @@ fn stroke_polyline(pts: &[V], w: f64) -> R<Region> {
     poly.extend(left.into_iter().rev());
     match polygon(&poly, &[]) {
         Ok(region) => Ok(region),
-        Err(_) => fallback(),
+        Err(_) => {
+            // Self-crossing open polyline (e.g. a figure-4): union each mitered segment quad
+            // directly so interior corners retain exact mitered geometry.
+            let mut quads = Vec::with_capacity(segs);
+            for i in 0..segs {
+                let l0 = poly[2 * reduced.len() - 1 - i];
+                let l1 = poly[2 * reduced.len() - 2 - i];
+                let r0 = poly[i];
+                let r1 = poly[i + 1];
+                if let Ok(q) = polygon(&[r0, r1, l1, l0], &[]) {
+                    quads.push(q);
+                } else {
+                    return fallback();
+                }
+            }
+            union(quads).or_else(|_| fallback())
+        }
     }
+}
+
+/// Offset a single primitive by `signed_h` along its left-hand normal (`+h` = left, `-h` = right).
+fn offset_geom(edge: &Geom, signed_h: f64) -> R<Geom> {
+    match *edge {
+        Geom::Line { a, b } => {
+            let d = b - a;
+            let len = d.norm();
+            if len <= springrep::tol::LINEAR {
+                return Err(Error::model("degenerate stroke"));
+            }
+            let n = V::new(-d.y / len, d.x / len) * signed_h;
+            Ok(Geom::Line { a: a + n, b: b + n })
+        }
+        Geom::Arc { c, r, a0, sweep } => {
+            // Left normal points inward for CCW (`sweep > 0`) and outward for CW (`sweep < 0`).
+            let nr = r - sweep.signum() * signed_h;
+            if nr <= springrep::tol::LINEAR {
+                return Err(Error::model("stroke width exceeds bend diameter"));
+            }
+            Ok(Geom::Arc {
+                c,
+                r: nr,
+                a0,
+                sweep,
+            })
+        }
+    }
+}
+
+/// Join a sequence of offset primitives on one side of a stroke, mitering consecutive lines
+/// (within miter limit 4*h) and connecting line/arc or arc/arc gaps with short bevel chords.
+fn join_offset_side(mut segs: Vec<Geom>, h: f64) -> Option<Vec<Geom>> {
+    let mut out = Vec::with_capacity(segs.len() * 2);
+    let n = segs.len();
+    for i in 0..n {
+        if i + 1 < n {
+            let end = segs[i].end();
+            let start = segs[i + 1].start();
+            let gap = end.dist(start);
+            if gap <= 1e-6 {
+                if let Geom::Line { b, .. } = &mut segs[i] {
+                    *b = start;
+                } else if let Geom::Line { a, .. } = &mut segs[i + 1] {
+                    *a = end;
+                }
+                out.push(segs[i].clone());
+                continue;
+            }
+            if let (Geom::Line { a: a0, b: b0 }, Geom::Line { a: a1, b: b1 }) =
+                (segs[i].clone(), segs[i + 1].clone())
+            {
+                let d0 = b0 - a0;
+                let d1 = b1 - a1;
+                let denom = d0.cross(d1);
+                if denom.abs() > 1e-12 * d0.norm() * d1.norm() {
+                    let t = (a1 - a0).cross(d1) / denom;
+                    let meet = a0 + d0 * t;
+                    if meet.dist(b0) <= 4.0 * h + 1e-6
+                        && (meet - a0).dot(d0) > springrep::tol::LINEAR * d0.norm()
+                        && (b1 - meet).dot(d1) > springrep::tol::LINEAR * d1.norm()
+                    {
+                        segs[i] = Geom::Line { a: a0, b: meet };
+                        segs[i + 1] = Geom::Line { a: meet, b: b1 };
+                        out.push(segs[i].clone());
+                        continue;
+                    }
+                }
+                return None;
+            }
+            // Line/arc or arc/arc offset transition: connect the offset endpoints directly when
+            // they are reasonably close (avoiding wild jumps on sharp reversals).
+            if gap <= 2.0 * h + 1e-6 {
+                out.push(segs[i].clone());
+                out.push(Geom::Line { a: end, b: start });
+                continue;
+            }
+            return None;
+        }
+        out.push(segs[i].clone());
+    }
+    Some(out)
+}
+
+/// Build a flat butt-capped, miter-joined constant-width strip along an open chain of line/arc
+/// edges, falling back to unioning per-segment mitered strips when the chain self-crosses
+/// (e.g. letterforms like `R` or `6`).
+fn stroke_chain(edges: &[Geom], w: f64) -> R<Region> {
+    if edges.is_empty() {
+        return Err(Error::model("empty stroke"));
+    }
+    if edges.iter().all(|g| matches!(g, Geom::Line { .. })) {
+        let mut pts = Vec::with_capacity(edges.len() + 1);
+        pts.push(edges[0].start());
+        for g in edges {
+            pts.push(g.end());
+        }
+        return stroke_polyline(&pts, w);
+    }
+    let h = w / 2.;
+    let closed = edges[0].start().dist(edges[edges.len() - 1].end()) <= springrep::tol::LINEAR;
+    if !closed {
+        let right_raw: Vec<Geom> = edges.iter().map(|g| offset_geom(g, -h)).collect::<R<_>>()?;
+        let left_raw: Vec<Geom> = edges.iter().map(|g| offset_geom(g, h)).collect::<R<_>>()?;
+        if let (Some(right), Some(left)) = (
+            join_offset_side(right_raw.clone(), h),
+            join_offset_side(left_raw.clone(), h),
+        ) {
+            let mut contour = Vec::with_capacity(right.len() + left.len() + 2);
+            contour.extend_from_slice(&right);
+            let r_end = right[right.len() - 1].end();
+            let l_end = left[left.len() - 1].end();
+            if r_end.dist(l_end) > springrep::tol::LINEAR {
+                contour.push(Geom::Line { a: r_end, b: l_end });
+            }
+            for g in left.into_iter().rev() {
+                contour.push(g.reversed());
+            }
+            let l_start = contour[contour.len() - 1].end();
+            let r_start = contour[0].start();
+            if l_start.dist(r_start) > springrep::tol::LINEAR {
+                contour.push(Geom::Line {
+                    a: l_start,
+                    b: r_start,
+                });
+            }
+            if let Ok(region) = outline(contour) {
+                return Ok(region);
+            }
+            // Self-crossing open chain (e.g. `R` or `6`): union mitered per-segment strips
+            // plus bevel wedges across any tiny non-tangent offset gap so corners keep their
+            // mitered/beveled profile without adding extraneous round disks.
+            let mut r_seg = right_raw;
+            let mut l_seg = left_raw;
+            for i in 0..edges.len().saturating_sub(1) {
+                for side in [&mut r_seg, &mut l_seg] {
+                    let end = side[i].end();
+                    let start = side[i + 1].start();
+                    if end.dist(start) <= 1e-6 {
+                        if let Geom::Line { b, .. } = &mut side[i] {
+                            *b = start;
+                        } else if let Geom::Line { a, .. } = &mut side[i + 1] {
+                            *a = end;
+                        }
+                    } else if let (Geom::Line { a: a0, b: b0 }, Geom::Line { a: a1, b: b1 }) =
+                        (side[i].clone(), side[i + 1].clone())
+                    {
+                        let (d0, d1) = (b0 - a0, b1 - a1);
+                        let denom = d0.cross(d1);
+                        if denom.abs() > 1e-12 * d0.norm() * d1.norm() {
+                            let t = (a1 - a0).cross(d1) / denom;
+                            let meet = a0 + d0 * t;
+                            if meet.dist(b0) <= 4.0 * h + 1e-6
+                                && (meet - a0).dot(d0) > springrep::tol::LINEAR * d0.norm()
+                                && (b1 - meet).dot(d1) > springrep::tol::LINEAR * d1.norm()
+                            {
+                                side[i] = Geom::Line { a: a0, b: meet };
+                                side[i + 1] = Geom::Line { a: meet, b: b1 };
+                            }
+                        }
+                    }
+                }
+            }
+            let mut pieces = Vec::with_capacity(edges.len() * 2);
+            let mut ok = true;
+            for i in 0..edges.len() {
+                let (rs, re) = (r_seg[i].start(), r_seg[i].end());
+                let (ls, le) = (l_seg[i].start(), l_seg[i].end());
+                let mut loop_segs = vec![r_seg[i].clone()];
+                if re.dist(le) > springrep::tol::LINEAR {
+                    loop_segs.push(Geom::Line { a: re, b: le });
+                }
+                loop_segs.push(l_seg[i].reversed());
+                if ls.dist(rs) > springrep::tol::LINEAR {
+                    loop_segs.push(Geom::Line { a: ls, b: rs });
+                }
+                if let Ok(piece) = outline(loop_segs) {
+                    pieces.push(piece);
+                } else {
+                    ok = false;
+                    break;
+                }
+                if i + 1 < edges.len() {
+                    let pivot = edges[i].end();
+                    for (a, b) in [
+                        (r_seg[i].end(), r_seg[i + 1].start()),
+                        (l_seg[i + 1].start(), l_seg[i].end()),
+                    ] {
+                        if a.dist(b) > springrep::tol::LINEAR
+                            && (a - pivot).cross(b - pivot).abs() > 1e-10
+                            && let Ok(tri) = polygon(&[pivot, a, b], &[])
+                        {
+                            pieces.push(tri);
+                        }
+                    }
+                }
+            }
+            if ok
+                && !pieces.is_empty()
+                && let Ok(merged) = union(pieces)
+            {
+                return Ok(merged);
+            }
+        }
+    }
+    // Fallback for closed mixed paths or extreme miter breaks: union flat-capped segments
+    // with corner fill disks at non-tangent interior joints.
+    let mut pieces = Vec::with_capacity(edges.len() * 2);
+    for g in edges {
+        pieces.push(stroke(g.clone(), w)?);
+    }
+    let joint_count = if closed {
+        edges.len()
+    } else {
+        edges.len().saturating_sub(1)
+    };
+    for i in 0..joint_count {
+        let next = (i + 1) % edges.len();
+        let u = edges[i].tangent(1.);
+        let v = edges[next].tangent(0.);
+        if u.cross(v).abs() > springrep::tol::TANGENT || u.dot(v) <= 0. {
+            pieces.push(Region::of(&Native::circle(edges[i].end(), w)).map_err(error)?);
+        }
+    }
+    union(pieces)
 }
 
 fn stroke(edge: Geom, w: f64) -> R<Region> {
     let h = w / 2.;
-    match edge {
-        Geom::Line { a, b } => capsule(a, b, h, h),
-        Geom::Arc { c, r, a0, sweep } => {
-            if r <= h {
-                return Err(Error::model("stroke width exceeds bend diameter"));
-            }
-            let t = if sweep < 0. { a0 + sweep } else { a0 };
-            let u = t + sweep.abs();
-            outline(vec![
-                Geom::Arc {
-                    c,
-                    r: r + h,
-                    a0: t,
-                    sweep: u - t,
-                },
-                Geom::Arc {
-                    c: c + polar(u) * r,
-                    r: h,
-                    a0: u,
-                    sweep: PI,
-                },
-                Geom::Arc {
-                    c,
-                    r: r - h,
-                    a0: u,
-                    sweep: t - u,
-                },
-                Geom::Arc {
-                    c: c + polar(t) * r,
-                    r: h,
-                    a0: t + PI,
-                    sweep: PI,
-                },
-            ])
-        }
-    }
+    let right = offset_geom(&edge, -h)?;
+    let left = offset_geom(&edge, h)?;
+    let (r_start, r_end) = (right.start(), right.end());
+    let (l_start, l_end) = (left.start(), left.end());
+    outline(vec![
+        right,
+        Geom::Line { a: r_end, b: l_end },
+        left.reversed(),
+        Geom::Line {
+            a: l_start,
+            b: r_start,
+        },
+    ])
 }
 fn scale_region(mut region: Region, factor: f64) -> Option<Region> {
     for lp in &mut region.loops {
@@ -1316,7 +1553,7 @@ impl SketchEval<'_> {
         steps: &[Step],
         depth: usize,
     ) -> R<Region> {
-        let centripetal = self.env.version == crate::LanguageVersion::V3;
+        let centripetal = true;
         let first = self.p(start)?;
         let mut p = first;
         let mut runs = Vec::with_capacity(steps.len() + 1);
@@ -1487,15 +1724,7 @@ impl SketchEval<'_> {
         }
         if let Some(w) = width {
             let w = self.positive(w)?;
-            if edges.len() >= 2 && edges.iter().all(|g| matches!(g, Geom::Line { .. })) {
-                let mut pts = Vec::with_capacity(edges.len() + 1);
-                pts.push(edges[0].start());
-                for g in &edges {
-                    pts.push(g.end());
-                }
-                return stroke_polyline(&pts, w);
-            }
-            return union(edges.into_iter().map(|g| stroke(g, w)).collect::<R<_>>()?);
+            return stroke_chain(&edges, w);
         }
         let explicitly_closed = last_target.is_some_and(|t| t.dist(first) <= 1e-8);
         if p.dist(first) > if explicitly_closed { 1e-7 } else { 1e-8 } {
@@ -1786,24 +2015,27 @@ impl SketchEval<'_> {
                 backlash,
                 pressure,
                 turn,
-            } => gear(
-                self.count(teeth)?,
-                self.positive(module)?,
-                backlash
-                    .as_ref()
-                    .map(|e| length(e, self.env))
-                    .transpose()?
-                    .unwrap_or(0.),
-                pressure
-                    .as_ref()
-                    .map(|e| self.radians(e))
-                    .transpose()?
-                    .unwrap_or(20_f64.to_radians()),
-                turn.as_ref()
-                    .map(|e| self.radians(e))
-                    .transpose()?
-                    .unwrap_or(0.),
-            ),
+            } => {
+                let m = self.positive(module)?;
+                gear(
+                    self.count(teeth)?,
+                    m,
+                    backlash
+                        .as_ref()
+                        .map(|e| length(e, self.env))
+                        .transpose()?
+                        .unwrap_or(0.01 * m),
+                    pressure
+                        .as_ref()
+                        .map(|e| self.radians(e))
+                        .transpose()?
+                        .unwrap_or(20_f64.to_radians()),
+                    turn.as_ref()
+                        .map(|e| self.radians(e))
+                        .transpose()?
+                        .unwrap_or(0.),
+                )
+            }
             Profile::Outline => {
                 let boundary = match self.support {
                     Some(Section::Rectangle {
@@ -2118,11 +2350,6 @@ pub(super) fn supported_section(
                 }
             }
             Profile::SplineRegion(samples) => {
-                let is_plot = match samples.as_ref() {
-                    Transform::Plot(..) => true,
-                    Transform::Named(id) => env.plotted.contains(id),
-                    _ => false,
-                };
                 let points = ctx.positions(samples)?;
                 if points.len() < 3 || points.windows(2).any(|w| w[0].dist(w[1]) < 1e-9) {
                     return Err(Error::model(
@@ -2132,34 +2359,18 @@ pub(super) fn supported_section(
                 let first = points[0];
                 let last = points[points.len() - 1];
                 if first.dist(last) <= 1e-9 {
-                    return Err(Error::model(if is_plot {
-                        "periodic spline plot must not repeat its first point"
-                    } else {
-                        "single-spline loop requires a periodic curve"
-                    }));
-                }
-                if is_plot {
-                    return Ok(Section::PeriodicSpline(
-                        points.into_iter().map(array).collect(),
+                    return Err(Error::model(
+                        "periodic spline region must not repeat its first point",
                     ));
                 }
-                let centripetal = env.version == crate::LanguageVersion::V3;
-                let run = |points| crate::ir::PathRun {
-                    points,
-                    smooth_start: false,
-                    smooth_end: false,
-                    centripetal,
-                    arc: None,
-                };
-                return Ok(Section::SplinePath(vec![
-                    run(points.into_iter().map(array).collect()),
-                    run(vec![array(last), array(first)]),
-                ]));
+                return Ok(Section::PeriodicSpline(
+                    points.into_iter().map(array).collect(),
+                ));
             }
             Profile::Path(start, steps, None)
                 if steps.iter().any(|s| matches!(s, Step::Spline(..))) =>
             {
-                let centripetal = env.version == crate::LanguageVersion::V3;
+                let centripetal = true;
                 let first = ctx.p(start)?;
                 let mut p = first;
                 let mut runs = vec![];

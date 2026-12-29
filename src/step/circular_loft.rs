@@ -116,7 +116,7 @@ impl DenseLu {
         Some(Self { n, lu: a, piv })
     }
 
-    fn solve_scalar(&self, rhs: &[f64]) -> Vec<f64> {
+    pub(super) fn solve_scalar(&self, rhs: &[f64]) -> Vec<f64> {
         let n = self.n;
         let mut x: Vec<f64> = self.piv.iter().map(|&p| rhs[p]).collect();
         for i in 0..n {
@@ -194,7 +194,7 @@ fn arbitrary_perp(n: Vec3) -> Vec3 {
     (seed - n * seed.dot(n)).unit().unwrap_or(Vec3::Z)
 }
 
-fn reverse_span(s: &Span) -> Span {
+pub(super) fn reverse_span(s: &Span) -> Span {
     Span::new(s.curve.clone(), s.t1, s.t0)
 }
 

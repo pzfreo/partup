@@ -920,35 +920,33 @@ fn build_loft(
         }
     }
 
-    // Collapse redundant collinear identical interior sections on multi-section ruled lofts,
-    // preserving explicit rejection when either adjacent axial gap falls within linear tolerance.
-    let mut keep = Vec::with_capacity(items.len());
-    for i in 0..items.len() {
-        if i > 0 && i + 1 < items.len() {
-            let prev = *keep.last().unwrap();
-            let (fp, sp) = &items[prev];
-            let (fc, sc) = &items[i];
-            let (fnx, snx) = &items[i + 1];
-            if *sc == *sp && *sc == *snx && frames_parallel(fp, fc) && frames_parallel(fp, fnx) {
-                let span = fnx.origin - fp.origin;
-                let len2 = span.norm2();
-                if len2 > springrep::tol::LINEAR * springrep::tol::LINEAR {
-                    let t = (fc.origin - fp.origin).dot(span) / len2;
-                    let on_seg =
-                        (fc.origin - (fp.origin + span * t)).norm() <= springrep::tol::LINEAR;
-                    let dz_prev = (fc.origin - fp.origin).dot(fp.z);
-                    let dz_next = (fnx.origin - fc.origin).dot(fp.z);
-                    if on_seg
-                        && dz_prev.abs() > springrep::tol::LINEAR
-                        && dz_next.abs() > springrep::tol::LINEAR
-                        && dz_prev.signum() == dz_next.signum()
-                    {
-                        continue;
-                    }
+    // When all sections are identical, parallel, and collinear (oblique straight prism),
+    // collapse redundant interior stations so the two-section loft stays exact without
+    // distorting genuinely curved multi-section smooth lofts.
+    let mut keep: Vec<usize> = (0..items.len()).collect();
+    if items.len() >= 3 {
+        let (f0, s0) = &items[0];
+        let (fl, sl) = items.last().unwrap();
+        let span = fl.origin - f0.origin;
+        let len2 = span.norm2();
+        let all_equal_collinear = *s0 == *sl
+            && frames_parallel(f0, fl)
+            && len2 > springrep::tol::LINEAR * springrep::tol::LINEAR
+            && items.iter().skip(1).take(items.len() - 2).all(|(fc, sc)| {
+                if *sc != *s0 || !frames_parallel(f0, fc) {
+                    return false;
                 }
-            }
+                let t = (fc.origin - f0.origin).dot(span) / len2;
+                (fc.origin - (f0.origin + span * t)).norm() <= springrep::tol::LINEAR
+            })
+            && items.windows(2).all(|w| {
+                let dz = (w[1].0.origin - w[0].0.origin).dot(f0.z);
+                dz.abs() > springrep::tol::LINEAR
+                    && dz.signum() == (fl.origin - f0.origin).dot(f0.z).signum()
+            });
+        if all_equal_collinear {
+            keep = vec![0, items.len() - 1];
         }
-        keep.push(i);
     }
 
     let mut levels = Vec::with_capacity(keep.len());
@@ -960,7 +958,11 @@ fn build_loft(
         }
         levels.push(springrep::loft::Section::new(shapes.remove(0), *basis));
     }
-    loft_clean::build_ruled_loft(&levels, feature)
+    if levels.len() >= 3 {
+        loft_clean::build_smooth_loft(&levels, feature)
+    } else {
+        loft_clean::build_ruled_loft(&levels, feature)
+    }
 }
 
 fn sweep(
@@ -1164,14 +1166,14 @@ fn sweep_with(
             let basis = Frame::new(vector(f.origin), vector(f.z), vector(f.x))?;
             items.push((basis, s));
         }
-        return build_loft(&items, model.op == Boolean::Add, &model.feature);
+        return build_loft(&items, true, &model.feature);
     }
     if let Motion::Loft { sections } = &model.motion {
         let mut items = Vec::with_capacity(sections.len());
         for (w, s) in sections {
             items.push((frame(*w)?, s));
         }
-        return build_loft(&items, model.op == Boolean::Add, &model.feature);
+        return build_loft(&items, true, &model.feature);
     }
     if let Motion::Draft { angle, down, .. } = model.motion
         && let Section::Ellipse { center, radii } = model.section
@@ -2101,6 +2103,22 @@ fn loft_shell_from_stations(stock: &Brep, spec: &LoftShellSpec<'_>) -> StepResul
     let tool = if single_loft_feature
         && let Some(res) =
             circular_loft::try_build_shell_cavity(&items, wall, open_start, open_end, name)
+    {
+        res?
+    } else if single_loft_feature
+        && sections.len() >= 3
+        && let Some(res) = loft_clean::try_build_normal_offset_loft_cavity(
+            stock,
+            &loft_clean::LoftCavitySpec {
+                axis: vector(plane_kind.world([0., 0.], 1.)),
+                start_w: a,
+                end_w: b,
+                wall,
+                open_start,
+                open_end,
+            },
+            name,
+        )
     {
         res?
     } else {
@@ -3951,7 +3969,8 @@ pub(crate) fn build_located_with_cache_opt(
                     faces.push(id);
                 }
                 // For non-analytic multi-section lofts at op_index == 0 with no wall exceptions,
-                // prefer `try_stacked_loft_shell` directly (preserving section-normal wall offsets).
+                // prefer `try_stacked_loft_shell` directly (which builds exact 3D-normal-offset
+                // smooth cavities in milliseconds rather than stalling in kernel NURBS shelling).
                 if except.is_empty()
                     && op_index == 0
                     && !circular_loft::is_analytic_solid(&solid)
