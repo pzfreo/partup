@@ -88,14 +88,19 @@ fn bounded_extent(s: &Surface) -> Option<(Vec2, Vec2)> {
 }
 
 /// Verify that every vertex and every sampled point of every edge of every face in `brep`
-/// lies on that face's bounded surface domain within the edge/vertex tolerance.
+/// lies on that face's bounded surface domain within the edge/vertex tolerance, and that at
+/// least one bounded NURBS/Ruled surface was actually exercised (preventing vacuous passes).
 fn assert_all_edges_and_vertices_on_bounded_surfaces(brep: &Brep, label: &str) {
     let issues = check::check(brep);
     assert!(issues.is_empty(), "{label}: check issues: {issues:?}");
     const SAMPLES: usize = 16;
+    let mut bounded_faces = 0usize;
     for fid in brep.face_ids() {
         let face = brep.face(fid);
         let ext = bounded_extent(&face.surface);
+        if ext.is_some() {
+            bounded_faces += 1;
+        }
         let clamp_uv = |uv: Vec2| match ext {
             Some((lo, hi)) => Vec2::new(uv.x.clamp(lo.x, hi.x), uv.y.clamp(lo.y, hi.y)),
             None => uv,
@@ -146,6 +151,10 @@ fn assert_all_edges_and_vertices_on_bounded_surfaces(brep: &Brep, label: &str) {
             }
         }
     }
+    assert!(
+        bounded_faces > 0,
+        "{label}: expected at least one bounded NURBS/Ruled face so domain check is non-vacuous"
+    );
 }
 
 fn run_partup_json(dir: &Path, args: &[&str]) -> Value {
@@ -191,6 +200,14 @@ fn build_and_verify_step(dir: &Path, part_file: &str, label: &str) -> Brep {
         audit["solid_valid"],
         Value::Bool(true),
         "{label}: audit={audit}"
+    );
+    assert!(
+        audit.get("load_warnings").is_none(),
+        "{label}: unexpected load_warnings in audit={audit}"
+    );
+    assert!(
+        audit["warnings"].as_array().is_some_and(|w| w.is_empty()),
+        "{label}: unexpected audit warnings={audit}"
     );
 
     let bytes = std::fs::read(&out_step).unwrap();
@@ -371,9 +388,7 @@ part "OuterWallUnion" {
     {
         let dir = common::TempDir::new("spline_outer_cut");
         dir.write("cutter.part", cutter_below_z(3.7));
-        dir.write(
-            "spline_outer_cut.part",
-            r#"partdown 2
+        let spline_base = r#"partdown 2
 part "SplineOuterCut" {
   sketch s0 on xy(0) {
     o0 = path([-10, -10], line([10, -10]), spline([[12, 0], [10, 10]]), line([-10, 10]), line([-10, -10]))
@@ -385,10 +400,89 @@ part "SplineOuterCut" {
     o2 = path([-10, -10], line([10, -10]), spline([[12, 0], [10, 10]]), line([-10, 10]), line([-10, -10]))
   }
   solid0 = loft([s0, s1, s2])
-  solid1 = cut(import: "cutter.part")
+"#;
+        dir.write("spline_uncut.part", format!("{spline_base}}}\n"));
+        dir.write(
+            "spline_outer_cut.part",
+            format!("{spline_base}  solid1 = cut(import: \"cutter.part\")\n}}\n"),
+        );
+        let uncut = build_and_verify_step(dir.path(), "spline_uncut.part", "spline_uncut");
+        let (uncut_area, uncut_vol) = measure::area_and_volume(&uncut);
+        let brep = build_and_verify_step(dir.path(), "spline_outer_cut.part", "spline_outer_cut");
+        assert_eq!(brep.solid_ids().count(), 1);
+        let bb = measure::bbox(&brep);
+        assert!((bb.min.z - 3.7).abs() <= 1e-6, "spline_outer_cut bb={bb:?}");
+        assert!((bb.max.z - 8.0).abs() <= 1e-6, "spline_outer_cut bb={bb:?}");
+        let (area, vol) = measure::area_and_volume(&brep);
+        let expected_vol = uncut_vol * (4.3 / 8.0);
+        let cross_area = uncut_vol / 8.0;
+        let expected_area = 2.0 * cross_area + (uncut_area - 2.0 * cross_area) * (4.3 / 8.0);
+        assert!(
+            (vol - expected_vol).abs() <= 1e-3,
+            "spline_outer_cut vol {vol} vs expected {expected_vol}"
+        );
+        assert!(
+            (area - expected_area).abs() <= 1e-3,
+            "spline_outer_cut area {area} vs expected {expected_area}"
+        );
+    }
+
+    // 6. Three-stack union ([0, 3.7] + [3.7, 4.0] + [4.0, 8.0]): no single bounded surface covers
+    //    the entire [0, 8] bore, so faces must stay separate rather than merging onto an undersized
+    //    surface patch.
+    {
+        let dir = common::TempDir::new("three_stack_bore_union");
+        dir.write(
+            "three_stack_bore_union.part",
+            r#"partdown 2
+part "ThreeStackBoreUnion" {
+  sketch a0 on xy(0.0) {
+    o = path([12, -12], line([12, 12]), line([-12, 12]), line([-12, -12]))
+    b = circle(r: 3, center: [0, 0])
+    r = o - b
+  }
+  sketch a1 on xy(3.7) {
+    o = path([12, 12], line([-12, 12]), line([-12, -12]), line([12, -12]))
+    b = circle(r: 3, center: [0, 0])
+    r = o - b
+  }
+  s_low = loft([a0, a1])
+  sketch b0 on xy(3.7) {
+    o = path([12, 12], line([-12, 12]), line([-12, -12]), line([12, -12]))
+    b = circle(r: 3, center: [0, 0])
+    r = o - b
+  }
+  sketch b1 on xy(4.0) {
+    o = path([-12, 12], line([-12, -12]), line([12, -12]), line([12, 12]))
+    b = circle(r: 3, center: [0, 0])
+    r = o - b
+  }
+  s_mid = loft([b0, b1])
+  sketch c0 on xy(4.0) {
+    o = path([-12, 12], line([-12, -12]), line([12, -12]), line([12, 12]))
+    b = circle(r: 3, center: [0, 0])
+    r = o - b
+  }
+  sketch c1 on xy(8.0) {
+    o = path([-12, -12], line([12, -12]), line([12, 12]), line([-12, 12]))
+    b = circle(r: 3, center: [0, 0])
+    r = o - b
+  }
+  s_high = loft([c0, c1])
 }
 "#,
         );
-        let _brep = build_and_verify_step(dir.path(), "spline_outer_cut.part", "spline_outer_cut");
+        let brep = build_and_verify_step(
+            dir.path(),
+            "three_stack_bore_union.part",
+            "three_stack_bore_union",
+        );
+        assert_eq!(brep.solid_ids().count(), 1);
+        let bb = measure::bbox(&brep);
+        assert!((bb.min.z - 0.0).abs() <= 1e-6);
+        assert!((bb.max.z - 8.0).abs() <= 1e-6);
+        let (area, vol) = measure::area_and_volume(&brep);
+        assert!((vol - cross_area * 8.0).abs() <= 1e-4);
+        assert!((area - (2.0 * cross_area + perimeter * 8.0)).abs() <= 1e-4);
     }
 }
