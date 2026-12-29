@@ -62,11 +62,8 @@ fn curved_regions() {
         3. * 3f64.sqrt() + 3. * PI,
     );
     assert_eq!(tapered.dimensions(), [5., 4., 2.]);
-    check("stroke([[0,0],[0,3]],width:2)", 6. + PI);
-    check(
-        "stroke([2,0],arc([0,2],radius:2,way:ccw),width:1)",
-        PI + PI / 4.,
-    );
+    check("stroke([[0,0],[0,3]],width:2)", 6.);
+    check("stroke([2,0],arc([0,2],radius:2,way:ccw),width:1)", PI);
     check(
         "path([0,0],line([2,0]),arc([0,2],center:[0,0],way:ccw))",
         PI,

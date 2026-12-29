@@ -254,10 +254,7 @@ pub(super) fn interpolate(runs: &[PathRun], i: usize) -> StepResult<BSpline> {
         .iter()
         .map(|p| Vec3::new(p[0], p[1], 0.))
         .collect::<Vec<_>>();
-    if !run.smooth_start
-        && !run.smooth_end
-        && (pts.len() == 4 || (run.centripetal && pts.len() >= 4))
-    {
+    if !run.smooth_start && !run.smooth_end && pts.len() >= 4 {
         let mut params = Vec::with_capacity(pts.len());
         params.push(0.);
         for pair in pts.windows(2) {
@@ -907,7 +904,7 @@ mod tests {
     }
 
     #[test]
-    fn v3_open_spline_uses_centripetal_not_a_knot_while_v2_keeps_bessel() {
+    fn v2_and_v3_open_splines_use_centripetal_not_a_knot() {
         let pts = vec![
             [24., 3.],
             [22., 6.],
@@ -980,11 +977,20 @@ mod tests {
                 "missed station at {tk}"
             );
         }
-        // Partdown 2 longer open splines remain distinct (chord-length Bessel).
+        // Both Partdown 2 and Partdown 3 unconstrained multi-station open path splines use
+        // centripetal not-a-knot cubic interpolation.
         assert!(
-            (c2.domain().1 - c3.domain().1).abs() > 1.,
-            "expected V2 Bessel domain to differ from V3 centripetal domain"
+            (c2.domain().1 - c3.domain().1).abs() < 1e-12,
+            "expected V2 and V3 centripetal domains to match: {:?} vs {:?}",
+            c2.domain(),
+            c3.domain()
         );
+        for (&tk, &[x, y]) in u.iter().zip(&pts) {
+            assert!(
+                c2.eval(tk).dist(Vec3::new(x, y, 0.)) < 1e-11,
+                "V2 missed station at {tk}"
+            );
+        }
     }
 
     #[test]
