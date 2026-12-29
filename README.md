@@ -5,9 +5,21 @@
 [**Documentation**](https://pzfreo.github.io/partup/) · [**Live playground**](https://pzfreo.github.io/partup/playground/) · [Partdown 2 reference](https://pzfreo.github.io/partup/partdown-2/reference/) · [Partdown 3 preview](docs/guide/partdown-3/index.md) · [Printable PDF](https://pzfreo.github.io/partup/partdown-2/partdown-2.pdf) · [124 runnable examples (ZIP)](https://pzfreo.github.io/partup/partdown-2/reference/examples.zip)
 
 [![Rust CI](https://github.com/pzfreo/partup/actions/workflows/ci.yml/badge.svg)](https://github.com/pzfreo/partup/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/partup)](https://pypi.org/project/partup/)
 [![Licence](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
 
-[Install and build](#try-it-locally) · [Agents and automation](#agents-and-automation) · [Supported features](#what-can-i-build) · [Limits](#limits) · [Development](#development)
+[Browser playground](#try-it-in-your-browser) · [Install and build](#try-it-locally) · [Agents and automation](#agents-and-automation) · [Supported features](#what-can-i-build) · [Limits](#limits) · [Development](#development)
+
+## Try it in your browser
+
+Open the [**PartUp Live Playground**](https://pzfreo.github.io/partup/playground/) to write and compile Partdown 2 & 3 models directly in your browser — no install or backend server required:
+
+- **100% client-side Rust → WebAssembly compilation** using PartUp's B-rep kernel and incremental prefix cache.
+- **Interactive WebGL2 3D viewport** with smooth shading, crisp B-rep feature edges, X-Ray, technical line art, live X/Y/Z section cuts, and orthographic/perspective views.
+- **Live parameter sliders** auto-generated from `param` declarations, 12 curated Partdown 2 & 3 examples, structured diagnostics, and **one-click ISO 10303-21 STEP export**.
+- **WebMCP support** (`document.modelContext` / `navigator.modelContext`) exposing 10 typed CAD tools to browser-integrated AI agents.
+
+To build or serve the playground locally, see [web/README.md](web/README.md).
 
 ## Try it locally
 
