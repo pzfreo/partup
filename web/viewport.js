@@ -457,7 +457,7 @@ export class CadViewport {
     this.dirty = true;
   }
 
-  setViewPreset(preset) {
+  setViewPreset(preset, animate = true) {
     const cx = (this.bboxMin[0] + this.bboxMax[0]) * 0.5;
     const cy = (this.bboxMin[1] + this.bboxMax[1]) * 0.5;
     const cz = (this.bboxMin[2] + this.bboxMax[2]) * 0.5;
@@ -475,16 +475,59 @@ export class CadViewport {
     };
     const angles = presets[preset];
     if (!angles) {
-      this.fitView(true);
+      this.fitView(animate);
       return;
     }
-    this.goal = {
-      target: [cx, cy, cz],
-      azimuth: angles[0],
-      elevation: angles[1],
-      distance: dist,
-    };
+    if (animate) {
+      this.goal = {
+        target: [cx, cy, cz],
+        azimuth: angles[0],
+        elevation: angles[1],
+        distance: dist,
+      };
+    } else {
+      this.target = [cx, cy, cz];
+      this.azimuth = angles[0];
+      this.elevation = angles[1];
+      this.distance = dist;
+      this.goal = null;
+    }
     this.dirty = true;
+  }
+
+  getState() {
+    const axisNames = ["off", "x", "y", "z"];
+    return {
+      mode: this.mode,
+      orthographic: this.orthographic,
+      showGrid: this.showGrid,
+      showBbox: this.showBbox,
+      showFrames: this.showFrames,
+      usePartColor: this.usePartColor,
+      clip: {
+        axis: axisNames[this.clipAxis] || "off",
+        fraction: this.clipFraction,
+        flip: this.clipSign < 0,
+        offsetMm: this.clipAxis > 0 ? this.getClipWorldOffset() : null,
+      },
+    };
+  }
+
+  capturePngDataUrl() {
+    if (this.goal) {
+      this.azimuth = this.goal.azimuth;
+      this.elevation = this.goal.elevation;
+      this.distance = this.goal.distance;
+      this.target = [...this.goal.target];
+      this.goal = null;
+    }
+    this._render();
+    this.dirty = false;
+    return {
+      width: this.canvas.width,
+      height: this.canvas.height,
+      dataUrl: this.canvas.toDataURL("image/png"),
+    };
   }
 
   _initGridBuffers() {

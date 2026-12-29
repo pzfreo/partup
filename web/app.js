@@ -1,6 +1,7 @@
 import { EXAMPLES, SYNTAX_CARDS } from "./examples.js";
 import { highlightPartdown } from "./highlighter.js";
 import { CadViewport } from "./viewport.js";
+import { initWebMcp } from "./webmcp.js";
 
 const els = {
   versionBadge: document.getElementById("version-badge"),
@@ -50,6 +51,19 @@ const els = {
   btnCopyStep: document.getElementById("btn-copy-step"),
   btnDownloadStepModal: document.getElementById("btn-download-step-modal"),
   btnCloseStep: document.getElementById("btn-close-step"),
+  btnWebMcp: document.getElementById("btn-webmcp"),
+  webmcpLabel: document.getElementById("webmcp-label"),
+  webmcpModal: document.getElementById("webmcp-modal"),
+  webmcpModalBackdrop: document.getElementById("webmcp-modal-backdrop"),
+  webmcpModalMeta: document.getElementById("webmcp-modal-meta"),
+  webmcpToolsList: document.getElementById("webmcp-tools-list"),
+  webmcpTestTool: document.getElementById("webmcp-test-tool"),
+  webmcpTestArgs: document.getElementById("webmcp-test-args"),
+  btnWebMcpRun: document.getElementById("btn-webmcp-run"),
+  webmcpTestStatus: document.getElementById("webmcp-test-status"),
+  webmcpTestOutput: document.getElementById("webmcp-test-output"),
+  webmcpLogList: document.getElementById("webmcp-log-list"),
+  btnCloseWebMcp: document.getElementById("btn-close-webmcp"),
   splitter: document.getElementById("splitter"),
   paneLeft: document.getElementById("pane-left"),
   workspace: document.getElementById("workspace"),
@@ -57,8 +71,13 @@ const els = {
 
 const state = {
   workerReady: false,
+  readyResolvers: [],
   compiling: false,
   pendingCompile: null,
+  activeCompileId: null,
+  compileWaiters: new Map(),
+  stepWaiters: new Map(),
+  cacheWaiters: new Map(),
   nextRequestId: 1,
   activeExampleId: EXAMPLES[0].id,
   overrides: {},
@@ -72,6 +91,7 @@ const state = {
   clipSign: 1,
   debounceTimer: null,
   autoFitNext: true,
+  webmcp: null,
 };
 
 const viewport = new CadViewport(els.glCanvas, els.gizmoCanvas);
@@ -153,13 +173,22 @@ function jumpToLine(line, col = 1) {
   syncEditorScroll();
 }
 
-function requestCompile({ autoFit = false } = {}) {
+function waitForWorkerReady() {
+  if (state.workerReady) return Promise.resolve();
+  return new Promise((resolve) => state.readyResolvers.push(resolve));
+}
+
+function requestCompile({ autoFit = false, resolve = null } = {}) {
   if (autoFit) state.autoFitNext = true;
   const payload = {
     source: els.editorInput.value,
     overridesJson: JSON.stringify(state.overrides),
+    waiters: resolve ? [resolve] : [],
   };
   if (!state.workerReady || state.compiling) {
+    if (state.pendingCompile && state.pendingCompile.waiters.length > 0) {
+      payload.waiters = [...state.pendingCompile.waiters, ...payload.waiters];
+    }
     state.pendingCompile = payload;
     return;
   }
@@ -169,12 +198,44 @@ function requestCompile({ autoFit = false } = {}) {
 function dispatchCompile(payload) {
   state.compiling = true;
   const id = state.nextRequestId++;
+  state.activeCompileId = id;
+  if (payload.waiters && payload.waiters.length > 0) {
+    state.compileWaiters.set(id, payload.waiters);
+  }
   setStatus("loading", "Compiling B-rep…");
   worker.postMessage({
     type: "compile",
     id,
     source: payload.source,
     overridesJson: payload.overridesJson,
+  });
+}
+
+function compileAndWait({ autoFit = false } = {}) {
+  return new Promise((resolve) => {
+    requestCompile({ autoFit, resolve });
+  });
+}
+
+async function exportStepAndWait() {
+  await waitForWorkerReady();
+  const id = state.nextRequestId++;
+  return new Promise((resolve, reject) => {
+    state.stepWaiters.set(id, { resolve, reject });
+    worker.postMessage({
+      type: "export_step",
+      id,
+      action: "programmatic",
+    });
+  });
+}
+
+async function clearCacheAndWait() {
+  await waitForWorkerReady();
+  const id = state.nextRequestId++;
+  return new Promise((resolve) => {
+    state.cacheWaiters.set(id, resolve);
+    worker.postMessage({ type: "clear_cache", id });
   });
 }
 
@@ -571,12 +632,22 @@ worker.onmessage = (event) => {
   if (msg.type === "ready") {
     state.workerReady = true;
     els.versionBadge.textContent = `PartUp v${msg.version} · WASM`;
+    for (const resolve of state.readyResolvers.splice(0)) resolve();
     if (state.pendingCompile) {
       const next = state.pendingCompile;
       state.pendingCompile = null;
       dispatchCompile(next);
     } else {
       requestCompile({ autoFit: true });
+    }
+    return;
+  }
+
+  if (msg.type === "cache_cleared") {
+    const resolve = state.cacheWaiters.get(msg.id);
+    if (resolve) {
+      state.cacheWaiters.delete(msg.id);
+      resolve({ ok: true, message: "Incremental B-rep cache cleared." });
     }
     return;
   }
@@ -601,6 +672,11 @@ worker.onmessage = (event) => {
       });
       updateClipReadout();
     }
+    const waiters = state.compileWaiters.get(msg.id);
+    if (waiters) {
+      state.compileWaiters.delete(msg.id);
+      for (const resolve of waiters) resolve({ ...report, compile_ms: Number(elapsedMs.toFixed(1)) });
+    }
     if (state.pendingCompile) {
       const next = state.pendingCompile;
       state.pendingCompile = null;
@@ -611,6 +687,12 @@ worker.onmessage = (event) => {
 
   if (msg.type === "step") {
     state.lastStepText = msg.step;
+    const stepWaiter = state.stepWaiters.get(msg.id);
+    if (stepWaiter) {
+      state.stepWaiters.delete(msg.id);
+      stepWaiter.resolve({ step: msg.step, elapsedMs: msg.elapsedMs });
+      return;
+    }
     const pmiNote = state.lastReport?.has_pmi
       ? " · geometry-only in browser (use native CLI for AP242 PMI)"
       : "";
@@ -632,6 +714,16 @@ worker.onmessage = (event) => {
     setStatus("error", "WASM error");
     els.vpErrorBanner.classList.remove("hidden");
     els.vpErrorBanner.textContent = msg.message;
+    const waiters = state.compileWaiters.get(msg.id);
+    if (waiters) {
+      state.compileWaiters.delete(msg.id);
+      for (const resolve of waiters) resolve({ ok: false, errors: [{ kind: "runtime", message: msg.message }] });
+    }
+    const stepWaiter = state.stepWaiters.get(msg.id);
+    if (stepWaiter) {
+      state.stepWaiters.delete(msg.id);
+      stepWaiter.reject(new Error(msg.message));
+    }
   }
 };
 
@@ -787,11 +879,15 @@ els.btnPreviewStep.addEventListener("click", () => {
 });
 
 const closeStepModal = () => els.stepModal.classList.add("hidden");
+const closeWebMcpModal = () => els.webmcpModal.classList.add("hidden");
 els.btnCloseStep.addEventListener("click", closeStepModal);
 els.stepModalBackdrop.addEventListener("click", closeStepModal);
+els.btnCloseWebMcp.addEventListener("click", closeWebMcpModal);
+els.webmcpModalBackdrop.addEventListener("click", closeWebMcpModal);
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !els.stepModal.classList.contains("hidden")) {
-    closeStepModal();
+  if (e.key === "Escape") {
+    if (!els.stepModal.classList.contains("hidden")) closeStepModal();
+    if (!els.webmcpModal.classList.contains("hidden")) closeWebMcpModal();
   }
 });
 
@@ -901,8 +997,301 @@ els.btnClipFlip.addEventListener("click", () => {
   els.splitter.addEventListener("pointercancel", stop);
 }
 
+// WebMCP bridge & inspector UI
+function renderWebMcpActivity() {
+  if (!state.webmcp) return;
+  const entries = state.webmcp.getLog();
+  if (entries.length === 0) {
+    els.webmcpLogList.innerHTML = `<div class="empty-state">No tool calls recorded yet.</div>`;
+    return;
+  }
+  els.webmcpLogList.innerHTML = entries
+    .slice(0, 12)
+    .map(
+      (e) => `
+      <div class="webmcp-log-item">
+        <span><code>${escapeHtml(e.tool)}</code></span>
+        <span class="${e.ok ? "badge-pass" : "badge-fail"}">${e.ok ? "OK" : "ERR"} · ${fmtNum(e.durationMs, 0)}ms</span>
+      </div>`
+    )
+    .join("");
+}
+
+function renderWebMcpModal() {
+  const wm = state.webmcp;
+  if (!wm) return;
+  els.webmcpModalMeta.textContent = wm.available
+    ? `Active on ${wm.hostSource} (${wm.registrationMode}) · ${wm.registeredNames.length} tools registered`
+    : `Standby (browser does not expose document.modelContext / navigator.modelContext) · ${wm.tools.length} tools ready for WebMCP agents or local testing`;
+
+  els.webmcpToolsList.innerHTML = wm.tools
+    .map(
+      (t) => `
+      <div class="webmcp-tool-card">
+        <div class="webmcp-tool-head">
+          <code>${escapeHtml(t.name)}</code>
+          <span class="pill ${t.annotations?.readOnlyHint ? "pill-version" : "pill-muted"}">${t.annotations?.readOnlyHint ? "read-only" : "mutates UI"}</span>
+        </div>
+        <p>${escapeHtml(t.description)}</p>
+      </div>`
+    )
+    .join("");
+
+  if (els.webmcpTestTool.options.length === 0) {
+    for (const t of wm.tools) {
+      const opt = document.createElement("option");
+      opt.value = t.name;
+      opt.textContent = `${t.name} — ${t.title || ""}`;
+      els.webmcpTestTool.appendChild(opt);
+    }
+  }
+  renderWebMcpActivity();
+}
+
+const SAMPLE_ARGS = {
+  list_examples: {},
+  load_example: { id: "enclosure" },
+  get_current_model: { includeSource: false },
+  compile_partdown: {
+    source: `partdown 3\npart "Agent spacer" {\n    param od = 24 mm in 12..48 mm "Outer diameter"\n    sketch s on xy { ring = circle(d: od) - circle(d: 10 mm) }\n    body = extrude(s, 8 mm)\n    check size.x <= 50 mm\n}`,
+    autoFit: true,
+  },
+  set_parameters: { overrides: { pitch: 26 } },
+  set_viewport: { view: "iso", mode: "xray", clip: { axis: "z", fraction: 0.5, flip: false } },
+  capture_viewport: {},
+  export_step: { download: false, includeText: true, maxChars: 2048 },
+  partdown_reference: { query: "shell" },
+  clear_compiler_cache: {},
+};
+
+els.webmcpTestTool.addEventListener("change", () => {
+  const sample = SAMPLE_ARGS[els.webmcpTestTool.value] ?? {};
+  els.webmcpTestArgs.value = JSON.stringify(sample, null, 2);
+});
+
+els.btnWebMcp.addEventListener("click", () => {
+  renderWebMcpModal();
+  const sample = SAMPLE_ARGS[els.webmcpTestTool.value] ?? {};
+  if (!els.webmcpTestArgs.value.trim() || els.webmcpTestArgs.value.trim() === "{}") {
+    els.webmcpTestArgs.value = JSON.stringify(sample, null, 2);
+  }
+  els.webmcpModal.classList.remove("hidden");
+});
+
+els.btnWebMcpRun.addEventListener("click", async () => {
+  if (!state.webmcp) return;
+  const toolName = els.webmcpTestTool.value;
+  let args = {};
+  try {
+    const raw = els.webmcpTestArgs.value.trim();
+    args = raw ? JSON.parse(raw) : {};
+  } catch (err) {
+    els.webmcpTestStatus.textContent = "Invalid JSON arguments";
+    els.webmcpTestOutput.textContent = String(err);
+    return;
+  }
+  els.webmcpTestStatus.textContent = "Running…";
+  const t0 = performance.now();
+  const result = await state.webmcp.invokeTool(toolName, args);
+  const dt = performance.now() - t0;
+  els.webmcpTestStatus.textContent = `${result?.isError ? "Error" : "OK"} · ${fmtNum(dt, 1)} ms`;
+  const parts = (result?.content || []).map((c) =>
+    c.type === "image"
+      ? `[image/png base64: ${c.data.length.toLocaleString()} chars]`
+      : c.text
+  );
+  els.webmcpTestOutput.textContent = parts.join("\n\n");
+  renderWebMcpActivity();
+});
+
+function createWebMcpBridge() {
+  return {
+    listExamples: () =>
+      EXAMPLES.map(({ id, category, title, subtitle }) => ({ id, category, title, subtitle })),
+
+    loadExample: async (id) => {
+      const ex = EXAMPLES.find((item) => item.id === id);
+      if (!ex) return { ok: false, error: `Unknown example '${id}'` };
+      state.activeExampleId = ex.id;
+      state.overrides = {};
+      els.exampleSelect.value = ex.id;
+      els.exampleTitle.textContent = ex.title;
+      els.exampleSubtitle.textContent = ex.subtitle;
+      els.editorInput.value = ex.source;
+      updateEditorPresentation();
+      clearTimeout(state.debounceTimer);
+      return compileAndWait({ autoFit: true });
+    },
+
+    getCurrentModel: (includeSource) => ({
+      activeExampleId: state.activeExampleId,
+      overrides: { ...state.overrides },
+      source: includeSource ? els.editorInput.value : undefined,
+      report: state.lastReport,
+      viewport: viewport.getState(),
+    }),
+
+    compilePartdown: async ({ source, overrides, autoFit }) => {
+      clearTimeout(state.debounceTimer);
+      els.editorInput.value = source;
+      if (overrides && typeof overrides === "object") {
+        state.overrides = { ...overrides };
+      } else {
+        state.overrides = {};
+      }
+      els.exampleTitle.textContent = "Custom Partdown";
+      els.exampleSubtitle.textContent = "Authored via WebMCP";
+      updateEditorPresentation();
+      return compileAndWait({ autoFit });
+    },
+
+    setParameters: async (overrides, resetOthers) => {
+      clearTimeout(state.debounceTimer);
+      const next = resetOthers ? {} : { ...state.overrides };
+      for (const [k, v] of Object.entries(overrides)) {
+        if (typeof v === "number" && Number.isFinite(v)) {
+          next[k] = v;
+        }
+      }
+      state.overrides = next;
+      return compileAndWait({ autoFit: false });
+    },
+
+    setViewport: (opts) => {
+      if (opts.mode) {
+        viewport.setMode(opts.mode);
+        document.querySelectorAll("[data-mode]").forEach((b) => {
+          b.classList.toggle("active", b.dataset.mode === opts.mode);
+        });
+      }
+      if (typeof opts.orthographic === "boolean") {
+        viewport.setOrthographic(opts.orthographic);
+        els.btnOrtho.classList.toggle("active", opts.orthographic);
+        els.btnOrtho.textContent = opts.orthographic ? "Ortho" : "Persp";
+      }
+      if (typeof opts.showGrid === "boolean") {
+        viewport.setShowGrid(opts.showGrid);
+        els.btnGrid.classList.toggle("active", opts.showGrid);
+      }
+      if (typeof opts.showBbox === "boolean") {
+        viewport.setShowBbox(opts.showBbox);
+        els.btnBbox.classList.toggle("active", opts.showBbox);
+      }
+      if (typeof opts.showFrames === "boolean") {
+        viewport.setShowFrames(opts.showFrames);
+        els.btnFrames.classList.toggle("active", opts.showFrames);
+      }
+      if (typeof opts.usePartColor === "boolean") {
+        viewport.setUsePartColor(opts.usePartColor);
+        els.btnColor.classList.toggle("active", opts.usePartColor);
+      }
+      if (opts.clip && typeof opts.clip === "object") {
+        const axisMap = { off: 0, x: 1, y: 2, z: 3 };
+        if (opts.clip.axis in axisMap) state.clipAxis = axisMap[opts.clip.axis];
+        if (typeof opts.clip.fraction === "number") {
+          state.clipFraction = Math.max(0, Math.min(1, opts.clip.fraction));
+          els.clipSlider.value = String(state.clipFraction);
+        }
+        if (typeof opts.clip.flip === "boolean") {
+          state.clipSign = opts.clip.flip ? -1 : 1;
+        }
+        document.querySelectorAll("[data-clip]").forEach((b) => {
+          b.classList.toggle("active", Number(b.dataset.clip) === state.clipAxis);
+        });
+        viewport.setClip(state.clipAxis, state.clipFraction, state.clipSign);
+        updateClipReadout();
+      }
+      if (opts.view) {
+        viewport.setViewPreset(opts.view, false);
+      }
+      return { ok: true, viewport: viewport.getState() };
+    },
+
+    captureViewport: () => {
+      try {
+        const shot = viewport.capturePngDataUrl();
+        const prefix = "data:image/png;base64,";
+        const base64Png = shot.dataUrl.startsWith(prefix)
+          ? shot.dataUrl.slice(prefix.length)
+          : shot.dataUrl;
+        return {
+          ok: true,
+          width: shot.width,
+          height: shot.height,
+          base64Png,
+          viewport: viewport.getState(),
+        };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+
+    exportStep: async ({ download, includeText, maxChars }) => {
+      try {
+        const { step, elapsedMs } = await exportStepAndWait();
+        if (download) {
+          downloadStepText(step, state.lastStepName);
+        }
+        const truncated = includeText && step.length > maxChars;
+        return {
+          ok: true,
+          schema: "AP214",
+          partName: state.lastStepName,
+          bytes: new Blob([step]).size,
+          lines: step.split("\n").length,
+          export_ms: Number(elapsedMs.toFixed(1)),
+          downloaded: download,
+          pmiNote: state.lastReport?.has_pmi
+            ? "Semantic AP242 PMI was parsed in browser metadata; STEP file contains AP214 geometry (use native partup CLI for AP242 PMI)."
+            : null,
+          truncated,
+          step: includeText ? (truncated ? step.slice(0, maxChars) : step) : undefined,
+        };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+
+    getSyntaxReference: (query) => {
+      const q = String(query || "").trim().toLowerCase();
+      if (!q) return SYNTAX_CARDS;
+      return SYNTAX_CARDS.filter(
+        (c) =>
+          c.title.toLowerCase().includes(q) ||
+          c.desc.toLowerCase().includes(q) ||
+          c.snippet.toLowerCase().includes(q)
+      );
+    },
+
+    clearCache: async () => clearCacheAndWait(),
+  };
+}
+
+async function setupWebMcp() {
+  const wm = await initWebMcp(createWebMcpBridge(), {
+    onActivity: () => {
+      if (!els.webmcpModal.classList.contains("hidden")) {
+        renderWebMcpActivity();
+      }
+    },
+  });
+  state.webmcp = wm;
+  window.partupWebMcp = wm;
+
+  if (wm.available) {
+    els.btnWebMcp.classList.add("webmcp-active");
+    els.webmcpLabel.textContent = `WebMCP (${wm.registeredNames.length})`;
+    els.btnWebMcp.title = `WebMCP active via ${wm.hostSource} (${wm.registeredNames.length} tools registered)`;
+  } else {
+    els.btnWebMcp.classList.add("webmcp-standby");
+    els.webmcpLabel.textContent = `WebMCP (${wm.tools.length})`;
+    els.btnWebMcp.title = "WebMCP tools ready (click to inspect or test locally)";
+  }
+}
+
 // Boot
 initExamples();
 initLanguageGuide();
 loadExample(EXAMPLES[0].id);
 worker.postMessage({ type: "init" });
+setupWebMcp();

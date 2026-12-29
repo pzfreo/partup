@@ -35,6 +35,10 @@
     </div>
 
     <div class="topbar-actions">
+      <button id="btn-webmcp" class="btn btn-webmcp" type="button" title="Inspect WebMCP tools registered for browser AI agents">
+        <span class="webmcp-dot"></span>
+        <span id="webmcp-label">WebMCP</span>
+      </button>
       <button id="btn-preview-step" class="btn btn-secondary" disabled title="Inspect generated ISO 10303-21 STEP text">
         Inspect STEP
       </button>
@@ -228,6 +232,52 @@
         </div>
       </div>
       <pre id="step-preview-code" class="step-preview-code"></pre>
+    </div>
+  </div>
+
+  <!-- WEBMCP INSPECTOR MODAL -->
+  <div id="webmcp-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="webmcp-modal-title">
+    <div class="modal-backdrop" id="webmcp-modal-backdrop"></div>
+    <div class="modal-dialog webmcp-dialog">
+      <div class="modal-header">
+        <div>
+          <h2 id="webmcp-modal-title">WebMCP Agent Tools</h2>
+          <p id="webmcp-modal-meta" class="modal-meta"></p>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-close-webmcp" class="btn btn-sm btn-secondary" type="button">Close</button>
+        </div>
+      </div>
+      <div class="webmcp-body">
+        <div class="webmcp-cols">
+          <div class="webmcp-col">
+            <h4 class="webmcp-sec-title">Registered Tools</h4>
+            <div id="webmcp-tools-list" class="webmcp-tools-list"></div>
+          </div>
+          <div class="webmcp-col">
+            <h4 class="webmcp-sec-title">Test Tool Invocation</h4>
+            <div class="webmcp-tester">
+              <label class="webmcp-field">
+                <span>Tool</span>
+                <select id="webmcp-test-tool"></select>
+              </label>
+              <label class="webmcp-field">
+                <span>JSON Arguments</span>
+                <textarea id="webmcp-test-args" rows="4" spellcheck="false">{}</textarea>
+              </label>
+              <div class="webmcp-tester-actions">
+                <button id="btn-webmcp-run" class="btn btn-sm btn-primary" type="button">Run Tool</button>
+                <span id="webmcp-test-status" class="modal-meta"></span>
+              </div>
+              <pre id="webmcp-test-output" class="webmcp-output">Select a tool and click Run Tool to invoke it locally.</pre>
+            </div>
+            <h4 class="webmcp-sec-title" style="margin-top:12px">Recent Activity</h4>
+            <div id="webmcp-log-list" class="webmcp-log-list">
+              <div class="empty-state">No tool calls recorded yet.</div>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 
