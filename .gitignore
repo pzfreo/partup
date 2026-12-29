@@ -9,3 +9,5 @@
 /partup-read.json
 
 /site/
+/web/pkg/
+/web/wasm/target/

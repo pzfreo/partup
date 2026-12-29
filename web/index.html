@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PartUp — Partdown Browser CAD Compiler</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 28 28" aria-hidden="true">
+        <polygon points="14,2 25,8.2 25,19.8 14,26 3,19.8 3,8.2" fill="none" stroke="currentColor" stroke-width="1.8" />
+        <polyline points="3,8.2 14,14.4 25,8.2" fill="none" stroke="currentColor" stroke-width="1.6" />
+        <line x1="14" y1="14.4" x2="14" y2="26" stroke="currentColor" stroke-width="1.6" />
+        <circle cx="14" cy="14.4" r="2.3" fill="currentColor" />
+      </svg>
+      <div class="brand-text">
+        <span class="brand-title">PartUp</span>
+        <span class="brand-sub">Partdown → B-rep → STEP in WebAssembly</span>
+      </div>
+      <span id="version-badge" class="pill pill-muted">WASM loading…</span>
+    </div>
+
+    <div class="topbar-center">
+      <label class="select-wrap" for="example-select">
+        <span class="select-label">Example</span>
+        <select id="example-select" aria-label="Select Partdown example"></select>
+      </label>
+      <div id="status-pill" class="status-pill status-loading" role="status" aria-live="polite">
+        <span class="status-dot"></span>
+        <span id="status-text">Initializing compiler…</span>
+      </div>
+      <span id="cache-badge" class="pill pill-cache hidden" title="Incremental B-rep prefix reuse"></span>
+    </div>
+
+    <div class="topbar-actions">
+      <button id="btn-preview-step" class="btn btn-secondary" disabled title="Inspect generated ISO 10303-21 STEP text">
+        Inspect STEP
+      </button>
+      <button id="btn-export-step" class="btn btn-primary" disabled title="Download ISO 10303-21 AP214 STEP solid">
+        Export STEP
+      </button>
+    </div>
+  </header>
+
+  <main class="workspace" id="workspace">
+    <!-- LEFT PANE: Partdown Editor, Parameters & Syntax Guide -->
+    <section class="pane pane-left" id="pane-left">
+      <div class="pane-tabs" role="tablist">
+        <button class="tab active" data-left-tab="code" role="tab" aria-selected="true">Partdown Source</button>
+        <button class="tab" data-left-tab="params" role="tab" aria-selected="false">
+          Parameters <span id="param-count-badge" class="tab-count">0</span>
+        </button>
+        <button class="tab" data-left-tab="guide" role="tab" aria-selected="false">Language Guide</button>
+        <div class="pane-tab-spacer"></div>
+        <label class="auto-compile-toggle" title="Recompile automatically after edits">
+          <input id="auto-compile" type="checkbox" checked />
+          <span>Live</span>
+        </label>
+        <button id="btn-compile" class="btn btn-sm btn-accent" title="Compile now (Ctrl/Cmd + Enter)">
+          Compile
+        </button>
+      </div>
+
+      <!-- CODE PANEL -->
+      <div class="left-panel active" id="panel-code">
+        <div class="example-banner">
+          <div class="example-banner-text">
+            <strong id="example-title">Drilling Jig</strong>
+            <span id="example-subtitle"></span>
+          </div>
+          <span id="pd-version-pill" class="pill pill-version">Partdown 2</span>
+        </div>
+
+        <div class="editor-shell">
+          <div id="editor-gutter" class="editor-gutter" aria-hidden="true"></div>
+          <div class="editor-stage">
+            <pre id="editor-highlight" class="editor-highlight" aria-hidden="true"></pre>
+            <textarea
+              id="editor-input"
+              class="editor-input"
+              spellcheck="false"
+              autocapitalize="off"
+              autocomplete="off"
+              autocorrect="off"
+              aria-label="Partdown source editor"
+            ></textarea>
+          </div>
+        </div>
+
+        <!-- Inline live parameter strip beneath editor -->
+        <div id="quick-params" class="quick-params hidden">
+          <div class="quick-params-head">
+            <span>Live Parameters</span>
+            <button id="btn-reset-params-inline" class="btn-link" type="button">Reset defaults</button>
+          </div>
+          <div id="quick-params-list" class="quick-params-list"></div>
+        </div>
+      </div>
+
+      <!-- FULL PARAMETERS PANEL -->
+      <div class="left-panel" id="panel-params">
+        <div class="panel-header">
+          <div>
+            <h3>Parametric Controls</h3>
+            <p>Values override Partdown <code>param</code> declarations via PartUp’s incremental B-rep cache.</p>
+          </div>
+          <button id="btn-reset-params" class="btn btn-sm btn-secondary" type="button">Reset All</button>
+        </div>
+        <div id="params-container" class="params-container"></div>
+      </div>
+
+      <!-- LANGUAGE GUIDE PANEL -->
+      <div class="left-panel" id="panel-guide">
+        <div class="panel-header">
+          <div>
+            <h3>Partdown 2 &amp; 3 Reference</h3>
+            <p>Text-based parametric CAD compiled locally in your browser with Rust + WebAssembly (SpringRep B-rep kernel + Haecceity AP242).</p>
+          </div>
+        </div>
+        <div id="guide-container" class="guide-container"></div>
+      </div>
+    </section>
+
+    <div class="splitter" id="splitter" role="separator" aria-orientation="vertical" aria-label="Resize editor and viewport"></div>
+
+    <!-- RIGHT PANE: Interactive 3D Viewport + Inspector -->
+    <section class="pane pane-right" id="pane-right">
+      <div class="viewport-wrap">
+        <canvas id="gl-canvas" class="gl-canvas"></canvas>
+
+        <!-- Floating top-left viewport controls -->
+        <div class="vp-bar vp-bar-left">
+          <div class="segmented" role="group" aria-label="Display mode">
+            <button class="seg active" data-mode="shaded-edges" title="Shaded solid with B-rep feature edges">Shaded</button>
+            <button class="seg" data-mode="shaded" title="Smooth shaded solid only">Smooth</button>
+            <button class="seg" data-mode="xray" title="Translucent X-Ray to inspect internal bores and shells">X-Ray</button>
+            <button class="seg" data-mode="line-art" title="Technical drawing line art">Line Art</button>
+          </div>
+
+          <div class="vp-divider"></div>
+
+          <button id="btn-ortho" class="vp-btn" title="Toggle Perspective / Orthographic projection">Persp</button>
+          <button id="btn-grid" class="vp-btn active" title="Toggle millimeter ground grid">Grid</button>
+          <button id="btn-bbox" class="vp-btn" title="Toggle 3D bounding box">BBox</button>
+          <button id="btn-frames" class="vp-btn active" title="Toggle named coordinate frames">Frames</button>
+          <button id="btn-color" class="vp-btn active" title="Use Partdown declared color when present">Color</button>
+        </div>
+
+        <!-- Floating top-right camera presets -->
+        <div class="vp-bar vp-bar-right">
+          <button class="vp-btn" data-view="iso">Iso</button>
+          <button class="vp-btn" data-view="front">Front</button>
+          <button class="vp-btn" data-view="right">Right</button>
+          <button class="vp-btn" data-view="top">Top</button>
+          <button class="vp-btn" data-view="fit" title="Fit solid in view (or double-click viewport)">Fit</button>
+        </div>
+
+        <!-- Floating section plane control bar -->
+        <div class="vp-clip-bar">
+          <span class="vp-clip-label">Section</span>
+          <div class="segmented segmented-sm" role="group" aria-label="Section clip axis">
+            <button class="seg active" data-clip="0">Off</button>
+            <button class="seg" data-clip="1">X</button>
+            <button class="seg" data-clip="2">Y</button>
+            <button class="seg" data-clip="3">Z</button>
+          </div>
+          <input id="clip-slider" class="clip-slider hidden" type="range" min="0" max="1" step="0.005" value="0.5" aria-label="Section plane position" />
+          <span id="clip-readout" class="clip-readout hidden"></span>
+          <button id="btn-clip-flip" class="vp-btn hidden" title="Flip kept half-space">Flip</button>
+        </div>
+
+        <!-- Floating bottom-left readout -->
+        <div class="vp-hud-bottom">
+          <span id="hud-dims">No model</span>
+          <span class="hud-sep">·</span>
+          <span class="hud-help">Drag: orbit · Shift/Right-drag: pan · Wheel: zoom · Double-click: fit</span>
+        </div>
+
+        <!-- Corner 3D orientation gizmo -->
+        <canvas id="gizmo-canvas" class="gizmo-canvas" width="92" height="92" aria-hidden="true"></canvas>
+
+        <!-- Error overlay banner when compilation fails -->
+        <div id="vp-error-banner" class="vp-error-banner hidden" role="alert"></div>
+      </div>
+
+      <!-- BOTTOM INSPECTOR DRAWER -->
+      <section class="inspector">
+        <div class="inspector-tabs" role="tablist">
+          <button class="tab active" data-insp-tab="metrics" role="tab">Geometry &amp; Metrics</button>
+          <button class="tab" data-insp-tab="diagnostics" role="tab">
+            Diagnostics <span id="diag-badge" class="tab-count">0</span>
+          </button>
+          <button class="tab" data-insp-tab="checks" role="tab">
+            Checks, PMI &amp; Frames <span id="checks-badge" class="tab-count">0</span>
+          </button>
+        </div>
+
+        <div class="inspector-body">
+          <div class="insp-panel active" id="insp-metrics">
+            <div class="metrics-grid" id="metrics-grid"></div>
+          </div>
+          <div class="insp-panel" id="insp-diagnostics">
+            <div id="diagnostics-list" class="diagnostics-list"></div>
+          </div>
+          <div class="insp-panel" id="insp-checks">
+            <div id="checks-pmi-content" class="checks-pmi-content"></div>
+          </div>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <!-- STEP PREVIEW MODAL -->
+  <div id="step-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="step-modal-title">
+    <div class="modal-backdrop" id="step-modal-backdrop"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <h2 id="step-modal-title">Exported STEP Solid</h2>
+          <p id="step-modal-meta" class="modal-meta"></p>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-copy-step" class="btn btn-sm btn-secondary" type="button">Copy STEP</button>
+          <button id="btn-download-step-modal" class="btn btn-sm btn-primary" type="button">Download .step</button>
+          <button id="btn-close-step" class="btn btn-sm btn-secondary" type="button" aria-label="Close modal">Close</button>
+        </div>
+      </div>
+      <pre id="step-preview-code" class="step-preview-code"></pre>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

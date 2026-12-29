@@ -120,6 +120,12 @@ impl Compiled {
         step::export_step_from(&self.model, &self.solid)
     }
 
+    /// Export geometry-only AP214 STEP from the cached B-rep (omitting any
+    /// semantic AP242 PMI declarations).
+    pub fn export_ap214(&self) -> Result<String> {
+        step::export_ap214_from(&self.model, &self.solid)
+    }
+
     /// Export AP242 STEP with the default UUID policy from the cached B-rep.
     pub fn export_ap242(&self) -> Result<String> {
         step::export_ap242_from(&self.model, &self.solid, &UuidPolicy::default())
@@ -238,8 +244,8 @@ pub use inspect::{
 };
 mod render;
 pub use render::{
-    ClipAxis, ClipPlane, CrossSection, DEFAULT_SLICE_COUNT, Preview, RenderFocus, RenderOptions,
-    RenderOutput, RenderView, parse_slice_spec, render_png, render_png_with,
+    ClipAxis, ClipPlane, CrossSection, DEFAULT_SLICE_COUNT, Preview, PreviewMesh, RenderFocus,
+    RenderOptions, RenderOutput, RenderView, parse_slice_spec, render_png, render_png_with,
 };
 #[cfg(feature = "survey")]
 mod survey;

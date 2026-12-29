@@ -4455,6 +4455,20 @@ fn spring_step_from(m: &Model, body: &Brep) -> crate::Result<String> {
     }
     step::write(body, &m.name).map_err(|e| Error::export(e.to_string()))
 }
+pub(crate) fn export_ap214_from(model: &Model, body: &Brep) -> crate::Result<String> {
+    if let Some(text) =
+        cavity::write(model, body).map_err(|e| e.into_error().with_kind(ErrorKind::Export))?
+    {
+        return Ok(text);
+    }
+    check_bounds(body)?;
+    if let Some(divided) = partition::partition(body)
+        && let Ok(text) = step::write(&divided, &model.name)
+    {
+        return Ok(text);
+    }
+    step::write(body, &model.name).map_err(|e| Error::export(e.to_string()))
+}
 pub(crate) fn export_step_from(model: &Model, body: &Brep) -> crate::Result<String> {
     if model.pmi.is_empty() {
         spring_step_from(model, body)

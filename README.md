@@ -332,9 +332,9 @@ Use `python3 tools/compatibility.py --offline DIR` with files numbered 0 through
 
 </details>
 
-CI checks the Rust library on `wasm32-unknown-unknown` with and without AP242. A browser API is not packaged yet.
+CI checks the Rust library on `wasm32-unknown-unknown` with and without AP242. For an interactive browser playground with a WebGL2 3D viewport, live parameter sliders, and client-side STEP export, see [web/README.md](web/README.md).
 
-For library use, start with [`parse`, `evaluate`, `export_step` and `export_ap242`](src/lib.rs). The [partup-ir crate](ir/src/lib.rs) holds the evaluated model and has no kernel dependencies.
+For library use, start with [`parse`, `evaluate`, `export_step`, `export_ap242` and `Preview::mesh`](src/lib.rs). The [partup-ir crate](ir/src/lib.rs) holds the evaluated model and has no kernel dependencies.
 
 ### Contributing
 
