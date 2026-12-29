@@ -288,17 +288,41 @@ part "WebMCP Block" {
   console.log("OK navigator.modelContext provideContext + clearContext fallback");
 }
 
-// 3. Test standby mode when no WebMCP host is present
+// 3. Test standby mode when no WebMCP host is present + late reconnect
 {
+  const mockDoc = {};
+  let statusChanges = 0;
   const bridge = createRealWasmBridge();
-  const wm = await initWebMcp(bridge, { document: {}, navigator: {} });
+  const wm = await initWebMcp(bridge, {
+    document: mockDoc,
+    navigator: {},
+    onStatusChange: () => {
+      statusChanges++;
+    },
+  });
   assert.equal(wm.available, false);
   assert.equal(wm.registrationMode, "standby");
   const res = JSON.parse((await wm.invokeTool("list_examples")).content[0].text);
   assert.equal(res.examples.length, EXAMPLES.length);
+
+  // Simulate late-injected document.modelContext (extension or Origin Trial)
+  const lateRegistered = [];
+  mockDoc.modelContext = {
+    registerTool(tool) {
+      lateRegistered.push(tool.name);
+    },
+  };
+  const connected = await wm.reconnect();
+  assert.equal(connected, true);
+  assert.equal(wm.available, true);
+  assert.equal(wm.hostSource, "document.modelContext");
+  assert.equal(wm.registrationMode, "registerTool");
+  assert.equal(lateRegistered.length, 10);
+  assert.equal(statusChanges, 1);
+
   wm.dispose();
   bridge.compiler.free();
-  console.log("OK standby mode + local invokeTool");
+  console.log("OK standby mode + local invokeTool + late reconnect");
 }
 
 console.log("\nAll PartUp WebMCP tests passed.");

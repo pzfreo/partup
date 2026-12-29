@@ -1256,7 +1256,7 @@ function renderWebMcpModal() {
   if (!wm) return;
   els.webmcpModalMeta.textContent = wm.available
     ? `Active on ${wm.hostSource} (${wm.registrationMode}) · ${wm.registeredNames.length} tools registered`
-    : `Standby (browser does not expose document.modelContext / navigator.modelContext) · ${wm.tools.length} tools ready for WebMCP agents or local testing`;
+    : `Standby (enable chrome://flags/#enable-webmcp-testing or call window.partupWebMcp.invokeTool) · ${wm.tools.length} tools ready`;
 
   els.webmcpToolsList.innerHTML = wm.tools
     .map(
@@ -1519,6 +1519,18 @@ function createWebMcpBridge() {
   };
 }
 
+function updateWebMcpBadge(wm) {
+  els.btnWebMcp.classList.toggle("webmcp-active", wm.available);
+  els.btnWebMcp.classList.toggle("webmcp-standby", !wm.available);
+  if (wm.available) {
+    els.webmcpLabel.textContent = `WebMCP (${wm.registeredNames.length})`;
+    els.btnWebMcp.title = `WebMCP active via ${wm.hostSource} (${wm.registeredNames.length} tools registered)`;
+  } else {
+    els.webmcpLabel.textContent = `WebMCP (${wm.tools.length})`;
+    els.btnWebMcp.title = "WebMCP tools ready (click to inspect or test locally)";
+  }
+}
+
 async function setupWebMcp() {
   const wm = await initWebMcp(createWebMcpBridge(), {
     onActivity: () => {
@@ -1526,19 +1538,18 @@ async function setupWebMcp() {
         renderWebMcpActivity();
       }
     },
+    onStatusChange: () => {
+      if (state.webmcp) {
+        updateWebMcpBadge(state.webmcp);
+        if (!els.webmcpModal.classList.contains("hidden")) {
+          renderWebMcpModal();
+        }
+      }
+    },
   });
   state.webmcp = wm;
   window.partupWebMcp = wm;
-
-  if (wm.available) {
-    els.btnWebMcp.classList.add("webmcp-active");
-    els.webmcpLabel.textContent = `WebMCP (${wm.registeredNames.length})`;
-    els.btnWebMcp.title = `WebMCP active via ${wm.hostSource} (${wm.registeredNames.length} tools registered)`;
-  } else {
-    els.btnWebMcp.classList.add("webmcp-standby");
-    els.webmcpLabel.textContent = `WebMCP (${wm.tools.length})`;
-    els.btnWebMcp.title = "WebMCP tools ready (click to inspect or test locally)";
-  }
+  updateWebMcpBadge(wm);
 }
 
 // Boot
