@@ -1,5 +1,11 @@
 # PartUp and partdown-conformance handover
 
+## Bounded NURBS/ruled face merging fix (`springrep` `146800de`, post-0.2.23)
+
+- **Root cause**: When a Boolean cut or union left a short strip of a multi-span loft face wholly inside an adjacent span's extended bounded surface (e.g. a cut at `z = 3.7` just below a middle loft section at `z = 4.0`, where the upper ruled NURBS span `[4.0, 8.0]` overruns to `[3.6, 8.4]`), `springrep::boolean::sew::merge_group` merged both faces onto `group[0]`'s bounded surface (`[-0.4, 4.4]`) without checking that all kept edges stayed inside its bounded parameter domain, leaving the top rim at `z = 8.0` `3.6 mm` past the surface domain.
+- **Fix (`Cargo.toml`, `Cargo.lock`)**: Pointed `springrep` to `pzfreo/springrep@146800defe6e6eff6e80a618efdc62d5ac01428d` (`boolean: require merged bounded faces to lie within their surface domain` + pole/periodic-domain hardening), which validates all kept edges and degenerate poles against `surface_extent` on bounded surfaces (`Nurbs`, `Ruled`, open `Extrusion`/`Revolution`) and tries each distinct member surface in the group before keeping faces separate when no single patch covers all edges (covering bore faces, outer walls, cuts, and unions).
+- **Regression tests (`tests/loft_cut_bore.rs`)**: Added end-to-end tests for the three-section loft bore cut at `z = 3.5`, `3.7`, and `4.2`, bore union, reversed top cut, outer rounded-wall cut/union, outer spline-wall cut, and a 3-stack union (`[0, 3.7] + [3.7, 4.0] + [4.0, 8.0]`) where no single patch covers the full span, verifying non-vacuous bounded-surface coverage, every vertex and edge sample within its face's bounded surface domain, exact volume/area/z-bbox, and clean `partup audit --strict` (zero warnings and zero `load_warnings`).
+
 ## PartUp 0.2.23
 
 Patch release from main through 6a94791. See CHANGELOG.md for local sharp-straight `edges(near:)` continuation recovery with located warnings (`#273`, PR `#277`), exact read-only trimmed edge/face distance queries (`#274`, PR `#277`), and chunked spline sweeps / split-face disambiguation / horizontal & cap finishes / M3–M12 thread pilots (PR `#276`). The 0.3.0 milestone remains separate.
