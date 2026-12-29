@@ -136,8 +136,9 @@ pub(super) fn retry_meridians(m: &Model) -> Fallback {
             let tool = sweep(right, None, Some(&stock))?;
             let solid = combine(&stock, &tool, Boolean::Add)?;
             let mut selected = Vec::new();
+            let mut ignored_warnings = Vec::new();
             for set in edges {
-                for id in select::resolve(&solid, name, set)? {
+                for id in select::resolve_with_warnings(&solid, name, set, &mut ignored_warnings)? {
                     if !selected.contains(&id) {
                         selected.push(id);
                     }
@@ -543,8 +544,11 @@ pub(super) fn reseamed_cylinder_union(
                         return Err("expected edge finish".into());
                     };
                     let mut selected = Vec::new();
+                    let mut ignored_warnings = Vec::new();
                     for set in edges {
-                        for id in select::resolve(&body, name, set)? {
+                        for id in
+                            select::resolve_with_warnings(&body, name, set, &mut ignored_warnings)?
+                        {
                             if !selected.contains(&id) {
                                 selected.push(id);
                             }
@@ -622,8 +626,9 @@ fn witnessed_fillet(
     name: &str,
 ) -> StepResult<Brep> {
     let mut ids = vec![];
+    let mut ignored_warnings = Vec::new();
     for set in edges {
-        for id in select::resolve(body, name, set)? {
+        for id in select::resolve_with_warnings(body, name, set, &mut ignored_warnings)? {
             if !ids.contains(&id) {
                 ids.push(id);
             }

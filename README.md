@@ -71,6 +71,7 @@ partup heal dirty.step -o clean.step --strict --json
 partup info jig.part --slices z:11 --json
 partup inspect jig.step --planes --cylinders --near 0,0,3 --radius 15 --json
 partup inspect jig.part --edges --near 10,0,6 --radius 3 --json
+partup inspect jig.part --exact --faces --near 1,1,4 --radius 0.000001 --json
 partup inspect motor_mount.asm --contract --json
 partup survey jig.step --json
 partup diff before.step after.part --json

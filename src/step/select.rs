@@ -142,7 +142,46 @@ fn is_horizontal_edge(edge: &springrep::topo::Edge) -> bool {
 /// when a single physical edge is unambiguously nearest (#201).
 const NEAR_EDGE_TOL: f64 = 1e-3;
 
+/// Maximum supporting-line residual accepted when recovering a missed `edges(near:)`
+/// pick along a unique sharp straight edge's local extension (#273).
+const NEAR_EDGE_CONTINUATION_LINE_TOL_MM: f64 = 10.0 * springrep::tol::LINEAR;
+
+/// Engineering guard for the maximum endpoint overrun accepted when recovering a
+/// missed `edges(near:)` pick along a unique sharp straight edge's local extension (#273).
+/// Kept separate from numerical precision so distant misses are always refused.
+pub(crate) const NEAR_EDGE_CONTINUATION_MAX_OVERRUN_MM: f64 = 1.0;
+
+fn is_sharp_manifold_edge(b: &Brep, id: EdgeId, mid: Vec3) -> bool {
+    let &[u0, u1] = b.edge_uses(id) else {
+        return false;
+    };
+    let (a, c) = (b.coedge_face(u0), b.coedge_face(u1));
+    if a == c {
+        return false;
+    }
+    let normal = |face_id| {
+        let f = b.face(face_id);
+        let uv = f.surface.project(mid);
+        let n = f.surface.normal(uv.x, uv.y);
+        let n = if f.reversed { -n } else { n };
+        n.unit()
+    };
+    let (Some(na), Some(nc)) = (normal(a), normal(c)) else {
+        return false;
+    };
+    na.cross(nc).norm() > springrep::tol::ANGULAR || na.dot(nc) < 0.0
+}
+
 pub(super) fn edge(b: &Brep, name: &str, point: [f64; 3]) -> StepResult<EdgeId> {
+    edge_with_continuation(b, name, point, None).map(|(id, _)| id)
+}
+
+pub(super) fn edge_with_continuation(
+    b: &Brep,
+    name: &str,
+    point: [f64; 3],
+    max_overrun_mm: Option<f64>,
+) -> StepResult<(EdgeId, Option<String>)> {
     let p = vector(point);
     let mut best: Option<(EdgeId, f64)> = None;
     let mut second = f64::INFINITY;
@@ -176,24 +215,119 @@ pub(super) fn edge(b: &Brep, name: &str, point: [f64; 3]) -> StepResult<EdgeId> 
             _ => {}
         }
     }
-    let Some((id, d)) = best else {
-        return Err(Error::kernel(format!("{name}: no edge at {point:?}"))
-            .with_nearest(crate::inspect::nearest_edges(b, point, 5))
-            .into());
-    };
-    if !d.is_finite() || d > NEAR_EDGE_TOL {
-        return Err(Error::kernel(format!("{name}: no edge at {point:?}"))
-            .with_nearest(crate::inspect::nearest_edges(b, point, 5))
-            .into());
+    if let Some((id, d)) = best
+        && d.is_finite()
+        && d <= NEAR_EDGE_TOL
+    {
+        if second <= d * 10. + springrep::tol::LINEAR {
+            return Err(
+                Error::kernel(format!("{name}: ambiguous edge at {point:?}"))
+                    .with_nearest(crate::inspect::nearest_edges(b, point, 5))
+                    .into(),
+            );
+        }
+        return Ok((id, None));
     }
-    if second <= d * 10. + springrep::tol::LINEAR {
-        return Err(
-            Error::kernel(format!("{name}: ambiguous edge at {point:?}"))
-                .with_nearest(crate::inspect::nearest_edges(b, point, 5))
-                .into(),
-        );
+
+    // On a true finite miss, optionally recover a unique sharp straight edge whose
+    // extended supporting line contains `point` within numerical tolerance and whose
+    // nearer endpoint lies within `max_overrun_mm` (#273).
+    if let Some(max_overrun) = max_overrun_mm
+        && max_overrun > 0.0
+        && point.iter().all(|v| v.is_finite())
+    {
+        let mut candidates = Vec::new();
+        for (edge_idx, id) in b.edge_ids().enumerate() {
+            let edge = b.edge(id);
+            let Some(curve @ springrep::geom::Curve::Line(line)) = &edge.curve else {
+                continue;
+            };
+            let uses = b.edge_uses(id);
+            if edge.is_degenerate()
+                || uses.len() != 2
+                || b.coedge_face(uses[0]) == b.coedge_face(uses[1])
+            {
+                continue;
+            }
+            let (a, b_end) = edge.range;
+            let (t_lo, t_hi) = (a.min(b_end), a.max(b_end));
+            if !t_lo.is_finite() || !t_hi.is_finite() || t_hi <= t_lo {
+                continue;
+            }
+            let mid = curve.eval(0.5 * (t_lo + t_hi));
+            if !is_sharp_manifold_edge(b, id, mid) {
+                continue;
+            }
+            let Some(dir) = line.dir.unit() else {
+                continue;
+            };
+            let t_inf = (p - line.origin).dot(dir);
+            let q_inf = line.origin + dir * t_inf;
+            let perp_dist = q_inf.dist(p);
+            if !perp_dist.is_finite() || perp_dist > NEAR_EDGE_CONTINUATION_LINE_TOL_MM {
+                continue;
+            }
+            let p_lo = curve.eval(t_lo);
+            let p_hi = curve.eval(t_hi);
+            let overrun = q_inf.dist(p_lo).min(q_inf.dist(p_hi));
+            if !overrun.is_finite() || overrun > max_overrun {
+                continue;
+            }
+            let t_clamped = curve.project(p, t_lo, t_hi);
+            let finite_miss = curve.eval(t_clamped).dist(p);
+            let start = b.vertex(edge.start).point;
+            let end = b.vertex(edge.end).point;
+            candidates.push((edge_idx, id, finite_miss, start, end, mid));
+        }
+        if candidates.len() == 1 {
+            let (edge_idx, id, finite_miss, start, end, mid) = candidates[0];
+            let warning = format!(
+                "edges(near: [{:.6}, {:.6}, {:.6}]) missed by {:.6} mm; using trimmed line extension of edge #{edge_idx} ([{:.6}, {:.6}, {:.6}] -> [{:.6}, {:.6}, {:.6}]); try [{:.6}, {:.6}, {:.6}]",
+                point[0],
+                point[1],
+                point[2],
+                finite_miss,
+                start.x,
+                start.y,
+                start.z,
+                end.x,
+                end.y,
+                end.z,
+                mid.x,
+                mid.y,
+                mid.z,
+            );
+            return Ok((id, Some(warning)));
+        }
+        if candidates.len() > 1 {
+            return Err(
+                Error::kernel(format!("{name}: ambiguous edge at {point:?}"))
+                    .with_nearest(crate::inspect::nearest_edges(b, point, 5))
+                    .into(),
+            );
+        }
     }
-    Ok(id)
+
+    Err(Error::kernel(format!("{name}: no edge at {point:?}"))
+        .with_nearest(crate::inspect::nearest_edges(b, point, 5))
+        .into())
+}
+
+pub(super) fn resolve_with_warnings(
+    b: &Brep,
+    name: &str,
+    set: &EdgeSet<[f64; 3]>,
+    warnings: &mut Vec<String>,
+) -> StepResult<Vec<EdgeId>> {
+    if let EdgeSet::Near(p) = set {
+        let (id, warning) =
+            edge_with_continuation(b, name, *p, Some(NEAR_EDGE_CONTINUATION_MAX_OVERRUN_MM))?;
+        if let Some(w) = warning {
+            warnings.push(w);
+        }
+        return Ok(vec![id]);
+    }
+    resolve(b, name, set)
 }
 
 pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> StepResult<Vec<EdgeId>> {

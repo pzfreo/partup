@@ -1776,6 +1776,45 @@ impl SessionEngine {
             },
             near: None,
         };
+        let want_exact = match parse_opt_bool(obj, "exact") {
+            Ok(v) => v.unwrap_or(false),
+            Err(e) => return usage_error("inspect", e),
+        };
+        let want_faces = match parse_opt_bool(obj, "faces") {
+            Ok(v) => v.unwrap_or(false),
+            Err(e) => return usage_error("inspect", e),
+        };
+        let exact_kind_opt = match parse_opt_str(obj, "exact_kind") {
+            Ok(Some(raw)) => match partup::DistanceKind::parse(raw) {
+                Ok(k) => Some(k),
+                Err(e) => return usage_error("inspect", e),
+            },
+            Ok(None) => None,
+            Err(e) => return usage_error("inspect", e),
+        };
+        if (want_faces || exact_kind_opt.is_some()) && !want_exact {
+            return usage_error("inspect", "'faces' and 'exact_kind' require 'exact': true");
+        }
+        if exact_kind_opt.is_some() && (inspect_opts.edges || want_faces) {
+            return usage_error(
+                "inspect",
+                "'exact_kind' cannot be combined with 'edges' or 'faces'",
+            );
+        }
+        if want_exact
+            && (inspect_opts.planes
+                || inspect_opts.cylinders
+                || inspect_opts.cones
+                || inspect_opts.tori
+                || inspect_opts.stacks
+                || inspect_opts.blends
+                || inspect_opts.cavities)
+        {
+            return usage_error(
+                "inspect",
+                "'exact': true cannot be combined with summary filters ('planes', 'cylinders', 'cones', 'tori', 'stacks', 'blends', 'cavities')",
+            );
+        }
         let near_val = obj.get("near").filter(|v| !v.is_null());
         let radius_val = obj.get("radius").filter(|v| !v.is_null());
         match (near_val, radius_val) {
@@ -1784,24 +1823,31 @@ impl SessionEngine {
                     Ok(p) => p,
                     Err(e) => return usage_error("inspect", format!("invalid 'near': {e}")),
                 };
-                let Some(radius) = rv.as_f64().filter(|r| r.is_finite() && *r > 0.0) else {
+                let valid_r =
+                    |r: &f64| r.is_finite() && if want_exact { *r >= 0.0 } else { *r > 0.0 };
+                let Some(radius) = rv.as_f64().filter(valid_r) else {
                     return usage_error(
                         "inspect",
-                        "'near' requires a positive finite 'radius' in mm",
+                        if want_exact {
+                            "'near' requires a non-negative finite 'radius' in mm"
+                        } else {
+                            "'near' requires a positive finite 'radius' in mm"
+                        },
                     );
                 };
                 inspect_opts.near = Some((pt, radius));
             }
             (Some(_), None) => {
-                return usage_error(
-                    "inspect",
-                    "'near' requires a positive finite 'radius' in mm",
-                );
+                return usage_error("inspect", "'near' requires a finite 'radius' in mm");
             }
             (None, Some(_)) => {
                 return usage_error("inspect", "'radius' requires 'near' [x, y, z]");
             }
-            (None, None) => {}
+            (None, None) => {
+                if want_exact {
+                    return usage_error("inspect", "'exact': true requires 'near' and 'radius'");
+                }
+            }
         }
         let slices_spec = match parse_opt_str(obj, "slices") {
             Ok(Some(spec)) => match partup::parse_slice_spec(spec) {
@@ -1815,6 +1861,13 @@ impl SessionEngine {
             Ok(v) => v.unwrap_or(false),
             Err(e) => return usage_error("inspect", e),
         };
+
+        if want_exact && (slices_spec.is_some() || want_survey) {
+            return usage_error(
+                "inspect",
+                "'exact': true cannot be combined with 'slices' or 'survey'",
+            );
+        }
 
         let anchor_path: Option<PathBuf> = path_buf.clone().or(base_dir);
         let mut display_path_buf = anchor_path
@@ -1862,6 +1915,44 @@ impl SessionEngine {
             (s, None)
         };
         let display_path = display_path_buf.as_path();
+
+        if want_exact {
+            let (pt, radius) = inspect_opts.near.expect("validated above");
+            let kind = exact_kind_opt.unwrap_or(match (inspect_opts.edges, want_faces) {
+                (true, false) => partup::DistanceKind::Edge,
+                (false, true) => partup::DistanceKind::Face,
+                _ => partup::DistanceKind::Both,
+            });
+            let (name, report) = {
+                let sref = self.as_solid_ref(&solid);
+                match sref {
+                    partup::SolidRef::Part(c) => {
+                        (c.model().name.clone(), c.exact_distance(pt, radius, kind))
+                    }
+                    partup::SolidRef::Assembly(a) => {
+                        (a.name.clone(), a.exact_distance(pt, radius, kind))
+                    }
+                    partup::SolidRef::Step(s) => {
+                        (s.name().to_owned(), s.exact_distance(pt, radius, kind))
+                    }
+                }
+            };
+            let mut payload = exact_distance_payload_json(display_path, &name, &report, &warnings);
+            if let Some(map) = payload.as_object_mut() {
+                map.insert("op".into(), json!("inspect"));
+                if let Some((rid, deps, maybe_src)) = rev_meta {
+                    map.insert("result_id".into(), json!(rid));
+                    map.insert("dependencies".into(), deps.to_json(compact));
+                    if let Some(src) = maybe_src {
+                        map.insert("source".into(), json!(src));
+                    }
+                }
+            }
+            return SessionReply {
+                payload,
+                images: Vec::new(),
+            };
+        }
 
         let (name, g, mass, topology, report, slice_json, survey_json) = {
             let sref = self.as_solid_ref(&solid);
@@ -3146,6 +3237,73 @@ impl SessionEngine {
 enum CompiledDocument {
     Part(Arc<partup::Compiled>),
     Assembly(Box<partup::Assembly>),
+}
+
+pub(crate) fn exact_distance_payload_json(
+    file: &Path,
+    name: &str,
+    report: &partup::DistanceQueryReport,
+    warnings: &[String],
+) -> Value {
+    let edges: Vec<Value> = report
+        .edges
+        .iter()
+        .map(|e| {
+            json!({
+                "edge_id": e.edge_id,
+                "distance_mm": e.distance_mm,
+                "closest_point_mm": e.closest_point_mm,
+                "parameter": e.parameter,
+                "midpoint_mm": e.midpoint_mm,
+                "start_mm": e.start_mm,
+                "end_mm": e.end_mm,
+                "curve_kind": e.curve_kind,
+                "sharp": e.sharp,
+                "selectable": e.selectable,
+                "adjacent_face_ids": e.adjacent_face_ids,
+            })
+        })
+        .collect();
+    let faces: Vec<Value> = report
+        .faces
+        .iter()
+        .map(|f| {
+            json!({
+                "face_id": f.face_id,
+                "distance_mm": f.distance_mm,
+                "closest_point_mm": f.closest_point_mm,
+                "uv": f.uv,
+                "interior_point_mm": f.interior_point_mm,
+                "on_boundary": f.on_boundary,
+                "surface_kind": f.surface_kind,
+                "feature_names": f.feature_names,
+                "face_tags": f.face_tags,
+            })
+        })
+        .collect();
+    json!({
+        "ok": true,
+        "mode": "exact",
+        "file": file.display().to_string(),
+        "name": name,
+        "status": report.status.as_str(),
+        "reasons": report.reasons,
+        "kind": report.kind.as_str(),
+        "point_mm": report.point_mm,
+        "radius_mm": report.radius_mm,
+        "tie_tolerance_mm": report.tie_tolerance_mm,
+        "edge_count": edges.len(),
+        "face_count": faces.len(),
+        "nearest_edge_distance_mm": report.nearest_edge_distance_mm,
+        "nearest_edge_ids": report.nearest_edge_ids,
+        "edge_tie": report.edge_tie,
+        "nearest_face_distance_mm": report.nearest_face_distance_mm,
+        "nearest_face_ids": report.nearest_face_ids,
+        "face_tie": report.face_tie,
+        "edges": edges,
+        "faces": faces,
+        "warnings": warnings,
+    })
 }
 
 pub(crate) fn contract_to_json(c: &partup::AssemblyContract, compact: bool) -> Value {

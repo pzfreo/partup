@@ -204,7 +204,12 @@ pub(super) fn finish(
         labels.insert("start".into(), b.face(bottom).names.clone());
         labels.insert("end".into(), b.face(top).names.clone());
         stock.rename_faces(|f| labels.get(&f.face).cloned().unwrap_or_default());
-        let id = select::edge(&stock, name, *w)?;
+        let (id, _) = select::edge_with_continuation(
+            &stock,
+            name,
+            *w,
+            Some(select::NEAR_EDGE_CONTINUATION_MAX_OVERRUN_MM),
+        )?;
         Ok(if fillet {
             springrep::blend::fillet_edges(&stock, &[id], r, name)?
         } else {

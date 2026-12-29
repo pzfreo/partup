@@ -2960,9 +2960,10 @@ pub(crate) fn build_located_with_cache_opt(
             } => {
                 let mut selected = vec![];
                 let mut seen = BTreeSet::new();
+                let mut pending_warnings = Vec::new();
                 for set in edges {
                     selected.extend(
-                        select::resolve(&solid, name, set)?
+                        select::resolve_with_warnings(&solid, name, set, &mut pending_warnings)?
                             .into_iter()
                             .filter(|id| seen.insert(*id)),
                     );
@@ -3042,6 +3043,9 @@ pub(crate) fn build_located_with_cache_opt(
                 if out.solid_ids().next().is_none() || !springrep::check::check(&out).is_empty() {
                     return Err(format!("{name}: invalid variable fillet solid").into());
                 }
+                for msg in pending_warnings {
+                    op_warnings.push((op_index, msg));
+                }
                 if needed.contains(name.as_str()) {
                     named.insert(name.clone(), out.clone());
                 }
@@ -3078,9 +3082,10 @@ pub(crate) fn build_located_with_cache_opt(
                 use springrep::blend::{ChamferOptions, ChamferSize, Edges, chamfer_with};
                 let mut selected = vec![];
                 let mut seen = BTreeSet::new();
+                let mut pending_warnings = Vec::new();
                 for set in edges {
                     selected.extend(
-                        select::resolve(&solid, name, set)?
+                        select::resolve_with_warnings(&solid, name, set, &mut pending_warnings)?
                             .into_iter()
                             .filter(|id| seen.insert(*id)),
                     );
@@ -3103,6 +3108,9 @@ pub(crate) fn build_located_with_cache_opt(
                 )?;
                 if out.solid_ids().next().is_none() || !springrep::check::check(&out).is_empty() {
                     return Err(format!("{name}: invalid chamfered solid").into());
+                }
+                for msg in pending_warnings {
+                    op_warnings.push((op_index, msg));
                 }
                 if needed.contains(name.as_str()) {
                     named.insert(name.clone(), out.clone());
@@ -3244,9 +3252,10 @@ pub(crate) fn build_located_with_cache_opt(
                 // Resolve every operand against the same pre-finish topology.
                 let mut selected = vec![];
                 let mut seen = BTreeSet::new();
+                let mut pending_warnings = Vec::new();
                 for set in edges {
                     selected.extend(
-                        select::resolve(&solid, name, set)?
+                        select::resolve_with_warnings(&solid, name, set, &mut pending_warnings)?
                             .into_iter()
                             .filter(|id| seen.insert(*id)),
                     );
@@ -3286,6 +3295,7 @@ pub(crate) fn build_located_with_cache_opt(
                         name,
                     )?
                 } else if !*stop_at_ends
+                    && pending_warnings.is_empty()
                     && let [crate::ir::EdgeSet::Near(w)] = edges.as_slice()
                     && let Ok(rebuilt) = parabola::finish(&solid, *w, *radius, name, *fillet)
                 {
@@ -3429,6 +3439,9 @@ pub(crate) fn build_located_with_cache_opt(
                         },
                     )?
                 };
+                for msg in pending_warnings {
+                    op_warnings.push((op_index, msg));
+                }
                 if needed.contains(name.as_str()) {
                     named.insert(name.clone(), out.clone());
                 }
