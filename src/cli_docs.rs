@@ -126,7 +126,7 @@ p3 = mirror(lug, across: yz)
 // 6. FACE & EDGE SELECTORS
 Faces: feat.top | .bottom | .start | .end | .right | .left | .front | .back | .sides | .walls | .floor
        feat.near([x, y, z])   (point strictly inside one face)    feat.side(profile.top | profile.edge[0])
-Edges: edges(feat.top) | edges(feat) | edges(feat, circular) | edges(a, b, convex|concave)
+Edges: edges(feat.top) | edges(feat) | edges(feat, vertical|horizontal|circular) | edges(a, b, convex|concave)
        edges(near: [x, y, z])   |   combine with `+`: edges(a.top) + edges(b.top)
 
 // 7. ASSEMBLIES
@@ -206,7 +206,7 @@ assembly \"Unit\" {
         summary: "Drilled, counterbored, or countersunk hole patterns on a planar face",
         syntax: "<name> = hole(<face>, at: [x, y] | [[x, y], ...] | row(...) | grid(...) | ring(...), d: <diam>[, depth: <len>][, counterbore_d: D, counterbore_depth: H][, countersink_d: D[, countersink_angle: A]])",
         example: "partdown 2\npart \"Flange\" {\n  sketch s on xy { disk = circle(d: 60) }\n  body = extrude(s, 10)\n  bolts = hole(body.top, at: ring(center: [0, 0], d: 40, count: 6), d: 5, counterbore_d: 9, counterbore_depth: 4)\n}",
-        notes: "Omit `depth:` for a through-hole. Coordinates in `at:` are in the support face's 2D sketch frame.",
+        notes: "Omit `depth:` for a through-hole. Coordinates in `at:` are in the support face's 2D sketch frame. Use `thread: \"M3\"|\"M4\"|\"M5\"|\"M6\"|\"M8\"|\"M10\"|\"M12\"` in place of `d:` for standard ISO metric coarse tapping-drill pilots.",
     },
     DocTopic {
         topic: "shell",
@@ -246,7 +246,7 @@ assembly \"Unit\" {
     DocTopic {
         topic: "edges",
         summary: "Edge selectors for fillet and chamfer operations",
-        syntax: "edges(<feat>.<face> | <feat> | <feat>, circular | <feat_a>, <feat_b>[, convex|concave] | near: [x, y, z])",
+        syntax: "edges(<feat>.<face> | <feat> | <feat>, vertical|horizontal|circular | <feat_a>, <feat_b>[, convex|concave] | near: [x, y, z])",
         example: "partdown 2\npart \"EdgePick\" {\n  sketch s on xy { a = rect(20, 10) }\n  body = extrude(s, 6)\n  f = fillet(edges(near: [10, 0, 6]), 1)\n}",
         notes: "Selector misses report the 5 nearest edges with exact midpoints, curve kinds, lengths, and dihedral angles.",
     },

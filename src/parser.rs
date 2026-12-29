@@ -2372,13 +2372,20 @@ pub fn parse(source: &str) -> Result<Part> {
                             r.expect(":")?;
                             let start = r.offset();
                             let designation = r.string()?.to_string();
-                            // Only these two pilot diameters have direct evidence.
+                            // ISO 2306 metric coarse tapping-drill pilot diameters
+                            // (M3, M4, M5, M6, M8, M10 verified against publisher STEP files;
+                            // M12 inferred from the same ISO 2306 table for source-only evidence).
                             let pilot = match designation.as_str() {
+                                "M3" => 2.5,
                                 "M4" => 3.3,
                                 "M5" => 4.2,
+                                "M6" => 5.0,
+                                "M8" => 6.8,
+                                "M10" => 8.5,
+                                "M12" => 10.2,
                                 _ => {
                                     return Err(r.error(
-                                        "unknown thread pilot diameter (supported M4 and M5)",
+                                        "unknown thread pilot diameter (supported M3, M4, M5, M6, M8, M10, M12)",
                                     ));
                                 }
                             };

@@ -312,7 +312,7 @@ fn insert_cubic_knot_to_3(knots: &mut Vec<f64>, poles: &mut Vec<Vec3>, t: f64) -
 }
 
 /// Extract an exact clamped cubic B-spline restricted to `[t0, t1] ⊆ curve.domain()`.
-fn trim_cubic_bspline(curve: &BSpline, t0: f64, t1: f64) -> Option<BSpline> {
+pub(super) fn trim_cubic_bspline(curve: &BSpline, t0: f64, t1: f64) -> Option<BSpline> {
     if curve.degree() != 3 || !t0.is_finite() || !t1.is_finite() || t1 <= t0 {
         return None;
     }

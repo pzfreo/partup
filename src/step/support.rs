@@ -1,82 +1,217 @@
 //! Intermediate support-solid caching, face topology extraction, and model inspection.
 use super::*;
 
-// A repeated cut can have several disjoint floors. Resolve each drill
-// against one complete disk, never an arbitrary fragment of a split face.
-fn circular_floors(
-    b: &Brep,
-    key: &str,
-    count: usize,
-    points: &[[f64; 2]],
-) -> Option<crate::ir::Frame> {
-    let (feature, role) = key.rsplit_once('.')?;
-    let cap = if matches!(role, "bottom" | "start") {
-        "start"
-    } else {
-        "end"
-    };
-    let mut disks = Vec::new();
-    for id in b.face_ids() {
-        let face = b.face(id);
-        if !face
-            .names
-            .iter()
-            .any(|n| n.feature == feature && n.face == cap)
-        {
-            continue;
+#[derive(Clone, Copy)]
+pub(crate) enum DrillPoints<'a> {
+    Local(&'a [[f64; 2]]),
+    World(&'a [[f64; 3]]),
+}
+
+fn face_keys(
+    f: &springrep::topo::Face,
+    plane: Option<&crate::ir::Frame>,
+    m: &Model,
+) -> (BTreeSet<String>, Vec<(String, crate::ir::Frame)>) {
+    let mut keys = BTreeSet::new();
+    let mut revolve_caps = Vec::new();
+    for name in &f.names {
+        keys.insert(name.to_string());
+        let dir = plane.and_then(|p| direction(p.z));
+        if let Some(role) = dir {
+            keys.insert(format!("{}.{role}", name.feature));
         }
-        let (Surface::Plane(p), [lp]) = (&face.surface, face.loops.as_slice()) else {
-            return None;
+        let alias = match name.face.as_str() {
+            "start" if dir.is_none() => Some("bottom"),
+            "end" if dir.is_none() => Some("top"),
+            "side" => Some("wall"),
+            _ => None,
         };
-        let [co] = b.lp(*lp).coedges.as_slice() else {
-            return None;
-        };
-        let Some(springrep::geom::Curve::Circle(c)) = &b.edge(b.coedge(*co).edge).curve else {
-            return None;
-        };
-        disks.push((
-            c.frame.origin,
-            c.radius,
-            util::plane_normal(face, p),
-            p.frame.x,
-        ));
-    }
-    let &(origin, _, z, x) = disks.first()?;
-    if disks.len() != count
-        || disks
-            .iter()
-            .any(|(o, _, n, _)| *n != z || (*o - origin).dot(z) != 0.)
-    {
-        return None;
-    }
-    use crate::ir::Plane;
-    let plane = [Plane::Xy, Plane::Xz, Plane::Yz]
-        .into_iter()
-        .find(|p| p.local(array(z))[2].abs() == 1.)?;
-    let w = plane.local(array(origin))[2];
-    for &[mut u, mut v] in points {
-        if plane.local(array(z))[2] < 0. {
-            if plane == Plane::Xy {
-                v = -v;
+        if let Some(role) = alias {
+            keys.insert(format!("{}.{role}", name.feature));
+        }
+        if let Some(p) = plane
+            && let Some(feature) = m.sweeps().find(|s| s.feature == name.feature)
+            && let Motion::Revolve {
+                direction,
+                ref placement,
+                ..
+            } = feature.motion
+        {
+            let axis = if let Some(frame) = placement {
+                let x = vector(frame.x);
+                x * direction[0] + vector(frame.z).cross(x) * direction[1]
             } else {
-                u = -u;
+                vector(feature.plane.world(direction, 0.))
+            };
+            let dot = axis.dot(vector(p.z));
+            if dot.abs() > 1. - 1e-9 {
+                let role = dir.unwrap_or(if dot > 0. { "top" } else { "bottom" });
+                let key = format!("{}.{role}", name.feature);
+                revolve_caps.push((key.clone(), p.clone()));
+                keys.insert(key);
             }
         }
-        let pt = vector(plane.world([u, v], w));
-        if disks
-            .iter()
-            .filter(|(o, r, _, _)| (pt - *o).norm() < *r)
-            .count()
-            != 1
-        {
-            return None;
+    }
+    (keys, revolve_caps)
+}
+
+struct CoplanarGroup {
+    frame: crate::ir::Frame,
+    faces: BTreeSet<springrep::topo::FaceId>,
+}
+
+fn coplanar_groups(b: &Brep, m: &Model, key: &str) -> Option<Vec<CoplanarGroup>> {
+    let mut groups: Vec<CoplanarGroup> = Vec::new();
+    let mut matched_any = false;
+    for id in b.face_ids() {
+        let f = b.face(id);
+        let plane = match &f.surface {
+            Surface::Plane(p) => Some(crate::ir::Frame {
+                origin: array(p.frame.origin),
+                x: array(p.frame.x),
+                z: array(util::plane_normal(f, p)),
+            }),
+            _ => None,
+        };
+        let (keys, _) = face_keys(f, plane.as_ref(), m);
+        if !keys.contains(key) {
+            continue;
+        }
+        matched_any = true;
+        let frame = plane?;
+        let z = vector(frame.z);
+        let origin = vector(frame.origin);
+        if let Some(group) = groups.iter_mut().find(|g| {
+            let gz = vector(g.frame.z);
+            (gz - z).norm() <= 1e-12
+                && (vector(g.frame.origin) - origin).dot(gz).abs() <= springrep::tol::LINEAR
+        }) {
+            group.faces.insert(id);
+        } else {
+            let mut faces = BTreeSet::new();
+            faces.insert(id);
+            groups.push(CoplanarGroup { frame, faces });
         }
     }
-    Some(crate::ir::Frame {
-        origin: array(origin),
-        z: array(z),
-        x: array(x),
-    })
+    matched_any.then_some(groups)
+}
+
+/// Returns the unique support plane when `b` is a single solid, the named
+/// feature is not a subtractive cut/drill (preserving multi-pocket `.floor`
+/// sketch ambiguity refusal), and every surviving face fragment matching `key`
+/// is planar and coplanar.
+pub(super) fn coplanar_support_plane(b: &Brep, m: &Model, key: &str) -> Option<crate::ir::Frame> {
+    if b.solid_ids().count() != 1 {
+        return None;
+    }
+    let (feature, _) = key.rsplit_once('.')?;
+    let is_subtractive = m.following.iter().any(|op| match op {
+        Operation::Sweep(s) => s.feature == feature && s.op == Boolean::Cut,
+        Operation::Drill(d) => d.name == feature,
+        _ => false,
+    });
+    if is_subtractive {
+        return None;
+    }
+    let groups = coplanar_groups(b, m, key)?;
+    if groups.len() == 1 {
+        Some(groups.into_iter().next().unwrap().frame)
+    } else {
+        None
+    }
+}
+
+/// Disambiguate a multi-fragment planar support face for drilling by testing
+/// which coplanar plane group's trimmed face(s) contain every drill station.
+/// When multiple parallel planes with identical outward normal contain all
+/// stations on a single solid (e.g. a hollow extrusion whose inner cavity wall
+/// shares the same normal direction as the outer wall), select the outermost
+/// plane along the outward normal.
+fn resolve_drill_plane(
+    b: &Brep,
+    m: &Model,
+    key: &str,
+    points: DrillPoints<'_>,
+) -> Option<crate::ir::Frame> {
+    use crate::ir::Plane;
+    if b.solid_ids().count() != 1 {
+        return None;
+    }
+    let count = match points {
+        DrillPoints::Local(pts) => pts.len(),
+        DrillPoints::World(pts) => pts.len(),
+    };
+    if count == 0 {
+        return None;
+    }
+    let groups = coplanar_groups(b, m, key)?;
+    let mut matching: Vec<&CoplanarGroup> = Vec::new();
+    for group in &groups {
+        let z = group.frame.z;
+        let Some(plane) = [Plane::Xy, Plane::Xz, Plane::Yz]
+            .into_iter()
+            .find(|p| p.local(z)[2].abs() > 1. - 1e-10)
+        else {
+            continue;
+        };
+        let top = plane.local(z)[2] > 0.;
+        let w = plane.local(group.frame.origin)[2];
+        let all_inside = match points {
+            DrillPoints::Local(pts) => pts.iter().all(|&[mut u, mut v]| {
+                if !top {
+                    if plane == Plane::Xy {
+                        v = -v;
+                    } else {
+                        u = -u;
+                    }
+                }
+                let pt = vector(plane.world([u, v], w));
+                measure::face_at(b, pt).is_some_and(|(hit, d)| {
+                    d <= springrep::tol::LINEAR && group.faces.contains(&hit)
+                })
+            }),
+            DrillPoints::World(pts) => pts.iter().all(|&p| {
+                let [u, v, _] = plane.local(p);
+                let pt = vector(plane.world([u, v], w));
+                measure::face_at(b, pt).is_some_and(|(hit, d)| {
+                    d <= springrep::tol::LINEAR && group.faces.contains(&hit)
+                })
+            }),
+        };
+        if all_inside {
+            matching.push(group);
+        }
+    }
+    match matching.as_slice() {
+        [only] => Some(only.frame.clone()),
+        many if many.len() > 1 && b.solid_ids().count() == 1 => {
+            let z0 = vector(many[0].frame.z);
+            if !many
+                .iter()
+                .all(|g| (vector(g.frame.z) - z0).norm() <= 1e-12)
+            {
+                return None;
+            }
+            let outermost = many.iter().copied().max_by(|a, b_g| {
+                vector(a.frame.origin)
+                    .dot(z0)
+                    .total_cmp(&vector(b_g.frame.origin).dot(z0))
+            })?;
+            Some(outermost.frame.clone())
+        }
+        _ => None,
+    }
+}
+
+fn is_extremity_key(key: &str) -> bool {
+    key.ends_with(".top")
+        || key.ends_with(".bottom")
+        || key.ends_with(".left")
+        || key.ends_with(".right")
+        || key.ends_with(".front")
+        || key.ends_with(".back")
+        || key.ends_with(".start")
+        || key.ends_with(".end")
 }
 
 fn support_model(first: &SweepFeature, following: &[Operation]) -> Model {
@@ -259,19 +394,24 @@ impl<'a> SupportCache<'a> {
         first: &SweepFeature,
         following: &[Operation],
         key: &str,
-        drills: Option<&[[f64; 2]]>,
+        drills: Option<DrillPoints<'_>>,
         witness: Option<[f64; 3]>,
     ) -> crate::Result<crate::ir::Frame> {
         let (solid, t) = self.ensure_with_topology(first, following)?;
         if let Some(pt) = witness {
             return witnessed_plane(solid, key, pt);
         }
-        if let Some(points) = drills
-            && let Some(&count) = t.faces.get(key)
+        if let Some(&count) = t.faces.get(key)
             && count > 1
-            && let Some(frame) = circular_floors(solid, key, count, points)
         {
-            return Ok(frame);
+            let m = support_model(first, following);
+            if let Some(points) = drills {
+                if let Some(frame) = resolve_drill_plane(solid, &m, key, points) {
+                    return Ok(frame);
+                }
+            } else if let Some(frame) = coplanar_support_plane(solid, &m, key) {
+                return Ok(frame);
+            }
         }
         t.face(key).map_err(Error::model)?;
         t.planes
@@ -449,6 +589,7 @@ pub(super) fn verify_drill_cap(
 pub(super) fn topology(b: &Brep, m: &Model) -> Topology {
     let mut t = Topology::default();
     let mut labels = BTreeMap::new();
+    let mut parallel_extremes: BTreeMap<String, Option<crate::ir::Frame>> = BTreeMap::new();
     for id in b.face_ids() {
         let f = b.face(id);
         t.face_count += 1;
@@ -457,7 +598,6 @@ pub(super) fn topology(b: &Brep, m: &Model) -> Topology {
             let q = c.frame.origin - z * c.frame.origin.dot(z);
             t.cylinders.push([c.radius, z.x, z.y, z.z, q.x, q.y, q.z]);
         }
-        let mut keys = BTreeSet::new();
         let plane = if let Surface::Plane(p) = &f.surface {
             Some(crate::ir::Frame {
                 origin: array(p.frame.origin),
@@ -467,48 +607,11 @@ pub(super) fn topology(b: &Brep, m: &Model) -> Topology {
         } else {
             None
         };
-        for name in &f.names {
-            keys.insert(name.to_string());
-            let dir = plane.as_ref().and_then(|p| direction(p.z));
-            if let Some(role) = dir {
-                keys.insert(format!("{}.{role}", name.feature));
-            }
-            let alias = match name.face.as_str() {
-                "start" if dir.is_none() => Some("bottom"),
-                "end" if dir.is_none() => Some("top"),
-                "side" => Some("wall"),
-                _ => None,
-            };
-            if let Some(role) = alias {
-                keys.insert(format!("{}.{role}", name.feature));
-            }
-            if let Some(p) = &plane
-                && let Some(feature) = m.sweeps().find(|s| s.feature == name.feature)
-                && let Motion::Revolve {
-                    direction,
-                    ref placement,
-                    ..
-                } = feature.motion
-            {
-                let axis = if let Some(f) = placement {
-                    let x = vector(f.x);
-                    x * direction[0] + vector(f.z).cross(x) * direction[1]
-                } else {
-                    vector(feature.plane.world(direction, 0.))
-                };
-                let dot = axis.dot(vector(p.z));
-                if dot.abs() > 1. - 1e-9 {
-                    let role = dir.unwrap_or(if dot > 0. { "top" } else { "bottom" });
-                    let key = format!("{}.{role}", name.feature);
-                    let entry = t
-                        .extremities
-                        .entry(key.clone())
-                        .or_insert_with(|| p.clone());
-                    if (vector(p.origin) - vector(entry.origin)).dot(vector(p.z)) > 0. {
-                        *entry = p.clone();
-                    }
-                    keys.insert(key);
-                }
+        let (keys, revolve_caps) = face_keys(f, plane.as_ref(), m);
+        for (key, p) in revolve_caps {
+            let entry = t.extremities.entry(key).or_insert_with(|| p.clone());
+            if (vector(p.origin) - vector(entry.origin)).dot(vector(p.z)) > 0. {
+                *entry = p;
             }
         }
         for key in &keys {
@@ -519,16 +622,31 @@ pub(super) fn topology(b: &Brep, m: &Model) -> Topology {
             if *count == 1 {
                 if let Some(p) = &plane {
                     t.planes.insert(key.clone(), p.clone());
+                    if is_extremity_key(key) {
+                        parallel_extremes.insert(key.clone(), Some(p.clone()));
+                    }
                 }
-            } else if let Some(first) = t.planes.get(key)
-                && !plane.as_ref().is_some_and(|p| {
-                    let z = vector(first.z);
-                    (z - vector(p.z)).norm() <= 1e-12
-                        && (vector(first.origin) - vector(p.origin)).dot(z).abs()
-                            <= springrep::tol::LINEAR
-                })
-            {
-                t.planes.remove(key);
+            } else {
+                if let Some(first) = t.planes.get(key)
+                    && !plane.as_ref().is_some_and(|p| {
+                        let z = vector(first.z);
+                        (z - vector(p.z)).norm() <= 1e-12
+                            && (vector(first.origin) - vector(p.origin)).dot(z).abs()
+                                <= springrep::tol::LINEAR
+                    })
+                {
+                    t.planes.remove(key);
+                }
+                if let Some(slot) = parallel_extremes.get_mut(key) {
+                    match (slot.as_mut(), &plane) {
+                        (Some(best), Some(p)) if (vector(best.z) - vector(p.z)).norm() <= 1e-12 => {
+                            if (vector(p.origin) - vector(best.origin)).dot(vector(best.z)) > 0. {
+                                *best = p.clone();
+                            }
+                        }
+                        _ => *slot = None,
+                    }
+                }
             }
         }
         labels.insert(id, keys);
@@ -543,6 +661,15 @@ pub(super) fn topology(b: &Brep, m: &Model) -> Topology {
             t.extremities
                 .entry(key.clone())
                 .or_insert_with(|| p.clone());
+        }
+    }
+    if b.solid_ids().count() == 1 {
+        for (key, plane) in parallel_extremes {
+            if let Some(p) = plane
+                && t.faces.get(&key).is_some_and(|&c| c > 1)
+            {
+                t.extremities.entry(key).or_insert(p);
+            }
         }
     }
     t.planes.retain(|k, _| t.faces.get(k) == Some(&1));
