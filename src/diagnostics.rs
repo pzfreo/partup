@@ -6,7 +6,7 @@ pub fn diagnostic(file: &Path, code: &str, message: impl ToString) -> Failure {
         json!({"file":file.to_string_lossy(),"code":code,"message":message.to_string(),"line":null,"column":null}),
     ]
 }
-fn is_single_normal_filename(name: &str) -> bool {
+pub(crate) fn is_single_normal_filename(name: &str) -> bool {
     let mut components = Path::new(name).components();
     matches!(components.next(), Some(std::path::Component::Normal(_)))
         && components.next().is_none()
@@ -159,12 +159,41 @@ fn from_error(file: &Path, source: &str, code: &str, err: &partup::Error) -> Val
 }
 
 pub fn print_error_human(d: &Value) {
+    print_error_human_with_source(d, None);
+}
+
+pub fn print_error_human_with_source(d: &Value, loaded_source: Option<(&Path, &str)>) {
+    let style = crate::cli_style::Style::stderr();
     let file = d["file"].as_str().unwrap_or_default();
     let message = d["message"].as_str().unwrap_or_default();
+    let err_label = style.bold_red("error:");
     if d["line"].is_null() {
-        eprintln!("error: {file}: {message}");
+        eprintln!("{err_label} {file}: {message}");
     } else {
-        eprintln!("error: {file}:{}:{}: {message}", d["line"], d["column"]);
+        let loc = format!("{file}:{}:{}", d["line"], d["column"]);
+        eprintln!("{err_label} {}: {message}", style.bold(&loc));
+        if let (Some(line), Some(col)) = (d["line"].as_u64(), d["column"].as_u64()) {
+            let file_path = Path::new(file);
+            let snippet = match loaded_source {
+                Some((loaded_path, src)) if loaded_path == file_path => {
+                    crate::cli_style::format_source_snippet_from_str(
+                        src,
+                        line as usize,
+                        col as usize,
+                        style,
+                    )
+                }
+                _ => crate::cli_style::format_source_snippet(
+                    file_path,
+                    line as usize,
+                    col as usize,
+                    style,
+                ),
+            };
+            if let Some(snippet) = snippet {
+                eprintln!("{snippet}");
+            }
+        }
     }
     if let Some(nearest) = d.get("nearest").and_then(|v| v.as_array()) {
         for cand in nearest.iter().take(3) {
@@ -222,7 +251,7 @@ pub fn print_error_human(d: &Value) {
         }
     }
     if let Some(hint) = d.get("hint").and_then(|v| v.as_str()) {
-        eprintln!("  hint: {hint}");
+        eprintln!("  {} {hint}", style.bold_cyan("hint:"));
     }
 }
 pub fn format_warning(file: &Path, source: &str, warning: &partup::BuildWarning) -> String {
@@ -309,16 +338,19 @@ pub(super) fn check_names_for(
         .filter(|b| matches!(b.kind, BindingKind::Parameter { .. }))
         .map(|b| &b.name)
         .collect::<std::collections::BTreeSet<_>>();
+    let candidate_names: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
     let errors: Failure = overrides
         .keys()
         .filter(|name| !names.contains(name))
         .take(16)
         .map(|name| {
+            let suggestion =
+                crate::cli_style::did_you_mean_suffix(name, candidate_names.iter().copied());
             from_error(
                 input,
                 "",
                 "E_MODEL",
-                &partup::Error::model(format!("unknown parameter {name}")),
+                &partup::Error::model(format!("unknown parameter {name}{suggestion}")),
             )
         })
         .collect();

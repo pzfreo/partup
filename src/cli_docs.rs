@@ -315,10 +315,10 @@ assembly \"Unit\" {
     },
     DocTopic {
         topic: "cli",
-        summary: "High-leverage PartUp CLI commands, persistent session/daemon, and native MCP server",
-        syntax: "partup check|info|inspect|survey|audit|heal|diff|build|render|session|daemon|mcp|docs ...",
-        example: "partup build part.part --verify --render preview.png --view sheet --json --compact\npartup inspect part.part --edges --near 10,0,5 --radius 3 --json\npartup mcp\npartup session",
-        notes: "Use `--json --compact` on one-shot commands for token-lean output, or use `partup mcp` (native stdio MCP) / `partup session` / `partup daemon` to keep incremental B-rep and STEP caches warm across edits.",
+        summary: "High-leverage PartUp CLI commands, watch mode, shell completions, and native MCP server",
+        syntax: "partup new|check|info|inspect|survey|audit|heal|diff|build|render|completions|session|daemon|mcp|docs ...",
+        example: "partup new bracket.part\npartup check bracket.part --watch\npartup build part.part --verify --render preview.png --view sheet --json --compact\npartup completions zsh\npartup mcp",
+        notes: "Use `--watch` on `check`, `build`, or `render` for live incremental rebuilds, `partup completions <bash|zsh|fish|powershell>` for shell tab completion (including dynamic `--set` parameter names), `--json --compact` for token-lean output, or `partup mcp` / `partup session` / `partup daemon` for warm caches.",
     },
 ];
 
@@ -335,9 +335,11 @@ pub fn find_topic(name: &str) -> Option<&'static DocTopic> {
 pub fn docs_payload_json(topic: Option<&str>) -> Result<serde_json::Value, String> {
     if let Some(name) = topic {
         let Some(entry) = find_topic(name) else {
+            let names = topic_names();
+            let suggestion = crate::cli_style::did_you_mean_suffix(name, names.iter().copied());
             return Err(format!(
-                "unknown docs topic '{name}'. Available topics: {}",
-                topic_names().join(", ")
+                "unknown docs topic '{name}'{suggestion}. Available topics: {}",
+                names.join(", ")
             ));
         };
         return Ok(json!({
@@ -370,9 +372,11 @@ pub fn resolve_topics(names: &[&str]) -> Result<Vec<&'static DocTopic>, String> 
     let mut entries = Vec::with_capacity(names.len());
     for &raw in names {
         let Some(entry) = find_topic(raw) else {
+            let all = topic_names();
+            let suggestion = crate::cli_style::did_you_mean_suffix(raw, all.iter().copied());
             return Err(format!(
-                "unknown docs topic '{raw}'. Available topics: {}",
-                topic_names().join(", ")
+                "unknown docs topic '{raw}'{suggestion}. Available topics: {}",
+                all.join(", ")
             ));
         };
         if !entries.iter().any(|e: &&DocTopic| e.topic == entry.topic) {
@@ -410,22 +414,40 @@ pub fn print_docs(topics: &[&str], as_json: bool) -> Result<(), String> {
         println!("{payload}");
         return Ok(());
     }
+    let style = crate::cli_style::Style::stdout();
     if topics.is_empty() {
-        println!("PartUp canonical Partdown 2/3 syntax topics (run `partup docs <TOPIC>...`):\n");
+        println!(
+            "{}\n",
+            style.bold(
+                "PartUp canonical Partdown 2/3 syntax topics (run `partup docs <TOPIC>...`):"
+            )
+        );
         for t in TOPICS {
-            println!("  {:<12} {}", t.topic, t.summary);
+            println!(
+                "  {} {}",
+                style.cyan(&format!("{:<12}", t.topic)),
+                t.summary
+            );
         }
         return Ok(());
     }
     let entries = resolve_topics(topics)?;
     for (idx, entry) in entries.iter().enumerate() {
         if idx > 0 {
-            println!("\n{}\n", "─".repeat(60));
+            println!("\n{}\n", style.dim(&"─".repeat(60)));
         }
-        println!("{} — {}\n", entry.topic, entry.summary);
-        println!("Syntax:\n  {}\n", entry.syntax.replace('\n', "\n  "));
-        println!("Example:\n  {}\n", entry.example.replace('\n', "\n  "));
-        println!("Notes:\n  {}", entry.notes);
+        println!("{} — {}\n", style.bold_cyan(entry.topic), entry.summary);
+        println!(
+            "{}\n  {}\n",
+            style.bold("Syntax:"),
+            entry.syntax.replace('\n', "\n  ")
+        );
+        println!(
+            "{}\n  {}\n",
+            style.bold("Example:"),
+            entry.example.replace('\n', "\n  ")
+        );
+        println!("{}\n  {}", style.bold("Notes:"), entry.notes);
     }
     Ok(())
 }

@@ -74,6 +74,22 @@ part "Drilling jig" {
 
 The pitch range is inclusive. Try `partup check jig.part --set pitch=32` to see a range error. Run `partup example` to list all 13 bundled parts or [build a simpler spacer](https://pzfreo.github.io/partup/partdown-2/).
 
+### Scaffolding, watch mode, and shell completions
+
+Start a new parametric design, rebuild incrementally on every save, and enable tab completion (including dynamic `--set <TAB>` parameter names parsed from your `.part` or `.asm` file):
+
+```sh
+partup new bracket.part                  # Partdown 2 starter (--v3 or --from jig also supported)
+partup check bracket.part --watch        # Incremental rebuild on save (also works on build and render)
+partup build bracket.part --watch -o bracket.step
+
+# Shell completions (bash, zsh, fish, powershell)
+eval "$(partup completions zsh)"         # Zsh (add to ~/.zshrc)
+eval "$(partup completions bash)"        # Bash (add to ~/.bashrc)
+partup completions fish > ~/.config/fish/completions/partup.fish
+# PowerShell: partup completions powershell | Out-String | Invoke-Expression
+```
+
 ## Agents and automation
 
 Use the [versioned language reference](https://pzfreo.github.io/partup/partdown-2/reference/) for syntax and the [Markdown source](docs/guide/partdown-2/reference/index.md) for local lookup. Partdown 2 is the established target. PartUp 0.2.4 adds a [Partdown 3 preview](docs/guide/partdown-3/index.md). The current preview also supports [two-distance chamfers](docs/guide/partdown-3/index.md#two-distance-chamfers) with the first setback on the named cap and [closed inward shells](docs/guide/partdown-3/index.md#closed-shells). Each part and assembly declares its own language version, including imported files. Preserve those headers. Imported parts and assemblies check the units and ranges of overrides against the receiving declaration, including parameters declared after a sketch. The CLI version is separate.
