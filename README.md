@@ -13,8 +13,12 @@
 
 Choose one installation method.
 
-- **Python with a native wheel.** Download a matching `.whl` from [GitHub Releases](https://github.com/pzfreo/partup/releases/latest) or a zipped artifact from a successful [CLI wheels run](https://github.com/pzfreo/partup/actions/workflows/wheels.yml). Extract the ZIP if applicable, then run `python -m pip install path/to/file.whl` with the extracted filename. No Rust toolchain is needed. Main builds target Linux. Manual and version-tag builds also target macOS and Windows.
-- **Python from source.** With Python 3.9+, Git and stable Rust, run `python -m pip install "git+https://github.com/pzfreo/partup.git"`. This compiles the native CLI. PartUp is not published to PyPI.
+- **PyPI (recommended, no Rust toolchain needed).** Install prebuilt native wheels for Linux (`x86_64`, `aarch64`), macOS (`arm64`, `x86_64`), or Windows (`x64`) with:
+  ```sh
+  python -m pip install partup
+  ```
+  (or `uv tool install partup` / `pipx install partup`). Tagged releases publish automatically to PyPI via Trusted Publishing. You can also download wheels directly from [GitHub Releases](https://github.com/pzfreo/partup/releases/latest) or a [CLI wheels run](https://github.com/pzfreo/partup/actions/workflows/wheels.yml).
+- **Python from source.** With Python 3.9+, Git and stable Rust, run `python -m pip install "git+https://github.com/pzfreo/partup.git"`. This compiles the native CLI.
 - **Cargo.** With stable Rust, run `cargo install --locked --git https://github.com/pzfreo/partup.git partup`.
 
 Run these commands in an empty directory. The first writes a bundled [drilling jig](examples/jig.part) to a file. The last two produce separate STEP models from the same design.
@@ -29,7 +33,7 @@ partup build jig.part --set pitch=26 -o wide-jig.step
 
 The plate grows from **34 × 18 × 6 mm** to **40 × 18 × 6 mm**. The hole centres stay 7 mm from each end. Open the STEP files in a CAD viewer to inspect the two Ø4 mm bores and Ø8 mm countersinks.
 
-![Illustration of the same jig at 20 mm and 26 mm pitch. The plate grows from 34 to 40 mm wide while the end margins stay fixed.](docs/jig.svg)
+![Illustration of the same jig at 20 mm and 26 mm pitch. The plate grows from 34 to 40 mm wide while the end margins stay fixed.](https://raw.githubusercontent.com/pzfreo/partup/main/docs/jig.svg)
 
 ```text
 partdown 2

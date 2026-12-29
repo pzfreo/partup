@@ -1,5 +1,10 @@
 # PartUp and partdown-conformance handover
 
+## PyPI automated release publishing (`feat/pypi-publish`, post-0.2.23)
+
+- **PyPI metadata (`pyproject.toml`, `README.md`)**: Updated `pyproject.toml` with PyPI classifiers, complete `[project.urls]` (`Homepage`, `Documentation`, `Playground`, `Repository`, `Issues`, `Changelog`), and Partdown 2 & 3 description; switched `README.md`'s `docs/jig.svg` embed to an absolute GitHub raw URL so it renders cleanly on PyPI and documented `pip install partup`.
+- **Cross-platform `manylinux` wheels, `sdist`, and Trusted Publishing (`.github/workflows/wheels.yml`)**: Switched `wheels.yml` to `PyO3/maturin-action@v1` building PyPI-compliant `manylinux_2_28` wheels (`ubuntu-latest` x86_64, `ubuntu-24.04-arm` aarch64), macOS (`aarch64-apple-darwin`, `x86_64-apple-darwin`), Windows (`x64`), and source distributions (`sdist`), gated by tag-vs-`Cargo.toml` version verification, `twine check --strict`, and `tools/test_wheel.py`. Added OIDC Trusted Publishing (`pypa/gh-action-pypi-publish@release/v1`, `skip-existing: true`) automatically on `v*` tag pushes and published GitHub Releases (`environment: pypi`), plus manual `workflow_dispatch` publishing to `testpypi` or `pypi`.
+
 ## Browser-based WebAssembly demonstration (`feat/web-demo`, post-0.2.23)
 
 - **GPU-ready mesh accessor on `Preview` (`src/render.rs`, `src/lib.rs`)**: Added `PreviewMesh` (`positions`, `normals`, `indices`, `edges`, `warnings`) and `Preview::mesh()` computing smooth per-B-rep-face area-weighted vertex normals (with same-face seam welding for closed cylinders/revolutions) while keeping vertices split across distinct B-rep faces so sharp CAD edges remain crisp without affecting `render_png_with`. Also added `Compiled::export_ap214()` (`src/step.rs`, `src/lib.rs`) for explicit geometry-only AP214 STEP export without altering `Compiled::export_step()`'s strict PMI/AP242 semantics.
