@@ -1,5 +1,12 @@
 # PartUp releases
 
+## 0.2.25
+
+- Added zero-dependency CLI shell completions (`partup completions <bash|zsh|fish|powershell>`) with dynamic `--set <TAB>` parameter name completion (`partup __complete-params`), live incremental `-w`/`--watch` rebuild mode on `check`, `build`, and `render` (transitive local import watching, persistent `IncrementalCache`, initial `--force` and declared-`check` enforcement, and `--json --watch` NDJSON streaming), `partup new FILE [--v3 | --from EXAMPLE] [--force]` project scaffolding, grouped `--help`, TTY-aware styling (`IsTerminal`/`NO_COLOR`/`CLICOLOR_FORCE`), rustc-style line-gutter + caret source snippets on located errors, and Damerau-Levenshtein typo suggestions ([#287](https://github.com/pzfreo/partup/pull/287)).
+- Expanded the browser playground default Drilling jig with live `depth` and `holed` parameter sliders, updated `README.md` and `docs/guide/index.md` with interactive playground links and PyPI getting-started instructions, and added CI path filters to skip Rust/wheel builds on docs-only PRs ([#285](https://github.com/pzfreo/partup/pull/285)).
+
+The default CLI includes AP242 and `survey` (`quiddity` `0.7.4`) and keeps experimental features off.
+
 ## 0.2.24
 
 - Preserved 3D and 2D `RATIONAL_B_SPLINE_CURVE` entities, `PCURVE` / `SURFACE_CURVE` trims on tolerant edges, and curved `B_SPLINE_SURFACE_WITH_KNOTS` shell geometry across STEP round-trips via `springrep@9d8041db` (`PCurve::Rational`, interior 9×9 NURBS healing movement guard, true-foot tolerant pcurve fitting with wrong-sheet guard), guarded `partition::partition` against splitting tolerant solids, and skipped geometry-only partitioning on zero-edit STEP passthroughs while keeping sibling `.part` wrapper partitioning intact ([#282](https://github.com/pzfreo/partup/issues/282), [#286](https://github.com/pzfreo/partup/pull/286)).

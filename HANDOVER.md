@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.25
+
+Patch release from main through 7f71282. See CHANGELOG.md for CLI shell completions with dynamic `--set` parameter completion, `-w`/`--watch` live incremental rebuilds, `partup new` scaffolding, grouped `--help`, TTY styling, caret source snippets, and typo suggestions (PR `#287`), plus the updated playground Drilling jig parameters, README/docs playground + PyPI getting-started updates, and docs-only CI path filters (PR `#285`). The 0.3.0 milestone remains separate.
+
 ## CLI UX, shell completions, `partup new`, and `--watch` (`feat/cli-ux-completions-watch`, post-0.2.24)
 
 - **Zero-dependency shell completions & dynamic `--set` parameter completion (`src/cli_completions.rs`, `src/main.rs`)**: Added `partup completions <bash|zsh|fish|powershell>` generated from a single canonical command/flag metadata table covering subcommands, descriptions, per-command flags, file extensions (extglob-free & whitespace-safe in Bash, proper brace-expanded short/long flags & guarded `compdef` in Zsh, exclusive `-x` value flags & slice guard in Fish, AST-unwrapped `-LiteralPath` & mid-line cursor handling in PowerShell), view presets, bundled examples, and `docs` topics. Added a bounded, silent hidden `partup __complete-params FILE [--names-only]` helper (AST-only parse for `.part`, contract inspection for `.asm`, 2 MiB + regular-file guard, sanitized control chars) so pressing Tab after `--set` suggests declared `param=` names with default/range hints.
