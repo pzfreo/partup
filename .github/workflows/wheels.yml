@@ -6,6 +6,17 @@ on:
   release:
     types: [published]
   pull_request:
+    paths:
+      - 'src/**'
+      - 'ir/**'
+      - 'examples/**'
+      - 'fonts/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'pyproject.toml'
+      - 'LICENSE'
+      - 'tools/test_wheel.py'
+      - '.github/workflows/wheels.yml'
   workflow_dispatch:
     inputs:
       publish:
