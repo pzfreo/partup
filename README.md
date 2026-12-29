@@ -13,6 +13,7 @@
 
 ### Why PartUp?
 
+- **Built for Partdown — text-first, human- and AI-readable CAD:** Designed by Anthropic for Claude's 3D Builds, [Partdown](https://pzfreo.github.io/partup/partdown-2/) expresses parametric geometry, named frames, and design intent as concise, diffable plain text rather than opaque binary files or brittle GUI histories. PartUp is an independent open-source implementation that runs Partdown locally.
 - **Pure Rust, zero external CAD stack:** Runs natively on macOS, Linux, Windows, and WebAssembly with no cloud service and no OpenCASCADE install.
 - **Closed-loop AI CAD authoring:** Native zero-dependency stdio **`partup mcp`**, persistent **`session`/`daemon`**, and browser **WebMCP** — backed by warm incremental B-rep/component caching, structured `--json` diagnostics with exact `nearest` edge/face hints, visual zoom (`crop_image`), and multi-agent assembly interface contracts.
 - **Verification built in:** Inline design `check` assertions (`size`, `min_wall`, `no_collisions`, `clearance`), geometric `audit`, opt-in STEP `heal`, round-trip `--verify`, analytic B-rep `inspect`, feature `survey`, and visual/ranked `diff` — working on `.part`, `.asm`, and `.step` files alike.
@@ -20,7 +21,7 @@
 
 ### What Partdown looks like
 
-Partdown is a readable, text-based CAD language (used by Claude's 3D Builds) where a part is an ordered history of sketches, solid features, and checks, and an assembly connects parts via named coordinate frames and joints:
+A Partdown part is an ordered history of sketches, solid features, and checks; an assembly connects parts via named coordinate frames and joints:
 
 ```text
 partdown 2
@@ -313,6 +314,6 @@ Pass `--offline DIR` to reuse a local mirror of the pinned manifest files.
 
 </details>
 
-### Licence
+### Credits & licence
 
-PartUp is an independent project, unaffiliated with Anthropic. Licensed under [Apache-2.0](https://github.com/pzfreo/partup/blob/main/LICENSE). Included [lettering faces](https://pzfreo.github.io/partup/partdown-2/reference/profiles/#raised-and-engraved-lettering) derived from DejaVu are distributed under their [font licence](https://github.com/pzfreo/partup/blob/main/fonts/LICENSE.txt).
+The Partdown language was designed by Anthropic for Claude's 3D Builds; PartUp is an independent open-source clean-room implementation, unaffiliated with Anthropic. Licensed under [Apache-2.0](https://github.com/pzfreo/partup/blob/main/LICENSE). Included [lettering faces](https://pzfreo.github.io/partup/partdown-2/reference/profiles/#raised-and-engraved-lettering) derived from DejaVu are distributed under their [font licence](https://github.com/pzfreo/partup/blob/main/fonts/LICENSE.txt).
