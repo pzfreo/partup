@@ -43,7 +43,7 @@ path = "tools/probe.rs"
 
 [workspace]
 members = ["ir"]
-exclude = ["verify", "upstream/adapter", "upstream/suite"]
+exclude = ["verify", "upstream/adapter", "upstream/suite", "web/wasm"]
 
 [profile.dev]
 debug = "line-tables-only"

@@ -4458,7 +4458,7 @@ pub(crate) fn build_located_with_cache_opt(
     }
     Ok((solid, cached_topo, reused_steps, last_scope, op_warnings))
 }
-fn spring_step_from(m: &Model, body: &Brep) -> crate::Result<String> {
+fn spring_step_from(m: &Model, body: &Brep, partition_geometry: bool) -> crate::Result<String> {
     if let Some(text) =
         cavity::write(m, body).map_err(|e| e.into_error().with_kind(ErrorKind::Export))?
     {
@@ -4466,7 +4466,7 @@ fn spring_step_from(m: &Model, body: &Brep) -> crate::Result<String> {
     }
     check_bounds(body)?;
     // PMI references unique source faces. Partition geometry-only exports.
-    if m.pmi.is_empty()
+    if partition_geometry
         && let Some(divided) = partition::partition(body)
         && let Ok(text) = step::write(&divided, &m.name)
     {
@@ -4474,9 +4474,12 @@ fn spring_step_from(m: &Model, body: &Brep) -> crate::Result<String> {
     }
     step::write(body, &m.name).map_err(|e| Error::export(e.to_string()))
 }
+pub(crate) fn export_ap214_from(model: &Model, body: &Brep) -> crate::Result<String> {
+    spring_step_from(model, body, true)
+}
 pub(crate) fn export_step_from(model: &Model, body: &Brep) -> crate::Result<String> {
     if model.pmi.is_empty() {
-        spring_step_from(model, body)
+        spring_step_from(model, body, true)
     } else {
         export_ap242_from(model, body, &UuidPolicy::default())
     }
@@ -4484,7 +4487,7 @@ pub(crate) fn export_step_from(model: &Model, body: &Brep) -> crate::Result<Stri
 pub fn export_step(model: &Model) -> crate::Result<String> {
     if model.pmi.is_empty() {
         let body = build(model)?;
-        spring_step_from(model, &body)
+        spring_step_from(model, &body, true)
     } else {
         export_ap242(model)
     }
@@ -4508,7 +4511,7 @@ pub(crate) fn export_ap242_from(
 ) -> crate::Result<String> {
     #[cfg(feature = "ap242")]
     {
-        crate::ap242::convert(model, spring_step_from(model, body)?, policy)
+        crate::ap242::convert(model, spring_step_from(model, body, false)?, policy)
     }
     #[cfg(not(feature = "ap242"))]
     {

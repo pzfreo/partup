@@ -534,12 +534,32 @@ pub(crate) fn render(body: &Brep) -> Result<Vec<u8>> {
     render_with(body, &RenderOptions::default())
 }
 
+/// Triangle mesh and B-rep feature edges extracted from a [`Preview`] for
+/// interactive 3D rendering (for example WebGL or native GPU viewports).
+///
+/// Vertices are split across distinct B-rep faces so curved surfaces carry
+/// smooth per-face area-weighted normals while sharp CAD edges remain crisp.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreviewMesh {
+    /// Interleaved vertex positions in millimetres (`[x, y, z, ...]`).
+    pub positions: Vec<f32>,
+    /// Interleaved outward unit vertex normals (`[nx, ny, nz, ...]`), matching `positions`.
+    pub normals: Vec<f32>,
+    /// Triangle vertex indices (three indices per triangle).
+    pub indices: Vec<u32>,
+    /// Interleaved B-rep feature-edge endpoints (`[ax, ay, az, bx, by, bz, ...]`).
+    pub edges: Vec<f32>,
+    /// Non-fatal tessellation fallback warnings, if any.
+    pub warnings: Vec<String>,
+}
+
 /// An immutable preview of one solid at the current tessellation settings.
 /// Reuse it across views and clips. Preparing a new solid requires a new
 /// preview. Dropping the preview releases its mesh.
 pub struct Preview {
     positions: Vec<Vec3>,
     triangles: Vec<[u32; 3]>,
+    face_ranges: Vec<std::ops::Range<usize>>,
     edge_segments: Vec<[Vec3; 2]>,
     warnings: Vec<String>,
 }
@@ -561,6 +581,201 @@ impl Preview {
             png: self.render_png_with(options)?,
             warnings: self.warnings.clone(),
         })
+    }
+
+    /// Extract a GPU-ready triangle mesh with smooth per-face vertex normals
+    /// and crisp B-rep feature-edge line segments.
+    pub fn mesh(&self) -> PreviewMesh {
+        use std::collections::HashMap;
+
+        let mut out_positions: Vec<f32> = Vec::with_capacity(self.positions.len() * 3);
+        let mut out_normals: Vec<f32> = Vec::with_capacity(self.positions.len() * 3);
+        let mut out_indices: Vec<u32> = Vec::with_capacity(self.triangles.len() * 3);
+
+        let mut append_face = |tris: &[[u32; 3]]| {
+            if tris.is_empty() {
+                return;
+            }
+            let mut local_map: HashMap<u32, usize> = HashMap::new();
+            let mut local_pos: Vec<Vec3> = Vec::new();
+            let mut local_norm: Vec<Vec3> = Vec::new();
+            let mut local_tris: Vec<[usize; 3]> = Vec::with_capacity(tris.len());
+
+            for &[ia, ib, ic] in tris {
+                let Some(&pa) = self.positions.get(ia as usize) else {
+                    continue;
+                };
+                let Some(&pb) = self.positions.get(ib as usize) else {
+                    continue;
+                };
+                let Some(&pc) = self.positions.get(ic as usize) else {
+                    continue;
+                };
+                if !(pa.x.is_finite()
+                    && pa.y.is_finite()
+                    && pa.z.is_finite()
+                    && pb.x.is_finite()
+                    && pb.y.is_finite()
+                    && pb.z.is_finite()
+                    && pc.x.is_finite()
+                    && pc.y.is_finite()
+                    && pc.z.is_finite())
+                {
+                    continue;
+                }
+                let area_n = (pb - pa).cross(pc - pa);
+                if !(area_n.x.is_finite() && area_n.y.is_finite() && area_n.z.is_finite()) {
+                    continue;
+                }
+                let mut get_local = |idx: u32, p: Vec3| -> usize {
+                    *local_map.entry(idx).or_insert_with(|| {
+                        let k = local_pos.len();
+                        local_pos.push(p);
+                        local_norm.push(Vec3::new(0., 0., 0.));
+                        k
+                    })
+                };
+                let la = get_local(ia, pa);
+                let lb = get_local(ib, pb);
+                let lc = get_local(ic, pc);
+                local_norm[la] += area_n;
+                local_norm[lb] += area_n;
+                local_norm[lc] += area_n;
+                local_tris.push([la, lb, lc]);
+            }
+
+            // Seam welding within the same B-rep face: average normals of
+            // coincident vertices (e.g. along a closed cylinder/torus seam)
+            // when they agree in orientation. Check 3x3x3 neighbor cells so
+            // coordinates near a quantization half-integer boundary never split.
+            const WELD_CELL: f64 = 1e-5;
+            const WELD_TOL_SQ: f64 = 1e-10;
+            let mut buckets: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
+            let mut cell_keys: Vec<Option<[i64; 3]>> = Vec::with_capacity(local_pos.len());
+            for (k, p) in local_pos.iter().enumerate() {
+                let cx = p.x / WELD_CELL;
+                let cy = p.y / WELD_CELL;
+                let cz = p.z / WELD_CELL;
+                if cx.is_finite()
+                    && cy.is_finite()
+                    && cz.is_finite()
+                    && cx.abs() < 4.5e15
+                    && cy.abs() < 4.5e15
+                    && cz.abs() < 4.5e15
+                {
+                    let key = [cx.floor() as i64, cy.floor() as i64, cz.floor() as i64];
+                    buckets.entry(key).or_default().push(k);
+                    cell_keys.push(Some(key));
+                } else {
+                    cell_keys.push(None);
+                }
+            }
+            let raw_norms = local_norm.clone();
+            for (i, cell) in cell_keys.iter().enumerate() {
+                let Some([gx, gy, gz]) = *cell else {
+                    continue;
+                };
+                let ni = raw_norms[i];
+                let ni_len = ni.norm();
+                if !(ni_len.is_finite() && ni_len > 1e-18) {
+                    continue;
+                }
+                let ni_u = ni * (1.0 / ni_len);
+                let pi = local_pos[i];
+                let mut sum = ni;
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        for dz in -1..=1 {
+                            let Some(group) = buckets.get(&[gx + dx, gy + dy, gz + dz]) else {
+                                continue;
+                            };
+                            for &j in group {
+                                if i == j {
+                                    continue;
+                                }
+                                let dp = local_pos[j] - pi;
+                                if dp.x * dp.x + dp.y * dp.y + dp.z * dp.z > WELD_TOL_SQ {
+                                    continue;
+                                }
+                                let nj = raw_norms[j];
+                                let nj_len = nj.norm();
+                                if nj_len.is_finite()
+                                    && nj_len > 1e-18
+                                    && ni_u.dot(nj * (1.0 / nj_len)) > 0.25
+                                {
+                                    sum += nj;
+                                }
+                            }
+                        }
+                    }
+                }
+                local_norm[i] = sum;
+            }
+
+            let base = (out_positions.len() / 3) as u32;
+            for (p, n) in local_pos.iter().zip(local_norm.iter()) {
+                out_positions.push(p.x as f32);
+                out_positions.push(p.y as f32);
+                out_positions.push(p.z as f32);
+                let len = n.norm();
+                let u = if len > 1e-18 && len.is_finite() {
+                    *n * (1.0 / len)
+                } else {
+                    Vec3::new(0., 0., 1.)
+                };
+                out_normals.push(u.x as f32);
+                out_normals.push(u.y as f32);
+                out_normals.push(u.z as f32);
+            }
+            for [la, lb, lc] in local_tris {
+                out_indices.push(base + la as u32);
+                out_indices.push(base + lb as u32);
+                out_indices.push(base + lc as u32);
+            }
+        };
+
+        if self.face_ranges.is_empty() {
+            append_face(&self.triangles);
+        } else {
+            let mut covered = vec![false; self.triangles.len()];
+            for range in &self.face_ranges {
+                let start = range.start.min(self.triangles.len());
+                let end = range.end.min(self.triangles.len());
+                if start < end {
+                    append_face(&self.triangles[start..end]);
+                    for flag in &mut covered[start..end] {
+                        *flag = true;
+                    }
+                }
+            }
+            let leftover: Vec<[u32; 3]> = self
+                .triangles
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &t)| (!covered[i]).then_some(t))
+                .collect();
+            if !leftover.is_empty() {
+                append_face(&leftover);
+            }
+        }
+
+        let mut edges = Vec::with_capacity(self.edge_segments.len() * 6);
+        for &[a, b] in &self.edge_segments {
+            edges.push(a.x as f32);
+            edges.push(a.y as f32);
+            edges.push(a.z as f32);
+            edges.push(b.x as f32);
+            edges.push(b.y as f32);
+            edges.push(b.z as f32);
+        }
+
+        PreviewMesh {
+            positions: out_positions,
+            normals: out_normals,
+            indices: out_indices,
+            edges,
+            warnings: self.warnings.clone(),
+        }
     }
 }
 
@@ -618,6 +833,7 @@ pub(crate) fn tessellate_body_with_fallback(body: &Brep) -> Result<Preview> {
             return Ok(Preview {
                 positions: m.positions,
                 triangles: m.triangles,
+                face_ranges: m.faces.into_iter().map(|(_, r)| r).collect(),
                 edge_segments,
                 warnings: Vec::new(),
             });
@@ -631,6 +847,7 @@ pub(crate) fn tessellate_body_with_fallback(body: &Brep) -> Result<Preview> {
             return Ok(Preview {
                 positions: m.positions,
                 triangles: m.triangles,
+                face_ranges: m.faces.into_iter().map(|(_, r)| r).collect(),
                 edge_segments,
                 warnings: vec![format!(
                     "preview fallback: used coarser tessellation after fine tessellation failed ({fine_err})"
@@ -638,7 +855,7 @@ pub(crate) fn tessellate_body_with_fallback(body: &Brep) -> Result<Preview> {
             });
         }
     }
-    let (positions, triangles, skipped, total) = fallback_tessellate_faces(body, span);
+    let (positions, triangles, face_ranges, skipped, total) = fallback_tessellate_faces(body, span);
     if triangles.is_empty() {
         return Err(Error::render(fine_err));
     }
@@ -659,6 +876,7 @@ pub(crate) fn tessellate_body_with_fallback(body: &Brep) -> Result<Preview> {
     Ok(Preview {
         positions,
         triangles,
+        face_ranges,
         edge_segments,
         warnings: vec![warning],
     })
@@ -962,13 +1180,19 @@ fn interp_periodic_ring_v(ring: &[[f64; 2]], u: f64, u_per: f64) -> f64 {
     last[1] + (first[1] - last[1]) * t
 }
 
-fn fallback_tessellate_faces(
-    body: &Brep,
-    span: f64,
-) -> (Vec<Vec3>, Vec<[u32; 3]>, Vec<usize>, usize) {
+type FallbackTessellation = (
+    Vec<Vec3>,
+    Vec<[u32; 3]>,
+    Vec<std::ops::Range<usize>>,
+    Vec<usize>,
+    usize,
+);
+
+fn fallback_tessellate_faces(body: &Brep, span: f64) -> FallbackTessellation {
     let opts = mesh::MeshOptions::new((span / 600.).max(1e-4), 0.25);
     let mut positions = Vec::new();
     let mut triangles = Vec::new();
+    let mut face_ranges = Vec::new();
     let mut skipped = Vec::new();
     let mut total = 0usize;
 
@@ -1046,6 +1270,7 @@ fn fallback_tessellate_faces(
             let vb0 = interp_periodic_ring_v(&b, u_start, u_per);
             let a_higher_v = va0 > vb0;
             let flip = face.reversed ^ a_higher_v;
+            let tri_start = triangles.len();
             for i in 0..n {
                 let j = (i + 1) % n;
                 let (i0, i1, j0, j1) = (
@@ -1062,6 +1287,7 @@ fn fallback_tessellate_faces(
                     triangles.push([i1, j1, j0]);
                 }
             }
+            face_ranges.push(tri_start..triangles.len());
             continue;
         }
         // Largest absolute-area loop is the outer boundary; remaining loops are holes.
@@ -1118,6 +1344,7 @@ fn fallback_tessellate_faces(
             continue;
         }
         positions.extend(face_pts);
+        let tri_start = triangles.len();
         for [i, j, k] in local_tris {
             let tri = if face.reversed {
                 [base + i as u32, base + k as u32, base + j as u32]
@@ -1126,8 +1353,9 @@ fn fallback_tessellate_faces(
             };
             triangles.push(tri);
         }
+        face_ranges.push(tri_start..triangles.len());
     }
-    (positions, triangles, skipped, total)
+    (positions, triangles, face_ranges, skipped, total)
 }
 
 fn dedup_clips(clips: &[ClipPlane]) -> Result<Vec<ClipPlane>> {
@@ -2995,6 +3223,7 @@ mod tests {
                 Vec3::new(0., 1., 0.),
             ],
             triangles: vec![[0, 1, 2]],
+            face_ranges: std::iter::once(0..1).collect(),
             edge_segments: Vec::new(),
             warnings: vec!["preview fallback: test".into()],
         };
@@ -3458,7 +3687,9 @@ part "HoledFillet" {
         let model = evaluate(&parse(src).unwrap(), &BTreeMap::new()).unwrap();
         let brep = crate::step::build(&model).unwrap();
         let span = springrep::measure::bbox(&brep).diagonal();
-        let (verts, tris, skipped, total) = super::fallback_tessellate_faces(&brep, span);
+        let (verts, tris, face_ranges, skipped, total) =
+            super::fallback_tessellate_faces(&brep, span);
+        assert!(!face_ranges.is_empty());
         assert!(total >= 10);
         assert!(skipped.is_empty(), "unexpected skipped faces: {skipped:?}");
         assert!(!tris.is_empty());
@@ -4034,6 +4265,90 @@ part "HoledFillet" {
         assert!(
             hit_dash > 60 && hit_gap > 60,
             "curved hidden circle must be dashed (dash={hit_dash}, gap={hit_gap})"
+        );
+    }
+
+    #[test]
+    fn preview_mesh_emits_valid_unit_normals_and_edges() {
+        let part = parse(
+            r#"partdown 2
+part "MeshTest" {
+  sketch s on xy { r = rect(20, 10) - circle(d: 4) }
+  body = extrude(s, 6)
+}"#,
+        )
+        .unwrap();
+        let compiled = crate::compile(&part, &BTreeMap::new()).unwrap();
+        let preview = compiled.prepare_preview().unwrap();
+        let mesh = preview.mesh();
+        assert!(!mesh.positions.is_empty());
+        assert_eq!(mesh.positions.len(), mesh.normals.len());
+        assert_eq!(mesh.positions.len() % 3, 0);
+        assert!(!mesh.indices.is_empty());
+        assert_eq!(mesh.indices.len() % 3, 0);
+        assert!(!mesh.edges.is_empty());
+        assert_eq!(mesh.edges.len() % 6, 0);
+
+        let vcount = (mesh.positions.len() / 3) as u32;
+        assert!(mesh.indices.iter().all(|&i| i < vcount));
+        for n in mesh.normals.as_chunks::<3>().0 {
+            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            assert!((len - 1.0).abs() < 1e-4, "expected unit normal, got {len}");
+        }
+        // Distinct B-rep faces split shared corner vertices so planar caps keep
+        // exact +/-Z normals rather than averaging with vertical walls.
+        let top_normals = mesh
+            .positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(mesh.normals.as_chunks::<3>().0.iter())
+            .filter(|(p, n)| (p[2] - 6.0).abs() < 1e-3 && n[2] > 0.99)
+            .count();
+        assert!(top_normals >= 4, "expected crisp +Z top-face vertices");
+    }
+
+    #[test]
+    fn preview_mesh_welds_seam_across_cell_boundary_and_skips_nonfinite() {
+        use super::{Preview, Vec3};
+        // Two triangles in the same face meeting at x = 0.000009999 vs 0.000010001
+        // (straddling WELD_CELL = 1e-5) plus a degenerate NaN triangle that must be skipped.
+        let preview = Preview {
+            positions: vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(0.000009999, 0.0, 0.0),
+                Vec3::new(0.000009999, 0.0, 1.0),
+                Vec3::new(0.000010001, 0.0, 0.0),
+                Vec3::new(1.0, 0.5, 0.0),
+                Vec3::new(0.000010001, 0.0, 1.0),
+                Vec3::new(f64::NAN, 0.0, 0.0),
+            ],
+            triangles: vec![[0, 1, 2], [3, 4, 5], [0, 1, 6]],
+            face_ranges: Vec::new(), // also exercises empty face_ranges fallback
+            edge_segments: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let mesh = preview.mesh();
+        assert_eq!(mesh.indices.len(), 6, "NaN triangle should be skipped");
+        assert!(mesh.positions.iter().all(|v| v.is_finite()));
+        assert!(mesh.normals.iter().all(|v| v.is_finite()));
+        // Vertices 1 and 3 straddle the 1e-5 cell boundary and must share welded normals.
+        let seam_norms: Vec<[f32; 3]> = mesh
+            .positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(mesh.normals.as_chunks::<3>().0.iter())
+            .filter(|(p, _)| (p[0] - 1e-5).abs() < 1e-6 && p[2].abs() < 1e-6)
+            .map(|(_, &n)| n)
+            .collect();
+        assert_eq!(seam_norms.len(), 2);
+        let dot = seam_norms[0][0] * seam_norms[1][0]
+            + seam_norms[0][1] * seam_norms[1][1]
+            + seam_norms[0][2] * seam_norms[1][2];
+        assert!(
+            dot > 0.9999,
+            "seam normals should match across cell boundary, got dot={dot}"
         );
     }
 }

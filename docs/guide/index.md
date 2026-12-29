@@ -21,7 +21,9 @@ If your file starts with `partdown 2`, [build your first part](partdown-2/index.
 
 ## Try PartUp
 
-Follow the [installation instructions](https://github.com/pzfreo/partup#try-it-locally), then generate a small drilling jig from the bundled examples.
+Open the [**Live browser playground**](https://pzfreo.github.io/partup/playground/) to edit Partdown 2 and 3 models, drag live parameter sliders, inspect the interactive 3D B-rep view, and export STEP directly in your browser via WebAssembly (with WebMCP tool support).
+
+For local CLI use, follow the [installation instructions](https://github.com/pzfreo/partup#try-it-locally), then generate a small drilling jig from the bundled examples.
 
 ```sh
 partup example jig > jig.part

@@ -2,7 +2,7 @@
 
 **Compile Partdown text into STEP solids on your own machine.** PartUp is an independent Rust compiler for parametric parts and static assemblies. Change a dimension in a text file or on the command line, inspect the resulting geometry, and export a CAD model. Compilation runs locally without a cloud service.
 
-[**Documentation**](https://pzfreo.github.io/partup/) · [Partdown 2 reference](https://pzfreo.github.io/partup/partdown-2/reference/) · [Partdown 3 preview](docs/guide/partdown-3/index.md) · [Printable PDF](https://pzfreo.github.io/partup/partdown-2/partdown-2.pdf) · [124 runnable examples (ZIP)](https://pzfreo.github.io/partup/partdown-2/reference/examples.zip)
+[**Documentation**](https://pzfreo.github.io/partup/) · [**Live playground**](https://pzfreo.github.io/partup/playground/) · [Partdown 2 reference](https://pzfreo.github.io/partup/partdown-2/reference/) · [Partdown 3 preview](docs/guide/partdown-3/index.md) · [Printable PDF](https://pzfreo.github.io/partup/partdown-2/partdown-2.pdf) · [124 runnable examples (ZIP)](https://pzfreo.github.io/partup/partdown-2/reference/examples.zip)
 
 [![Rust CI](https://github.com/pzfreo/partup/actions/workflows/ci.yml/badge.svg)](https://github.com/pzfreo/partup/actions/workflows/ci.yml)
 [![Licence](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
@@ -332,9 +332,9 @@ Use `python3 tools/compatibility.py --offline DIR` with files numbered 0 through
 
 </details>
 
-CI checks the Rust library on `wasm32-unknown-unknown` with and without AP242. A browser API is not packaged yet.
+CI checks the Rust library on `wasm32-unknown-unknown` with and without AP242. For an interactive browser playground with a WebGL2 3D viewport, live parameter sliders, and client-side STEP export, see [web/README.md](web/README.md).
 
-For library use, start with [`parse`, `evaluate`, `export_step` and `export_ap242`](src/lib.rs). The [partup-ir crate](ir/src/lib.rs) holds the evaluated model and has no kernel dependencies.
+For library use, start with [`parse`, `evaluate`, `export_step`, `export_ap242` and `Preview::mesh`](src/lib.rs). The [partup-ir crate](ir/src/lib.rs) holds the evaluated model and has no kernel dependencies.
 
 ### Contributing
 
