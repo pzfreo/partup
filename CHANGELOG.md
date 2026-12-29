@@ -1,5 +1,13 @@
 # PartUp releases
 
+## 0.2.24
+
+- Preserved 3D and 2D `RATIONAL_B_SPLINE_CURVE` entities, `PCURVE` / `SURFACE_CURVE` trims on tolerant edges, and curved `B_SPLINE_SURFACE_WITH_KNOTS` shell geometry across STEP round-trips via `springrep@9d8041db` (`PCurve::Rational`, interior 9×9 NURBS healing movement guard, true-foot tolerant pcurve fitting with wrong-sheet guard), guarded `partition::partition` against splitting tolerant solids, and skipped geometry-only partitioning on zero-edit STEP passthroughs while keeping sibling `.part` wrapper partitioning intact ([#282](https://github.com/pzfreo/partup/issues/282), [#286](https://github.com/pzfreo/partup/pull/286)).
+- Eliminated direct face `offset(...)` hangs on high-face-count imported STEP solids by preserving untouched vertex/edge tolerances, pcurves, and `FaceMemo`s, validating only modified faces and AABB-overlapping pairs (`check_modified_to_first_in`), replacing `O(F²)`/`O(E²)` `through` scans with local `dirty` tracking and bounded collapse rounds, and wrapping `offset_faces` in a `12s` wall-clock deadline (`PARTUP_OFFSET_TIMEOUT_MS`, `wasm32`-clean) returning an explicit `E_MODEL` diagnostic suggesting `extrude(...)` or `cut(...)` on timeout ([#283](https://github.com/pzfreo/partup/issues/283), [#286](https://github.com/pzfreo/partup/pull/286)).
+- Fixed bounded NURBS/ruled face merging on cut and unioned multi-section lofts (`#278`), matched published STEP geometry for smooth multi-section cornered lofts, Partdown 2 path splines, flat-capped mitered strokes, and polygonal external spur gears (`#279`), added the WebAssembly browser playground with WebGL2 3D viewport, STEP export, WebMCP tools, and GitHub Pages hosting (`#281`), and configured automated cross-platform `manylinux`/macOS/Windows wheel + `sdist` PyPI publishing via Trusted Publishing (`#284`) ([#278](https://github.com/pzfreo/partup/pull/278), [#279](https://github.com/pzfreo/partup/pull/279), [#281](https://github.com/pzfreo/partup/pull/281), [#284](https://github.com/pzfreo/partup/pull/284)).
+
+The default CLI includes AP242 and `survey` (`quiddity` `0.7.4`) and keeps experimental features off.
+
 ## 0.2.23
 
 - Added local sharp-straight `edges(near:)` continuation recovery (`1.0 mm` endpoint overrun guard separate from `10 * tol::LINEAR` line precision) with located warnings reporting source `line:col`, requested coordinates, finite miss distance, edge ID/endpoints, and suggested on-edge midpoint across `fillet`, `chamfer`, variable fillets, asymmetric chamfers, and seam/prism fallbacks while keeping finite hits first and refusing off-line, smooth-seam, distant, and ambiguous collinear picks ([#273](https://github.com/pzfreo/partup/issues/273), [#277](https://github.com/pzfreo/partup/pull/277)).

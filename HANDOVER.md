@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.24
+
+Patch release from main through d067aae. See CHANGELOG.md for STEP rational-curve/2D-`PCURVE`/BSpline-shell fidelity and direct face `offset(...)` locality & bounded timeout (`#282`, `#283`, PR `#286`), bounded NURBS/ruled face merging (PR `#278`), multi-section loft / v2 spline / stroke / gear STEP parity (PR `#279`), WebAssembly browser playground with WebMCP & GitHub Pages hosting (PR `#281`), and automated PyPI Trusted Publishing (PR `#284`). The 0.3.0 milestone remains separate.
+
 ## STEP round-trip fidelity & direct face `offset(...)` performance (#282, #283, post-0.2.23)
 
 - **STEP rational curves, 2D `PCURVE`s, and `B_SPLINE_SURFACE` fidelity (`springrep@9d8041db`, `src/step.rs`, `src/step/partition.rs`, `#282`)**: Extended `springrep` with `PCurve::Rational { uv: Box<NurbsCurve> }` across topology, codec, Booleans, editing, and STEP I/O; updated `step::geometry::curve_2d` to read rational and degree `> 3` 2D B-spline pcurves; updated `step::topology::built` to keep tolerant file geometry when exact healing would downgrade 3D/2D rational curves or alter a `Surface::Nurbs`; added interior 9×9 UV sampling to `step::heal::movement` on adjusted NURBS surfaces; and updated `step::write::pcurve` / `Half::pcurve` to fit tolerant-edge pcurves against the true projected surface foot (with a wrong-sheet guard) instead of dropping `PCURVE`/`SURFACE_CURVE` entities. In PartUp, guarded `partition::partition` against splitting tolerant solids (`b.tolerant()`) and skipped geometry-only partitioning on zero-edit STEP passthroughs (`is_zero_edit_step_import`) while keeping sibling `.part` wrapper partitioning intact.
