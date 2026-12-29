@@ -2,7 +2,53 @@ name: Rust
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'README.md'
+      - 'CHANGELOG.md'
+      - 'HANDOVER.md'
+      - 'PROVENANCE.md'
+      - 'CLEAN_ROOM.md'
+      - 'AGENTS.md'
+      - 'LICENSE'
+      - 'mkdocs.yml'
+      - 'docs/compatibility.md'
+      - 'docs/language-audit.md'
+      - 'docs/place.md'
+      - 'docs/conformance.md'
+      - 'docs/springrep.md'
+      - 'docs/requirements.txt'
+      - 'docs/*.svg'
+      - 'docs/guide/index.md'
+      - 'docs/guide/partdown-2/*.md'
+      - 'docs/guide/partdown-2/partdown-2.pdf'
+      - 'docs/guide/partdown-3/**'
+      - 'web/**'
+      - '.github/workflows/pages.yml'
+      - '.github/workflows/wheels.yml'
   pull_request:
+    paths-ignore:
+      - 'README.md'
+      - 'CHANGELOG.md'
+      - 'HANDOVER.md'
+      - 'PROVENANCE.md'
+      - 'CLEAN_ROOM.md'
+      - 'AGENTS.md'
+      - 'LICENSE'
+      - 'mkdocs.yml'
+      - 'docs/compatibility.md'
+      - 'docs/language-audit.md'
+      - 'docs/place.md'
+      - 'docs/conformance.md'
+      - 'docs/springrep.md'
+      - 'docs/requirements.txt'
+      - 'docs/*.svg'
+      - 'docs/guide/index.md'
+      - 'docs/guide/partdown-2/*.md'
+      - 'docs/guide/partdown-2/partdown-2.pdf'
+      - 'docs/guide/partdown-3/**'
+      - 'web/**'
+      - '.github/workflows/pages.yml'
+      - '.github/workflows/wheels.yml'
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
