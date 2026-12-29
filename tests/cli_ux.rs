@@ -373,6 +373,268 @@ part "Live" {
 }
 
 #[test]
+fn watch_mode_enforces_checks_and_refuses_overwrite_without_force() {
+    let d = TempDir::new("cli-ux-watch-guards");
+    d.write(
+        "guarded.part",
+        r#"partdown 2
+part "Guarded" {
+    sketch s on xy { a = rect(40, 20) }
+    body = extrude(s, 6)
+    check size.x <= 10 mm
+}
+"#,
+    );
+
+    // 1. Pre-existing output without --force must exit immediately with E_EXISTS and preserve file.
+    d.write("existing.step", "keep");
+    let refuse = partup_bin()
+        .current_dir(d.path())
+        .args([
+            "build",
+            "guarded.part",
+            "--watch",
+            "-o",
+            "existing.step",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(refuse.status.code(), Some(1), "{refuse:?}");
+    let refuse_json: Value = serde_json::from_slice(&refuse.stdout).unwrap();
+    assert_eq!(refuse_json["errors"][0]["code"], "E_EXISTS");
+    assert_eq!(fs::read_to_string(d.join("existing.step")).unwrap(), "keep");
+
+    // 2. Direct STEP input on non-render --watch exits immediately instead of hanging.
+    let bad_step = partup_bin()
+        .current_dir(d.path())
+        .args(["build", "existing.step", "--watch", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(bad_step.status.code(), Some(1), "{bad_step:?}");
+    let bad_step_json: Value = serde_json::from_slice(&bad_step.stdout).unwrap();
+    assert_eq!(bad_step_json["errors"][0]["code"], "E_INPUT");
+
+    // 3. Failing `check` in `build --watch` must report ok=false and NOT write STEP output,
+    //    then write STEP once the check passes on the next save.
+    let mut child = partup_bin()
+        .current_dir(d.path())
+        .args(["build", "guarded.part", "--watch", "--json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel::<String>();
+    thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+
+    let ev1: Value =
+        serde_json::from_str(&rx.recv_timeout(Duration::from_secs(15)).unwrap()).unwrap();
+    assert_eq!(ev1["cycle"], 1);
+    assert_eq!(
+        ev1["ok"], false,
+        "failing check must fail build --watch: {ev1}"
+    );
+    assert!(
+        !d.join("guarded.step").exists(),
+        "build --watch must not write STEP when declared checks fail"
+    );
+
+    d.write(
+        "guarded.part",
+        r#"partdown 2
+part "Guarded" {
+    sketch s on xy { a = rect(40, 20) }
+    body = extrude(s, 6)
+    check size.x <= 50 mm
+}
+"#,
+    );
+    let ev2: Value =
+        serde_json::from_str(&rx.recv_timeout(Duration::from_secs(15)).unwrap()).unwrap();
+    assert_eq!(ev2["cycle"], 2);
+    assert_eq!(ev2["ok"], true, "{ev2}");
+    assert!(d.join("guarded.step").exists());
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn review_regressions_typos_new_and_completions_behavior() {
+    let d = TempDir::new("cli-ux-review");
+    d.write(
+        "my jig.part",
+        "partdown 2\npart \"Jig\" {\n  param pitch: length = 20 in 16..30 \"Hole pitch\"\n  sketch s on xy { a = rect(pitch, 12) }\n  b = extrude(s, 4)\n}\n",
+    );
+    d.write("ignore.txt", "not a part");
+    fs::create_dir(d.join("subdir")).unwrap();
+
+    // Repeated flag & unknown short flag must NOT emit bogus did-you-mean hints.
+    let rep = partup_bin()
+        .current_dir(d.path())
+        .args(["build", "my jig.part", "--force", "--force"])
+        .output()
+        .unwrap();
+    assert_eq!(rep.status.code(), Some(2));
+    let rep_err = String::from_utf8(rep.stderr).unwrap();
+    assert!(!rep_err.contains("did you mean"), "{rep_err}");
+
+    let short = partup_bin()
+        .current_dir(d.path())
+        .args(["check", "my jig.part", "-x"])
+        .output()
+        .unwrap();
+    assert_eq!(short.status.code(), Some(2));
+    let short_err = String::from_utf8(short.stderr).unwrap();
+    assert!(!short_err.contains("did you mean"), "{short_err}");
+
+    // `partup help help` succeeds cleanly.
+    let hh = partup_bin().args(["help", "help"]).output().unwrap();
+    assert!(hh.status.success(), "{hh:?}");
+
+    // `partup new` on a directory reports non-regular file (NOT --force hint).
+    let new_dir = partup_bin()
+        .current_dir(d.path())
+        .args(["new", "subdir"])
+        .output()
+        .unwrap();
+    assert_eq!(new_dir.status.code(), Some(1));
+    let new_dir_err = String::from_utf8(new_dir.stderr).unwrap();
+    assert!(new_dir_err.contains("non-regular file"), "{new_dir_err}");
+    assert!(!new_dir_err.contains("--force"), "{new_dir_err}");
+
+    // `partup new --from jgi` returns exit 2 with typo suggestion (matching `partup example`).
+    let bad_from = partup_bin()
+        .current_dir(d.path())
+        .args(["new", "out.part", "--from", "jgi"])
+        .output()
+        .unwrap();
+    assert_eq!(bad_from.status.code(), Some(2));
+    let bad_from_err = String::from_utf8(bad_from.stderr).unwrap();
+    assert!(
+        bad_from_err.contains("did you mean 'jig'?"),
+        "{bad_from_err}"
+    );
+
+    // Verify generated Zsh, Fish, and PowerShell structural fixes.
+    let zsh_script = String::from_utf8(
+        partup_bin()
+            .args(["completions", "zsh"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert!(zsh_script.contains("${words[@]:1}"), "zsh off-by-one slice");
+    assert!(
+        zsh_script.contains("'(-o --output)'{-o,--output}'["),
+        "zsh brace expansion for -o/--output"
+    );
+    assert!(
+        zsh_script.contains("'(-w --watch)'{-w,--watch}'["),
+        "zsh brace expansion for -w/--watch"
+    );
+    assert!(zsh_script.contains("(( $+functions[compdef] ))"));
+
+    let fish_script = String::from_utf8(
+        partup_bin()
+            .args(["completions", "fish"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert!(fish_script.contains("test (count $tokens) -ge 3"));
+    assert!(fish_script.contains("-l view -x -a"));
+    assert!(fish_script.contains("-l set -x -a '(__partup_complete_params)'"));
+
+    let ps_script = String::from_utf8(
+        partup_bin()
+            .args(["completions", "powershell"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert!(ps_script.contains("$tokens.Count -ge 3"));
+    assert!(ps_script.contains("Test-Path -LiteralPath"));
+    assert!(ps_script.contains("$cmd -eq 'help'"));
+
+    // Empirically verify Bash completion with extglob OFF, spaces in filename, and dynamic --set.
+    let bash_script = String::from_utf8(
+        partup_bin()
+            .args(["completions", "bash"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert!(!bash_script.contains("@("), "bash must not rely on extglob");
+    let bin_dir = std::path::Path::new(env!("CARGO_BIN_EXE_partup"))
+        .parent()
+        .unwrap();
+    let path_env = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    if let Ok(bash_out) = Command::new("bash")
+        .current_dir(d.path())
+        .env("PATH", &path_env)
+        .args([
+            "-c",
+            &format!(
+                "shopt -u extglob\n{bash_script}\n\
+                 COMP_WORDS=(partup build '')\nCOMP_CWORD=2\n_partup_completions\n\
+                 printf 'FILES:%s\\n' \"${{COMPREPLY[*]}}\"\n\
+                 COMP_WORDS=(partup build 'my jig.part' --set '')\nCOMP_CWORD=4\n_partup_completions\n\
+                 printf 'PARAMS:%s\\n' \"${{COMPREPLY[*]}}\""
+            ),
+        ])
+        .output()
+    {
+        assert!(bash_out.status.success(), "{bash_out:?}");
+        let out = String::from_utf8(bash_out.stdout).unwrap();
+        assert!(out.contains("my jig.part"), "bash file completion failed: {out}");
+        assert!(!out.contains("ignore.txt"), "bash leaked non-.part file: {out}");
+        assert!(out.contains("PARAMS:pitch="), "bash dynamic --set failed: {out}");
+    }
+
+    // Empirically verify Zsh completion loads without compinit and finds `my jig.part` in _partup_params.
+    if let Ok(zsh_out) = Command::new("zsh")
+        .current_dir(d.path())
+        .env("PATH", &path_env)
+        .args([
+            "-fc",
+            &format!(
+                "{zsh_script}\n\
+                 _describe() {{ print -l -- \"${{(@P)4}}\"; }}\n\
+                 _message() {{ print -r -- \"MSG:$1\"; }}\n\
+                 words=(build 'my jig.part' --set '')\n\
+                 _partup_params"
+            ),
+        ])
+        .output()
+    {
+        assert!(zsh_out.status.success(), "{zsh_out:?}");
+        let out = String::from_utf8(zsh_out.stdout).unwrap();
+        assert!(
+            out.contains("pitch=:"),
+            "zsh dynamic --set failed to find params: {out}"
+        );
+    }
+}
+
+#[test]
 fn watch_mode_rebuilds_when_imported_sibling_changes() {
     let d = TempDir::new("cli-ux-watch-import");
     d.write(

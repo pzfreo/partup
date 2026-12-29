@@ -128,6 +128,8 @@ pub fn levenshtein(a: &str, b: &str) -> usize {
 }
 
 /// Return the closest candidate to `input` within a conservative edit threshold.
+/// Never echoes an exact identical string and never fuzzy-matches unrelated
+/// 2-character short flags (`-x` -> `-h`).
 pub fn did_you_mean<'a>(
     input: &str,
     candidates: impl IntoIterator<Item = &'a str>,
@@ -138,6 +140,7 @@ pub fn did_you_mean<'a>(
     }
     let needle_lc = needle.to_ascii_lowercase();
     let needle_len = needle_lc.chars().count();
+    let short_flag = needle.starts_with('-') && !needle.starts_with("--") && needle_len == 2;
     let max_dist = match needle_len {
         0..=1 => return None,
         2..=3 => 1,
@@ -146,10 +149,17 @@ pub fn did_you_mean<'a>(
     };
     let mut best: Option<(&'a str, usize)> = None;
     for cand in candidates {
+        if cand == needle {
+            // Exact identical match (e.g. a repeated or mutually exclusive flag) is not a typo.
+            return None;
+        }
         let cand_lc = cand.to_ascii_lowercase();
         if cand_lc == needle_lc {
-            // Exact case-only match (e.g. "Build" -> "build") is always the best hint.
+            // Case-only match (e.g. "Build" -> "build", "-v" -> "-V") is always the best hint.
             return Some(cand);
+        }
+        if short_flag {
+            continue;
         }
         let dist = levenshtein(&needle_lc, &cand_lc);
         if dist <= max_dist && dist < needle_len {
@@ -207,10 +217,12 @@ pub fn format_source_snippet_from_str(
     if line == 0 {
         return None;
     }
-    let raw_line = source.lines().nth(line - 1)?;
-    // Strip trailing '\r' if CRLF, and expand tabs to 4 spaces consistently for display + caret.
+    // Use `split('\n')` rather than `lines()` so EOF errors on a trailing blank line still render.
+    let raw_line = source.split('\n').nth(line - 1)?;
+    // Strip trailing '\r' if CRLF, expand tabs to 4 spaces, and neutralize control chars
+    // so untrusted source files cannot inject raw terminal escape sequences.
     let raw_line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-    let mut display_line = String::with_capacity(raw_line.len());
+    let mut display_chars: Vec<char> = Vec::with_capacity(raw_line.len().min(512));
     let mut caret_col = 0usize;
     let target_char_idx = column.saturating_sub(1);
     let mut char_idx = 0usize;
@@ -219,22 +231,43 @@ pub fn format_source_snippet_from_str(
             caret_col += if ch == '\t' { 4 } else { 1 };
         }
         if ch == '\t' {
-            display_line.push_str("    ");
+            display_chars.extend([' ', ' ', ' ', ' ']);
+        } else if ch.is_control() {
+            display_chars.push(' ');
         } else {
-            display_line.push(ch);
+            display_chars.push(ch);
         }
         char_idx += 1;
     }
     if target_char_idx > char_idx {
-        caret_col = display_line.chars().count();
+        caret_col = display_chars.len();
     }
+
+    // Window very long single-line inputs around the caret so stderr stays readable.
+    const MAX_WINDOW: usize = 140;
+    let (display_line, display_caret) = if display_chars.len() > MAX_WINDOW {
+        let half = MAX_WINDOW / 2;
+        let start = caret_col
+            .saturating_sub(half)
+            .min(display_chars.len().saturating_sub(MAX_WINDOW));
+        let end = (start + MAX_WINDOW).min(display_chars.len());
+        let prefix = if start > 0 { "..." } else { "" };
+        let suffix = if end < display_chars.len() { "..." } else { "" };
+        let slice: String = display_chars[start..end].iter().collect();
+        (
+            format!("{prefix}{slice}{suffix}"),
+            caret_col.saturating_sub(start) + prefix.len(),
+        )
+    } else {
+        (display_chars.into_iter().collect(), caret_col)
+    };
 
     let line_num = line.to_string();
     let pad = " ".repeat(line_num.len());
     let pipe = style.cyan("|");
     let num_styled = style.cyan(&line_num);
     let caret = style.bold_red("^");
-    let spaces = " ".repeat(caret_col);
+    let spaces = " ".repeat(display_caret);
 
     Some(format!(
         "  {pad} {pipe}\n  {num_styled} {pipe} {display_line}\n  {pad} {pipe} {spaces}{caret}"
@@ -262,6 +295,37 @@ mod tests {
         assert_eq!(did_you_mean("completins", cmds), Some("completions"));
         assert_eq!(did_you_mean("zzzzzzzz", cmds), None);
         assert_eq!(did_you_mean("a", cmds), None);
+        // Never echo an exact identical match (e.g. repeated/conflicting flag).
+        assert_eq!(did_you_mean("build", cmds), None);
+        let flags = ["--force", "--edges", "--no-edges", "--help", "-h", "-V"];
+        assert_eq!(did_you_mean("--force", flags), None);
+        // Never fuzzy-match unrelated 2-char short flags to `-h`, but do allow case-only `-v` -> `-V`.
+        assert_eq!(did_you_mean("-x", flags), None);
+        assert_eq!(did_you_mean("-v", flags), Some("-V"));
+    }
+
+    #[test]
+    fn source_snippet_handles_eof_control_chars_and_long_lines() {
+        // EOF trailing blank line (line 3 after trailing '\n') still renders a snippet.
+        let eof =
+            format_source_snippet_from_str("partdown 2\npart \"A\" {\n", 3, 1, Style::plain())
+                .expect("EOF line snippet");
+        assert!(eof.contains("  3 | "), "{eof}");
+        assert!(eof.contains("    | ^"), "{eof}");
+
+        // Control characters (including raw ANSI ESC) are neutralized.
+        let escaped =
+            format_source_snippet_from_str("part \"\x1b[31mred\"", 1, 6, Style::plain()).unwrap();
+        assert!(!escaped.contains('\x1b'), "{escaped:?}");
+
+        // Long single-line source is windowed around the caret instead of dumping unbounded output.
+        let long = format!("{}X{}", "a".repeat(300), "b".repeat(300));
+        let win = format_source_snippet_from_str(&long, 1, 301, Style::plain()).unwrap();
+        let lines: Vec<&str> = win.lines().collect();
+        assert!(lines[1].len() < 180, "expected windowed line: {}", lines[1]);
+        assert!(lines[1].contains("..."), "expected ellipses: {}", lines[1]);
+        let caret_pos = lines[2].find('^').unwrap();
+        assert_eq!(lines[1].as_bytes()[caret_pos], b'X');
     }
 
     #[test]

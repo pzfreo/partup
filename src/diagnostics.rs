@@ -6,7 +6,7 @@ pub fn diagnostic(file: &Path, code: &str, message: impl ToString) -> Failure {
         json!({"file":file.to_string_lossy(),"code":code,"message":message.to_string(),"line":null,"column":null}),
     ]
 }
-fn is_single_normal_filename(name: &str) -> bool {
+pub(crate) fn is_single_normal_filename(name: &str) -> bool {
     let mut components = Path::new(name).components();
     matches!(components.next(), Some(std::path::Component::Normal(_)))
         && components.next().is_none()
@@ -159,6 +159,10 @@ fn from_error(file: &Path, source: &str, code: &str, err: &partup::Error) -> Val
 }
 
 pub fn print_error_human(d: &Value) {
+    print_error_human_with_source(d, None);
+}
+
+pub fn print_error_human_with_source(d: &Value, loaded_source: Option<(&Path, &str)>) {
     let style = crate::cli_style::Style::stderr();
     let file = d["file"].as_str().unwrap_or_default();
     let message = d["message"].as_str().unwrap_or_default();
@@ -168,15 +172,27 @@ pub fn print_error_human(d: &Value) {
     } else {
         let loc = format!("{file}:{}:{}", d["line"], d["column"]);
         eprintln!("{err_label} {}: {message}", style.bold(&loc));
-        if let (Some(line), Some(col)) = (d["line"].as_u64(), d["column"].as_u64())
-            && let Some(snippet) = crate::cli_style::format_source_snippet(
-                Path::new(file),
-                line as usize,
-                col as usize,
-                style,
-            )
-        {
-            eprintln!("{snippet}");
+        if let (Some(line), Some(col)) = (d["line"].as_u64(), d["column"].as_u64()) {
+            let file_path = Path::new(file);
+            let snippet = match loaded_source {
+                Some((loaded_path, src)) if loaded_path == file_path => {
+                    crate::cli_style::format_source_snippet_from_str(
+                        src,
+                        line as usize,
+                        col as usize,
+                        style,
+                    )
+                }
+                _ => crate::cli_style::format_source_snippet(
+                    file_path,
+                    line as usize,
+                    col as usize,
+                    style,
+                ),
+            };
+            if let Some(snippet) = snippet {
+                eprintln!("{snippet}");
+            }
         }
     }
     if let Some(nearest) = d.get("nearest").and_then(|v| v.as_array()) {

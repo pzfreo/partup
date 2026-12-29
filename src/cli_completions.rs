@@ -4,6 +4,10 @@
 use crate::cli_style::{Style, did_you_mean_suffix};
 use std::{collections::BTreeMap, fmt::Write as _, fs, path::Path};
 
+/// Maximum file size (2 MiB) read during shell parameter tab-completion so
+/// huge files or FIFOs can never stall or OOM an interactive shell prompt.
+const MAX_COMPLETE_FILE_BYTES: u64 = 2 * 1024 * 1024;
+
 pub const SHELLS: &[&str] = &["bash", "zsh", "fish", "powershell"];
 
 pub const VIEWS: &[&str] = &[
@@ -710,7 +714,8 @@ fn generate_bash(examples: &[&str], docs_topics: &[&str]) -> String {
          \n\
          _partup_find_input_file() {{\n\
              local i w\n\
-             for ((i = 2; i < COMP_CWORD; i++)); do\n\
+             for ((i = 2; i < ${{#COMP_WORDS[@]}}; i++)); do\n\
+                 [[ $i -eq $COMP_CWORD ]] && continue\n\
                  w=\"${{COMP_WORDS[i]}}\"\n\
                  case \"$w\" in\n\
                      -*) continue ;;\n\
@@ -725,12 +730,43 @@ fn generate_bash(examples: &[&str], docs_topics: &[&str]) -> String {
              return 1\n\
          }}\n\
          \n\
+         _partup_complete_files() {{\n\
+             local mode=\"$1\" cur=\"$2\" item\n\
+             COMPREPLY=()\n\
+             while IFS= read -r item; do\n\
+                 if [[ -d \"$item\" ]]; then\n\
+                     COMPREPLY+=(\"$item\")\n\
+                     continue\n\
+                 fi\n\
+                 case \"$mode\" in\n\
+                     all)\n\
+                         COMPREPLY+=(\"$item\")\n\
+                         ;;\n\
+                     part)\n\
+                         case \"$item\" in\n\
+                             *.part|*.asm|*.part.txt|*.asm.txt) COMPREPLY+=(\"$item\") ;;\n\
+                         esac\n\
+                         ;;\n\
+                     model)\n\
+                         case \"$item\" in\n\
+                             *.part|*.asm|*.part.txt|*.asm.txt|*.step|*.stp) COMPREPLY+=(\"$item\") ;;\n\
+                         esac\n\
+                         ;;\n\
+                     step)\n\
+                         case \"$item\" in\n\
+                             *.step|*.stp) COMPREPLY+=(\"$item\") ;;\n\
+                         esac\n\
+                         ;;\n\
+                 esac\n\
+             done < <(compgen -f -- \"$cur\")\n\
+         }}\n\
+         \n\
          _partup_completions() {{\n\
-             local cur prev cmd\n\
+             local cur prev cmd item\n\
              cur=\"${{COMP_WORDS[COMP_CWORD]}}\"\n\
              prev=\"${{COMP_WORDS[COMP_CWORD-1]}}\"\n\
              if [[ $COMP_CWORD -eq 1 ]]; then\n\
-                 COMPREPLY=( $(compgen -W \"{cmds} --help --version\" -- \"$cur\") )\n\
+                 COMPREPLY=( $(compgen -W \"{cmds} --help -h --version -V\" -- \"$cur\") )\n\
                  return 0\n\
              fi\n\
              cmd=\"${{COMP_WORDS[1]}}\"\n\
@@ -744,20 +780,23 @@ fn generate_bash(examples: &[&str], docs_topics: &[&str]) -> String {
                      return 0\n\
                      ;;\n\
                  --set)\n\
-                     local src params\n\
+                     local src\n\
+                     COMPREPLY=()\n\
                      src=\"$(_partup_find_input_file)\"\n\
                      if [[ -n \"$src\" ]]; then\n\
-                         params=\"$(partup __complete-params \"$src\" --names-only 2>/dev/null)\"\n\
-                         if [[ -n \"$params\" ]]; then\n\
-                             compopt -o nospace 2>/dev/null\n\
-                             COMPREPLY=( $(compgen -W \"$params\" -- \"$cur\") )\n\
-                             return 0\n\
-                         fi\n\
+                         compopt -o nospace 2>/dev/null\n\
+                         while IFS= read -r item; do\n\
+                             [[ \"$item\" == \"$cur\"* ]] && COMPREPLY+=(\"$item\")\n\
+                         done < <(partup __complete-params \"$src\" --names-only 2>/dev/null)\n\
                      fi\n\
                      return 0\n\
                      ;;\n\
                  -o|--output|--render|--socket)\n\
-                     COMPREPLY=( $(compgen -f -- \"$cur\") )\n\
+                     _partup_complete_files all \"$cur\"\n\
+                     return 0\n\
+                     ;;\n\
+                 --clip|--focus|--radius|--box|--mm-per-px|--slices|--near|--part|--min-wall|--min-fillet|--max-solids|--tolerance|--max-move|--max-import-bytes|--max-cache-mb|--idle-secs|--uuid-namespace)\n\
+                     COMPREPLY=()\n\
                      return 0\n\
                      ;;\n\
              esac\n\
@@ -767,15 +806,15 @@ fn generate_bash(examples: &[&str], docs_topics: &[&str]) -> String {
                      return 0\n\
                      ;;\n\
                  example)\n\
-                     COMPREPLY=( $(compgen -W \"{exs} --help\" -- \"$cur\") )\n\
+                     COMPREPLY=( $(compgen -W \"{exs} --help -h\" -- \"$cur\") )\n\
                      return 0\n\
                      ;;\n\
                  docs)\n\
-                     COMPREPLY=( $(compgen -W \"{topics} --json --help\" -- \"$cur\") )\n\
+                     COMPREPLY=( $(compgen -W \"{topics} --json --help -h\" -- \"$cur\") )\n\
                      return 0\n\
                      ;;\n\
                  completions)\n\
-                     COMPREPLY=( $(compgen -W \"{shells} --help\" -- \"$cur\") )\n\
+                     COMPREPLY=( $(compgen -W \"{shells} --help -h\" -- \"$cur\") )\n\
                      return 0\n\
                      ;;"
     );
@@ -792,15 +831,6 @@ fn generate_bash(examples: &[&str], docs_topics: &[&str]) -> String {
             }
         }
         let flags_str = flag_words.join(" ");
-        let file_pattern = match cmd.positional {
-            PositionalKind::PartOrAsm => "*.@(part|asm)",
-            PositionalKind::AnyModel | PositionalKind::TwoModels => "*.@(part|asm|step|stp)",
-            PositionalKind::StepOnly => "*.@(step|stp)",
-            PositionalKind::None | PositionalKind::NewFile => "",
-            PositionalKind::ExampleName
-            | PositionalKind::DocsTopics
-            | PositionalKind::ShellName => "",
-        };
         let _ = writeln!(
             s,
             "        {})\n\
@@ -809,13 +839,28 @@ fn generate_bash(examples: &[&str], docs_topics: &[&str]) -> String {
              else",
             cmd.name
         );
-        if file_pattern.is_empty() {
-            let _ = writeln!(s, "                COMPREPLY=( $(compgen -f -- \"$cur\") )");
-        } else {
-            let _ = writeln!(
-                s,
-                "                COMPREPLY=( $(compgen -f -X '!{file_pattern}' -- \"$cur\") $(compgen -d -- \"$cur\") )"
-            );
+        match cmd.positional {
+            PositionalKind::PartOrAsm => {
+                let _ = writeln!(s, "                _partup_complete_files part \"$cur\"");
+            }
+            PositionalKind::AnyModel | PositionalKind::TwoModels => {
+                let _ = writeln!(s, "                _partup_complete_files model \"$cur\"");
+            }
+            PositionalKind::StepOnly => {
+                let _ = writeln!(s, "                _partup_complete_files step \"$cur\"");
+            }
+            PositionalKind::NewFile => {
+                let _ = writeln!(s, "                _partup_complete_files all \"$cur\"");
+            }
+            PositionalKind::None
+            | PositionalKind::ExampleName
+            | PositionalKind::DocsTopics
+            | PositionalKind::ShellName => {
+                let _ = writeln!(
+                    s,
+                    "                COMPREPLY=( $(compgen -W \"{flags_str}\" -- \"$cur\") )"
+                );
+            }
         }
         let _ = writeln!(s, "            fi\n            return 0\n            ;;");
     }
@@ -851,9 +896,9 @@ fn generate_zsh(examples: &[&str], docs_topics: &[&str]) -> String {
          #   or save to a directory in $fpath as _partup\n\
          \n\
          _partup_params() {{\n\
-             local w src line name desc\n\
+             local w src name desc\n\
              local -a items\n\
-             for w in \"${{words[@]:2}}\"; do\n\
+             for w in \"${{words[@]:1}}\"; do\n\
                  case \"$w\" in\n\
                      -*) continue ;;\n\
                      *.part|*.asm|*.part.txt|*.asm.txt)\n\
@@ -945,7 +990,7 @@ fn generate_zsh(examples: &[&str], docs_topics: &[&str]) -> String {
             if let Some(short) = f.short {
                 let _ = writeln!(
                     s,
-                    "                                '{repeat}({short} {}){{{short},{}}}[{desc}]{val_spec}' \\",
+                    "                                '({short} {})'{repeat}{{{short},{}}}'[{desc}]{val_spec}' \\",
                     f.long, f.long
                 );
             } else {
@@ -966,7 +1011,7 @@ fn generate_zsh(examples: &[&str], docs_topics: &[&str]) -> String {
             PositionalKind::AnyModel => {
                 let _ = writeln!(
                     s,
-                    "                                '1:model:_files -g \"*.(part|asm|step|stp)\"'"
+                    "                                '1:model:_files -g \"*.(part|asm|part.txt|asm.txt|step|stp)\"'"
                 );
             }
             PositionalKind::StepOnly => {
@@ -978,8 +1023,8 @@ fn generate_zsh(examples: &[&str], docs_topics: &[&str]) -> String {
             PositionalKind::TwoModels => {
                 let _ = writeln!(
                     s,
-                    "                                '1:first model:_files -g \"*.(part|asm|step|stp)\"' \\\n\
-                                                     '2:second model:_files -g \"*.(part|asm|step|stp)\"'"
+                    "                                '1:first model:_files -g \"*.(part|asm|part.txt|asm.txt|step|stp)\"' \\\n\
+                                                     '2:second model:_files -g \"*.(part|asm|part.txt|asm.txt|step|stp)\"'"
                 );
             }
             PositionalKind::NewFile => {
@@ -1004,7 +1049,7 @@ fn generate_zsh(examples: &[&str], docs_topics: &[&str]) -> String {
          \n\
          if [[ \"${{funcstack[1]}}\" == \"_partup\" ]]; then\n\
              _partup \"$@\"\n\
-         else\n\
+         elif (( $+functions[compdef] )); then\n\
              compdef _partup partup\n\
          fi"
     );
@@ -1029,11 +1074,14 @@ fn generate_fish(examples: &[&str], docs_topics: &[&str]) -> String {
          #   or: partup completions fish > ~/.config/fish/completions/partup.fish\n\
          \n\
          function __partup_complete_params\n\
-             set -l tokens (commandline -opc)\n\
-             for tok in $tokens[3..-1]\n\
-                 if string match -qr '\\.(part|asm)(\\.txt)?$' -- $tok; and test -f $tok\n\
-                     partup __complete-params $tok 2>/dev/null\n\
-                     return 0\n\
+             set -l tokens (commandline -xp 2>/dev/null; or commandline -opc)\n\
+             if test (count $tokens) -ge 3\n\
+                 for raw in $tokens[3..-1]\n\
+                     set -l tok (string trim -c \"\\\"'\" -- $raw)\n\
+                     if string match -qr '\\.(part|asm)(\\.txt)?$' -- $tok; and test -f $tok\n\
+                         partup __complete-params $tok 2>/dev/null\n\
+                         return 0\n\
+                     end\n\
                  end\n\
              end\n\
          end\n\
@@ -1092,10 +1140,10 @@ fn generate_fish(examples: &[&str], docs_topics: &[&str]) -> String {
             let value_part = match f.value {
                 ValueKind::None => String::new(),
                 ValueKind::Path => " -r -F".to_owned(),
-                ValueKind::View => format!(" -r -a '{views}'"),
-                ValueKind::Example => format!(" -r -a '{exs}'"),
-                ValueKind::ParamSet => " -r -a '(__partup_complete_params)'".to_owned(),
-                ValueKind::Number | ValueKind::String => " -r".to_owned(),
+                ValueKind::View => format!(" -x -a '{views}'"),
+                ValueKind::Example => format!(" -x -a '{exs}'"),
+                ValueKind::ParamSet => " -x -a '(__partup_complete_params)'".to_owned(),
+                ValueKind::Number | ValueKind::String => " -x".to_owned(),
             };
             let _ = writeln!(
                 s,
@@ -1140,7 +1188,10 @@ fn generate_powershell(examples: &[&str], docs_topics: &[&str]) -> String {
          \n\
          Register-ArgumentCompleter -Native -CommandName partup -ScriptBlock {{\n\
              param($wordToComplete, $commandAst, $cursorPosition)\n\
-             $tokens = $commandAst.CommandElements | ForEach-Object {{ $_.ToString() }}\n\
+             $elements = @($commandAst.CommandElements)\n\
+             $tokens = @($elements | ForEach-Object {{\n\
+                 if ($_ -is [System.Management.Automation.Language.StringConstantExpressionAst]) {{ $_.Value }} else {{ $_.ToString() }}\n\
+             }})\n\
              $commands = @("
     );
     for cmd in COMMANDS {
@@ -1155,21 +1206,38 @@ fn generate_powershell(examples: &[&str], docs_topics: &[&str]) -> String {
         s,
         "        @{{ Name = 'help'; Desc = 'Show help for a command' }}\n\
              )\n\
+             $topLevel = @($commands) + @(\n\
+                 @{{ Name = '--help'; Desc = 'Show help' }},\n\
+                 @{{ Name = '-h'; Desc = 'Show help' }},\n\
+                 @{{ Name = '--version'; Desc = 'Show version' }},\n\
+                 @{{ Name = '-V'; Desc = 'Show version' }}\n\
+             )\n\
              if ($tokens.Count -le 2 -and ($tokens.Count -eq 1 -or $wordToComplete -ne '')) {{\n\
-                 $commands | Where-Object {{ $_.Name -like \"$wordToComplete*\" }} | ForEach-Object {{\n\
+                 $topLevel | Where-Object {{ $_.Name -like \"$wordToComplete*\" }} | ForEach-Object {{\n\
                      [System.Management.Automation.CompletionResult]::new($_.Name, $_.Name, 'ParameterValue', $_.Desc)\n\
                  }}\n\
                  return\n\
              }}\n\
              $cmd = $tokens[1]\n\
-             $prev = if ($wordToComplete -eq '') {{ $tokens[-1] }} elseif ($tokens.Count -ge 2) {{ $tokens[-2] }} else {{ '' }}\n\
+             $prev = ''\n\
+             for ($i = 0; $i -lt $elements.Count; $i++) {{\n\
+                 if ($elements[$i].Extent.EndOffset -lt $cursorPosition) {{\n\
+                     $prev = $tokens[$i]\n\
+                 }}\n\
+             }}\n\
+             if ($cmd -eq 'help' -and -not $wordToComplete.StartsWith('-')) {{\n\
+                 $commands | Where-Object {{ $_.Name -like \"$wordToComplete*\" }} | ForEach-Object {{\n\
+                     [System.Management.Automation.CompletionResult]::new($_.Name, $_.Name, 'ParameterValue', $_.Desc)\n\
+                 }}\n\
+                 return\n\
+             }}\n\
              if ($prev -eq '--view') {{\n\
                  @({views}) | Where-Object {{ $_ -like \"$wordToComplete*\" }} | ForEach-Object {{\n\
                      [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', \"View preset $_\")\n\
                  }}\n\
                  return\n\
              }}\n\
-             if ($prev -eq '--from' -or $cmd -eq 'example') {{\n\
+             if ($prev -eq '--from' -or ($cmd -eq 'example' -and -not $wordToComplete.StartsWith('-'))) {{\n\
                  @({exs}) | Where-Object {{ $_ -like \"$wordToComplete*\" }} | ForEach-Object {{\n\
                      [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', \"Bundled example $_\")\n\
                  }}\n\
@@ -1181,14 +1249,16 @@ fn generate_powershell(examples: &[&str], docs_topics: &[&str]) -> String {
                  }}\n\
                  return\n\
              }}\n\
-             if ($cmd -eq 'completions') {{\n\
+             if ($cmd -eq 'completions' -and -not $wordToComplete.StartsWith('-')) {{\n\
                  @({shells}) | Where-Object {{ $_ -like \"$wordToComplete*\" }} | ForEach-Object {{\n\
                      [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', \"Shell $_\")\n\
                  }}\n\
                  return\n\
              }}\n\
-             if ($prev -eq '--set') {{\n\
-                 $src = $tokens[2..($tokens.Count - 1)] | Where-Object {{ $_ -match '\\.(part|asm)(\\.txt)?$' -and (Test-Path $_) }} | Select-Object -First 1\n\
+             if ($prev -eq '--set' -and $tokens.Count -ge 3) {{\n\
+                 $src = $tokens[2..($tokens.Count - 1)] | Where-Object {{\n\
+                     $_ -match '\\.(part|asm)(\\.txt)?$' -and (Test-Path -LiteralPath $_ -PathType Leaf)\n\
+                 }} | Select-Object -First 1\n\
                  if ($src) {{\n\
                      & partup __complete-params $src 2>$null | ForEach-Object {{\n\
                          $parts = $_ -split \"`t\", 2\n\
@@ -1205,7 +1275,10 @@ fn generate_powershell(examples: &[&str], docs_topics: &[&str]) -> String {
     );
 
     for cmd in COMMANDS {
-        let mut entries = vec!["@{ Name = '--help'; Desc = 'Show help' }".to_owned()];
+        let mut entries = vec![
+            "@{ Name = '--help'; Desc = 'Show help' }".to_owned(),
+            "@{ Name = '-h'; Desc = 'Show help' }".to_owned(),
+        ];
         for f in cmd.flags {
             entries.push(format!(
                 "@{{ Name = '{}'; Desc = '{}' }}",
@@ -1235,6 +1308,15 @@ fn generate_powershell(examples: &[&str], docs_topics: &[&str]) -> String {
     s
 }
 
+fn sanitize_completion_desc(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn format_simple_expr(expr: &partup::ast::Expr) -> Option<String> {
     use partup::ast::ExprKind;
     match &expr.kind {
@@ -1246,9 +1328,15 @@ fn format_simple_expr(expr: &partup::ast::Expr) -> Option<String> {
 }
 
 /// Extract parameter completions (`name=`, description) from a `.part` or `.asm` file
-/// without building 3D geometry. Returns empty vec on any IO or parse error so shell
-/// tab-completion never disrupts the user's prompt.
+/// without building 3D geometry. Returns empty vec on any IO, size, or parse error so
+/// shell tab-completion never disrupts the user's prompt.
 pub fn extract_param_completions(path: &Path) -> Vec<(String, String)> {
+    let Ok(meta) = fs::metadata(path) else {
+        return Vec::new();
+    };
+    if !meta.is_file() || meta.len() > MAX_COMPLETE_FILE_BYTES {
+        return Vec::new();
+    }
     let Ok(source) = fs::read_to_string(path) else {
         return Vec::new();
     };
@@ -1261,7 +1349,9 @@ pub fn extract_param_completions(path: &Path) -> Vec<(String, String)> {
             path,
             &BTreeMap::new(),
             &BTreeMap::new(),
-            partup::CompileOptions::default(),
+            partup::CompileOptions {
+                max_import_bytes: Some(MAX_COMPLETE_FILE_BYTES),
+            },
         ) else {
             return Vec::new();
         };
@@ -1273,8 +1363,9 @@ pub fn extract_param_completions(path: &Path) -> Vec<(String, String)> {
                 if p.bounded {
                     let _ = write!(desc, " ({}..{})", p.range[0], p.range[1]);
                 }
-                if !p.label.is_empty() {
-                    let _ = write!(desc, " {}", p.label);
+                let label = sanitize_completion_desc(&p.label);
+                if !label.is_empty() {
+                    let _ = write!(desc, " {label}");
                 }
                 (format!("{}=", p.name), desc)
             })
@@ -1304,8 +1395,9 @@ pub fn extract_param_completions(path: &Path) -> Vec<(String, String)> {
             {
                 let _ = write!(desc, " ({lo_s}..{hi_s})");
             }
-            if !label.is_empty() {
-                let _ = write!(desc, " {}", label.replace(['\t', '\n', '\r'], " "));
+            let clean_label = sanitize_completion_desc(label);
+            if !clean_label.is_empty() {
+                let _ = write!(desc, " {clean_label}");
             }
             out.push((format!("{}=", b.name), desc));
         }

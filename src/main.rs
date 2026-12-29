@@ -95,6 +95,13 @@ fn help(cmd: &str) -> Result<(), String> {
             );
             return Ok(());
         }
+        "help" => {
+            println!(
+                "{}",
+                cli_completions::format_usage(cli_style::Style::stdout())
+            );
+            return Ok(());
+        }
         _ => {
             let suggestion = cli_style::did_you_mean_suffix(cmd, cli_completions::command_names());
             return Err(format!("unknown command '{cmd}'{suggestion}"));
@@ -194,10 +201,16 @@ pub(crate) fn canonical_target(path: &Path) -> Option<PathBuf> {
     Some(parent.canonicalize().ok()?.join(name))
 }
 
-fn options() -> Result<Option<Options>, String> {
+enum CliOutcome {
+    Run(Box<Options>),
+    Done,
+    Usage,
+}
+
+fn options() -> Result<CliOutcome, String> {
     let mut args = env::args_os().skip(1).peekable();
     let Some(cmd) = args.next() else {
-        return Err(cli_completions::format_usage(cli_style::Style::stderr()));
+        return Ok(CliOutcome::Usage);
     };
     let cmd = cmd.into_string().map_err(|_| "invalid command")?;
     match cmd.as_str() {
@@ -206,11 +219,11 @@ fn options() -> Result<Option<Options>, String> {
                 "{}",
                 cli_completions::format_usage(cli_style::Style::stdout())
             );
-            return Ok(None);
+            return Ok(CliOutcome::Done);
         }
         "-V" | "--version" => {
             println!("partup {}", env!("CARGO_PKG_VERSION"));
-            return Ok(None);
+            return Ok(CliOutcome::Done);
         }
         "help" => {
             if let Some(topic) = args.next() {
@@ -221,7 +234,7 @@ fn options() -> Result<Option<Options>, String> {
                     cli_completions::format_usage(cli_style::Style::stdout())
                 );
             }
-            return Ok(None);
+            return Ok(CliOutcome::Done);
         }
         "__complete-params" => {
             let mut path: Option<PathBuf> = None;
@@ -236,7 +249,7 @@ fn options() -> Result<Option<Options>, String> {
             if let Some(p) = path {
                 cli_completions::print_param_completions(&p, names_only);
             }
-            return Ok(None);
+            return Ok(CliOutcome::Done);
         }
         "new" | "completions" | "example" | "docs" | "render" | "build" | "check" | "audit"
         | "heal" | "info" | "inspect" | "survey" | "diff" | "mcp" | "session" | "daemon" => {}
@@ -256,7 +269,7 @@ fn options() -> Result<Option<Options>, String> {
             "--" => positional = true,
             "-h" | "--help" => {
                 help(&o.cmd)?;
-                return Ok(None);
+                return Ok(CliOutcome::Done);
             }
             "--ap242" if o.cmd == "build" && !o.ap242 => o.ap242 = true,
             "--no-uuids" | "--uuid-namespace" if o.cmd == "build" => {
@@ -616,8 +629,12 @@ fn options() -> Result<Option<Options>, String> {
                 }
             }
             f if f.starts_with('-') => {
-                let suggestion =
-                    cli_style::did_you_mean_suffix(f, cli_completions::flags_for(&o.cmd));
+                let valid = cli_completions::flags_for(&o.cmd);
+                let suggestion = if valid.contains(&f) {
+                    String::new()
+                } else {
+                    cli_style::did_you_mean_suffix(f, valid)
+                };
                 return Err(format!(
                     "unknown or repeated option '{f}' for {}{suggestion}",
                     o.cmd
@@ -644,7 +661,7 @@ fn options() -> Result<Option<Options>, String> {
         let docs_topics = cli_docs::topic_names();
         let script = cli_completions::generate_completion(shell, &example_names, &docs_topics)?;
         print!("{script}");
-        return Ok(None);
+        return Ok(CliOutcome::Done);
     }
     if o.cmd == "new" {
         if o.input.as_os_str().is_empty() {
@@ -653,7 +670,16 @@ fn options() -> Result<Option<Options>, String> {
         if o.new_v3 && o.new_from.is_some() {
             return Err("--v3 cannot be combined with --from".into());
         }
-        return Ok(Some(o));
+        if let Some(ex) = &o.new_from
+            && !EXAMPLES.iter().any(|(name, _)| name == ex)
+        {
+            let names: Vec<&str> = EXAMPLES.iter().map(|(n, _)| *n).collect();
+            let suggestion = cli_style::did_you_mean_suffix(ex, names.iter().copied());
+            return Err(format!(
+                "unknown example '{ex}'{suggestion}. Run 'partup example' to list names"
+            ));
+        }
+        return Ok(CliOutcome::Run(Box::new(o)));
     }
     if o.cmd == "example" {
         if o.input.as_os_str().is_empty() {
@@ -675,12 +701,12 @@ fn options() -> Result<Option<Options>, String> {
                 })?;
             print!("{source}");
         }
-        return Ok(None);
+        return Ok(CliOutcome::Done);
     }
     if o.cmd == "docs" {
         let refs: Vec<&str> = o.doc_topics.iter().map(String::as_str).collect();
         cli_docs::print_docs(&refs, o.json)?;
-        return Ok(None);
+        return Ok(CliOutcome::Done);
     }
     if matches!(o.cmd.as_str(), "mcp" | "session" | "daemon") {
         if !o.input.as_os_str().is_empty() {
@@ -699,7 +725,7 @@ fn options() -> Result<Option<Options>, String> {
                     .into(),
             );
         }
-        return Ok(Some(o));
+        return Ok(CliOutcome::Run(Box::new(o)));
     }
     if o.compact && !o.json {
         return Err("--compact requires --json".into());
@@ -848,7 +874,7 @@ fn options() -> Result<Option<Options>, String> {
             return Err("--render path must differ from input file paths".into());
         }
     }
-    Ok(Some(o))
+    Ok(CliOutcome::Run(Box::new(o)))
 }
 
 impl Options {
@@ -2911,10 +2937,12 @@ fn run(o: &Options) -> Result<bool, Failure> {
         } else {
             String::new()
         };
-        if let Some(rp) = &o.render_output {
-            println!("{badge}Wrote {} and {}", path.display(), rp.display());
-        } else {
-            println!("{badge}Wrote {}", path.display());
+        if valid_step.unwrap_or(true) {
+            if let Some(rp) = &o.render_output {
+                println!("{badge}Wrote {} and {}", path.display(), rp.display());
+            } else {
+                println!("{badge}Wrote {}", path.display());
+            }
         }
         if let Some(vs) = valid_step {
             if vs {
@@ -2927,9 +2955,11 @@ fn run(o: &Options) -> Result<bool, Failure> {
                     println!("{badge}Verified STEP: valid");
                 }
             } else {
+                let err_style = cli_style::Style::stderr();
+                let err_label = err_style.bold_red("error:");
                 for d in &all_errors {
                     let message = d["message"].as_str().unwrap_or_default();
-                    eprintln!("error: {}: {message}", path.display());
+                    eprintln!("{err_label} {}: {message}", path.display());
                 }
             }
         }
@@ -2953,7 +2983,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
         cli_audit::print_checks_human(&design_checks, Some(&source));
         if !checks_ok {
             for d in &all_errors {
-                diagnostics::print_error_human(d);
+                diagnostics::print_error_human_with_source(d, Some((&o.input, &source)));
             }
         }
     }
@@ -2962,8 +2992,15 @@ fn run(o: &Options) -> Result<bool, Failure> {
 
 fn main() -> ExitCode {
     let o = match options() {
-        Ok(Some(o)) => o,
-        Ok(None) => return ExitCode::SUCCESS,
+        Ok(CliOutcome::Run(o)) => o,
+        Ok(CliOutcome::Done) => return ExitCode::SUCCESS,
+        Ok(CliOutcome::Usage) => {
+            eprintln!(
+                "{}",
+                cli_completions::format_usage(cli_style::Style::stderr())
+            );
+            return ExitCode::from(2);
+        }
         Err(e) => {
             let cmd = env::args_os().nth(1).unwrap_or_default();
             if matches!(
@@ -2990,14 +3027,10 @@ fn main() -> ExitCode {
                 );
             } else {
                 let style = cli_style::Style::stderr();
-                if e.starts_with("PartUp") || e.starts_with("\x1b[") {
-                    eprintln!("{e}");
-                } else {
-                    eprintln!(
-                        "{} {e}\nRun 'partup --help' for usage.",
-                        style.bold_red("error:")
-                    );
-                }
+                eprintln!(
+                    "{} {e}\nRun 'partup --help' for usage.",
+                    style.bold_red("error:")
+                );
             }
             return ExitCode::from(2);
         }
@@ -3024,8 +3057,15 @@ fn main() -> ExitCode {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) => ExitCode::FAILURE,
             Err(errors) => {
-                for d in errors {
-                    diagnostics::print_error_human(&d);
+                if o.json {
+                    println!(
+                        "{}",
+                        json!({"ok":false,"command":o.cmd,"file":o.input.to_string_lossy(),"errors":errors,"warnings":[]})
+                    );
+                } else {
+                    for d in errors {
+                        diagnostics::print_error_human(&d);
+                    }
                 }
                 ExitCode::FAILURE
             }
