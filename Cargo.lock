@@ -350,7 +350,7 @@ dependencies = [
 
 [[package]]
 name = "partup"
-version = "0.2.23"
+version = "0.2.24"
 dependencies = [
  "base64",
  "crc32fast",
@@ -366,7 +366,7 @@ dependencies = [
 
 [[package]]
 name = "partup-ir"
-version = "0.2.23"
+version = "0.2.24"
 
 [[package]]
 name = "png"
@@ -535,7 +535,7 @@ dependencies = [
 [[package]]
 name = "springrep"
 version = "2.6.1"
-source = "git+https://github.com/pzfreo/springrep.git?rev=146800defe6e6eff6e80a618efdc62d5ac01428d#146800defe6e6eff6e80a618efdc62d5ac01428d"
+source = "git+https://github.com/pzfreo/springrep.git?rev=9d8041dbfb5983e3ce1ab3057f29633597eb90c9#9d8041dbfb5983e3ce1ab3057f29633597eb90c9"
 
 [[package]]
 name = "step-io"
