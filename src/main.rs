@@ -3274,6 +3274,9 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 );
                 if let Some(map) = payload.as_object_mut() {
                     map.insert("command".into(), serde_json::json!("inspect"));
+                    if let Some(ref p) = o.pose {
+                        map.insert("pose".into(), serde_json::json!(p));
+                    }
                 }
                 println!("{payload}");
             } else {

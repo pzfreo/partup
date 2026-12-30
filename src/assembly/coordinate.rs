@@ -4,9 +4,8 @@
 use super::{
     Assembly, AssemblyOptions, Check, Frame, Frames, Instance, Loader, PlacementStep, Plan,
     PreparedAssembly, Relationship, Relationships, Use, arr, bounded_driver_axes, check_clearance,
-    check_no_collisions_static, format_collisions_detail, format_sweep_spec, inherit,
-    lookup_pose_overrides, overlap_box, parse, push_unique_collisions, resolve_joint_coordinates,
-    v,
+    format_collisions_detail, format_sweep_spec, inherit, lookup_pose_overrides, overlap_box,
+    parse, push_unique_collisions, resolve_clearance_leaves, resolve_joint_coordinates, v,
 };
 use crate::ast::{BindingKind, Part, PartRef, Profile, Statement};
 use crate::eval::{
@@ -1612,12 +1611,22 @@ fn integrate_assembly_inner(
         }
     }
     for check in &plan.checks {
-        if let Check::Clearance(a, b, min, _) = check
-            && (dirty_for_checks.contains(a) || dirty_for_checks.contains(b))
-            && let (Some(ba), Some(bb)) = (placed_boxes.get(a), placed_boxes.get(b))
-            && boxes_overlap_with_margin(ba, bb, *min)
-        {
-            spatial_pairs_set.insert(ordered_pair(a, b));
+        if let Check::Clearance(a, b, min, _) = check {
+            let la = resolve_clearance_leaves(a, &leaves);
+            let lb = resolve_clearance_leaves(b, &leaves);
+            let any_dirty = la
+                .iter()
+                .chain(lb.iter())
+                .any(|(k, _)| dirty_for_checks.contains(root_of_leaf(k)));
+            if any_dirty
+                && la.iter().any(|(ka, _)| {
+                    lb.iter().any(|(kb, _)| {
+                        boxes_overlap_with_margin(&leaf_boxes[*ka], &leaf_boxes[*kb], *min)
+                    })
+                })
+            {
+                spatial_pairs_set.insert(ordered_pair(a, b));
+            }
         }
     }
 
@@ -1628,17 +1637,6 @@ fn integrate_assembly_inner(
     let mut clearance_results = BTreeMap::new();
     let mut rechecked_pairs = 0usize;
     let mut reused_clean_pairs = 0usize;
-
-    let meeting = |a: &str, b: &str| {
-        let body = |id: &str| {
-            placed
-                .get(id)
-                .or_else(|| leaves.get(id))
-                .ok_or_else(|| Error::model(format!("unknown placed component {id}")))
-        };
-        between(body(a)?, body(b)?)
-            .map_err(|e| Error::kernel(format!("cannot check {a} and {b}: {e}")))
-    };
 
     let leaf_ids: Vec<&String> = leaf_boxes.keys().collect();
     let prepared_for_repose = need_repose.then(|| PreparedAssembly {
@@ -1684,10 +1682,10 @@ fn integrate_assembly_inner(
                             continue;
                         }
                         rechecked_pairs += 1;
-                        if matches!(
-                            meeting(a, b).map_err(|e| e.with_byte(*span))?,
-                            Meeting::Shared(_)
-                        ) {
+                        let meeting = between(&leaves[*a], &leaves[*b]).map_err(|e| {
+                            Error::kernel(format!("cannot check {a} and {b}: {e}")).with_byte(*span)
+                        })?;
+                        if matches!(meeting, Meeting::Shared(_)) {
                             let (lo, hi, mid) = overlap_box(ba, bb);
                             check_collisions.push(CollisionPair {
                                 a: (*a).clone(),
@@ -1739,13 +1737,16 @@ fn integrate_assembly_inner(
                 checks.push(res);
             }
             Check::Clearance(a, b, min, span) => {
-                let root_a = root_of_leaf(a);
-                let root_b = root_of_leaf(b);
+                let leaves_a = resolve_clearance_leaves(a, &leaves);
+                let leaves_b = resolve_clearance_leaves(b, &leaves);
+                let all_clean = !leaves_a.is_empty()
+                    && !leaves_b.is_empty()
+                    && leaves_a
+                        .iter()
+                        .chain(leaves_b.iter())
+                        .all(|(k, _)| !dirty_for_checks.contains(root_of_leaf(k)));
                 let key = (a.clone(), b.clone(), norm_zero(*min).to_bits());
-                if (placed.contains_key(a) || leaves.contains_key(a))
-                    && (placed.contains_key(b) || leaves.contains_key(b))
-                    && !dirty_for_checks.contains(root_a)
-                    && !dirty_for_checks.contains(root_b)
+                if all_clean
                     && let Some(prev) = baseline.and_then(|base| base.clearance_results.get(&key))
                     && prev.passed
                 {
@@ -1757,56 +1758,7 @@ fn integrate_assembly_inner(
                     continue;
                 }
                 rechecked_pairs += 1;
-                let (passed, measured, detail, location_mm) = match meeting(a, b)
-                    .map_err(|e| e.with_byte(*span))?
-                {
-                    Meeting::Shared(_) => {
-                        let ba = placed_boxes.get(a).or_else(|| leaf_boxes.get(a));
-                        let bb = placed_boxes.get(b).or_else(|| leaf_boxes.get(b));
-                        let loc = ba.zip(bb).map(|(x, y)| overlap_box(x, y).2);
-                        let msg = match loc {
-                            Some(mid) => format!(
-                                "clearance failed: {a} and {b} share material near [{:.3}, {:.3}, {:.3}] mm",
-                                mid[0], mid[1], mid[2]
-                            ),
-                            None => format!("clearance failed: {a} and {b} share material"),
-                        };
-                        (false, Some(0.0), msg, loc)
-                    }
-                    Meeting::Touching => {
-                        let ok = 0.0 >= *min;
-                        let msg = if ok {
-                            format!("clearance({a}, {b}) is 0 mm (>= {min} mm)")
-                        } else {
-                            format!(
-                                "clearance failed: {a} and {b} have 0 mm, need at least {min} mm"
-                            )
-                        };
-                        (ok, Some(0.0), msg, None)
-                    }
-                    Meeting::Apart(d) => {
-                        let ok = d >= *min;
-                        let msg = if ok {
-                            format!("clearance({a}, {b}) is {d:.4} mm (>= {min} mm)")
-                        } else {
-                            format!(
-                                "clearance failed: {a} and {b} have {d} mm, need at least {min} mm"
-                            )
-                        };
-                        (ok, Some(d), msg, None)
-                    }
-                };
-                let res = CheckResult {
-                    name: format!("clearance({a}, {b}) >= {min} mm"),
-                    kind: "clearance".into(),
-                    passed,
-                    measured,
-                    limit: Some(*min),
-                    unit: Some("mm".into()),
-                    detail,
-                    location_mm,
-                    byte: Some(*span),
-                };
+                let res = check_clearance(a, b, *min, *span, &leaves, None)?;
                 clearance_results.insert(key, res.clone());
                 checks.push(res);
             }
@@ -1815,78 +1767,11 @@ fn integrate_assembly_inner(
 
     if let Some(ref prepared) = prepared_for_repose {
         if asm_options.check_all_poses {
-            let mut extra_poses: Vec<(String, BTreeMap<String, f64>)> = Vec::new();
-            if asm_options.pose.is_some() {
-                extra_poses.push(("default".to_owned(), BTreeMap::new()));
-            }
-            for (pose_name, coords) in &plan.poses {
-                if asm_options.pose.as_deref() != Some(pose_name.as_str()) {
-                    extra_poses.push((pose_name.clone(), coords.clone()));
-                }
-            }
-            let has_static_checks = plan
-                .checks
-                .iter()
-                .any(|c| matches!(c, Check::NoCollisions(_) | Check::Clearance(..)));
-            for (pose_name, coords) in extra_poses {
-                let resolved =
-                    resolve_joint_coordinates(&plan.joints, &coords, Some(&pose_name), None)?;
-                let posed = prepared.place_at(&resolved, false, true)?;
-                if let Err(e) = prepared.verify_pin_slots(&posed) {
-                    checks.push(CheckResult {
-                        name: format!("[pose: {pose_name}] pin_slot"),
-                        kind: "pin_slot".into(),
-                        passed: false,
-                        measured: None,
-                        limit: None,
-                        unit: None,
-                        detail: format!("pose '{pose_name}': {}", e.message()),
-                        location_mm: None,
-                        byte: e.location().byte,
-                    });
-                    continue;
-                }
-                if !has_static_checks {
-                    checks.push(CheckResult {
-                        name: format!("[pose: {pose_name}] valid"),
-                        kind: "pose".into(),
-                        passed: true,
-                        measured: None,
-                        limit: None,
-                        unit: None,
-                        detail: format!("pose '{pose_name}' valid"),
-                        location_mm: None,
-                        byte: None,
-                    });
-                } else {
-                    for check in &plan.checks {
-                        match check {
-                            Check::NoCollisions(span) => {
-                                let (res, found) = check_no_collisions_static(
-                                    *span,
-                                    &posed.leaves,
-                                    Some(&pose_name),
-                                )?;
-                                push_unique_collisions(&mut collisions, &found);
-                                checks.push(res);
-                            }
-                            Check::Clearance(a, b, min, span) => {
-                                let res = check_clearance(
-                                    a,
-                                    b,
-                                    *min,
-                                    *span,
-                                    &posed.placed,
-                                    &posed.leaves,
-                                    Some(&pose_name),
-                                )?;
-                                checks.push(res);
-                            }
-                            Check::NoCollisionsSweep { .. } => {}
-                        }
-                    }
-                }
-            }
+            prepared.verify_extra_poses(
+                asm_options.pose.as_deref(),
+                &mut checks,
+                &mut collisions,
+            )?;
         }
         if let Some(steps) = asm_options.sweep_steps {
             if !(2..=128).contains(&steps) {

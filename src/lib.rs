@@ -31,7 +31,8 @@ pub use assembly::{
     PlacedComponentInfo, Relationship, compile_assembly, compile_assembly_pose,
     compile_assembly_pose_report, compile_assembly_report, compile_assembly_report_with_options,
     compile_assembly_with, compile_assembly_with_options, inspect_assembly_contract,
-    integrate_assembly, integrate_assembly_with_options, is_assembly, validate_override_key,
+    inspect_assembly_poses, integrate_assembly, integrate_assembly_with_options, is_assembly,
+    validate_override_key,
 };
 pub use audit::{
     AuditOptions, AuditReport, AuditSeverity, AuditWarning, SolidTopology, TopologySummary,

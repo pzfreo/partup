@@ -2337,6 +2337,9 @@ impl SessionEngine {
             let mut payload = exact_distance_payload_json(display_path, &name, &report, &warnings);
             if let Some(map) = payload.as_object_mut() {
                 map.insert("op".into(), json!("inspect"));
+                if let Some(ref p) = pose {
+                    map.insert("pose".into(), json!(p));
+                }
                 if let Some((rid, deps, maybe_src)) = rev_meta {
                     map.insert("result_id".into(), json!(rid));
                     map.insert("dependencies".into(), deps.to_json(compact));

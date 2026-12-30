@@ -2,7 +2,7 @@ mod common;
 
 use partup::{
     AssemblyOptions, COMPONENT_PMI_EXPORT_WARNING, compile_assembly, compile_assembly_pose,
-    compile_assembly_report, inspect_assembly_contract,
+    compile_assembly_pose_report, compile_assembly_report, inspect_assembly_contract,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -1062,6 +1062,489 @@ assembly "Follower Sweep Reject" {
     assert!(
         ferr.to_string().contains("cannot sweep follower joint"),
         "unexpected error: {ferr}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn clearance_nested_buried_leaf_and_ancestor_descendant_rejection() {
+    let dir = temp_dir("clearance_buried_leaf");
+
+    // 2x2x2 cube on [-1..1] x [-1..1] x [0..2].
+    let small_src = r#"partdown 2
+part "Small Cube" {
+  sketch s on xy { r = rect(2, 2, center: [0, 0]) }
+  body = extrude(s, 2)
+  frame anchor = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}
+"#;
+    // 10x10x10 cube on [-5..5] x [-5..5] x [0..10].
+    let big_src = r#"partdown 2
+part "Host Block" {
+  sketch s on xy { r = rect(10, 10, center: [0, 0]) }
+  body = extrude(s, 10)
+  frame anchor = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}
+"#;
+    // Subassembly with two disjoint leaves:
+    // - c1 at [0, 0, 0] (completely outside host)
+    // - c2 at [20, 0, 0] (completely buried inside host with zero face-face intersection)
+    let sub_src = r#"partdown 2
+assembly "Two Leaf Sub" {
+  use c1 = part("small.part")
+  use c2 = part("small.part")
+
+  frame f1 = place(origin: [0, 0, 0], z: [0, 0, 1])
+  frame f2 = place(origin: [20, 0, 0], z: [0, 0, 1])
+
+  joint j1 = fixed(f1, c1.anchor, same_way: true)
+  joint j2 = fixed(f2, c2.anchor, same_way: true)
+  check no_collisions()
+}
+"#;
+    // Host placed at [20, 0, -4] covers [15..25] x [-5..5] x [-4..6], strictly enclosing
+    // sub.c2 ([19..21] x [-1..1] x [0..2]) while staying 14 mm away from sub.c1.
+    let top_buried = r#"partdown 2
+assembly "Buried Leaf Clearance" {
+  use sub = assembly("sub.asm")
+  use host = part("big.part")
+
+  frame f_host = place(origin: [20, 0, -4], z: [0, 0, 1])
+  joint j_sub = fixed(world, sub.c1.anchor, same_way: true)
+  joint j_host = fixed(f_host, host.anchor, same_way: true)
+
+  check clearance(sub, host) >= 0
+}
+"#;
+    fs::write(dir.join("small.part"), small_src).unwrap();
+    fs::write(dir.join("big.part"), big_src).unwrap();
+    fs::write(dir.join("sub.asm"), sub_src).unwrap();
+    let buried_path = dir.join("top_buried.asm");
+    fs::write(&buried_path, top_buried).unwrap();
+
+    // compile_assembly_report must catch the buried leaf as shared material (NOT Touching 0 >= 0!),
+    // with tight leaf-level location_mm centered on sub.c2 at [20, 0, 1].
+    let rep = compile_assembly_report(top_buried, &buried_path, &BTreeMap::new()).unwrap();
+    assert_eq!(rep.checks.len(), 1);
+    let chk = &rep.checks[0];
+    assert!(
+        !chk.passed,
+        "buried leaf inside host must fail clearance >= 0: {}",
+        chk.detail
+    );
+    assert!(
+        chk.detail.contains("share material"),
+        "expected share material detail, got: {}",
+        chk.detail
+    );
+    let loc = chk
+        .location_mm
+        .expect("expected 3D overlap location for buried leaf");
+    close(loc[0], 20.0, 1e-6);
+    close(loc[1], 0.0, 1e-6);
+    close(loc[2], 1.0, 1e-6);
+
+    // integrate_assembly must match identically (reusing check_clearance pairwise over leaves).
+    let mut cache = partup::ComponentCache::new();
+    let irep = partup::integrate_assembly(
+        top_buried,
+        &buried_path,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        None,
+        &mut cache,
+        Default::default(),
+    )
+    .unwrap();
+    assert!(!irep.passed);
+    assert!(!irep.assembly.checks[0].passed);
+    assert!(irep.assembly.checks[0].detail.contains("share material"));
+    let iloc = irep.assembly.checks[0].location_mm.unwrap();
+    close(iloc[0], 20.0, 1e-6);
+    close(iloc[1], 0.0, 1e-6);
+    close(iloc[2], 1.0, 1e-6);
+
+    // Ancestor-descendant overlap `clearance(sub, sub.c1) >= 0` must be rejected cleanly.
+    let ancestor_asm = r#"partdown 2
+assembly "Ancestor Descendant Clearance" {
+  use sub = assembly("sub.asm")
+  use host = part("big.part")
+
+  frame f_host = place(origin: [40, 0, 0], z: [0, 0, 1])
+  joint j_sub = fixed(world, sub.c1.anchor, same_way: true)
+  joint j_host = fixed(f_host, host.anchor, same_way: true)
+
+  check clearance(sub, sub.c1) >= 0
+}
+"#;
+    let anc_path = dir.join("ancestor.asm");
+    fs::write(&anc_path, ancestor_asm).unwrap();
+    let err = compile_assembly_report(ancestor_asm, &anc_path, &BTreeMap::new())
+        .err()
+        .expect("ancestor-descendant clearance must fail");
+    assert!(
+        err.to_string()
+            .contains("clearance requires distinct components"),
+        "unexpected error: {err}"
+    );
+    let ierr = partup::integrate_assembly(
+        ancestor_asm,
+        &anc_path,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        None,
+        &mut cache,
+        Default::default(),
+    )
+    .err()
+    .expect("integrate_assembly ancestor-descendant clearance must fail");
+    assert!(
+        ierr.to_string()
+            .contains("clearance requires distinct components"),
+        "unexpected integrate error: {ierr}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn explicit_consistent_follower_in_pose_does_not_break_sweeps() {
+    let dir = temp_dir("explicit_follower_sweep");
+    fs::write(dir.join("link.part"), include_str!("../examples/link.part")).unwrap();
+
+    // Stacked links separated along Z so 0..120 deg driver + 0.5x geared follower stay collision-free,
+    // while `pose explicit_ok` explicitly lists the consistent follower coordinate `geared: 60 deg`.
+    let asm_src = r#"partdown 3
+assembly "Explicit Follower Sweep" {
+  use base = part("link.part", span: 8)
+  use arm = part("link.part", span: 8)
+  use tip = part("link.part", span: 8)
+
+  frame base_hub = place(origin: [8, 0, 2], z: [0, 0, 1])
+  frame tip_hub = place(origin: [28, 0, 2], z: [0, 0, 1])
+  joint base_fix = fixed(world, base.pivot, same_way: true)
+  joint driver = revolute(base_hub, arm.pivot, same_way: true, limit: 0..120 deg, at: 0 deg)
+  joint geared = revolute(tip_hub, tip.pivot, same_way: true, follows: driver, ratio: 0.5, limit: 0..60 deg)
+
+  pose explicit_ok = [driver: 120 deg, geared: 60 deg]
+  check no_collisions(sweep: [driver])
+}
+"#;
+    let asm_path = dir.join("explicit_follower.asm");
+    fs::write(&asm_path, asm_src).unwrap();
+
+    // 1. Partdown 3 `check no_collisions(sweep: [driver])` with active pose `explicit_ok` must pass.
+    let rep = compile_assembly_pose_report(
+        asm_src,
+        &asm_path,
+        &BTreeMap::new(),
+        &AssemblyOptions {
+            pose: Some("explicit_ok".into()),
+            check_all_poses: false,
+            sweep_steps: Some(5),
+            ..Default::default()
+        },
+    )
+    .expect("sweep under pose with explicit consistent follower must not error");
+    assert!(
+        rep.checks.iter().all(|c| c.passed),
+        "expected all checks to pass: {:?}",
+        rep.checks
+    );
+
+    // 2. `integrate_assembly_with_options` with active pose `explicit_ok` + `sweep_steps: 5` must also pass.
+    let mut cache = partup::ComponentCache::new();
+    let irep = partup::integrate_assembly_with_options(
+        asm_src,
+        &asm_path,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        None,
+        &mut cache,
+        &AssemblyOptions {
+            pose: Some("explicit_ok".into()),
+            check_all_poses: true,
+            sweep_steps: Some(5),
+            ..Default::default()
+        },
+    )
+    .expect("integrate_assembly sweep under pose with explicit follower must not error");
+    assert!(
+        irep.passed,
+        "expected integrate_assembly to pass: {:?}",
+        irep.assembly.checks
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pose_all_verifies_partdown3_no_collisions_sweep_on_extra_poses() {
+    let dir = temp_dir("pose_all_p3_sweep");
+
+    // Slim 30 mm arm (0.5 mm wide, Z=0..1) and tiny 0.4x0.4x1 obstacle pin.
+    let slim_arm = r#"partdown 2
+part "Slim Arm" {
+  sketch s on xy { r = rect(30, 0.5, center: [15, 0]) }
+  body = extrude(s, 1)
+  frame pivot = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}
+"#;
+    let tiny_pin = r#"partdown 2
+part "Tiny Pin" {
+  sketch s on xy { r = rect(0.4, 0.4, center: [0, 0]) }
+  body = extrude(s, 1)
+  frame anchor = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}
+"#;
+    let latch_block = r#"partdown 2
+part "Latch Block" {
+  sketch s on xy { r = rect(4, 4, center: [0, 0]) }
+  body = extrude(s, 2)
+  frame anchor = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}
+"#;
+    fs::write(dir.join("slim_arm.part"), slim_arm).unwrap();
+    fs::write(dir.join("tiny_pin.part"), tiny_pin).unwrap();
+    fs::write(dir.join("latch_block.part"), latch_block).unwrap();
+
+    // Case A: ONLY `check no_collisions(sweep: [hinge])` (no separate `check no_collisions()`).
+    // 17-step grid on 0..90 deg samples 39.375 deg and 45.0 deg, missing the tiny pin at 42.1875 deg
+    // (25 * cos(42.1875°) = 18.5238, 25 * sin(42.1875°) = 16.7886).
+    let asm_narrow = r#"partdown 3
+assembly "Narrow Pose Hit" {
+  use arm = part("slim_arm.part")
+  use pin = part("tiny_pin.part")
+
+  frame pin_pos = place(origin: [18.5238, 16.7886, 0], z: [0, 0, 1])
+  joint hinge = revolute(world, arm.pivot, same_way: true, limit: 0..90 deg, at: 0 deg)
+  joint pin_fix = fixed(pin_pos, pin.anchor, same_way: true)
+
+  pose narrow_hit = [hinge: 42.1875 deg]
+  check no_collisions(sweep: [hinge])
+}
+"#;
+    let narrow_path = dir.join("narrow_hit.asm");
+    fs::write(&narrow_path, asm_narrow).unwrap();
+
+    // Default compile passes (17-step coarse sweep misses 42.1875 deg).
+    let default_ok = compile_assembly(asm_narrow, &narrow_path).unwrap();
+    assert!(default_ok.checks.iter().all(|c| c.passed));
+
+    // `--pose all` (`check_all_poses: true`) MUST statically check `narrow_hit` and catch the collision!
+    let rep_a = compile_assembly_pose_report(
+        asm_narrow,
+        &narrow_path,
+        &BTreeMap::new(),
+        &AssemblyOptions {
+            pose: None,
+            check_all_poses: true,
+            sweep_steps: None,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        rep_a
+            .checks
+            .iter()
+            .any(|c| !c.passed && c.detail.contains("pose 'narrow_hit'")),
+        "expected pose 'narrow_hit' static collision failure: {:?}",
+        rep_a.checks
+    );
+    assert!(!rep_a.collisions.is_empty());
+
+    // Case B: ONLY `check no_collisions(sweep: [hinge])`, plus a secondary `latch` joint
+    // outside the sweep list. At default `latch = 10 mm`, latch is high above arm for all hinge angles.
+    // Under `pose locked = [latch: 0 mm]`, `hinge = 0 deg` is still clear, but `hinge = 45 deg` collides!
+    let asm_latch = r#"partdown 3
+assembly "Latch Secondary Axis Sweep" {
+  use arm = part("slim_arm.part")
+  use latch = part("latch_block.part")
+
+  frame latch_mount = place(origin: [14, 14, 0], z: [0, 0, 1])
+  joint hinge = revolute(world, arm.pivot, same_way: true, limit: 0..90 deg, at: 0 deg)
+  joint latch_slide = prismatic(latch_mount, latch.anchor, same_way: true, limit: 0..10 mm, at: 10 mm)
+
+  pose locked = [latch_slide: 0 mm]
+  check no_collisions(sweep: [hinge])
+}
+"#;
+    let latch_path = dir.join("latch_sweep.asm");
+    fs::write(&latch_path, asm_latch).unwrap();
+
+    // Default pose passes full sweep over `hinge`.
+    let latch_ok = compile_assembly(asm_latch, &latch_path).unwrap();
+    assert!(latch_ok.checks.iter().all(|c| c.passed));
+
+    // `--pose all` via CLI catches the mid-stroke collision under `pose locked`!
+    let cli_all = run_partup(&[
+        "check",
+        latch_path.to_str().unwrap(),
+        "--pose",
+        "all",
+        "--json",
+    ]);
+    assert!(!cli_all.status.success());
+    let cli_json: Value = serde_json::from_slice(&cli_all.stdout).unwrap();
+    assert!(
+        cli_json["checks"].as_array().unwrap().iter().any(|c| {
+            c["passed"] == false
+                && c["detail"]
+                    .as_str()
+                    .is_some_and(|d| d.contains("pose 'locked'") && d.contains("share material"))
+        }),
+        "expected pose 'locked' sweep failure in --pose all JSON: {cli_json}"
+    );
+
+    // `integrate_assembly_with_options` with `check_all_poses: true` also catches `pose locked`.
+    let mut cache = partup::ComponentCache::new();
+    let irep = partup::integrate_assembly_with_options(
+        asm_latch,
+        &latch_path,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        None,
+        &mut cache,
+        &AssemblyOptions {
+            pose: None,
+            check_all_poses: true,
+            sweep_steps: None,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!irep.passed);
+    assert!(
+        irep.assembly
+            .checks
+            .iter()
+            .any(|c| !c.passed && c.detail.contains("pose 'locked'")),
+        "expected pose 'locked' sweep failure in integrate_assembly: {:?}",
+        irep.assembly.checks
+    );
+
+    // Reverse direction: active `pose: Some("locked")` + `check_all_poses: true` evaluates
+    // both `locked` sweep (fails) and `default` sweep (passes).
+    let rev_rep = compile_assembly_pose_report(
+        asm_latch,
+        &latch_path,
+        &BTreeMap::new(),
+        &AssemblyOptions {
+            pose: Some("locked".into()),
+            check_all_poses: true,
+            sweep_steps: None,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        rev_rep
+            .checks
+            .iter()
+            .any(|c| c.name.starts_with("[pose: default] no_collisions(sweep:") && c.passed),
+        "expected default sweep re-evaluated when active pose is 'locked': {:?}",
+        rev_rep.checks
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn polish_completions_exact_inspect_and_sweep_prefix() {
+    let dir = temp_dir("polish_checks");
+
+    // 1. `__complete-poses` on a `.part` file with `--include-all` must emit NOTHING (no bogus `all`).
+    let part_comp = run_partup(&["__complete-poses", "examples/link.part", "--include-all"]);
+    assert!(part_comp.status.success());
+    assert!(
+        String::from_utf8_lossy(&part_comp.stdout).trim().is_empty(),
+        "non-assembly must not emit pose completions: {}",
+        String::from_utf8_lossy(&part_comp.stdout)
+    );
+
+    // 2. `__complete-poses` on a standalone `.asm` WITHOUT sibling `.part` files still extracts poses!
+    let standalone_asm = dir.join("standalone.asm");
+    fs::write(&standalone_asm, include_str!("../examples/pair.asm")).unwrap();
+    let asm_comp = run_partup(&[
+        "__complete-poses",
+        standalone_asm.to_str().unwrap(),
+        "--include-all",
+    ]);
+    assert!(asm_comp.status.success());
+    let asm_comp_text = String::from_utf8_lossy(&asm_comp.stdout);
+    assert!(asm_comp_text.contains("all\t"), "{asm_comp_text}");
+    assert!(asm_comp_text.contains("folded\t"), "{asm_comp_text}");
+
+    // 3. `inspect --pose folded --exact --json` and session `inspect(..., pose: "folded", exact: true)`
+    //    both include `"pose": "folded"`.
+    let exact_cli = run_partup(&[
+        "inspect",
+        "examples/pair.asm",
+        "--pose",
+        "folded",
+        "--exact",
+        "--near",
+        "0,0,0",
+        "--radius",
+        "100",
+        "--json",
+    ]);
+    assert!(
+        exact_cli.status.success(),
+        "inspect --exact failed: {}",
+        String::from_utf8_lossy(&exact_cli.stderr)
+    );
+    let exact_json: Value = serde_json::from_slice(&exact_cli.stdout).unwrap();
+    assert_eq!(exact_json["pose"], "folded");
+
+    let sess_replies = run_session_jsonl(&[json!({
+        "op": "inspect",
+        "path": "examples/pair.asm",
+        "pose": "folded",
+        "exact": true,
+        "near": [0.0, 0.0, 0.0],
+        "radius": 100.0,
+        "compact": false
+    })]);
+    assert_eq!(sess_replies[0]["ok"], true);
+    assert_eq!(sess_replies[0]["pose"], "folded");
+
+    // 4. `sweep_steps` failure detail uses `"kinematic_sweep failed at"` prefix.
+    fs::write(dir.join("link.part"), include_str!("../examples/link.part")).unwrap();
+    let collide_asm = r#"partdown 2
+assembly "Collide Sweep Prefix" {
+  use a = part("link.part", span: 8)
+  use b = part("link.part", span: 8)
+  joint hinge = revolute(a.tip, b.pivot, same_way: true, limit: 0..180 deg, at: 0 deg)
+  check no_collisions()
+}
+"#;
+    let collide_path = dir.join("collide_prefix.asm");
+    fs::write(&collide_path, collide_asm).unwrap();
+    let sweep_rep = compile_assembly_pose_report(
+        collide_asm,
+        &collide_path,
+        &BTreeMap::new(),
+        &AssemblyOptions {
+            pose: None,
+            check_all_poses: false,
+            sweep_steps: Some(5),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let sweep_chk = sweep_rep
+        .checks
+        .iter()
+        .find(|c| c.kind == "kinematic_sweep")
+        .expect("missing kinematic_sweep check");
+    assert!(!sweep_chk.passed);
+    assert!(
+        sweep_chk.detail.starts_with("kinematic_sweep failed at"),
+        "expected kinematic_sweep prefix, got: {}",
+        sweep_chk.detail
     );
 
     let _ = fs::remove_dir_all(&dir);

@@ -193,6 +193,13 @@ impl Assembly {
 pub fn is_assembly(s: &str) -> bool {
     document_header(s).is_ok_and(|h| h.kind == DocumentKind::Assembly)
 }
+
+/// Extract declared named poses from a single assembly source without reading sibling files.
+pub fn inspect_assembly_poses(source: &str) -> Result<BTreeMap<String, BTreeMap<String, f64>>> {
+    parse(source, &BTreeMap::new())
+        .map(|p| p.poses)
+        .map_err(|e| e.resolve_byte(source))
+}
 #[derive(Clone)]
 struct Use {
     id: String,
@@ -386,56 +393,119 @@ fn detect_leaf_collisions(
     Ok(collisions)
 }
 
+fn aabb_distance(a: &Aabb, b: &Aabb) -> f64 {
+    let dx = (a.min.x - b.max.x).max(b.min.x - a.max.x).max(0.0);
+    let dy = (a.min.y - b.max.y).max(b.min.y - a.max.y).max(0.0);
+    let dz = (a.min.z - b.max.z).max(b.min.z - a.max.z).max(0.0);
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+fn resolve_clearance_leaves<'a>(
+    id: &str,
+    leaves: &'a BTreeMap<String, Brep>,
+) -> Vec<(&'a String, &'a Brep)> {
+    let dot_prefix = format!("{id}.");
+    let bracket_prefix = format!("{id}[");
+    leaves
+        .iter()
+        .filter(|(k, _)| {
+            k.as_str() == id || k.starts_with(&dot_prefix) || k.starts_with(&bracket_prefix)
+        })
+        .collect()
+}
+
 fn check_clearance(
     a: &str,
     b: &str,
     min: f64,
     span: usize,
-    placed: &BTreeMap<String, Brep>,
     leaves: &BTreeMap<String, Brep>,
     pose_label: Option<&str>,
 ) -> Result<CheckResult> {
-    let body = |id: &str| {
-        placed
-            .get(id)
-            .or_else(|| leaves.get(id))
-            .ok_or_else(|| Error::model(format!("unknown placed component {id}")).with_byte(span))
-    };
-    let ba = body(a)?;
-    let bb = body(b)?;
-    let res = between(ba, bb)
-        .map_err(|e| Error::kernel(format!("cannot check {a} and {b}: {e}")).with_byte(span))?;
-    let (passed, measured, base_detail, location_mm) = match res {
-        Meeting::Shared(_) => {
-            let (_, _, mid) = overlap_box(&measure::bbox(ba), &measure::bbox(bb));
-            (
-                false,
-                Some(0.0),
-                format!(
-                    "clearance failed: {a} and {b} share material near [{:.3}, {:.3}, {:.3}] mm",
-                    mid[0], mid[1], mid[2]
-                ),
-                Some(mid),
-            )
+    let leaves_a = resolve_clearance_leaves(a, leaves);
+    if leaves_a.is_empty() {
+        return Err(Error::model(format!("unknown placed component {a}")).with_byte(span));
+    }
+    let leaves_b = resolve_clearance_leaves(b, leaves);
+    if leaves_b.is_empty() {
+        return Err(Error::model(format!("unknown placed component {b}")).with_byte(span));
+    }
+    if leaves_a
+        .iter()
+        .any(|(ka, _)| leaves_b.iter().any(|(kb, _)| ka == kb))
+    {
+        return Err(Error::model(
+            "clearance requires distinct components and a nonnegative length",
+        )
+        .with_byte(span));
+    }
+
+    let boxes_a: Vec<(&String, &Brep, Aabb)> = leaves_a
+        .into_iter()
+        .map(|(k, body)| (k, body, measure::bbox(body)))
+        .collect();
+    let boxes_b: Vec<(&String, &Brep, Aabb)> = leaves_b
+        .into_iter()
+        .map(|(k, body)| (k, body, measure::bbox(body)))
+        .collect();
+
+    let mut best_dist = f64::INFINITY;
+    let mut any_touching = false;
+    let mut shared_mid: Option<[f64; 3]> = None;
+
+    'pairs: for (ka, ba, xa) in &boxes_a {
+        for (kb, bb, xb) in &boxes_b {
+            let prune_thresh = best_dist.max(springrep::tol::LINEAR);
+            if aabb_distance(xa, xb) > prune_thresh {
+                continue;
+            }
+            let res = between(ba, bb).map_err(|e| {
+                Error::kernel(format!("cannot check {ka} and {kb}: {e}")).with_byte(span)
+            })?;
+            match res {
+                Meeting::Shared(_) => {
+                    shared_mid = Some(overlap_box(xa, xb).2);
+                    break 'pairs;
+                }
+                Meeting::Touching => {
+                    any_touching = true;
+                    best_dist = 0.0;
+                }
+                Meeting::Apart(d) => {
+                    if d < best_dist {
+                        best_dist = d;
+                    }
+                }
+            }
         }
-        Meeting::Touching => {
-            let ok = 0.0 >= min;
-            let msg = if ok {
-                format!("clearance({a}, {b}) is 0 mm (>= {min} mm)")
-            } else {
-                format!("clearance failed: {a} and {b} have 0 mm, need at least {min} mm")
-            };
-            (ok, Some(0.0), msg, None)
-        }
-        Meeting::Apart(d) => {
-            let ok = d >= min;
-            let msg = if ok {
-                format!("clearance({a}, {b}) is {d:.4} mm (>= {min} mm)")
-            } else {
-                format!("clearance failed: {a} and {b} have {d} mm, need at least {min} mm")
-            };
-            (ok, Some(d), msg, None)
-        }
+    }
+
+    let (passed, measured, base_detail, location_mm) = if let Some(mid) = shared_mid {
+        (
+            false,
+            Some(0.0),
+            format!(
+                "clearance failed: {a} and {b} share material near [{:.3}, {:.3}, {:.3}] mm",
+                mid[0], mid[1], mid[2]
+            ),
+            Some(mid),
+        )
+    } else if any_touching || best_dist <= springrep::tol::LINEAR {
+        let ok = 0.0 >= min;
+        let msg = if ok {
+            format!("clearance({a}, {b}) is 0 mm (>= {min} mm)")
+        } else {
+            format!("clearance failed: {a} and {b} have 0 mm, need at least {min} mm")
+        };
+        (ok, Some(0.0), msg, None)
+    } else {
+        let ok = best_dist >= min;
+        let msg = if ok {
+            format!("clearance({a}, {b}) is {best_dist:.4} mm (>= {min} mm)")
+        } else {
+            format!("clearance failed: {a} and {b} have {best_dist} mm, need at least {min} mm")
+        };
+        (ok, Some(best_dist), msg, None)
     };
     let (name, detail) = match pose_label {
         Some(p) => (
@@ -696,13 +766,11 @@ fn build_sweep_samples(
             }
             return Ok(grids);
         }
-        // Independent per-axis sweep when full grid exceeds budget.
-        let mut samples = Vec::new();
+        // Independent per-axis sweep when full grid exceeds budget, giving even coverage to every axis.
+        let per_axis = (MAX_EXPLICIT_SWEEP_POSES / axes.len().max(1)).clamp(2, steps);
+        let mut samples = Vec::with_capacity(per_axis * axes.len());
         for ax in axes {
-            for val in axis_samples(ax.lo, ax.hi, steps) {
-                if samples.len() >= MAX_EXPLICIT_SWEEP_POSES {
-                    break;
-                }
+            for val in axis_samples(ax.lo, ax.hi, per_axis) {
                 let mut m = base_overrides.clone();
                 m.insert(ax.axis.clone(), val);
                 samples.push(m);
@@ -1578,7 +1646,20 @@ impl PreparedAssembly {
         span: Option<usize>,
         also_check_clearances: bool,
     ) -> Result<(CheckResult, Vec<CollisionPair>)> {
-        let samples = build_sweep_samples(axes, base_overrides, explicit_steps, span)?;
+        let fail_prefix = if check_kind == "kinematic_sweep" {
+            "kinematic_sweep"
+        } else {
+            "no_collisions(sweep)"
+        };
+        // Strip explicit follower keys from the base pose so swept drivers recompute
+        // dependent followers cleanly (unswept drivers stay intact and recompute identically).
+        let mut clean_base = base_overrides.clone();
+        for j in &self.plan.joints {
+            if j.follower.is_some() {
+                clean_base.remove(&j.name);
+            }
+        }
+        let samples = build_sweep_samples(axes, &clean_base, explicit_steps, span)?;
         let total = samples.len();
         for sample in &samples {
             let coord_desc = format_sweep_coords(axes, sample);
@@ -1594,7 +1675,7 @@ impl PreparedAssembly {
                             limit: None,
                             unit: None,
                             detail: format!(
-                                "no_collisions(sweep) failed at {coord_desc}: {}",
+                                "{fail_prefix} failed at {coord_desc}: {}",
                                 e.message()
                             ),
                             location_mm: None,
@@ -1614,10 +1695,7 @@ impl PreparedAssembly {
                         measured: None,
                         limit: None,
                         unit: None,
-                        detail: format!(
-                            "no_collisions(sweep) failed at {coord_desc}: {}",
-                            e.message()
-                        ),
+                        detail: format!("{fail_prefix} failed at {coord_desc}: {}", e.message()),
                         location_mm: None,
                         byte: span,
                     },
@@ -1626,7 +1704,7 @@ impl PreparedAssembly {
             }
             let found = detect_leaf_collisions(&posed.leaves, span)?;
             if !found.is_empty() {
-                let prefix = format!("no_collisions(sweep) failed at {coord_desc}");
+                let prefix = format!("{fail_prefix} failed at {coord_desc}");
                 let detail = format_collisions_detail(&prefix, &found);
                 let loc = Some(found[0].location_mm);
                 return Ok((
@@ -1647,15 +1725,7 @@ impl PreparedAssembly {
             if also_check_clearances {
                 for chk in &self.plan.checks {
                     if let Check::Clearance(a, b, min, cspan) = chk {
-                        let c_res = check_clearance(
-                            a,
-                            b,
-                            *min,
-                            *cspan,
-                            &posed.placed,
-                            &posed.leaves,
-                            None,
-                        )?;
+                        let c_res = check_clearance(a, b, *min, *cspan, &posed.leaves, None)?;
                         if !c_res.passed {
                             return Ok((
                                 CheckResult {
@@ -1666,7 +1736,7 @@ impl PreparedAssembly {
                                     limit: c_res.limit,
                                     unit: c_res.unit,
                                     detail: format!(
-                                        "kinematic_sweep failed at {coord_desc}: {}",
+                                        "{fail_prefix} failed at {coord_desc}: {}",
                                         c_res.detail
                                     ),
                                     location_mm: c_res.location_mm,
@@ -1693,6 +1763,125 @@ impl PreparedAssembly {
             },
             Vec::new(),
         ))
+    }
+
+    fn verify_extra_poses(
+        &self,
+        active_pose: Option<&str>,
+        checks: &mut Vec<CheckResult>,
+        collisions: &mut Vec<CollisionPair>,
+    ) -> Result<()> {
+        let mut extra_poses: Vec<(String, BTreeMap<String, f64>)> = Vec::new();
+        if active_pose.is_some() {
+            extra_poses.push(("default".to_owned(), BTreeMap::new()));
+        }
+        for (pose_name, coords) in &self.plan.poses {
+            if active_pose != Some(pose_name.as_str()) {
+                extra_poses.push((pose_name.clone(), coords.clone()));
+            }
+        }
+        let follower_set: BTreeSet<&str> = self
+            .plan
+            .joints
+            .iter()
+            .filter(|j| j.follower.is_some())
+            .map(|j| j.name.as_str())
+            .collect();
+        let has_checks = !self.plan.checks.is_empty();
+        for (pose_name, coords) in extra_poses {
+            let resolved =
+                resolve_joint_coordinates(&self.plan.joints, &coords, Some(&pose_name), None)?;
+            let posed = self.place_at(&resolved, false, true)?;
+            if let Err(e) = self.verify_pin_slots(&posed) {
+                checks.push(CheckResult {
+                    name: format!("[pose: {pose_name}] pin_slot"),
+                    kind: "pin_slot".into(),
+                    passed: false,
+                    measured: None,
+                    limit: None,
+                    unit: None,
+                    detail: format!("pose '{pose_name}': {}", e.message()),
+                    location_mm: None,
+                    byte: e.location().byte,
+                });
+                continue;
+            }
+            if !has_checks {
+                checks.push(CheckResult {
+                    name: format!("[pose: {pose_name}] valid"),
+                    kind: "pose".into(),
+                    passed: true,
+                    measured: None,
+                    limit: None,
+                    unit: None,
+                    detail: format!("pose '{pose_name}' valid"),
+                    location_mm: None,
+                    byte: None,
+                });
+            } else {
+                for check in &self.plan.checks {
+                    match check {
+                        Check::NoCollisions(span) => {
+                            let (res, found) =
+                                check_no_collisions_static(*span, &posed.leaves, Some(&pose_name))?;
+                            push_unique_collisions(collisions, &found);
+                            checks.push(res);
+                        }
+                        Check::Clearance(a, b, min, span) => {
+                            let res = check_clearance(
+                                a,
+                                b,
+                                *min,
+                                *span,
+                                &posed.leaves,
+                                Some(&pose_name),
+                            )?;
+                            checks.push(res);
+                        }
+                        Check::NoCollisionsSweep { axes, span } => {
+                            // Always verify exact static collisions at this pose's coordinates.
+                            let (res, found) =
+                                check_no_collisions_static(*span, &posed.leaves, Some(&pose_name))?;
+                            push_unique_collisions(collisions, &found);
+                            checks.push(res);
+                            // If this pose differs from the active pose on any non-follower axis
+                            // outside the sweep list, also re-sweep the declared sweep axes under
+                            // this pose's base configuration.
+                            let sweep_set: BTreeSet<&str> =
+                                axes.iter().map(|a| a.axis.as_str()).collect();
+                            let active_coords = active_pose.and_then(|n| self.plan.poses.get(n));
+                            let overrides_outside_sweep = coords
+                                .keys()
+                                .chain(active_coords.into_iter().flat_map(|m| m.keys()))
+                                .any(|k| {
+                                    !sweep_set.contains(k.as_str())
+                                        && !follower_set.contains(k.as_str())
+                                        && coords.get(k) != active_coords.and_then(|m| m.get(k))
+                                });
+                            if overrides_outside_sweep {
+                                let cname = format!(
+                                    "[pose: {pose_name}] no_collisions(sweep: [{}])",
+                                    format_sweep_spec(axes)
+                                );
+                                let (mut sres, sfound) = self.run_sweep_check(
+                                    axes,
+                                    &coords,
+                                    None,
+                                    cname,
+                                    "no_collisions",
+                                    Some(*span),
+                                    false,
+                                )?;
+                                sres.detail = format!("pose '{pose_name}': {}", sres.detail);
+                                push_unique_collisions(collisions, &sfound);
+                                checks.push(sres);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn evaluate(
@@ -1732,15 +1921,7 @@ impl PreparedAssembly {
                     checks.push(res);
                 }
                 Check::Clearance(a, b, min, span) => {
-                    let res = check_clearance(
-                        a,
-                        b,
-                        *min,
-                        *span,
-                        &active_pose.placed,
-                        &active_pose.leaves,
-                        None,
-                    )?;
+                    let res = check_clearance(a, b, *min, *span, &active_pose.leaves, None)?;
                     checks.push(res);
                 }
                 Check::NoCollisionsSweep { axes, span } => {
@@ -1761,79 +1942,7 @@ impl PreparedAssembly {
         }
 
         if options.check_all_poses {
-            let mut extra_poses: Vec<(String, BTreeMap<String, f64>)> = Vec::new();
-            if options.pose.is_some() {
-                extra_poses.push(("default".to_owned(), BTreeMap::new()));
-            }
-            for (pose_name, coords) in &self.plan.poses {
-                if options.pose.as_deref() != Some(pose_name.as_str()) {
-                    extra_poses.push((pose_name.clone(), coords.clone()));
-                }
-            }
-            let has_static_checks = self
-                .plan
-                .checks
-                .iter()
-                .any(|c| matches!(c, Check::NoCollisions(_) | Check::Clearance(..)));
-            for (pose_name, coords) in extra_poses {
-                let resolved =
-                    resolve_joint_coordinates(&self.plan.joints, &coords, Some(&pose_name), None)?;
-                let posed = self.place_at(&resolved, false, true)?;
-                if let Err(e) = self.verify_pin_slots(&posed) {
-                    checks.push(CheckResult {
-                        name: format!("[pose: {pose_name}] pin_slot"),
-                        kind: "pin_slot".into(),
-                        passed: false,
-                        measured: None,
-                        limit: None,
-                        unit: None,
-                        detail: format!("pose '{pose_name}': {}", e.message()),
-                        location_mm: None,
-                        byte: e.location().byte,
-                    });
-                    continue;
-                }
-                if !has_static_checks {
-                    checks.push(CheckResult {
-                        name: format!("[pose: {pose_name}] valid"),
-                        kind: "pose".into(),
-                        passed: true,
-                        measured: None,
-                        limit: None,
-                        unit: None,
-                        detail: format!("pose '{pose_name}' valid"),
-                        location_mm: None,
-                        byte: None,
-                    });
-                } else {
-                    for check in &self.plan.checks {
-                        match check {
-                            Check::NoCollisions(span) => {
-                                let (res, found) = check_no_collisions_static(
-                                    *span,
-                                    &posed.leaves,
-                                    Some(&pose_name),
-                                )?;
-                                push_unique_collisions(&mut collisions, &found);
-                                checks.push(res);
-                            }
-                            Check::Clearance(a, b, min, span) => {
-                                let res = check_clearance(
-                                    a,
-                                    b,
-                                    *min,
-                                    *span,
-                                    &posed.placed,
-                                    &posed.leaves,
-                                    Some(&pose_name),
-                                )?;
-                                checks.push(res);
-                            }
-                            Check::NoCollisionsSweep { .. } => {}
-                        }
-                    }
-                }
-            }
+            self.verify_extra_poses(options.pose.as_deref(), &mut checks, &mut collisions)?;
         }
 
         if let Some(steps) = options.sweep_steps {

@@ -1606,15 +1606,10 @@ pub fn print_param_completions(path: &Path, names_only: bool) {
     }
 }
 
-/// Extract declared assembly pose completions (`name`, description) without building 3D geometry.
+/// Extract declared assembly pose completions (`name`, description) without reading
+/// sibling files or building 3D geometry.
 pub fn extract_pose_completions(path: &Path, include_all: bool) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    if include_all {
-        out.push((
-            "all".to_owned(),
-            "Check default and all declared poses".to_owned(),
-        ));
-    }
     let Ok(meta) = fs::metadata(path) else {
         return out;
     };
@@ -1630,18 +1625,16 @@ pub fn extract_pose_completions(path: &Path, include_all: bool) -> Vec<(String, 
     if header.kind != partup::DocumentKind::Assembly {
         return out;
     }
-    let Ok(contract) = partup::inspect_assembly_contract(
-        &source,
-        path,
-        &BTreeMap::new(),
-        &BTreeMap::new(),
-        partup::CompileOptions {
-            max_import_bytes: Some(MAX_COMPLETE_FILE_BYTES),
-        },
-    ) else {
+    if include_all {
+        out.push((
+            "all".to_owned(),
+            "Check default and all declared poses".to_owned(),
+        ));
+    }
+    let Ok(poses) = partup::inspect_assembly_poses(&source) else {
         return out;
     };
-    for (name, coords) in contract.poses {
+    for (name, coords) in poses {
         let desc = coords
             .iter()
             .map(|(k, v)| format!("{k}={v}"))
