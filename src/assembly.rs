@@ -2,6 +2,7 @@
 //! attachment frame onto an already positioned parent frame. Solids are never fused
 //! at a joint.
 mod coordinate;
+mod mech_audit;
 mod pin_slot;
 use crate::parser::{DocumentKind, Reader, binding, document, document_header};
 use crate::{
@@ -19,6 +20,7 @@ pub use coordinate::{
     inspect_assembly_contract, integrate_assembly, integrate_assembly_with_options,
     validate_override_key,
 };
+pub use mech_audit::{AssemblyMass, ComponentMass};
 use springrep::{
     geom::Surface,
     math::{Aabb, Transform, Vec3},
@@ -354,7 +356,14 @@ pub struct Assembly {
     pub faces: usize,
     pub cylinders: Vec<[f64; 7]>,
     pub checks: Vec<CheckResult>,
+    /// Total assembly mass in grams when every placed component declares a known mass/density.
+    pub mass_g: Option<f64>,
+    /// Density-weighted center of mass in mm when every placed component declares a known mass/density.
+    pub center_of_mass_mm: Option<[f64; 3]>,
+    /// Detailed density-weighted mass roll-up and material coverage summary.
+    pub mass: AssemblyMass,
     solid: Brep,
+    mech: mech_audit::MechAuditData,
     prototypes: Vec<ComponentPrototype>,
     instances: Vec<PlacedPart>,
 }
@@ -549,14 +558,20 @@ impl Assembly {
         crate::audit::topology_of(&self.solid)
     }
     pub fn audit(&self, options: &crate::AuditOptions) -> crate::AuditReport {
-        crate::audit::audit_brep_with_lazy_step(
+        let mut report = crate::audit::audit_brep_with_lazy_step(
             &self.solid,
             None,
             None,
             || self.export_step().ok().map(String::into_bytes),
             false,
             options,
-        )
+        );
+        let mech_warnings = mech_audit::audit_assembly_mechanics(&self.mech);
+        if !mech_warnings.is_empty() {
+            report.warnings.extend(mech_warnings);
+            report.passed = false;
+        }
+        report
     }
     pub(crate) fn solid(&self) -> &Brep {
         &self.solid
@@ -1813,6 +1828,8 @@ struct Instance {
     checks: Vec<CheckResult>,
     /// Per-instance placement descriptors for hierarchical STEP export and colour/explode rendering.
     placed_parts: Vec<LeafPart>,
+    mass_entries: Vec<ComponentMass>,
+    mech: mech_audit::MechAuditData,
 }
 fn compose(base: &Frame, offset: Option<&Frame>) -> Frame {
     let Some(f) = offset else { return base.clone() };
@@ -1888,6 +1905,8 @@ impl Instance {
             f.x = arr(rotate(v(f.x)));
             f.z = arr(rotate(v(f.z)));
         }
+        mech_audit::transform_mass_entries(&mut self.mass_entries, |p| arr(rotate(v(p)) + delta));
+        self.mech.transform_rigid(matrix, delta, rotate)?;
         Ok(())
     }
 
@@ -1921,9 +1940,12 @@ struct PlacedPose {
     relationships: Relationships,
     frames: Frames,
     sets: BTreeMap<String, Vec<Frame>>,
+    components: BTreeSet<String>,
     placed: BTreeMap<String, Brep>,
     leaves: BTreeMap<String, Brep>,
     placed_parts: Vec<LeafPart>,
+    mass_entries: Vec<ComponentMass>,
+    mech: mech_audit::MechAuditData,
     solid: Option<Brep>,
 }
 
@@ -1944,9 +1966,12 @@ impl PreparedAssembly {
         let mut relationships = Relationships::new();
         let mut frames = self.plan.frames.clone();
         let mut sets = BTreeMap::<String, Vec<Frame>>::new();
+        let mut components = BTreeSet::new();
         let mut placed = BTreeMap::new();
         let mut leaves = BTreeMap::new();
         let mut placed_parts = Vec::new();
+        let mut mass_entries = Vec::new();
+        let mut mech = mech_audit::MechAuditData::default();
         let mut solid = build_combined.then(Brep::new);
 
         for step in &self.steps {
@@ -1971,11 +1996,24 @@ impl PreparedAssembly {
                         for (fk, f) in copy.frames.clone() {
                             frames.insert(format!("{copy_id}.{fk}"), f);
                         }
+                        components.insert(copy_id.clone());
                         inherit(&mut relationships, &copy_id, copy.relationships.clone());
                         if need_placed_geometry {
                             copy.insert_leaves_into(&copy_id, &mut leaves);
                         }
                         if let Some(ref mut combined) = solid {
+                            mass_entries.extend(mech_audit::prefix_mass_entries(
+                                copy.mass_entries,
+                                &copy_id,
+                            ));
+                            mech.record_joint(
+                                joint,
+                                target,
+                                &copy_id,
+                                format!("{}[{idx}]", joint.name),
+                                travel,
+                            );
+                            mech.insert_component(&copy_id, &copy.solid, copy.mech);
                             combined.append(&copy.solid);
                             collect_placed_leaves(
                                 &mut placed_parts,
@@ -2006,6 +2044,9 @@ impl PreparedAssembly {
                         instance
                             .place_at(&source, &target, j, angle, travel)
                             .map_err(|e| e.with_byte(j.span))?;
+                        if solid.is_some() {
+                            mech.record_joint(j, &target, id, j.name.clone(), travel);
+                        }
                     }
                     for (k, f) in instance.frames.clone() {
                         frames.insert(format!("{id}.{k}"), f);
@@ -2013,11 +2054,17 @@ impl PreparedAssembly {
                     for (k, v) in instance.sets.clone() {
                         sets.insert(format!("{id}.{k}"), v);
                     }
+                    components.insert(id.clone());
                     inherit(&mut relationships, id, instance.relationships.clone());
                     if need_placed_geometry {
                         instance.insert_leaves_into(id, &mut leaves);
                     }
                     if let Some(ref mut combined) = solid {
+                        mass_entries.extend(mech_audit::prefix_mass_entries(
+                            instance.mass_entries,
+                            id,
+                        ));
+                        mech.insert_component(id, &instance.solid, instance.mech);
                         combined.append(&instance.solid);
                         collect_placed_leaves(
                             &mut placed_parts,
@@ -2041,11 +2088,35 @@ impl PreparedAssembly {
             relationships,
             frames,
             sets,
+            components,
             placed,
             leaves,
             placed_parts,
+            mass_entries,
+            mech,
             solid,
         })
+    }
+
+    fn verify_threaded(&self, pose: &PlacedPose) -> Result<()> {
+        for (name, rel) in &self.plan.relationships {
+            if let Relationship::Threaded {
+                fastener,
+                recipient,
+            } = rel
+            {
+                let rel_span = self.plan.relationship_spans.get(name).copied();
+                mech_audit::verify_threaded(
+                    name,
+                    fastener,
+                    recipient,
+                    &pose.components,
+                    &pose.placed,
+                )
+                .map_err(|e| e.with_byte_opt(rel_span))?;
+            }
+        }
+        Ok(())
     }
 
     fn verify_pin_slots(&self, pose: &PlacedPose) -> Result<()> {
@@ -2337,16 +2408,18 @@ impl PreparedAssembly {
         )?;
         let need_placed_geometry = need_leaves_in_instance
             || !self.plan.checks.is_empty()
-            || self
-                .plan
-                .relationships
-                .values()
-                .any(|r| matches!(r, Relationship::PinSlot { .. }))
+            || self.plan.relationships.values().any(|r| {
+                matches!(
+                    r,
+                    Relationship::PinSlot { .. } | Relationship::Threaded { .. }
+                )
+            })
             || options.check_all_poses
             || options.sweep_steps.is_some();
 
         let active_pose = self.place_at(&active_resolved, true, need_placed_geometry)?;
         self.verify_pin_slots(&active_pose)?;
+        self.verify_threaded(&active_pose)?;
 
         let mut checks = Vec::new();
         let mut collisions = Vec::new();
@@ -2430,6 +2503,8 @@ impl PreparedAssembly {
             sets: active_pose.sets,
             checks,
             placed_parts: active_pose.placed_parts,
+            mass_entries: active_pose.mass_entries,
+            mech: active_pose.mech,
         };
         Ok((inst, collisions))
     }
@@ -2501,6 +2576,7 @@ impl Loader<'_> {
                 placed_solid: None,
                 joint_axis: None,
             };
+            let entry = mech_audit::component_mass_from_part(&m, &solid);
             Instance {
                 relationships: Relationships::new(),
                 uses_facets: m.uses_facets(),
@@ -2511,6 +2587,8 @@ impl Loader<'_> {
                 sets: m.frame_sets,
                 checks: Vec::new(),
                 placed_parts: vec![leaf],
+                mass_entries: vec![entry],
+                mech: mech_audit::MechAuditData::default(),
             }
         };
         if let Some(plane) = u.mirror {
@@ -2539,6 +2617,8 @@ impl Loader<'_> {
                 f.z = reflect(f.z);
             }
             mirror_instance_leaves(&mut result, plane, &u.file)?;
+            mech_audit::transform_mass_entries(&mut result.mass_entries, reflect);
+            result.mech.mirror(refl_matrix, reflect, &u.file)?;
         }
         for (key, group) in &result.sets {
             for (i, f) in group.iter().enumerate() {
@@ -2634,6 +2714,7 @@ impl Loader<'_> {
                         source_key: key,
                         proto,
                     });
+                    grounded = true;
                     continue;
                 }
                 if u.copies != 1 {
@@ -2845,6 +2926,8 @@ fn compile_assembly_inner(
             has_component_pmi,
             checks,
             placed_parts,
+            mass_entries,
+            mech,
             ..
         },
         collisions,
@@ -2877,6 +2960,7 @@ fn compile_assembly_inner(
         }
     }
     let faces = solid.face_ids().count();
+    let mass_summary = mech_audit::compute_assembly_mass(mass_entries);
     Ok(Assembly {
         relationships,
         version,
@@ -2888,7 +2972,11 @@ fn compile_assembly_inner(
         collisions,
         name,
         frames,
+        mass_g: mass_summary.mass_g,
+        center_of_mass_mm: mass_summary.center_of_mass_mm,
+        mass: mass_summary,
         solid,
+        mech,
         faces,
         cylinders,
         measurements,

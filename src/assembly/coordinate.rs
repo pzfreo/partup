@@ -6,8 +6,8 @@ use super::{
     Plan, PreparedAssembly, PrototypeKey, Relationship, Relationships, Use, arr,
     bounded_driver_axes, canonical_overrides_key, check_clearance, collect_placed_leaves,
     finalize_prototypes_and_instances, format_collisions_detail, format_sweep_spec, inherit,
-    lookup_pose_overrides, mirror_instance_leaves, overlap_box, parse, push_unique_collisions,
-    resolve_clearance_leaves, resolve_joint_coordinates, v,
+    lookup_pose_overrides, mech_audit, mirror_instance_leaves, overlap_box, parse,
+    push_unique_collisions, resolve_clearance_leaves, resolve_joint_coordinates, v,
 };
 use crate::ast::{BindingKind, Part, PartRef, Profile, Statement};
 use crate::eval::{
@@ -396,6 +396,11 @@ fn estimate_instance_bytes(inst: &Instance) -> usize {
             total += brep_approx_bytes(ps);
         }
     }
+    for mech_body in inst.mech.solids.values() {
+        total += brep_approx_bytes(mech_body);
+    }
+    total += inst.mech.joints.len() * 128;
+    total += inst.mass_entries.len() * 96;
     total.max(4096)
 }
 
@@ -1035,6 +1040,7 @@ impl CachedLoader<'_> {
                 placed_solid: None,
                 joint_axis: None,
             };
+            let entry = mech_audit::component_mass_from_part(m, &solid);
             let inst = Instance {
                 relationships: Relationships::new(),
                 uses_facets: m.uses_facets(),
@@ -1045,6 +1051,8 @@ impl CachedLoader<'_> {
                 sets: m.frame_sets.clone(),
                 checks: Vec::new(),
                 placed_parts: vec![leaf],
+                mass_entries: vec![entry],
+                mech: mech_audit::MechAuditData::default(),
             };
             (apply_mirror_and_sets(inst, u.mirror, &u.file)?, true, false)
         } else if let Some(cached) = self.cache.get(&cache_key) {
@@ -1087,6 +1095,7 @@ impl CachedLoader<'_> {
                 placed_solid: None,
                 joint_axis: None,
             };
+            let entry = mech_audit::component_mass_from_part(&m, &solid);
             let inst = Instance {
                 relationships: Relationships::new(),
                 uses_facets: m.uses_facets(),
@@ -1097,6 +1106,8 @@ impl CachedLoader<'_> {
                 sets: m.frame_sets,
                 checks: Vec::new(),
                 placed_parts: vec![leaf],
+                mass_entries: vec![entry],
+                mech: mech_audit::MechAuditData::default(),
             };
             let inst = apply_mirror_and_sets(inst, u.mirror, &u.file)?;
             if !has_deps {
@@ -1167,6 +1178,8 @@ fn apply_mirror_and_sets(
             f.z = reflect(f.z);
         }
         mirror_instance_leaves(&mut result, plane, file)?;
+        mech_audit::transform_mass_entries(&mut result.mass_entries, reflect);
+        result.mech.mirror(refl_matrix, reflect, file)?;
     }
     for (key, group) in &result.sets {
         for (i, f) in group.iter().enumerate() {
@@ -1347,6 +1360,8 @@ fn integrate_assembly_inner(
     let mut leaves: BTreeMap<String, Brep> = BTreeMap::new();
     let mut leaf_boxes: BTreeMap<String, Aabb> = BTreeMap::new();
     let mut placed_info: BTreeMap<String, PlacedComponentInfo> = BTreeMap::new();
+    let mut mass_entries = Vec::new();
+    let mut mech = mech_audit::MechAuditData::default();
     let mut frames = plan.frames.clone();
     let mut sets = BTreeMap::<String, Vec<Frame>>::new();
     let mut solid = Brep::new();
@@ -1443,9 +1458,13 @@ fn integrate_assembly_inner(
                         frames.insert(format!("{copy_id}.{fk}"), f);
                     }
                     components.insert(copy_id.clone());
-                    inherit(&mut relationships, &copy_id, copy.relationships.clone());
-                    solid.append(&copy.solid);
                     copy.insert_leaves_into(&copy_id, &mut leaves);
+                    inherit(&mut relationships, &copy_id, copy.relationships);
+                    mass_entries
+                        .extend(mech_audit::prefix_mass_entries(copy.mass_entries, &copy_id));
+                    mech.record_joint(&j, target, &copy_id, format!("{}[{idx}]", j.name), travel);
+                    mech.insert_component(&copy_id, &copy.solid, copy.mech);
+                    solid.append(&copy.solid);
                     collect_placed_leaves(
                         &mut placed_parts,
                         &copy_id,
@@ -1487,10 +1506,12 @@ fn integrate_assembly_inner(
                     proto,
                 });
             }
+            let parent_frame = frames[&j.parent].clone();
             loaded
                 .instance
-                .place_at(&source_frame, &frames[&j.parent], &j, angle, travel)
+                .place_at(&source_frame, &parent_frame, &j, angle, travel)
                 .map_err(|e| e.with_byte(j.span))?;
+            mech.record_joint(&j, &parent_frame, &u.id, j.name.clone(), travel);
         } else {
             if u.copies != 1 {
                 return Err(Error::model("copies require a parent joint").with_byte(u.span));
@@ -1514,13 +1535,14 @@ fn integrate_assembly_inner(
             sets.insert(format!("{}.{}", u.id, k), v);
         }
         components.insert(u.id.clone());
-        inherit(
-            &mut relationships,
-            &u.id,
-            loaded.instance.relationships.clone(),
-        );
-        solid.append(&loaded.instance.solid);
         loaded.instance.insert_leaves_into(&u.id, &mut leaves);
+        inherit(&mut relationships, &u.id, loaded.instance.relationships);
+        mass_entries.extend(mech_audit::prefix_mass_entries(
+            loaded.instance.mass_entries,
+            &u.id,
+        ));
+        mech.insert_component(&u.id, &loaded.instance.solid, loaded.instance.mech);
+        solid.append(&loaded.instance.solid);
         collect_placed_leaves(
             &mut placed_parts,
             &u.id,
@@ -1578,21 +1600,8 @@ fn integrate_assembly_inner(
                 fastener,
                 recipient,
             } => {
-                let root_comp = |id: &str| -> Result<String> {
-                    let group = format!("{id}[");
-                    if !components.contains(id) && !components.iter().any(|k| k.starts_with(&group))
-                    {
-                        return Err(Error::model(format!("unknown fit component {id}"))
-                            .with_byte_opt(rel_span));
-                    }
-                    Ok(base_component_id(id).to_owned())
-                };
-                if root_comp(fastener)? == root_comp(recipient)? {
-                    return Err(Error::model(format!(
-                        "fit {rel_name} requires distinct components"
-                    ))
-                    .with_byte_opt(rel_span));
-                }
+                mech_audit::verify_threaded(rel_name, fastener, recipient, &components, &placed)
+                    .map_err(|e| e.with_byte_opt(rel_span))?;
             }
             Relationship::PinSlot {
                 slot,
@@ -2015,6 +2024,7 @@ fn integrate_assembly_inner(
     };
 
     let (prototypes, instances) = finalize_prototypes_and_instances(placed_parts);
+    let mass_summary = mech_audit::compute_assembly_mass(mass_entries);
     let assembly = Assembly {
         relationships,
         version,
@@ -2026,7 +2036,11 @@ fn integrate_assembly_inner(
         collisions: collisions.clone(),
         name,
         frames,
+        mass_g: mass_summary.mass_g,
+        center_of_mass_mm: mass_summary.center_of_mass_mm,
+        mass: mass_summary,
         solid,
+        mech,
         faces,
         cylinders,
         measurements,

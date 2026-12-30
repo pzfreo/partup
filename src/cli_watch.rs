@@ -4,7 +4,8 @@ use crate::{
     BuildFormat, MassInfo, Options, audit_options_from, cli_audit,
     cli_style::{Style, did_you_mean_suffix},
     diagnostics::{self, Failure, diagnostic},
-    is_step_path, mass_from_model, output, read_step_file, verify_exported_step,
+    is_step_path, mass_from_assembly, mass_from_model, output, read_step_file,
+    verify_exported_step,
 };
 use serde_json::json;
 use std::{
@@ -944,7 +945,8 @@ fn execute_watch_cycle(
                             Ok(())
                         })();
                     }
-                    io_res.map(|()| (a.name, a.measurements, MassInfo::default(), a.faces))
+                    let asm_mass = mass_from_assembly(&a);
+                    io_res.map(|()| (a.name, a.measurements, asm_mass, a.faces))
                 }
             }
         }

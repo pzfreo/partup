@@ -65,7 +65,7 @@ fn help(cmd: &str) -> Result<(), String> {
             "Usage: partup check FILE [--pose NAME|all] [-w|--watch] [--min-wall MM] [--max-solids N] [--audit] [--min-fillet MM] [--json] [--compact] [--set NAME=VALUE]...\n\nBuild the model in memory, evaluate all declared and CLI checks, and print dimensions in mm. No file is written.\n  --pose NAME|all      Activate a declared assembly pose, or `all` to verify default + every declared pose\n  -w, --watch          Watch input (and imported files) and incrementally rebuild on save\n  --min-wall MM        Require minimum wall thickness >= MM\n  --max-solids N       Require at most N disconnected solids\n  --audit              Also run geometric quality audit and include warnings\n  --min-fillet MM      Minimum fillet radius threshold when --audit is set (default 0.15)\n  --compact            With --json, emit token-lean structured output"
         ),
         "audit" => println!(
-            "Usage: partup audit FILE [--min-wall MM] [--min-fillet MM] [--max-solids N] [--strict] [--json] [--compact] [--set NAME=VALUE]...\n\nAudit a .part, .asm, or .step solid for B-rep/mesh validity, thin walls, tiny/suspect fillets, sliver faces, and vanished finishes.\n  --min-wall MM        Warn when minimum wall thickness < MM (default 0.8; 0 disables)\n  --min-fillet MM      Warn when fillet/blend radius < MM (default 0.15; 0 disables)\n  --max-solids N       Warn when solid count exceeds N (default 1)\n  --strict             Exit non-zero if any audit warning or check failure is found\n  --compact            With --json, emit token-lean structured output"
+            "Usage: partup audit FILE [--pose NAME] [--min-wall MM] [--min-fillet MM] [--max-solids N] [--strict] [--json] [--compact] [--set NAME=VALUE]...\n\nAudit a .part, .asm, or .step solid for B-rep/mesh validity, thin walls, tiny/suspect fillets, sliver faces, vanished finishes, and assembly mechanical fits/gears.\n  --pose NAME          Activate a declared assembly pose (.asm only)\n  --min-wall MM        Warn when minimum wall thickness < MM (default 0.8; 0 disables)\n  --min-fillet MM      Warn when fillet/blend radius < MM (default 0.15; 0 disables)\n  --max-solids N       Warn when solid count exceeds N (default 1)\n  --strict             Exit non-zero if any audit warning or check failure is found\n  --compact            With --json, emit token-lean structured output"
         ),
         "heal" => println!(
             "Usage: partup heal INPUT.step -o OUTPUT.step [--force] [--json] [--compact] [--tolerance MM] [--max-move MM] [--strict] [--max-import-bytes N]\n\nRun opt-in geometric/topological STEP repair passes, write a healed AP214 STEP file, and report before/after audit results.\n  -o, --output PATH      Destination path for the healed AP214 STEP file (required)\n  --force                Replace an existing regular output file after success\n  --tolerance MM         Initial sewing tolerance for open-shell fallback (default 0.001 mm)\n  --max-move MM          Maximum allowed geometric displacement in mm (default 0.5 mm)\n  --strict               Exit non-zero if post-export round-trip audit still finds fatal defects\n  --compact              With --json, emit token-lean structured output"
@@ -74,7 +74,7 @@ fn help(cmd: &str) -> Result<(), String> {
             "Usage: partup render FILE [-o OUTPUT.png] [--out VIEW:PATH]... [--pose NAME] [-w|--watch] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--line-art] [--grid] [--mm-per-px VAL] [--explode FACTOR] [--info] [--audit [--min-wall MM] [--min-fillet MM] [--max-solids N]] [--json] [--compact] [--force] [--set NAME=VALUE]...\n\nWrite one or more 768 × 768 orthographic previews for a .part, .asm, or .step file from a single tessellation pass. Use --force to replace existing outputs.\n  --out VIEW:PATH      Additional multi-view output (repeatable; VIEW accepts any --view preset or `lineart`)\n  --pose NAME          Activate a declared assembly pose (.asm only)\n  -w, --watch          Watch input (and imported files) and overwrite output PNG on every save\n  --view VIEW          Camera preset: iso (default), iso-back, iso-bottom, front, back, right, left, top, bottom, sheet\n  --clip SPEC          Section half-space clip [+-]x|y|z[=<mm>] (repeatable; defaults to keeping <= offset)\n  --focus X,Y,Z        Frame tightly around [X,Y,Z] within --radius R (with ~15% padding)\n  --radius R           Half-extent radius in mm for --focus (positive)\n  --box X0,Y0,Z0,X1,Y1,Z1\n                       Frame tightly around an explicit 3D bounding box (with ~15% padding)\n  --edges / --no-edges Show or hide visible B-rep feature-edge overlays (default on for orthographic/sheet/line-art/hidden-lines views)\n  --hidden-lines       Draw occluded B-rep feature edges as dashed hidden lines\n  --line-art           White-background technical line-art mode (silhouettes and feature edges without shaded fill)\n  --grid               Draw calibrated world-space orthographic grid and scale bar\n  --mm-per-px VAL      Lock exact orthographic scale in mm per output pixel (and draw scale bar)\n  --explode FACTOR     Visual exploded-view separation factor for assemblies in 0..=10 (rendered PNGs only)\n  --info               Include resolved dimensions, bounding box, volume, and topology summary\n  --audit              Also run geometric quality audit on the loaded solid\n  --compact            With --json, emit token-lean structured output"
         ),
         "info" => println!(
-            "Usage: partup info FILE [--slices AXIS[:COUNT]] [--set NAME=VALUE]... [--json] [--compact]\n\nShow the resolved dimensions, bounding box, volume, mass (when material density is declared), solid count, parameters and ranges for a .part, .asm, or .step file.\n  --slices AXIS[:COUNT]  Sample cross-section areas along x, y, or z (default {} stations)\n  --json                 Emit machine-readable output.\n  --compact              With --json, emit token-lean structured output.",
+            "Usage: partup info FILE [--pose NAME] [--slices AXIS[:COUNT]] [--set NAME=VALUE]... [--json] [--compact]\n\nShow the resolved dimensions, bounding box, volume, mass & center of mass (when material density is declared), solid count, parameters, ranges, and assembly poses for a .part, .asm, or .step file.\n  --pose NAME            Activate a declared assembly pose (.asm only)\n  --slices AXIS[:COUNT]  Sample cross-section areas along x, y, or z (default {} stations)\n  --json                 Emit machine-readable output.\n  --compact              With --json, emit token-lean structured output.",
             partup::DEFAULT_SLICE_COUNT
         ),
         "inspect" => println!(
@@ -467,8 +467,10 @@ fn options() -> Result<CliOutcome, String> {
                 o.render_outputs.push(parse_render_out_spec(spec)?);
             }
             "--pose"
-                if matches!(o.cmd.as_str(), "check" | "build" | "render" | "inspect")
-                    && o.pose.is_none() =>
+                if matches!(
+                    o.cmd.as_str(),
+                    "check" | "build" | "render" | "info" | "inspect" | "audit"
+                ) && o.pose.is_none() =>
             {
                 let value = take_val("expected pose name after --pose")?;
                 let spec = value.to_str().ok_or("invalid --pose value")?.trim();
@@ -1323,6 +1325,10 @@ pub(crate) struct MassInfo {
     pub(crate) density_kg_m3: Option<f64>,
     pub(crate) mass_g: Option<f64>,
     pub(crate) mass_lb: Option<f64>,
+    pub(crate) center_of_mass_mm: Option<[f64; 3]>,
+    pub(crate) known_mass_g: Option<f64>,
+    pub(crate) known_components: usize,
+    pub(crate) total_components: usize,
 }
 
 const GRAMS_PER_LB: f64 = 453.592_37;
@@ -1346,6 +1352,7 @@ pub(crate) fn mass_from_model(model: &partup::Model, volume_mm3: f64) -> MassInf
                 density_kg_m3: Some(density_kg_m3),
                 mass_g: Some(mass_g),
                 mass_lb: Some(mass_lb),
+                ..MassInfo::default()
             };
         }
     }
@@ -1359,13 +1366,46 @@ pub(crate) fn mass_from_model(model: &partup::Model, volume_mm3: f64) -> MassInf
                 density_kg_m3: None,
                 mass_g: Some(declared_g),
                 mass_lb: Some(mass_lb),
+                ..MassInfo::default()
             };
         }
     }
     MassInfo::default()
 }
 
-fn insert_mass_json(map: &mut serde_json::Map<String, serde_json::Value>, mass: MassInfo) {
+pub(crate) fn mass_from_assembly(assembly: &partup::Assembly) -> MassInfo {
+    if let Some(mass_g) = assembly.mass.mass_g
+        && mass_g.is_finite()
+        && mass_g > 0.0
+    {
+        let mass_lb = mass_g / GRAMS_PER_LB;
+        if mass_lb.is_finite() {
+            return MassInfo {
+                density_kg_m3: None,
+                mass_g: Some(mass_g),
+                mass_lb: Some(mass_lb),
+                center_of_mass_mm: assembly.mass.center_of_mass_mm,
+                known_mass_g: None,
+                known_components: assembly.mass.known_components,
+                total_components: assembly.mass.total_components,
+            };
+        }
+    }
+    if assembly.mass.partial_coverage {
+        return MassInfo {
+            known_mass_g: Some(assembly.mass.known_mass_g),
+            known_components: assembly.mass.known_components,
+            total_components: assembly.mass.total_components,
+            ..MassInfo::default()
+        };
+    }
+    MassInfo::default()
+}
+
+pub(crate) fn insert_mass_json(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+    mass: MassInfo,
+) {
     if let Some(rho) = mass.density_kg_m3 {
         map.insert("density_kg_m3".into(), json!(rho));
     }
@@ -1374,6 +1414,20 @@ fn insert_mass_json(map: &mut serde_json::Map<String, serde_json::Value>, mass: 
     }
     if let Some(lb) = mass.mass_lb {
         map.insert("mass_lb".into(), json!(lb));
+    }
+    if let Some(com) = mass.center_of_mass_mm {
+        map.insert("center_of_mass_mm".into(), json!(com));
+    }
+    if let Some(known_g) = mass.known_mass_g {
+        map.insert(
+            "mass_coverage".into(),
+            json!({
+                "complete": false,
+                "known_components": mass.known_components,
+                "total_components": mass.total_components,
+                "known_mass_g": known_g,
+            }),
+        );
     }
 }
 
@@ -1386,6 +1440,7 @@ struct InfoReport<'a> {
     topology: &'a partup::TopologySummary,
     parameters: &'a [Parameter],
     poses: Option<&'a BTreeMap<String, BTreeMap<String, f64>>>,
+    active_pose: Option<&'a str>,
     pmi: bool,
     slices: Option<(partup::ClipAxis, &'a [partup::CrossSection])>,
     as_json: bool,
@@ -1463,6 +1518,12 @@ fn info(r: InfoReport<'_>) {
                 .unwrap()
                 .insert("poses".into(), json!(poses));
         }
+        if let Some(p) = r.active_pose {
+            payload
+                .as_object_mut()
+                .unwrap()
+                .insert("pose".into(), json!(p));
+        }
         if let Some((axis, sections)) = r.slices {
             let map = payload.as_object_mut().unwrap();
             map.insert("slice_axis".into(), json!(axis.as_str()));
@@ -1500,6 +1561,17 @@ fn info(r: InfoReport<'_>) {
         } else {
             println!("  Mass     {mass_g:.3} g ({mass_lb:.4} lb)");
         }
+    } else if let Some(known_g) = r.mass.known_mass_g {
+        println!(
+            "  Mass     incomplete ({}/{} components with density, {known_g:.3} g known)",
+            r.mass.known_components, r.mass.total_components
+        );
+    }
+    if let Some([cx, cy, cz]) = r.mass.center_of_mass_mm {
+        println!("  CoM      [{cx:.3}, {cy:.3}, {cz:.3}] mm");
+    }
+    if let Some(p) = r.active_pose {
+        println!("  Pose     {p}");
     }
     if let Some((axis, sections)) = r.slices {
         let [u_ax, v_ax] = axis.plane_axes();
@@ -2789,7 +2861,8 @@ impl LoadedInput {
                 let model = c.model();
                 mass_from_model(model, model.measurements().volume)
             }
-            Self::Assembly(_) | Self::Step(_) => MassInfo::default(),
+            Self::Assembly(a) => mass_from_assembly(a),
+            Self::Step(_) => MassInfo::default(),
         }
     }
 
@@ -3101,13 +3174,9 @@ fn run(o: &Options) -> Result<bool, Failure> {
         let geometry = |e: partup::Error| diagnostics::model(&o.input, &source, &e);
         if doc.kind == partup::DocumentKind::Assembly {
             let ao = audit_options_from(o, true);
-            let a = partup::compile_assembly_report_with_options(
-                &source,
-                &o.input,
-                &o.overrides,
-                compile_opts,
-            )
-            .map_err(geometry)?;
+            let asm_opts = o.assembly_options();
+            let a = partup::compile_assembly_pose_report(&source, &o.input, &o.overrides, &asm_opts)
+                .map_err(geometry)?;
             let report = a.audit(&ao);
             return Ok(cli_audit::print_audit(&cli_audit::AuditView {
                 file: &o.input,
@@ -3120,6 +3189,13 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 as_json: o.json,
                 compact: o.compact,
             }));
+        }
+        if o.pose.is_some() {
+            return Err(diagnostic(
+                &o.input,
+                "E_USAGE",
+                "--pose is only supported for assembly (.asm) files",
+            ));
         }
         let ao = audit_options_from(o, false);
         let part =
@@ -3589,6 +3665,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 topology: &topology,
                 parameters: &[],
                 poses: None,
+                active_pose: None,
                 pmi: false,
                 slices: sliced.as_ref().map(|(ax, s)| (*ax, s.as_slice())),
                 as_json: o.json,
@@ -3820,11 +3897,12 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 version: Some(a.version),
                 name: &a.name,
                 measurements: &a.measurements,
-                mass: MassInfo::default(),
+                mass: mass_from_assembly(&a),
                 faces: a.faces,
                 topology: &topology,
                 parameters: &a.parameters,
                 poses: Some(&a.poses),
+                active_pose: a.active_pose.as_deref(),
                 pmi: a.has_component_pmi,
                 slices: sliced.as_ref().map(|(ax, s)| (*ax, s.as_slice())),
                 as_json: o.json,
@@ -3984,10 +4062,11 @@ fn run(o: &Options) -> Result<bool, Failure> {
             }
         }
         let topology = a.topology();
+        let asm_mass = mass_from_assembly(&a);
         (
             a.name,
             a.measurements,
-            MassInfo::default(),
+            asm_mass,
             a.faces,
             a.version,
             topology,
@@ -4071,6 +4150,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 topology: &topology,
                 parameters: &model.parameters,
                 poses: None,
+                active_pose: None,
                 pmi: !model.pmi.is_empty(),
                 slices: sliced.as_ref().map(|(ax, s)| (*ax, s.as_slice())),
                 as_json: o.json,
@@ -4500,6 +4580,9 @@ fn run(o: &Options) -> Result<bool, Failure> {
         println!("topology: {}", topology.format_short());
         if let (Some(mass_g), Some(mass_lb)) = (mass.mass_g, mass.mass_lb) {
             println!("mass: {mass_g:.3} g ({mass_lb:.4} lb)");
+        }
+        if let Some([cx, cy, cz]) = mass.center_of_mass_mm {
+            println!("center_of_mass: [{cx:.3}, {cy:.3}, {cz:.3}] mm");
         }
         cli_audit::print_checks_human(&design_checks, Some(&source));
         if !checks_ok {

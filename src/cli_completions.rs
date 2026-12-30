@@ -427,6 +427,7 @@ const INFO_FLAGS: &[FlagSpec] = &[
         value: ValueKind::String,
         description: "Sample cross-sections along AXIS[:COUNT]",
     },
+    FLAG_POSE,
     FLAG_JSON,
     FLAG_COMPACT,
     FLAG_MAX_IMPORT_BYTES,
@@ -530,6 +531,7 @@ const SURVEY_FLAGS: &[FlagSpec] = &[
 ];
 
 const AUDIT_FLAGS: &[FlagSpec] = &[
+    FLAG_POSE,
     FLAG_MIN_WALL,
     FLAG_MIN_FILLET,
     FLAG_MAX_SOLIDS,
