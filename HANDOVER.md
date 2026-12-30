@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.26
+
+Patch release from main through 8d4a791. See CHANGELOG.md for uniform `--compact`/`--flag=value` CLI ergonomics and `docs` aliases (`#297`), bounded compact JSON `--limit` and AABB-aware `--near` sorting (`#295`), single-pass multi-view `--out VIEW:PATH` and `--info`/`--audit` (`#293`), `springrep@b4a774c1` upstream sync (PR `#299`), rational 2D STEP `PCURVE` preservation and tolerant NURBS round-trips (`#290`, PR `#291`), Chrome WebMCP Origin Trial and late-host reconnect (`#289`), and updated README positioning (`#288`). The 0.3.0 milestone remains separate.
+
 ## CLI ergonomics, bounded compact JSON (`--limit`), multi-view single-pass render, and upstream `springrep` sync (#293, #295, #297, post-0.2.25)
 
 - **Uniform CLI flags, `--compact` everywhere, and `docs` aliases (`src/main.rs`, `src/cli_docs.rs`, `src/cli_audit.rs`, `src/cli_completions.rs`, `#297`)**:

@@ -1,5 +1,13 @@
 # PartUp releases
 
+## 0.2.26
+
+- Added uniform `--compact` across all `--json`-capable subcommands, uniform `--flag=value` (and `-o=PATH`) parsing, `edit` docs topic and topic aliases (`delete`/`move`/`offset`, `mirror`, `sweeps`, etc.), bounded compact JSON output with `--limit N` and AABB-aware `--near` sorting on `inspect`/`survey`/`diff` (plus session/MCP `inspect` & `diff`), single-pass multi-view `--out VIEW:PATH` (including `lineart`) and `--info`/`--audit` on `render`/`build`/`inspect`, and synced `springrep` to `pzfreo/springrep@b4a774c1` atop upstream `springcraft-ai/springrep@main` ([#293](https://github.com/pzfreo/partup/issues/293), [#295](https://github.com/pzfreo/partup/issues/295), [#297](https://github.com/pzfreo/partup/issues/297), [#299](https://github.com/pzfreo/partup/pull/299)).
+- Preserved rational 2D `PCURVE`s across `INTERSECTION_CURVE`, `TRIMMED_CURVE`, multi-item `DEFINITIONAL_REPRESENTATION`, and analytic/swept/revolved surfaces, and stabilized tolerant NURBS STEP round-trips with smooth corner UV anchoring and trimmed-UV movement bounds ([#290](https://github.com/pzfreo/partup/issues/290), [#291](https://github.com/pzfreo/partup/pull/291)).
+- Added Chrome WebMCP Origin Trial token and late-host reconnect support in the browser playground ([#289](https://github.com/pzfreo/partup/pull/289)) and refreshed `README.md` with local-first human & AI CAD positioning and MCP setup ([#288](https://github.com/pzfreo/partup/pull/288)).
+
+The default CLI includes AP242 and `survey` (`quiddity` `0.7.4`) and keeps experimental features off.
+
 ## 0.2.25
 
 - Added zero-dependency CLI shell completions (`partup completions <bash|zsh|fish|powershell>`) with dynamic `--set <TAB>` parameter name completion (`partup __complete-params`), live incremental `-w`/`--watch` rebuild mode on `check`, `build`, and `render` (transitive local import watching, persistent `IncrementalCache`, initial `--force` and declared-`check` enforcement, and `--json --watch` NDJSON streaming), `partup new FILE [--v3 | --from EXAMPLE] [--force]` project scaffolding, grouped `--help`, TTY-aware styling (`IsTerminal`/`NO_COLOR`/`CLICOLOR_FORCE`), rustc-style line-gutter + caret source snippets on located errors, and Damerau-Levenshtein typo suggestions ([#287](https://github.com/pzfreo/partup/pull/287)).
