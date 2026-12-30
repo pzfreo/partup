@@ -314,12 +314,72 @@ assembly \"Unit\" {
         notes: "Assemblies export a flat AP214 STEP snapshot in the declared pose.",
     },
     DocTopic {
+        topic: "edit",
+        summary: "Direct face editing: offset, move, and delete faces on solids or imported STEPs",
+        syntax: "<name> = offset(<face>[ + <face>...], by: <length>)\n<name> = move(<face>[ + <face>...], by: [dx, dy, dz])\n<name> = delete(<face>[ + <face>...])",
+        example: "partdown 2\npart \"Edited\" {\n  sketch s on xy { a = rect(30, 20) }\n  body = extrude(s, 10)\n  grown = offset(body.top, by: 4)\n}",
+        notes: "Use `.near([x, y, z])` to target individual faces of imported STEP solids (query coordinates with `partup inspect FILE --planes --cylinders`). `delete(...)` removes a feature's faces (such as a boss, pocket, or fillet) and heals surrounding faces.",
+    },
+    DocTopic {
         topic: "cli",
         summary: "High-leverage PartUp CLI commands, watch mode, shell completions, and native MCP server",
         syntax: "partup new|check|info|inspect|survey|audit|heal|diff|build|render|completions|session|daemon|mcp|docs ...",
-        example: "partup new bracket.part\npartup check bracket.part --watch\npartup build part.part --verify --render preview.png --view sheet --json --compact\npartup completions zsh\npartup mcp",
-        notes: "Use `--watch` on `check`, `build`, or `render` for live incremental rebuilds, `partup completions <bash|zsh|fish|powershell>` for shell tab completion (including dynamic `--set` parameter names), `--json --compact` for token-lean output, or `partup mcp` / `partup session` / `partup daemon` for warm caches.",
+        example: "partup new bracket.part\npartup check bracket.part --watch\npartup build part.part --verify --out sheet:sheet.png --out lineart:lineart.png --json --compact\npartup render model.step --out sheet:s.png --out bottom:b.png --info --audit --json --compact\npartup completions zsh\npartup mcp",
+        notes: "All `--json` commands accept `--compact` and `--flag=value` syntax. Use `--limit N` on `inspect`/`survey`/`diff`, repeatable `--out VIEW:PATH` on `render`/`build` for single-pass multi-view output, `--watch` on `check`/`build`/`render`, or `partup mcp`/`session`/`daemon` for warm caches.",
     },
+];
+
+const TOPIC_ALIASES: &[(&str, &str)] = &[
+    ("delete", "edit"),
+    ("move", "edit"),
+    ("offset", "edit"),
+    ("face_edit", "edit"),
+    ("direct", "edit"),
+    ("mirror", "patterns"),
+    ("repeat", "patterns"),
+    ("spin", "patterns"),
+    ("pattern", "patterns"),
+    ("array", "patterns"),
+    ("grid", "patterns"),
+    ("ring", "patterns"),
+    ("row", "patterns"),
+    ("sweeps", "sweep"),
+    ("pipe", "sweep"),
+    ("holes", "hole"),
+    ("bore", "hole"),
+    ("thread", "hole"),
+    ("counterbore", "hole"),
+    ("countersink", "hole"),
+    ("fillets", "fillet"),
+    ("round", "fillet"),
+    ("blend", "fillet"),
+    ("chamfers", "chamfer"),
+    ("bevel", "chamfer"),
+    ("sketches", "sketch"),
+    ("profile", "sketch"),
+    ("rect", "sketch"),
+    ("circle", "sketch"),
+    ("slot", "sketch"),
+    ("arc", "path"),
+    ("face", "faces"),
+    ("edge", "edges"),
+    ("check", "checks"),
+    ("frame", "place"),
+    ("frames", "place"),
+    ("imports", "import"),
+    ("step", "import"),
+    ("svg", "import"),
+    ("stl", "import"),
+    ("assemblies", "assembly"),
+    ("joint", "assembly"),
+    ("joints", "assembly"),
+    ("materials", "material"),
+    ("density", "material"),
+    ("mass", "material"),
+    ("cheat", "cheatsheet"),
+    ("reference", "cheatsheet"),
+    ("syntax", "cheatsheet"),
+    ("quick", "cheatsheet"),
 ];
 
 pub fn topic_names() -> Vec<&'static str> {
@@ -327,9 +387,18 @@ pub fn topic_names() -> Vec<&'static str> {
 }
 
 pub fn find_topic(name: &str) -> Option<&'static DocTopic> {
-    TOPICS
+    let trimmed = name.trim();
+    if let Some(entry) = TOPICS
         .iter()
-        .find(|t| t.topic.eq_ignore_ascii_case(name.trim()))
+        .find(|t| t.topic.eq_ignore_ascii_case(trimmed))
+    {
+        return Some(entry);
+    }
+    let canonical = TOPIC_ALIASES
+        .iter()
+        .find(|(alias, _)| alias.eq_ignore_ascii_case(trimmed))
+        .map(|(_, target)| *target)?;
+    TOPICS.iter().find(|t| t.topic == canonical)
 }
 
 pub fn docs_payload_json(topic: Option<&str>) -> Result<serde_json::Value, String> {
@@ -497,6 +566,33 @@ mod tests {
 
         let err = docs_batch_payload_json(&["fillet", "nope"]).unwrap_err();
         assert!(err.contains("unknown docs topic 'nope'"));
+    }
+
+    #[test]
+    fn docs_aliases_are_unique_disjoint_and_deduplicated() {
+        use std::collections::HashSet;
+        let canonical: HashSet<&str> = topic_names().into_iter().collect();
+        let mut seen = HashSet::new();
+        for &(alias, target) in TOPIC_ALIASES {
+            assert!(
+                seen.insert(alias),
+                "duplicate alias '{alias}' in TOPIC_ALIASES"
+            );
+            assert!(
+                !canonical.contains(alias),
+                "alias '{alias}' collides with canonical topic name"
+            );
+            assert!(
+                canonical.contains(target),
+                "alias '{alias}' points to unknown target '{target}'"
+            );
+            let resolved = find_topic(alias).expect("alias resolves");
+            assert_eq!(resolved.topic, target);
+        }
+        assert_eq!(find_topic("arc").unwrap().topic, "path");
+        let dedup = resolve_topics(&["delete", "move", "offset", "edit"]).unwrap();
+        assert_eq!(dedup.len(), 1);
+        assert_eq!(dedup[0].topic, "edit");
     }
 
     #[test]

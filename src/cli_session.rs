@@ -1409,6 +1409,7 @@ impl SessionEngine {
                 warnings: &[],
                 as_json: true,
                 compact,
+                limit: None,
             });
             if let Some(meta) = diff_inline_meta
                 && let Some(dmap) = dj.as_object_mut()
@@ -1849,6 +1850,10 @@ impl SessionEngine {
                 }
             }
         }
+        let limit = match parse_opt_u64(obj, "limit") {
+            Ok(v) => v.map(|n| n as usize),
+            Err(e) => return usage_error("inspect", e),
+        };
         let slices_spec = match parse_opt_str(obj, "slices") {
             Ok(Some(spec)) => match partup::parse_slice_spec(spec) {
                 Ok(s) => Some(s),
@@ -1862,10 +1867,10 @@ impl SessionEngine {
             Err(e) => return usage_error("inspect", e),
         };
 
-        if want_exact && (slices_spec.is_some() || want_survey) {
+        if want_exact && (slices_spec.is_some() || want_survey || limit.is_some()) {
             return usage_error(
                 "inspect",
-                "'exact': true cannot be combined with 'slices' or 'survey'",
+                "'exact': true cannot be combined with 'slices', 'survey', or 'limit'",
             );
         }
 
@@ -2021,6 +2026,7 @@ impl SessionEngine {
                             &sr,
                             &[],
                             compact,
+                            limit,
                         )),
                         Err(e) => {
                             warnings.push(format!("survey skipped: {e}"));
@@ -2043,8 +2049,16 @@ impl SessionEngine {
             (name, g, mass, topology, report, slice_json, survey_json)
         };
 
-        let mut payload =
-            inspect_payload_json(display_path, &name, &g, &report, &warnings, compact);
+        let mut payload = inspect_payload_json(
+            display_path,
+            &name,
+            &g,
+            &report,
+            &warnings,
+            compact,
+            limit,
+            inspect_opts.near.map(|(pt, _)| pt),
+        );
         let map = payload.as_object_mut().unwrap();
         map.insert("op".into(), json!("inspect"));
         map.insert(
@@ -2095,6 +2109,10 @@ impl SessionEngine {
         };
         let compact = match parse_opt_bool(obj, "compact") {
             Ok(v) => v.unwrap_or(true),
+            Err(e) => return usage_error("diff", e),
+        };
+        let limit = match parse_opt_u64(obj, "limit") {
+            Ok(v) => v.map(|n| n as usize),
             Err(e) => return usage_error("diff", e),
         };
         let force = match parse_opt_bool(obj, "force") {
@@ -2275,6 +2293,7 @@ impl SessionEngine {
             warnings: &warnings,
             as_json: true,
             compact,
+            limit,
         });
         let map = payload.as_object_mut().unwrap();
         map.insert("op".into(), json!("diff"));
