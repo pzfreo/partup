@@ -169,7 +169,7 @@ fn tool_definitions() -> Value {
     });
     let build_verify_render = json!({
         "name": "build_verify_render",
-        "description": "Compile a Partdown 2/3 .part or .asm file (or inline source) with persistent B-rep prefix DAG caching, evaluate design checks and geometric quality audit, optionally export AP214/AP242 STEP (with optional round-trip verification), render one or more views (sheet, iso, orthographic, line-art, hidden-lines, grid, section clips, close-up focus) from a single shared tessellation, and optionally diff against a reference STEP/part or immutable revision ID. Returns compact JSON with dimensions, bbox, volume, topology (genus/voids), computed mass (mass_g/mass_lb when material density is declared), dependencies (parameters/frames/imports), immutable result_id/last_good_id, cache reuse stats, and optional inline PNG image blocks.",
+        "description": "Compile a Partdown 2/3 .part or .asm file (or inline source) with persistent B-rep prefix DAG caching, evaluate design checks and geometric quality audit, optionally export AP214/AP242 STEP (with optional round-trip verification) and/or binary/ASCII STL, render one or more views (sheet, iso, orthographic, line-art, hidden-lines, grid, section clips, close-up focus) from a single shared tessellation, and optionally diff against a reference STEP/part or immutable revision ID. Returns compact JSON with dimensions, bbox, volume, topology (genus/voids), computed mass (mass_g/mass_lb when material density is declared), STL metadata (stl_output/stl_bytes/triangles/watertight), dependencies (parameters/frames/imports), immutable result_id/last_good_id, cache reuse stats, and optional inline PNG image blocks.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -186,6 +186,9 @@ fn tool_definitions() -> Value {
                 "min_fillet": { "type": "number", "description": "Minimum fillet radius audit threshold in mm." },
                 "max_solids": { "type": "integer", "description": "Maximum allowed disconnected solid count." },
                 "output_step": { "type": "string", "description": "Optional destination path to write AP214/AP242 STEP." },
+                "output_stl": { "type": "string", "description": "Optional destination path to write watertight binary (or ASCII) STL, reusing the shared render tessellation when mesh_tol_mm is omitted." },
+                "mesh_tol_mm": { "type": "number", "description": "Optional positive chordal deflection tolerance in mm for output_stl." },
+                "stl_ascii": { "type": "boolean", "default": false, "description": "Emit ASCII STL instead of binary STL when output_stl is set." },
                 "ap242": { "type": "boolean", "default": false, "description": "Force AP242 STEP export even without PMI." },
                 "verify_step": { "type": "boolean", "default": false, "description": "Run strict STEP round-trip readback verification after export." },
                 "force": { "type": "boolean", "default": false, "description": "Allow replacing existing regular output files." },

@@ -65,7 +65,7 @@ fn help(cmd: &str) -> Result<(), String> {
             "Usage: partup diff FILE_A FILE_B [--render OUTPUT.png] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--grid] [--mm-per-px VAL] [--force] [--limit N] [--set NAME=VALUE]... [--json] [--compact]\n\nCompare volume, bounding box, analytic surfaces, ranked feature/spatial differences (largest first), and AP242 PMI between two .step, .part, or .asm files.\n  --render PATH        Write a visual geometric diff PNG (unchanged gray, added green, removed red)\n  --view VIEW          Camera preset for --render (default: iso; supports sheet, front, top, right, etc.)\n  --clip SPEC          Section clip for --render (repeatable)\n  --focus X,Y,Z        Close-up focus center for --render (requires --radius R)\n  --radius R           Half-extent radius in mm for --focus\n  --box X0,Y0,Z0,X1,Y1,Z1\n                       Close-up 3D bounding box for --render\n  --edges / --no-edges Toggle B-rep feature-edge overlay for --render\n  --hidden-lines       Draw occluded B-rep feature edges as dashed hidden lines in --render\n  --grid               Draw calibrated orthographic grid and scale bar in --render\n  --mm-per-px VAL      Lock exact orthographic scale in mm/px for --render\n  --force              Replace an existing regular --render output file\n  --limit N            Maximum surface/ranked differences returned (0 = unlimited; default 10 with --compact)\n  --compact            With --json, emit token-lean structured output"
         ),
         "build" => println!(
-            "Usage: partup build FILE [-w|--watch] [--json] [--compact] [--force] [-o OUTPUT.step] [--verify] [--audit [--min-wall MM] [--min-fillet MM] [--max-solids N]] [--info] [--render OUTPUT.png] [--out VIEW:PATH]... [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--line-art] [--grid] [--mm-per-px VAL] [--max-import-bytes N] [--set NAME=VALUE]... [--ap242] [--no-uuids | --uuid-namespace UUID]\n\n  -o, --output PATH      Write STEP to PATH (default: FILE with .step extension)\n  -w, --watch            Watch input (and imported files) and rebuild output on every save\n  --verify               Round-trip readback and strict B-rep/mesh validity audit of the exported STEP\n  --audit                Also run geometric quality audit on the built B-rep\n  --info                 Include structured geometry summary in output\n  --render PATH          Also write a PNG preview from the same built B-rep\n  --out VIEW:PATH        Additional multi-view PNG preview from the same tessellation (repeatable; supports `lineart`)\n  --view VIEW            Camera preset for --render\n  --clip SPEC            Section clip for --render (repeatable)\n  --focus X,Y,Z          Close-up focus center for --render (requires --radius R)\n  --radius R             Half-extent radius in mm for --focus\n  --box X0,Y0,Z0,X1,Y1,Z1\n                         Close-up 3D bounding box for --render\n  --edges / --no-edges   Toggle B-rep feature-edge overlay for --render\n  --hidden-lines         Draw occluded B-rep feature edges as dashed hidden lines in --render\n  --line-art             White-background technical line-art mode for --render\n  --grid                 Draw calibrated orthographic grid and scale bar in --render\n  --mm-per-px VAL        Lock exact orthographic scale in mm/px for --render\n  --ap242                Request AP242 even without manufacturing data\n  --no-uuids             Omit stable AP242 identifiers\n  --uuid-namespace UUID  Use this part namespace and select AP242\n  --compact              With --json, emit token-lean structured output\n\nUse --force to replace an existing output after success. Geometry defaults to AP214. PMI selects AP242.\nAssembly files produce a flat AP214 snapshot of the declared pose."
+            "Usage: partup build FILE [-w|--watch] [--json] [--compact] [--force] [-o OUTPUT] [--format step|stl] [--stl OUTPUT.stl] [--mesh-tol MM] [--ascii] [--verify] [--audit [--min-wall MM] [--min-fillet MM] [--max-solids N]] [--info] [--render OUTPUT.png] [--out VIEW:PATH]... [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--line-art] [--grid] [--mm-per-px VAL] [--max-import-bytes N] [--set NAME=VALUE]... [--ap242] [--no-uuids | --uuid-namespace UUID]\n\n  -o, --output PATH      Write STEP or STL to PATH (default: FILE with .step or .stl extension)\n  --format step|stl      Output format (auto-selected as stl when -o ends in .stl)\n  --stl PATH             Also write STL to PATH alongside STEP in a single pass\n  --mesh-tol MM          Chordal deflection tolerance in mm for STL export (positive)\n  --ascii                Emit ASCII STL instead of binary STL\n  -w, --watch            Watch input (and imported files) and rebuild output on every save\n  --verify               Round-trip readback and strict B-rep/mesh validity audit of the exported STEP\n  --audit                Also run geometric quality audit on the built B-rep\n  --info                 Include structured geometry summary in output\n  --render PATH          Also write a PNG preview from the same built B-rep\n  --out VIEW:PATH        Additional multi-view PNG preview from the same tessellation (repeatable; supports `lineart`)\n  --view VIEW            Camera preset for --render\n  --clip SPEC            Section clip for --render (repeatable)\n  --focus X,Y,Z          Close-up focus center for --render (requires --radius R)\n  --radius R             Half-extent radius in mm for --focus\n  --box X0,Y0,Z0,X1,Y1,Z1\n                         Close-up 3D bounding box for --render\n  --edges / --no-edges   Toggle B-rep feature-edge overlay for --render\n  --hidden-lines         Draw occluded B-rep feature edges as dashed hidden lines in --render\n  --line-art             White-background technical line-art mode for --render\n  --grid                 Draw calibrated orthographic grid and scale bar in --render\n  --mm-per-px VAL        Lock exact orthographic scale in mm/px for --render\n  --ap242                Request AP242 even without manufacturing data\n  --no-uuids             Omit stable AP242 identifiers\n  --uuid-namespace UUID  Use this part namespace and select AP242\n  --compact              With --json, emit token-lean structured output\n\nUse --force to replace an existing output after success. Geometry defaults to AP214 STEP; -o *.stl or --format stl writes binary STL.\nPMI selects AP242 for STEP. Assembly files produce a flat snapshot of the declared pose."
         ),
         "example" => {
             println!(
@@ -164,9 +164,19 @@ fn parse_render_out_spec(spec: &str) -> Result<RenderOutSpec, String> {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BuildFormat {
+    Step,
+    Stl,
+}
+
 #[derive(Default)]
 pub(crate) struct Options {
     pub(crate) cmd: String,
+    pub(crate) build_format: Option<BuildFormat>,
+    pub(crate) stl_output: Option<PathBuf>,
+    pub(crate) mesh_tol: Option<f64>,
+    pub(crate) stl_ascii: bool,
     pub(crate) ap242: bool,
     pub(crate) uuids: partup::UuidPolicy,
     pub(crate) json: bool,
@@ -238,6 +248,12 @@ pub(crate) fn is_step_path(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("step") || e.eq_ignore_ascii_case("stp"))
+}
+
+pub(crate) fn is_stl_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("stl"))
 }
 
 pub(crate) fn canonical_target(path: &Path) -> Option<PathBuf> {
@@ -345,6 +361,42 @@ fn options() -> Result<CliOutcome, String> {
                 return Ok(CliOutcome::Done);
             }
             "--ap242" if o.cmd == "build" && !o.ap242 => o.ap242 = true,
+            "--format" if o.cmd == "build" && o.build_format.is_none() => {
+                let value = take_val("expected 'step' or 'stl' after --format")?;
+                let spec = value.to_str().ok_or("invalid --format value")?;
+                o.build_format = Some(match spec.trim().to_ascii_lowercase().as_str() {
+                    "step" => BuildFormat::Step,
+                    "stl" => BuildFormat::Stl,
+                    _ => {
+                        return Err(format!(
+                            "expected 'step' or 'stl' after --format, got '{spec}'"
+                        ));
+                    }
+                });
+            }
+            "--stl" if o.cmd == "build" && o.stl_output.is_none() => {
+                let p: PathBuf = take_val("expected output STL path after --stl")?.into();
+                if p.as_os_str().is_empty() {
+                    return Err("expected non-empty output STL path after --stl".into());
+                }
+                o.stl_output = Some(p);
+            }
+            "--mesh-tol" if o.cmd == "build" && o.mesh_tol.is_none() => {
+                let value = take_val("expected positive length in mm after --mesh-tol")?;
+                let spec = value.to_str().ok_or("invalid --mesh-tol value")?;
+                let v = spec
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite() && (1e-5..=1e6).contains(n))
+                    .ok_or_else(|| {
+                        format!(
+                            "expected positive finite --mesh-tol in 1e-5..=1e6 mm, got '{spec}'"
+                        )
+                    })?;
+                o.mesh_tol = Some(v);
+            }
+            "--ascii" if o.cmd == "build" && !o.stl_ascii => o.stl_ascii = true,
             "--no-uuids" | "--uuid-namespace" if o.cmd == "build" => {
                 if o.uuids != partup::UuidPolicy::PartName {
                     return Err("specify only one UUID option".into());
@@ -971,8 +1023,60 @@ fn options() -> Result<CliOutcome, String> {
     {
         return Err("--set overrides require at least one .part or .asm input".into());
     }
-    if o.cmd == "build" && o.output.is_none() {
-        o.output = Some(o.input.with_extension("step"));
+    if o.cmd == "build" {
+        if o.build_format == Some(BuildFormat::Step) && o.output.as_deref().is_some_and(is_stl_path)
+        {
+            return Err(
+                "--format step conflicts with .stl output path; omit --format or use --stl PATH"
+                    .into(),
+            );
+        }
+        if o.build_format == Some(BuildFormat::Stl) && o.output.as_deref().is_some_and(is_step_path)
+        {
+            return Err(
+                "--format stl conflicts with .step/.stp output path; use --stl PATH to export both STEP and STL"
+                    .into(),
+            );
+        }
+        if o.output.is_none() {
+            let ext = if o.build_format == Some(BuildFormat::Stl) {
+                "stl"
+            } else {
+                "step"
+            };
+            o.output = Some(o.input.with_extension(ext));
+        }
+        if o.primary_format() == BuildFormat::Stl {
+            if o.stl_output.is_some() {
+                return Err(
+                    "--stl cannot be combined with --format stl or a .stl -o path (use -o OUT.step --stl OUT.stl to export both)"
+                        .into(),
+                );
+            }
+            if o.verify {
+                return Err(
+                    "--verify checks exported STEP round-trip and cannot be used on STL-only builds (use -o OUT.step --stl OUT.stl --verify for both)"
+                        .into(),
+                );
+            }
+            if o.ap242 || o.uuids != partup::UuidPolicy::PartName {
+                return Err(
+                    "--ap242, --no-uuids, and --uuid-namespace apply only to STEP export".into(),
+                );
+            }
+        }
+        if !o.wants_stl() {
+            if o.mesh_tol.is_some() {
+                return Err(
+                    "--mesh-tol requires STL export (-o *.stl, --format stl, or --stl PATH)".into(),
+                );
+            }
+            if o.stl_ascii {
+                return Err(
+                    "--ascii requires STL export (-o *.stl, --format stl, or --stl PATH)".into(),
+                );
+            }
+        }
     }
     if o.cmd == "render" && o.output.is_none() && o.render_outputs.is_empty() {
         o.output = Some(o.input.with_extension("png"));
@@ -989,16 +1093,22 @@ fn options() -> Result<CliOutcome, String> {
         if let Some(p) = o.output.as_deref() {
             seen.push(p);
         }
+        if let Some(p) = o.stl_output.as_deref() {
+            if seen.iter().any(|&s| same(s, p)) {
+                return Err("--stl path must differ from STEP output path".into());
+            }
+            seen.push(p);
+        }
         if let Some(p) = o.render_output.as_deref() {
             if seen.iter().any(|&s| same(s, p)) {
-                return Err("--render path must differ from STEP output path".into());
+                return Err("--render path must differ from output / --stl path".into());
             }
             seen.push(p);
         }
         for spec in &o.render_outputs {
             if seen.iter().any(|&s| same(s, &spec.path)) {
                 return Err(format!(
-                    "duplicate output path '{}' across --out / -o / --render",
+                    "duplicate output path '{}' across --out / -o / --stl / --render",
                     spec.path.display()
                 ));
             }
@@ -1023,6 +1133,29 @@ fn options() -> Result<CliOutcome, String> {
 }
 
 impl Options {
+    pub(crate) fn primary_format(&self) -> BuildFormat {
+        if let Some(fmt) = self.build_format {
+            return fmt;
+        }
+        if self.output.as_deref().is_some_and(is_stl_path) {
+            BuildFormat::Stl
+        } else {
+            BuildFormat::Step
+        }
+    }
+
+    pub(crate) fn wants_stl(&self) -> bool {
+        self.cmd == "build"
+            && (self.primary_format() == BuildFormat::Stl || self.stl_output.is_some())
+    }
+
+    pub(crate) fn stl_options(&self) -> partup::StlOptions {
+        partup::StlOptions {
+            mesh_tol_mm: self.mesh_tol,
+            ascii: self.stl_ascii,
+        }
+    }
+
     pub(crate) fn render_options(&self) -> partup::RenderOptions {
         partup::RenderOptions {
             view: self.view.unwrap_or_default(),
@@ -3128,7 +3261,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
         ));
     }
     let ro = o.render_options();
-    let mut step_output = if o.cmd == "build" {
+    let mut primary_output = if o.cmd == "build" {
         o.output
             .as_ref()
             .map(|p| output::Pending::new(p, &o.input, o.force))
@@ -3136,6 +3269,11 @@ fn run(o: &Options) -> Result<bool, Failure> {
     } else {
         None
     };
+    let mut stl_pending = o
+        .stl_output
+        .as_ref()
+        .map(|p| output::Pending::new(p, &o.input, o.force))
+        .transpose()?;
     let mut render_targets: Vec<(String, PathBuf, output::Pending, partup::RenderOptions)> =
         Vec::new();
     if o.cmd == "render" {
@@ -3179,11 +3317,13 @@ fn run(o: &Options) -> Result<bool, Failure> {
         |preview: &partup::Preview,
          targets: &mut [(String, PathBuf, output::Pending, partup::RenderOptions)],
          warn: &mut dyn FnMut(&str)|
-         -> Result<(), Failure> {
+         -> Result<usize, Failure> {
             let mut warned = false;
+            let mut preview_warn_count = 0usize;
             for (_, _, pending, target_ro) in targets.iter_mut() {
                 let rendered = preview.render_png_report(target_ro).map_err(render_err)?;
                 if !warned {
+                    preview_warn_count = rendered.warnings.len();
                     for w in &rendered.warnings {
                         warn(w);
                     }
@@ -3191,7 +3331,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 }
                 pending.stage(&rendered.png)?;
             }
-            Ok(())
+            Ok(preview_warn_count)
         };
 
     if is_step_path(&o.input) {
@@ -3379,10 +3519,18 @@ fn run(o: &Options) -> Result<bool, Failure> {
     let geometry = |e: partup::Error| diagnostics::model(&o.input, &source, &e);
     let export = |e: partup::Error| diagnostic(&o.input, "E_EXPORT", e);
 
+    struct StlMeta {
+        path: PathBuf,
+        bytes: usize,
+        triangles: usize,
+        watertight: bool,
+    }
     let mut design_checks: Vec<partup::CheckResult> = Vec::new();
     let mut audit_report: Option<partup::AuditReport> = None;
     let mut valid_step: Option<bool> = None;
     let mut verify_errors: Vec<serde_json::Value> = Vec::new();
+    let mut stl_meta: Option<StlMeta> = None;
+    let stl_opts = o.stl_options();
 
     let (name, g, mass, faces, version, topology) = if doc.kind == partup::DocumentKind::Assembly {
         if ap242 {
@@ -3473,37 +3621,122 @@ fn run(o: &Options) -> Result<bool, Failure> {
             if o.audit {
                 audit_report = Some(a.audit(&audit_options_from(o, true)));
             }
-        } else if let Some(mut out) = step_output.take() {
+        } else if let Some(mut out) = primary_output.take() {
             warn(
                 "exporting all solids in the declared pose without assembly hierarchy, joints or metadata",
             );
-            let step_data = a.export_step().map_err(export)?;
-            out.stage(step_data.as_bytes())?;
-            if !render_targets.is_empty() {
-                let preview = a.prepare_preview().map_err(render_err)?;
-                stage_views(&preview, &mut render_targets, &mut warn)?;
-            }
-            if o.verify {
-                let target_path = o.output.as_deref().unwrap_or(&o.input);
-                let (ok, rep, errs) =
-                    verify_exported_step(target_path, step_data.as_bytes(), &a.name);
-                valid_step = Some(ok);
-                verify_errors = errs;
-                audit_report = if o.audit {
-                    Some(merge_audit_reports(
-                        a.audit(&audit_options_from(o, true)),
-                        rep,
-                    ))
+            if o.primary_format() == BuildFormat::Stl {
+                let stl_exp = if !render_targets.is_empty() && stl_opts.mesh_tol_mm.is_none() {
+                    let preview = a.prepare_preview().map_err(render_err)?;
+                    let preview_warns = stage_views(&preview, &mut render_targets, &mut warn)?;
+                    let s = preview
+                        .export_stl(&a.name, stl_opts.ascii)
+                        .map_err(export)?;
+                    for w in s.warnings.iter().skip(preview_warns) {
+                        warn(w);
+                    }
+                    s
                 } else {
-                    rep
+                    let s = a.export_stl_with(&stl_opts).map_err(export)?;
+                    for w in &s.warnings {
+                        warn(w);
+                    }
+                    if !render_targets.is_empty() {
+                        let preview = a.prepare_preview().map_err(render_err)?;
+                        stage_views(&preview, &mut render_targets, &mut warn)?;
+                    }
+                    s
                 };
-            } else if o.audit {
-                audit_report = Some(a.audit(&audit_options_from(o, true)));
-            }
-            if valid_step.unwrap_or(true) {
+                if !stl_exp.watertight {
+                    warn("exported STL mesh is not watertight");
+                }
+                out.stage(&stl_exp.bytes)?;
+                if o.audit {
+                    audit_report = Some(a.audit(&audit_options_from(o, true)));
+                }
                 out.commit()?;
                 for (_, _, pending, _) in render_targets.drain(..) {
                     pending.commit()?;
+                }
+                stl_meta = Some(StlMeta {
+                    path: o.output.clone().unwrap(),
+                    bytes: stl_exp.bytes.len(),
+                    triangles: stl_exp.triangles,
+                    watertight: stl_exp.watertight,
+                });
+            } else {
+                let step_data = a.export_step().map_err(export)?;
+                out.stage(step_data.as_bytes())?;
+                let stl_exp = if stl_pending.is_some()
+                    && !render_targets.is_empty()
+                    && stl_opts.mesh_tol_mm.is_none()
+                {
+                    let preview = a.prepare_preview().map_err(render_err)?;
+                    let preview_warns = stage_views(&preview, &mut render_targets, &mut warn)?;
+                    let s = preview
+                        .export_stl(&a.name, stl_opts.ascii)
+                        .map_err(export)?;
+                    for w in s.warnings.iter().skip(preview_warns) {
+                        warn(w);
+                    }
+                    Some(s)
+                } else {
+                    let s = if stl_pending.is_some() {
+                        let s = a.export_stl_with(&stl_opts).map_err(export)?;
+                        for w in &s.warnings {
+                            warn(w);
+                        }
+                        Some(s)
+                    } else {
+                        None
+                    };
+                    if !render_targets.is_empty() {
+                        let preview = a.prepare_preview().map_err(render_err)?;
+                        stage_views(&preview, &mut render_targets, &mut warn)?;
+                    }
+                    s
+                };
+                if let Some(ref s) = stl_exp
+                    && !s.watertight
+                {
+                    warn("exported STL mesh is not watertight");
+                }
+                if let (Some(sp), Some(s)) = (stl_pending.as_mut(), &stl_exp) {
+                    sp.stage(&s.bytes)?;
+                }
+                if o.verify {
+                    let target_path = o.output.as_deref().unwrap_or(&o.input);
+                    let (ok, rep, errs) =
+                        verify_exported_step(target_path, step_data.as_bytes(), &a.name);
+                    valid_step = Some(ok);
+                    verify_errors = errs;
+                    audit_report = if o.audit {
+                        Some(merge_audit_reports(
+                            a.audit(&audit_options_from(o, true)),
+                            rep,
+                        ))
+                    } else {
+                        rep
+                    };
+                } else if o.audit {
+                    audit_report = Some(a.audit(&audit_options_from(o, true)));
+                }
+                if valid_step.unwrap_or(true) {
+                    out.commit()?;
+                    if let Some(sp) = stl_pending {
+                        sp.commit()?;
+                    }
+                    for (_, _, pending, _) in render_targets.drain(..) {
+                        pending.commit()?;
+                    }
+                    if let Some(s) = stl_exp {
+                        stl_meta = Some(StlMeta {
+                            path: o.stl_output.clone().unwrap(),
+                            bytes: s.bytes.len(),
+                            triangles: s.triangles,
+                            watertight: s.watertight,
+                        });
+                    }
                 }
             }
         }
@@ -3605,47 +3838,141 @@ fn run(o: &Options) -> Result<bool, Failure> {
             if o.audit {
                 audit_report = Some(compiled.audit(&audit_options_from(o, false)));
             }
-        } else if let Some(mut out) = step_output.take() {
-            if model.metadata != Default::default()
-                || !model.frames.is_empty()
-                || !model.frame_sets.is_empty()
-            {
-                warn(
-                    "manufacturing metadata, colour and named frames are retained in the IR only and omitted from STEP",
-                );
-            }
-            let data = if ap242 || !model.pmi.is_empty() {
-                compiled.export_ap242_with_uuids(&o.uuids)
-            } else {
-                compiled.export_step()
-            }
-            .map_err(export)?;
-            out.stage(data.as_bytes())?;
-            if !render_targets.is_empty() {
-                let preview = compiled.prepare_preview().map_err(render_err)?;
-                stage_views(&preview, &mut render_targets, &mut warn)?;
-            }
-            if o.verify {
-                let target_path = o.output.as_deref().unwrap_or(&o.input);
-                let (ok, rep, errs) =
-                    verify_exported_step(target_path, data.as_bytes(), &model.name);
-                valid_step = Some(ok);
-                verify_errors = errs;
-                audit_report = if o.audit {
-                    Some(merge_audit_reports(
-                        compiled.audit(&audit_options_from(o, false)),
-                        rep,
-                    ))
+        } else if let Some(mut out) = primary_output.take() {
+            if o.primary_format() == BuildFormat::Stl {
+                if model.metadata != Default::default()
+                    || !model.pmi.is_empty()
+                    || !model.frames.is_empty()
+                    || !model.frame_sets.is_empty()
+                {
+                    warn(
+                        "manufacturing metadata, PMI, colour and named frames are retained in the IR only and omitted from STL",
+                    );
+                }
+                let stl_exp = if !render_targets.is_empty() && stl_opts.mesh_tol_mm.is_none() {
+                    let preview = compiled.prepare_preview().map_err(render_err)?;
+                    let preview_warns = stage_views(&preview, &mut render_targets, &mut warn)?;
+                    let s = preview
+                        .export_stl(&model.name, stl_opts.ascii)
+                        .map_err(export)?;
+                    for w in s.warnings.iter().skip(preview_warns) {
+                        warn(w);
+                    }
+                    s
                 } else {
-                    rep
+                    let s = compiled.export_stl_with(&stl_opts).map_err(export)?;
+                    for w in &s.warnings {
+                        warn(w);
+                    }
+                    if !render_targets.is_empty() {
+                        let preview = compiled.prepare_preview().map_err(render_err)?;
+                        stage_views(&preview, &mut render_targets, &mut warn)?;
+                    }
+                    s
                 };
-            } else if o.audit {
-                audit_report = Some(compiled.audit(&audit_options_from(o, false)));
-            }
-            if valid_step.unwrap_or(true) {
+                if !stl_exp.watertight {
+                    warn("exported STL mesh is not watertight");
+                }
+                out.stage(&stl_exp.bytes)?;
+                if o.audit {
+                    audit_report = Some(compiled.audit(&audit_options_from(o, false)));
+                }
                 out.commit()?;
                 for (_, _, pending, _) in render_targets.drain(..) {
                     pending.commit()?;
+                }
+                stl_meta = Some(StlMeta {
+                    path: o.output.clone().unwrap(),
+                    bytes: stl_exp.bytes.len(),
+                    triangles: stl_exp.triangles,
+                    watertight: stl_exp.watertight,
+                });
+            } else {
+                if model.metadata != Default::default()
+                    || !model.frames.is_empty()
+                    || !model.frame_sets.is_empty()
+                {
+                    warn(
+                        "manufacturing metadata, colour and named frames are retained in the IR only and omitted from STEP",
+                    );
+                }
+                let data = if ap242 || !model.pmi.is_empty() {
+                    compiled.export_ap242_with_uuids(&o.uuids)
+                } else {
+                    compiled.export_step()
+                }
+                .map_err(export)?;
+                out.stage(data.as_bytes())?;
+                let stl_exp = if stl_pending.is_some()
+                    && !render_targets.is_empty()
+                    && stl_opts.mesh_tol_mm.is_none()
+                {
+                    let preview = compiled.prepare_preview().map_err(render_err)?;
+                    let preview_warns = stage_views(&preview, &mut render_targets, &mut warn)?;
+                    let s = preview
+                        .export_stl(&model.name, stl_opts.ascii)
+                        .map_err(export)?;
+                    for w in s.warnings.iter().skip(preview_warns) {
+                        warn(w);
+                    }
+                    Some(s)
+                } else {
+                    let s = if stl_pending.is_some() {
+                        let s = compiled.export_stl_with(&stl_opts).map_err(export)?;
+                        for w in &s.warnings {
+                            warn(w);
+                        }
+                        Some(s)
+                    } else {
+                        None
+                    };
+                    if !render_targets.is_empty() {
+                        let preview = compiled.prepare_preview().map_err(render_err)?;
+                        stage_views(&preview, &mut render_targets, &mut warn)?;
+                    }
+                    s
+                };
+                if let Some(ref s) = stl_exp
+                    && !s.watertight
+                {
+                    warn("exported STL mesh is not watertight");
+                }
+                if let (Some(sp), Some(s)) = (stl_pending.as_mut(), &stl_exp) {
+                    sp.stage(&s.bytes)?;
+                }
+                if o.verify {
+                    let target_path = o.output.as_deref().unwrap_or(&o.input);
+                    let (ok, rep, errs) =
+                        verify_exported_step(target_path, data.as_bytes(), &model.name);
+                    valid_step = Some(ok);
+                    verify_errors = errs;
+                    audit_report = if o.audit {
+                        Some(merge_audit_reports(
+                            compiled.audit(&audit_options_from(o, false)),
+                            rep,
+                        ))
+                    } else {
+                        rep
+                    };
+                } else if o.audit {
+                    audit_report = Some(compiled.audit(&audit_options_from(o, false)));
+                }
+                if valid_step.unwrap_or(true) {
+                    out.commit()?;
+                    if let Some(sp) = stl_pending {
+                        sp.commit()?;
+                    }
+                    for (_, _, pending, _) in render_targets.drain(..) {
+                        pending.commit()?;
+                    }
+                    if let Some(s) = stl_exp {
+                        stl_meta = Some(StlMeta {
+                            path: o.stl_output.clone().unwrap(),
+                            bytes: s.bytes.len(),
+                            triangles: s.triangles,
+                            watertight: s.watertight,
+                        });
+                    }
                 }
             }
         }
@@ -3709,6 +4036,12 @@ fn run(o: &Options) -> Result<bool, Failure> {
         insert_mass_json(map, mass);
         if let Some(vs) = valid_step {
             map.insert("valid_step".into(), json!(vs));
+        }
+        if let Some(ref sm) = stl_meta {
+            map.insert("stl_output".into(), json!(sm.path.to_string_lossy()));
+            map.insert("stl_bytes".into(), json!(sm.bytes));
+            map.insert("triangles".into(), json!(sm.triangles));
+            map.insert("watertight".into(), json!(sm.watertight));
         }
         if !design_checks.is_empty() {
             map.insert(
@@ -3795,7 +4128,36 @@ fn run(o: &Options) -> Result<bool, Failure> {
         if valid_step.unwrap_or(true) {
             let mut written: Vec<String> = Vec::new();
             if let Some(path) = &o.output {
-                written.push(path.display().to_string());
+                if o.primary_format() == BuildFormat::Stl
+                    && let Some(ref sm) = stl_meta
+                {
+                    let wt = if sm.watertight {
+                        "watertight"
+                    } else {
+                        "non-watertight"
+                    };
+                    written.push(format!(
+                        "{} ({} triangles, {wt})",
+                        path.display(),
+                        sm.triangles
+                    ));
+                } else {
+                    written.push(path.display().to_string());
+                }
+            }
+            if o.primary_format() != BuildFormat::Stl
+                && let Some(ref sm) = stl_meta
+            {
+                let wt = if sm.watertight {
+                    "watertight"
+                } else {
+                    "non-watertight"
+                };
+                written.push(format!(
+                    "{} ({} triangles, {wt})",
+                    sm.path.display(),
+                    sm.triangles
+                ));
             }
             if let Some(rp) = &o.render_output {
                 written.push(rp.display().to_string());

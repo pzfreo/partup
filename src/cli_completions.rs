@@ -10,6 +10,8 @@ const MAX_COMPLETE_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 pub const SHELLS: &[&str] = &["bash", "zsh", "fish", "powershell"];
 
+pub const BUILD_FORMATS: &[&str] = &["step", "stl"];
+
 pub const VIEWS: &[&str] = &[
     "iso",
     "iso-back",
@@ -49,6 +51,7 @@ pub enum ValueKind {
     None,
     Path,
     View,
+    Format,
     Example,
     ParamSet,
     Number,
@@ -278,6 +281,30 @@ const CHECK_FLAGS: &[FlagSpec] = &[
 
 const BUILD_FLAGS: &[FlagSpec] = &[
     FLAG_OUTPUT,
+    FlagSpec {
+        long: "--format",
+        short: None,
+        value: ValueKind::Format,
+        description: "Output format (step or stl)",
+    },
+    FlagSpec {
+        long: "--stl",
+        short: None,
+        value: ValueKind::Path,
+        description: "Also write STL alongside STEP in one pass",
+    },
+    FlagSpec {
+        long: "--mesh-tol",
+        short: None,
+        value: ValueKind::Number,
+        description: "Chordal deflection tolerance in mm for STL",
+    },
+    FlagSpec {
+        long: "--ascii",
+        short: None,
+        value: ValueKind::None,
+        description: "Emit ASCII STL instead of binary STL",
+    },
     FLAG_FORCE,
     FLAG_WATCH,
     FlagSpec {
@@ -571,7 +598,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "build",
         group: Group::Author,
-        summary: "Write a STEP file and optional PNG preview (--watch)",
+        summary: "Write STEP and/or STL files with optional PNG preview (--watch)",
         positional: PositionalKind::PartOrAsm,
         flags: BUILD_FLAGS,
     },
@@ -744,6 +771,7 @@ fn generate_bash(examples: &[&str], docs_topics: &[&str]) -> String {
     let mut s = String::new();
     let cmds = command_names().collect::<Vec<_>>().join(" ");
     let views = VIEWS.join(" ");
+    let formats = BUILD_FORMATS.join(" ");
     let exs = examples.join(" ");
     let topics = docs_topics.join(" ");
     let shells = SHELLS.join(" ");
@@ -816,6 +844,10 @@ fn generate_bash(examples: &[&str], docs_topics: &[&str]) -> String {
                      COMPREPLY=( $(compgen -W \"{views}\" -- \"$cur\") )\n\
                      return 0\n\
                      ;;\n\
+                 --format)\n\
+                     COMPREPLY=( $(compgen -W \"{formats}\" -- \"$cur\") )\n\
+                     return 0\n\
+                     ;;\n\
                  --from)\n\
                      COMPREPLY=( $(compgen -W \"{exs}\" -- \"$cur\") )\n\
                      return 0\n\
@@ -832,11 +864,11 @@ fn generate_bash(examples: &[&str], docs_topics: &[&str]) -> String {
                      fi\n\
                      return 0\n\
                      ;;\n\
-                 -o|--output|--render|--socket)\n\
+                 -o|--output|--stl|--render|--socket)\n\
                      _partup_complete_files all \"$cur\"\n\
                      return 0\n\
                      ;;\n\
-                 --clip|--focus|--radius|--box|--mm-per-px|--slices|--near|--limit|--out|--part|--min-wall|--min-fillet|--max-solids|--tolerance|--max-move|--max-import-bytes|--max-cache-mb|--idle-secs|--uuid-namespace)\n\
+                 --mesh-tol|--clip|--focus|--radius|--box|--mm-per-px|--slices|--near|--limit|--out|--part|--min-wall|--min-fillet|--max-solids|--tolerance|--max-move|--max-import-bytes|--max-cache-mb|--idle-secs|--uuid-namespace)\n\
                      COMPREPLY=()\n\
                      return 0\n\
                      ;;\n\
@@ -925,6 +957,7 @@ fn zsh_escape(s: &str) -> String {
 fn generate_zsh(examples: &[&str], docs_topics: &[&str]) -> String {
     let mut s = String::new();
     let views = VIEWS.join(" ");
+    let formats = BUILD_FORMATS.join(" ");
     let exs = examples.join(" ");
     let topics = docs_topics.join(" ");
     let shells = SHELLS.join(" ");
@@ -1023,6 +1056,7 @@ fn generate_zsh(examples: &[&str], docs_topics: &[&str]) -> String {
                 ValueKind::None => String::new(),
                 ValueKind::Path => ":file:_files".to_owned(),
                 ValueKind::View => format!(":view:({views})"),
+                ValueKind::Format => format!(":format:({formats})"),
                 ValueKind::Example => format!(":example:({exs})"),
                 ValueKind::ParamSet => ":param:_partup_params".to_owned(),
                 ValueKind::Number => ":number: ".to_owned(),
@@ -1104,6 +1138,7 @@ fn fish_escape(s: &str) -> String {
 fn generate_fish(examples: &[&str], docs_topics: &[&str]) -> String {
     let mut s = String::new();
     let views = VIEWS.join(" ");
+    let formats = BUILD_FORMATS.join(" ");
     let exs = examples.join(" ");
     let topics = docs_topics.join(" ");
     let shells = SHELLS.join(" ");
@@ -1182,6 +1217,7 @@ fn generate_fish(examples: &[&str], docs_topics: &[&str]) -> String {
                 ValueKind::None => String::new(),
                 ValueKind::Path => " -r -F".to_owned(),
                 ValueKind::View => format!(" -x -a '{views}'"),
+                ValueKind::Format => format!(" -x -a '{formats}'"),
                 ValueKind::Example => format!(" -x -a '{exs}'"),
                 ValueKind::ParamSet => " -x -a '(__partup_complete_params)'".to_owned(),
                 ValueKind::Number | ValueKind::String => " -x".to_owned(),
@@ -1204,6 +1240,11 @@ fn generate_powershell(examples: &[&str], docs_topics: &[&str]) -> String {
     let views = VIEWS
         .iter()
         .map(|v| format!("'{v}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let formats = BUILD_FORMATS
+        .iter()
+        .map(|f| format!("'{f}'"))
         .collect::<Vec<_>>()
         .join(", ");
     let exs = examples
@@ -1275,6 +1316,12 @@ fn generate_powershell(examples: &[&str], docs_topics: &[&str]) -> String {
              if ($prev -eq '--view') {{\n\
                  @({views}) | Where-Object {{ $_ -like \"$wordToComplete*\" }} | ForEach-Object {{\n\
                      [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', \"View preset $_\")\n\
+                 }}\n\
+                 return\n\
+             }}\n\
+             if ($prev -eq '--format') {{\n\
+                 @({formats}) | Where-Object {{ $_ -like \"$wordToComplete*\" }} | ForEach-Object {{\n\
+                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', \"Output format $_\")\n\
                  }}\n\
                  return\n\
              }}\n\

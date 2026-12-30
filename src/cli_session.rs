@@ -640,6 +640,36 @@ impl SessionEngine {
             Ok(v) => v.map(PathBuf::from),
             Err(e) => return usage_error("build_verify_render", e),
         };
+        let output_stl = match parse_opt_str(obj, "output_stl") {
+            Ok(Some("")) => {
+                return usage_error("build_verify_render", "'output_stl' must be non-empty");
+            }
+            Ok(v) => v.map(PathBuf::from),
+            Err(e) => return usage_error("build_verify_render", e),
+        };
+        let mesh_tol_mm = match parse_opt_pos_f64(obj, "mesh_tol_mm") {
+            Ok(Some(v)) if !(1e-5..=1e6).contains(&v) => {
+                return usage_error(
+                    "build_verify_render",
+                    "'mesh_tol_mm' must be between 1e-5 and 1e6 mm",
+                );
+            }
+            Ok(v) => v,
+            Err(e) => return usage_error("build_verify_render", e),
+        };
+        let stl_ascii = match parse_opt_bool(obj, "stl_ascii") {
+            Ok(v) => v.unwrap_or(false),
+            Err(e) => return usage_error("build_verify_render", e),
+        };
+        if mesh_tol_mm.is_some() && output_stl.is_none() {
+            return usage_error("build_verify_render", "'mesh_tol_mm' requires 'output_stl'");
+        }
+        if stl_ascii && output_stl.is_none() {
+            return usage_error(
+                "build_verify_render",
+                "'stl_ascii: true' requires 'output_stl'",
+            );
+        }
         if ap242 && output_step.is_none() && !verify_step {
             return usage_error(
                 "build_verify_render",
@@ -802,6 +832,9 @@ impl SessionEngine {
         if let Some(ref out_p) = output_step {
             requested_outputs.push((out_p.as_path(), force));
         }
+        if let Some(ref out_p) = output_stl {
+            requested_outputs.push((out_p.as_path(), force));
+        }
         for spec in &render_specs {
             if let Some(ref out_p) = spec.output {
                 requested_outputs.push((out_p.as_path(), spec.force));
@@ -893,6 +926,17 @@ impl SessionEngine {
         let mut verify_errors: Vec<Value> = Vec::new();
         let mut staged_outputs: Vec<output::Pending<'_>> = Vec::new();
         let mut rendered_items: Vec<Value> = Vec::new();
+        struct SessionStlMeta {
+            path: String,
+            bytes: usize,
+            triangles: usize,
+            watertight: bool,
+        }
+        let mut stl_meta: Option<SessionStlMeta> = None;
+        let stl_opts = partup::StlOptions {
+            mesh_tol_mm,
+            ascii: stl_ascii,
+        };
 
         let mut part_audit_opts = partup::AuditOptions::default();
         if let Some(w) = min_wall {
@@ -961,6 +1005,71 @@ impl SessionEngine {
                                     }
                                 }
                             }
+                            if let Some(ref stl_path) = output_stl {
+                                let stl_res = if stl_opts.mesh_tol_mm.is_none() {
+                                    preview.export_stl(&model.name, stl_opts.ascii)
+                                } else {
+                                    compiled.export_stl_with(&stl_opts)
+                                };
+                                let stl_exp = match stl_res {
+                                    Ok(s) => s,
+                                    Err(e) => {
+                                        return session_error_reply(
+                                            "build_verify_render",
+                                            display_path,
+                                            diagnostics::diagnostic(display_path, "E_EXPORT", e),
+                                            warnings,
+                                            &session_id,
+                                            input_revision,
+                                            request_id.as_deref(),
+                                            prior_last_good_id.as_deref(),
+                                        );
+                                    }
+                                };
+                                for w in &stl_exp.warnings {
+                                    if !warnings.contains(w) {
+                                        warnings.push(w.clone());
+                                    }
+                                }
+                                if !stl_exp.watertight {
+                                    warnings.push("exported STL mesh is not watertight".into());
+                                }
+                                let mut pending =
+                                    match output::Pending::new(stl_path, display_path, force) {
+                                        Ok(p) => p,
+                                        Err(errs) => {
+                                            return session_error_reply(
+                                                "build_verify_render",
+                                                display_path,
+                                                errs,
+                                                warnings,
+                                                &session_id,
+                                                input_revision,
+                                                request_id.as_deref(),
+                                                prior_last_good_id.as_deref(),
+                                            );
+                                        }
+                                    };
+                                if let Err(errs) = pending.stage(&stl_exp.bytes) {
+                                    return session_error_reply(
+                                        "build_verify_render",
+                                        display_path,
+                                        errs,
+                                        warnings,
+                                        &session_id,
+                                        input_revision,
+                                        request_id.as_deref(),
+                                        prior_last_good_id.as_deref(),
+                                    );
+                                }
+                                staged_outputs.push(pending);
+                                stl_meta = Some(SessionStlMeta {
+                                    path: stl_path.to_string_lossy().into_owned(),
+                                    bytes: stl_exp.bytes.len(),
+                                    triangles: stl_exp.triangles,
+                                    watertight: stl_exp.watertight,
+                                });
+                            }
                         }
                         Err(e) => {
                             return session_error_reply(
@@ -975,6 +1084,62 @@ impl SessionEngine {
                             );
                         }
                     }
+                } else if let Some(ref stl_path) = output_stl {
+                    let stl_exp = match compiled.export_stl_with(&stl_opts) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            return session_error_reply(
+                                "build_verify_render",
+                                display_path,
+                                diagnostics::diagnostic(display_path, "E_EXPORT", e),
+                                warnings,
+                                &session_id,
+                                input_revision,
+                                request_id.as_deref(),
+                                prior_last_good_id.as_deref(),
+                            );
+                        }
+                    };
+                    for w in &stl_exp.warnings {
+                        warnings.push(w.clone());
+                    }
+                    if !stl_exp.watertight {
+                        warnings.push("exported STL mesh is not watertight".into());
+                    }
+                    let mut pending = match output::Pending::new(stl_path, display_path, force) {
+                        Ok(p) => p,
+                        Err(errs) => {
+                            return session_error_reply(
+                                "build_verify_render",
+                                display_path,
+                                errs,
+                                warnings,
+                                &session_id,
+                                input_revision,
+                                request_id.as_deref(),
+                                prior_last_good_id.as_deref(),
+                            );
+                        }
+                    };
+                    if let Err(errs) = pending.stage(&stl_exp.bytes) {
+                        return session_error_reply(
+                            "build_verify_render",
+                            display_path,
+                            errs,
+                            warnings,
+                            &session_id,
+                            input_revision,
+                            request_id.as_deref(),
+                            prior_last_good_id.as_deref(),
+                        );
+                    }
+                    staged_outputs.push(pending);
+                    stl_meta = Some(SessionStlMeta {
+                        path: stl_path.to_string_lossy().into_owned(),
+                        bytes: stl_exp.bytes.len(),
+                        triangles: stl_exp.triangles,
+                        watertight: stl_exp.watertight,
+                    });
                 }
 
                 let mut step_text: Option<String> = None;
@@ -1155,6 +1320,71 @@ impl SessionEngine {
                                     }
                                 }
                             }
+                            if let Some(ref stl_path) = output_stl {
+                                let stl_res = if stl_opts.mesh_tol_mm.is_none() {
+                                    preview.export_stl(&assembly.name, stl_opts.ascii)
+                                } else {
+                                    assembly.export_stl_with(&stl_opts)
+                                };
+                                let stl_exp = match stl_res {
+                                    Ok(s) => s,
+                                    Err(e) => {
+                                        return session_error_reply(
+                                            "build_verify_render",
+                                            display_path,
+                                            diagnostics::diagnostic(display_path, "E_EXPORT", e),
+                                            warnings,
+                                            &session_id,
+                                            input_revision,
+                                            request_id.as_deref(),
+                                            prior_last_good_id.as_deref(),
+                                        );
+                                    }
+                                };
+                                for w in &stl_exp.warnings {
+                                    if !warnings.contains(w) {
+                                        warnings.push(w.clone());
+                                    }
+                                }
+                                if !stl_exp.watertight {
+                                    warnings.push("exported STL mesh is not watertight".into());
+                                }
+                                let mut pending =
+                                    match output::Pending::new(stl_path, display_path, force) {
+                                        Ok(p) => p,
+                                        Err(errs) => {
+                                            return session_error_reply(
+                                                "build_verify_render",
+                                                display_path,
+                                                errs,
+                                                warnings,
+                                                &session_id,
+                                                input_revision,
+                                                request_id.as_deref(),
+                                                prior_last_good_id.as_deref(),
+                                            );
+                                        }
+                                    };
+                                if let Err(errs) = pending.stage(&stl_exp.bytes) {
+                                    return session_error_reply(
+                                        "build_verify_render",
+                                        display_path,
+                                        errs,
+                                        warnings,
+                                        &session_id,
+                                        input_revision,
+                                        request_id.as_deref(),
+                                        prior_last_good_id.as_deref(),
+                                    );
+                                }
+                                staged_outputs.push(pending);
+                                stl_meta = Some(SessionStlMeta {
+                                    path: stl_path.to_string_lossy().into_owned(),
+                                    bytes: stl_exp.bytes.len(),
+                                    triangles: stl_exp.triangles,
+                                    watertight: stl_exp.watertight,
+                                });
+                            }
                         }
                         Err(e) => {
                             return session_error_reply(
@@ -1169,6 +1399,62 @@ impl SessionEngine {
                             );
                         }
                     }
+                } else if let Some(ref stl_path) = output_stl {
+                    let stl_exp = match assembly.export_stl_with(&stl_opts) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            return session_error_reply(
+                                "build_verify_render",
+                                display_path,
+                                diagnostics::diagnostic(display_path, "E_EXPORT", e),
+                                warnings,
+                                &session_id,
+                                input_revision,
+                                request_id.as_deref(),
+                                prior_last_good_id.as_deref(),
+                            );
+                        }
+                    };
+                    for w in &stl_exp.warnings {
+                        warnings.push(w.clone());
+                    }
+                    if !stl_exp.watertight {
+                        warnings.push("exported STL mesh is not watertight".into());
+                    }
+                    let mut pending = match output::Pending::new(stl_path, display_path, force) {
+                        Ok(p) => p,
+                        Err(errs) => {
+                            return session_error_reply(
+                                "build_verify_render",
+                                display_path,
+                                errs,
+                                warnings,
+                                &session_id,
+                                input_revision,
+                                request_id.as_deref(),
+                                prior_last_good_id.as_deref(),
+                            );
+                        }
+                    };
+                    if let Err(errs) = pending.stage(&stl_exp.bytes) {
+                        return session_error_reply(
+                            "build_verify_render",
+                            display_path,
+                            errs,
+                            warnings,
+                            &session_id,
+                            input_revision,
+                            request_id.as_deref(),
+                            prior_last_good_id.as_deref(),
+                        );
+                    }
+                    staged_outputs.push(pending);
+                    stl_meta = Some(SessionStlMeta {
+                        path: stl_path.to_string_lossy().into_owned(),
+                        bytes: stl_exp.bytes.len(),
+                        triangles: stl_exp.triangles,
+                        watertight: stl_exp.watertight,
+                    });
                 }
                 let mut step_text: Option<String> = None;
                 if output_step.is_some() || verify_step {
@@ -1426,6 +1712,7 @@ impl SessionEngine {
 
         // Commit staged files atomically ONLY if all checks & verification passed.
         let mut written_step: Option<String> = None;
+        let mut written_stl: Option<SessionStlMeta> = None;
         if ok {
             for pending in staged_outputs {
                 if let Err(errs) = pending.commit() {
@@ -1444,6 +1731,7 @@ impl SessionEngine {
             if let Some(ref out_path) = output_step {
                 written_step = Some(out_path.to_string_lossy().into_owned());
             }
+            written_stl = stl_meta;
         } else {
             drop(staged_outputs);
             for item in &mut rendered_items {
@@ -1473,7 +1761,7 @@ impl SessionEngine {
             ];
             let df = faces as i64 - prev.faces as i64;
             let ds = g.solids as i64 - prev.measurements.solids as i64;
-            let dg = topology.genus - prev.topology.genus;
+            let dg = topology.genus as i64 - prev.topology.genus as i64;
             let unchanged = dv.abs() < 1e-4
                 && dmin.iter().all(|v| v.abs() < 1e-4)
                 && dmax.iter().all(|v| v.abs() < 1e-4)
@@ -1577,6 +1865,12 @@ impl SessionEngine {
         }
         if let Some(out_s) = written_step {
             map.insert("output_step".into(), json!(out_s));
+        }
+        if let Some(sm) = written_stl {
+            map.insert("stl_output".into(), json!(sm.path));
+            map.insert("stl_bytes".into(), json!(sm.bytes));
+            map.insert("triangles".into(), json!(sm.triangles));
+            map.insert("watertight".into(), json!(sm.watertight));
         }
         if let Some(vs) = valid_step {
             map.insert("valid_step".into(), json!(vs));
@@ -3996,6 +4290,16 @@ fn parse_opt_nonneg_f64(map: &Map<String, Value>, key: &str) -> Result<Option<f6
     };
     let Some(n) = v.as_f64().filter(|x| x.is_finite() && *x >= 0.0) else {
         return Err(format!("'{key}' must be a non-negative finite number"));
+    };
+    Ok(Some(n))
+}
+
+fn parse_opt_pos_f64(map: &Map<String, Value>, key: &str) -> Result<Option<f64>, String> {
+    let Some(v) = map.get(key).filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let Some(n) = v.as_f64().filter(|x| x.is_finite() && *x > 0.0) else {
+        return Err(format!("'{key}' must be a positive finite number"));
     };
     Ok(Some(n))
 }

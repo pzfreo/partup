@@ -174,6 +174,16 @@ impl LoadedStep {
         crate::render::tessellate_body_with_fallback(&self.solid)
     }
 
+    /// Export binary STL at default watertight tessellation quality.
+    pub fn export_stl(&self) -> Result<crate::StlExport> {
+        crate::stl::export_brep_stl(&self.solid, &self.name, &crate::StlOptions::default())
+    }
+
+    /// Export binary or ASCII STL with custom tessellation options.
+    pub fn export_stl_with(&self, options: &crate::StlOptions) -> Result<crate::StlExport> {
+        crate::stl::export_brep_stl(&self.solid, &self.name, options)
+    }
+
     /// Borrow the original STEP bytes (preserving AP242 semantic PMI and face numbering).
     pub fn raw_step(&self) -> &[u8] {
         &self.raw_step

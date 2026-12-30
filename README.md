@@ -98,7 +98,7 @@ Run `partup <command> --help` for full options. All inspection and build command
 | --- | --- | --- |
 | **Author & Build** | `new` | Scaffold a starter Partdown 2 or `--v3` file, or copy `--from EXAMPLE` |
 | | `check` | Validate syntax, build in memory, run declared & CLI checks (`--min-wall`, `--audit`, `--watch`) |
-| | `build` | Export AP214/AP242 STEP with optional round-trip `--verify`, single-pass `--render`, and `--watch` |
+| | `build` | Export AP214/AP242 STEP and/or watertight binary/ASCII STL (`-o *.stl`, `--format stl`, `--stl PATH`, `--mesh-tol`, `--ascii`), with optional `--verify`, single-pass `--render`, and `--watch` |
 | | `render` | Headless 768×768 PNG previews (`--view sheet\|iso\|front\|...`, `--clip`, `--focus`, `--line-art`, `--grid`, `--watch`) |
 | **Inspect & Verify** | `info` | Dimensions, bounding box, volume, mass, Euler-Poincaré topology, parameters, and `--slices` cross-sections |
 | | `inspect` | Analytic B-rep surfaces (`--planes`, `--cylinders`, `--cones`, `--tori`), `--edges`, `--stacks`, `--blends`, `--cavities`, `--exact` distances, and assembly `--contract` |
@@ -142,7 +142,7 @@ claude mcp add partup -- partup mcp
 
 `partup mcp` speaks JSON-RPC 2.0 over stdio (zero external dependencies), embeds a compact Partdown 2/3 quick-reference directly in `initialize.result.instructions`, and exposes 7 tools backed by a bounded LRU `IncrementalCache` (prefix reuse), `ComponentCache`, STEP cache, and immutable revision snapshots (`result_id` / `last_good_id`):
 
-- **`build_verify_render`** — compile, verify checks/audit/STEP round-trip, and render inline PNGs from one shared tessellation.
+- **`build_verify_render`** — compile, verify checks/audit/STEP round-trip, optionally export STEP and/or binary/ASCII STL (`output_stl`, `mesh_tol_mm`), and render inline PNGs from one shared tessellation.
 - **`inspect`** — query analytic surfaces, feature edges, coaxial stacks, blend chains, cavity pairings, or exact trimmed point-to-edge/face distances.
 - **`diff`** — compute volume/surface/ranked-feature/PMI diffs and visual diff overlays between files or cached revisions.
 - **`docs`** — fetch `cheatsheet` or batch multiple canonical Partdown 2/3 syntax cards in one call.

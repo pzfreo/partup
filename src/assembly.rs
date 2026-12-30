@@ -144,6 +144,12 @@ impl Assembly {
         )
         .map_err(|e| Error::export(e.to_string()))
     }
+    pub fn export_stl(&self) -> Result<crate::StlExport> {
+        crate::stl::export_brep_stl(&self.solid, &self.name, &crate::StlOptions::default())
+    }
+    pub fn export_stl_with(&self, options: &crate::StlOptions) -> Result<crate::StlExport> {
+        crate::stl::export_brep_stl(&self.solid, &self.name, options)
+    }
 }
 pub fn is_assembly(s: &str) -> bool {
     document_header(s).is_ok_and(|h| h.kind == DocumentKind::Assembly)
