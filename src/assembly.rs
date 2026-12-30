@@ -125,7 +125,7 @@ fn mirror_plane_name(plane: Plane) -> &'static str {
 fn canonical_overrides_key(params: &Overrides) -> String {
     let mut out = String::new();
     for (k, v) in params {
-        let _ = write!(out, "{k}={v:?};");
+        let _ = write!(out, "{k}={};", v.canonical_key());
     }
     out
 }
@@ -1280,10 +1280,11 @@ impl Loader<'_> {
                 .color
                 .as_deref()
                 .and_then(crate::render::parse_color_rgb);
+            let source_hash = coordinate::fnv64_hex(text.as_bytes());
             let leaf = LeafPart {
                 rel_id: String::new(),
                 proto_key: PrototypeKey {
-                    source_key: path.to_string_lossy().into_owned(),
+                    source_key: format!("{}:{source_hash}", path.to_string_lossy()),
                     params_key: canonical_overrides_key(&u.params),
                     mirrors: Vec::new(),
                 },

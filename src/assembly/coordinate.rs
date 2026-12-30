@@ -3,8 +3,8 @@
 
 use super::{
     Assembly, Check, Frame, Frames, Instance, LeafPart, Loader, Plan, PrototypeKey, Relationship,
-    Relationships, Use, arr, collect_placed_leaves, finalize_prototypes_and_instances, inherit,
-    mirror_instance_leaves, parse, v,
+    Relationships, Use, arr, canonical_overrides_key, collect_placed_leaves,
+    finalize_prototypes_and_instances, inherit, mirror_instance_leaves, parse, v,
 };
 use crate::ast::{BindingKind, Part, PartRef, Profile, Statement};
 use crate::eval::{
@@ -21,7 +21,6 @@ use springrep::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt::Write as _,
     fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -357,12 +356,28 @@ impl ComponentCache {
     }
 }
 
+fn brep_approx_bytes(b: &Brep) -> usize {
+    let faces = b.face_ids().count();
+    let edges = b.edge_ids().count();
+    let verts = b.vertex_ids().count();
+    faces * 1024 + edges * 256 + verts * 128
+}
+
 fn estimate_instance_bytes(inst: &Instance) -> usize {
-    let faces = inst.solid.face_ids().count();
-    let edges = inst.solid.edge_ids().count();
-    let verts = inst.solid.vertex_ids().count();
+    let mut total = brep_approx_bytes(&inst.solid);
     let frames = inst.frames.len() + inst.sets.values().map(Vec::len).sum::<usize>();
-    (faces * 1024 + edges * 256 + verts * 128 + frames * 96).max(4096)
+    total += frames * 96;
+    let mut seen_protos = BTreeSet::new();
+    for leaf in &inst.leaves {
+        let ptr = Arc::as_ptr(&leaf.proto_solid) as usize;
+        if seen_protos.insert(ptr) {
+            total += brep_approx_bytes(&leaf.proto_solid);
+        }
+        if let Some(ref ps) = leaf.placed_solid {
+            total += brep_approx_bytes(ps);
+        }
+    }
+    total.max(4096)
 }
 
 fn mirror_tag(plane: Option<Plane>) -> Option<u8> {
@@ -386,19 +401,11 @@ fn norm_zero(x: f64) -> f64 {
 }
 
 fn canonical_params_key(params: &Overrides) -> String {
-    let mut out = String::new();
-    for (k, v) in params {
-        let _ = write!(out, "{k}={v:?};");
-    }
-    out
+    canonical_overrides_key(params)
 }
 
 fn canonical_numeric_params_key(overrides: &BTreeMap<String, f64>) -> String {
-    let mut out = String::new();
-    for (k, &v) in overrides {
-        let _ = write!(out, "{k}={:?};", norm_zero(v));
-    }
-    out
+    canonical_overrides_key(&numeric_overrides(overrides))
 }
 
 fn transform_has_import(tr: &crate::ast::Transform) -> bool {

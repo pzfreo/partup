@@ -267,6 +267,49 @@ assembly "MirroredNested" {
         close(tm.bbox_min_mm[i], top_asm.measurements.bbox_min[i], 1e-4);
         close(tm.bbox_max_mm[i], top_asm.measurements.bbox_max[i], 1e-4);
     }
+
+    // Also verify `integrate_assembly` deduplicates an identical part shared across
+    // top-level and a nested `.asm` into a single STEP `PRODUCT_DEFINITION`!
+    let shared_src = r#"partdown 2
+assembly "SharedAcrossNested" {
+  use sub = assembly("sub.asm")
+  use extra_pin = part("pin.part")
+  frame f_pin = place(origin: [15, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+  joint j_sub = fixed(world, sub.p.mount, same_way: true)
+  joint j_pin = fixed(f_pin, extra_pin.base, same_way: true)
+}"#;
+    let shared_path = dir.write("shared.asm", shared_src);
+    let mut cache = partup::ComponentCache::new();
+    let integrated = partup::integrate_assembly(
+        shared_src,
+        &shared_path,
+        &std::collections::BTreeMap::new(),
+        &std::collections::BTreeMap::new(),
+        None,
+        &mut cache,
+        partup::CompileOptions::default(),
+    )
+    .unwrap();
+    let shared_step = integrated.assembly.export_step().unwrap();
+    // 3 occurrences (`sub.p`, `sub.q`, `extra_pin`), only 2 unique prototypes (`SideLug`, `DowelPin`)
+    // + 1 root assembly = 3 PRODUCT_DEFINITION entities!
+    assert_eq!(
+        shared_step
+            .matches("NEXT_ASSEMBLY_USAGE_OCCURRENCE(")
+            .count(),
+        3
+    );
+    assert_eq!(
+        shared_step.matches("PRODUCT_DEFINITION(").count(),
+        3,
+        "pin.part shared across top-level and nested sub.asm must deduplicate to 1 prototype"
+    );
+    assert_eq!(
+        shared_step
+            .matches("ADVANCED_BREP_SHAPE_REPRESENTATION(")
+            .count(),
+        2
+    );
 }
 
 #[test]

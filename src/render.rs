@@ -1179,8 +1179,12 @@ pub(crate) fn tessellate_assembly_with_fallback(
         let v_start = positions.len();
         let t_start = triangles.len();
         let e_start = edge_segments.len();
-        let v_base = u32::try_from(v_start)
+        let v_end = v_start
+            .checked_add(m.positions.len())
+            .ok_or_else(|| Error::render("assembly preview vertex count overflow"))?;
+        let _ = u32::try_from(v_end)
             .map_err(|_| Error::render("assembly preview vertex count overflow"))?;
+        let v_base = v_start as u32;
         positions.extend(m.positions);
         triangles.extend(
             m.triangles
