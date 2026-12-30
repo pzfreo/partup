@@ -37,6 +37,12 @@ pub(crate) fn numeric_overrides(raw: &BTreeMap<String, f64>) -> Overrides {
 }
 
 impl Value {
+    /// Deterministic key representation with `-0.0` normalized to `+0.0`.
+    pub(crate) fn canonical_key(self) -> String {
+        let n = if self.n == 0.0 { 0.0 } else { self.n };
+        format!("{n:?}|{:?}|{:?}|{}", self.dim, self.alternate, self.pitch)
+    }
+
     pub(super) fn for_kind(self, kind: ParameterType) -> Result<f64> {
         let expected = parameter(self.n, kind)?;
         if kind == ParameterType::Count && self.pitch {

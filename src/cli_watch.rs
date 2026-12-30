@@ -860,11 +860,11 @@ fn execute_watch_cycle(
                             } else {
                                 if let Some(ref p) = a.active_pose {
                                     warnings.push(format!(
-                                        "exporting all solids in pose '{p}' without assembly hierarchy, joints or metadata"
+                                        "exporting assembly in pose '{p}' without joint kinematics or manufacturing metadata"
                                     ));
                                 } else {
                                     warnings.push(
-                                        "exporting all solids in the declared pose without assembly hierarchy, joints or metadata".to_owned(),
+                                        "exporting assembly in the declared pose without joint kinematics or manufacturing metadata".to_owned(),
                                     );
                                 }
                                 if a.has_component_pmi {

@@ -2,10 +2,12 @@
 //! in-memory revision overrides, and selective spatial/interface validation (#256).
 
 use super::{
-    Assembly, AssemblyOptions, Check, Frame, Frames, Instance, Loader, PlacementStep, Plan,
-    PreparedAssembly, Relationship, Relationships, Use, arr, bounded_driver_axes, check_clearance,
-    format_collisions_detail, format_sweep_spec, inherit, lookup_pose_overrides, overlap_box,
-    parse, push_unique_collisions, resolve_clearance_leaves, resolve_joint_coordinates, v,
+    Assembly, AssemblyOptions, Check, Frame, Frames, Instance, LeafPart, Loader, PlacementStep,
+    Plan, PreparedAssembly, PrototypeKey, Relationship, Relationships, Use, arr,
+    bounded_driver_axes, canonical_overrides_key, check_clearance, collect_placed_leaves,
+    finalize_prototypes_and_instances, format_collisions_detail, format_sweep_spec, inherit,
+    lookup_pose_overrides, mirror_instance_leaves, overlap_box, parse, push_unique_collisions,
+    resolve_clearance_leaves, resolve_joint_coordinates, v,
 };
 use crate::ast::{BindingKind, Part, PartRef, Profile, Statement};
 use crate::eval::{
@@ -15,14 +17,13 @@ use crate::ir::{CheckResult, Measurements, Parameter, ParameterType, Plane};
 use crate::{CompileOptions, Compiled, Error, Result};
 use springrep::{
     geom::Surface,
-    math::{Aabb, Vec3},
+    math::{Aabb, Transform, Vec3},
     measure,
     overlap::{Meeting, between},
     topo::Brep,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt::Write as _,
     fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -371,12 +372,31 @@ impl ComponentCache {
     }
 }
 
+fn brep_approx_bytes(b: &Brep) -> usize {
+    let faces = b.face_ids().count();
+    let edges = b.edge_ids().count();
+    let verts = b.vertex_ids().count();
+    faces * 1024 + edges * 256 + verts * 128
+}
+
 fn estimate_instance_bytes(inst: &Instance) -> usize {
-    let faces = inst.solid.face_ids().count();
-    let edges = inst.solid.edge_ids().count();
-    let verts = inst.solid.vertex_ids().count();
+    let mut total = brep_approx_bytes(&inst.solid);
     let frames = inst.frames.len() + inst.sets.values().map(Vec::len).sum::<usize>();
-    (faces * 1024 + edges * 256 + verts * 128 + frames * 96).max(4096)
+    total += frames * 96;
+    for leaf_body in inst.leaves.values() {
+        total += brep_approx_bytes(leaf_body);
+    }
+    let mut seen_protos = BTreeSet::new();
+    for leaf in &inst.placed_parts {
+        let ptr = Arc::as_ptr(&leaf.proto_solid) as usize;
+        if seen_protos.insert(ptr) {
+            total += brep_approx_bytes(&leaf.proto_solid);
+        }
+        if let Some(ref ps) = leaf.placed_solid {
+            total += brep_approx_bytes(ps);
+        }
+    }
+    total.max(4096)
 }
 
 fn mirror_tag(plane: Option<Plane>) -> Option<u8> {
@@ -400,19 +420,11 @@ fn norm_zero(x: f64) -> f64 {
 }
 
 fn canonical_params_key(params: &Overrides) -> String {
-    let mut out = String::new();
-    for (k, v) in params {
-        let _ = write!(out, "{k}={v:?};");
-    }
-    out
+    canonical_overrides_key(params)
 }
 
 fn canonical_numeric_params_key(overrides: &BTreeMap<String, f64>) -> String {
-    let mut out = String::new();
-    for (k, &v) in overrides {
-        let _ = write!(out, "{k}={:?};", norm_zero(v));
-    }
-    out
+    canonical_overrides_key(&numeric_overrides(overrides))
 }
 
 fn transform_has_import(tr: &crate::ast::Transform) -> bool {
@@ -972,7 +984,7 @@ impl CachedLoader<'_> {
         let mut effective_params_key = canonical_params_key(&u.params);
         let mut result_id = None;
         let cache_key = ComponentCacheKey {
-            scope: scope_key,
+            scope: scope_key.clone(),
             source_hash: source_hash.clone(),
             params_key: effective_params_key.clone(),
             mirror,
@@ -1003,15 +1015,36 @@ impl CachedLoader<'_> {
             result_id = ov.result_id.clone();
             effective_params_key = canonical_numeric_params_key(&ov.compiled_overrides);
             let m = compiled.model();
+            let solid = compiled.solid().clone();
+            let color = m
+                .metadata
+                .color
+                .as_deref()
+                .and_then(crate::render::parse_color_rgb);
+            let leaf = LeafPart {
+                rel_id: String::new(),
+                proto_key: PrototypeKey {
+                    source_key: format!("{scope_key}:{source_hash}"),
+                    params_key: effective_params_key.clone(),
+                    mirrors: Vec::new(),
+                },
+                proto_name: m.name.clone(),
+                proto_solid: Arc::new(solid.clone()),
+                color,
+                transform: Transform::IDENTITY,
+                placed_solid: None,
+                joint_axis: None,
+            };
             let inst = Instance {
                 relationships: Relationships::new(),
                 uses_facets: m.uses_facets(),
                 has_component_pmi: !m.pmi.is_empty(),
-                solid: compiled.solid().clone(),
+                solid,
                 leaves: BTreeMap::new(),
                 frames: m.frames.clone(),
                 sets: m.frame_sets.clone(),
                 checks: Vec::new(),
+                placed_parts: vec![leaf],
             };
             (apply_mirror_and_sets(inst, u.mirror, &u.file)?, true, false)
         } else if let Some(cached) = self.cache.get(&cache_key) {
@@ -1035,6 +1068,25 @@ impl CachedLoader<'_> {
                 )?;
             let has_component_pmi = !compiled.model().pmi.is_empty();
             let (m, solid) = compiled.into_parts();
+            let color = m
+                .metadata
+                .color
+                .as_deref()
+                .and_then(crate::render::parse_color_rgb);
+            let leaf = LeafPart {
+                rel_id: String::new(),
+                proto_key: PrototypeKey {
+                    source_key: format!("{scope_key}:{source_hash}"),
+                    params_key: effective_params_key.clone(),
+                    mirrors: Vec::new(),
+                },
+                proto_name: m.name.clone(),
+                proto_solid: Arc::new(solid.clone()),
+                color,
+                transform: Transform::IDENTITY,
+                placed_solid: None,
+                joint_axis: None,
+            };
             let inst = Instance {
                 relationships: Relationships::new(),
                 uses_facets: m.uses_facets(),
@@ -1044,6 +1096,7 @@ impl CachedLoader<'_> {
                 frames: m.frames,
                 sets: m.frame_sets,
                 checks: Vec::new(),
+                placed_parts: vec![leaf],
             };
             let inst = apply_mirror_and_sets(inst, u.mirror, &u.file)?;
             if !has_deps {
@@ -1113,6 +1166,7 @@ fn apply_mirror_and_sets(
             f.x = reflect(f.x);
             f.z = reflect(f.z);
         }
+        mirror_instance_leaves(&mut result, plane, file)?;
     }
     for (key, group) in &result.sets {
         for (i, f) in group.iter().enumerate() {
@@ -1296,6 +1350,7 @@ fn integrate_assembly_inner(
     let mut frames = plan.frames.clone();
     let mut sets = BTreeMap::<String, Vec<Frame>>::new();
     let mut solid = Brep::new();
+    let mut placed_parts = Vec::new();
     let mut joints = BTreeMap::new();
     for j in &plan.joints {
         let j_span = j.span;
@@ -1391,6 +1446,12 @@ fn integrate_assembly_inner(
                     inherit(&mut relationships, &copy_id, copy.relationships.clone());
                     solid.append(&copy.solid);
                     copy.insert_leaves_into(&copy_id, &mut leaves);
+                    collect_placed_leaves(
+                        &mut placed_parts,
+                        &copy_id,
+                        copy.placed_parts,
+                        &copy.solid,
+                    );
                     placed_boxes.insert(copy_id.clone(), bb);
                     placed.insert(copy_id.clone(), copy.solid);
                     placed_info.insert(
@@ -1460,6 +1521,12 @@ fn integrate_assembly_inner(
         );
         solid.append(&loaded.instance.solid);
         loaded.instance.insert_leaves_into(&u.id, &mut leaves);
+        collect_placed_leaves(
+            &mut placed_parts,
+            &u.id,
+            loaded.instance.placed_parts,
+            &loaded.instance.solid,
+        );
         placed_boxes.insert(u.id.clone(), bb);
         placed.insert(u.id.clone(), loaded.instance.solid);
         placed_info.insert(
@@ -1947,6 +2014,7 @@ fn integrate_assembly_inner(
         clearance_results,
     };
 
+    let (prototypes, instances) = finalize_prototypes_and_instances(placed_parts);
     let assembly = Assembly {
         relationships,
         version,
@@ -1963,6 +2031,8 @@ fn integrate_assembly_inner(
         cylinders,
         measurements,
         checks,
+        prototypes,
+        instances,
     };
 
     Ok(AssemblyIntegrationReport {

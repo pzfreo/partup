@@ -644,10 +644,18 @@ impl SessionEngine {
             Ok(v) => v,
             Err(e) => return usage_error("build_verify_render", e),
         };
-        let render_specs = match parse_render_specs(obj.get("renders"), force) {
+        let top_explode = match parse_opt_explode(obj, "explode") {
             Ok(v) => v,
             Err(e) => return usage_error("build_verify_render", e),
         };
+        let render_specs =
+            match parse_render_specs(obj.get("renders"), force, top_explode.unwrap_or(0.0)) {
+                Ok(v) => v,
+                Err(e) => return usage_error("build_verify_render", e),
+            };
+        if top_explode.is_some_and(|e| e > 0.0) && render_specs.is_empty() {
+            return usage_error("build_verify_render", "'explode' requires 'renders'");
+        }
         let diff_against = match parse_opt_str(obj, "diff_against") {
             Ok(v) => v.map(PathBuf::from),
             Err(e) => return usage_error("build_verify_render", e),
@@ -664,7 +672,7 @@ impl SessionEngine {
         }
         let diff_render_spec = match obj.get("diff_render") {
             None | Some(Value::Null) => None,
-            Some(v) => match parse_single_render_spec(v, force, false) {
+            Some(v) => match parse_single_render_spec(v, force, false, 0.0) {
                 Ok(s) => Some(s),
                 Err(e) => return usage_error("build_verify_render", e),
             },
@@ -2554,7 +2562,7 @@ impl SessionEngine {
         }
         let render_spec = match obj.get("render") {
             None | Some(Value::Null) => None,
-            Some(v) => match parse_single_render_spec(v, force, false) {
+            Some(v) => match parse_single_render_spec(v, force, false, 0.0) {
                 Ok(s) => Some(s),
                 Err(e) => return usage_error("diff", e),
             },
@@ -3086,10 +3094,18 @@ impl SessionEngine {
             Ok(v) => v,
             Err(e) => return usage_error("assembly_integrate", e),
         };
-        let render_specs = match parse_render_specs(obj.get("renders"), force) {
+        let top_explode = match parse_opt_explode(obj, "explode") {
             Ok(v) => v,
             Err(e) => return usage_error("assembly_integrate", e),
         };
+        let render_specs =
+            match parse_render_specs(obj.get("renders"), force, top_explode.unwrap_or(0.0)) {
+                Ok(v) => v,
+                Err(e) => return usage_error("assembly_integrate", e),
+            };
+        if top_explode.is_some_and(|e| e > 0.0) && render_specs.is_empty() {
+            return usage_error("assembly_integrate", "'explode' requires 'renders'");
+        }
 
         let mut prior_last_good_id = self
             .sessions
@@ -4365,6 +4381,9 @@ fn render_from_preview<'a>(
     if let Some(mpp) = spec.options.mm_per_px {
         item.insert("mm_per_px".into(), json!(mpp));
     }
+    if spec.options.explode > 0.0 {
+        item.insert("explode".into(), json!(spec.options.explode));
+    }
     if let Some(ref out_path) = spec.output {
         let mut pending = output::Pending::new(out_path, source_path, spec.force)?;
         pending.stage(&rendered.png)?;
@@ -4504,7 +4523,24 @@ fn parse_vec3_json(val: &Value) -> Result<[f64; 3], String> {
     Ok(out)
 }
 
-fn parse_render_specs(val: Option<&Value>, default_force: bool) -> Result<Vec<RenderSpec>, String> {
+fn parse_opt_explode(map: &Map<String, Value>, key: &str) -> Result<Option<f64>, String> {
+    let Some(v) = map.get(key).filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let Some(n) = v
+        .as_f64()
+        .filter(|x| x.is_finite() && (0.0..=10.0).contains(x))
+    else {
+        return Err(format!("'{key}' must be a finite number in 0.0..=10.0"));
+    };
+    Ok(Some(if n == 0.0 { 0.0 } else { n }))
+}
+
+fn parse_render_specs(
+    val: Option<&Value>,
+    default_force: bool,
+    default_explode: f64,
+) -> Result<Vec<RenderSpec>, String> {
     let Some(v) = val.filter(|v| !v.is_null()) else {
         return Ok(Vec::new());
     };
@@ -4518,7 +4554,12 @@ fn parse_render_specs(val: Option<&Value>, default_force: bool) -> Result<Vec<Re
     }
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
-        out.push(parse_single_render_spec(item, default_force, true)?);
+        out.push(parse_single_render_spec(
+            item,
+            default_force,
+            true,
+            default_explode,
+        )?);
     }
     Ok(out)
 }
@@ -4527,6 +4568,7 @@ fn parse_single_render_spec(
     val: &Value,
     default_force: bool,
     allow_line_art: bool,
+    default_explode: f64,
 ) -> Result<RenderSpec, String> {
     let Some(map) = val.as_object() else {
         return Err("render spec must be a JSON object".into());
@@ -4612,6 +4654,11 @@ fn parse_single_render_spec(
         }
         None => None,
     };
+    let explode_opt = parse_opt_explode(map, "explode")?;
+    if explode_opt.is_some() && !allow_line_art {
+        return Err("'explode' is not supported on visual diff renders".into());
+    }
+    let explode = explode_opt.unwrap_or(default_explode);
     let output = parse_opt_str(map, "output")?.map(PathBuf::from);
     let inline_base64 = parse_opt_bool(map, "inline_base64")?.unwrap_or(output.is_none());
     let force = parse_opt_bool(map, "force")?.unwrap_or(default_force);
@@ -4626,6 +4673,7 @@ fn parse_single_render_spec(
             line_art,
             grid,
             mm_per_px,
+            explode,
         },
         output,
         inline_base64,

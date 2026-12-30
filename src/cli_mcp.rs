@@ -162,6 +162,7 @@ fn tool_definitions() -> Value {
             "line_art": { "type": "boolean" },
             "grid": { "type": "boolean" },
             "mm_per_px": { "type": "number" },
+            "explode": { "type": "number", "minimum": 0.0, "maximum": 10.0, "description": "Visual exploded-view separation factor for assemblies (0.0..=10.0; affects rendered PNGs only)." },
             "output": { "type": "string", "description": "Optional path to save the rendered PNG." },
             "inline_base64": { "type": "boolean", "description": "Return PNG as an inline MCP image content block (defaults true when output is omitted)." },
             "force": { "type": "boolean" }
@@ -195,6 +196,7 @@ fn tool_definitions() -> Value {
                 "ap242": { "type": "boolean", "default": false, "description": "Force AP242 STEP export even without PMI." },
                 "verify_step": { "type": "boolean", "default": false, "description": "Run strict STEP round-trip readback verification after export." },
                 "force": { "type": "boolean", "default": false, "description": "Allow replacing existing regular output files." },
+                "explode": { "type": "number", "minimum": 0.0, "maximum": 10.0, "default": 0.0, "description": "Optional default visual exploded-view separation factor for assembly renders (0.0..=10.0; never mutates STEP/STL)." },
                 "renders": {
                     "type": "array",
                     "description": "Zero or more diagnostic PNG views rendered from one shared tessellation.",
@@ -361,6 +363,7 @@ fn tool_definitions() -> Value {
                 "component_sources": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Map of component id or sibling filename to inline candidate Partdown source." },
                 "baseline_result_id": { "type": "string", "description": "Optional previous integrated assembly result_id (or 'last_good') for selective validation and interface drift diffing." },
                 "output_step": { "type": "string", "description": "Optional path to write the integrated AP214 assembly STEP." },
+                "explode": { "type": "number", "minimum": 0.0, "maximum": 10.0, "default": 0.0, "description": "Optional default visual exploded-view separation factor for assembly renders (0.0..=10.0; never mutates STEP)." },
                 "renders": {
                     "type": "array",
                     "description": "Optional diagnostic PNG views rendered from the integrated assembly.",
