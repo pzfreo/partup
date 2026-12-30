@@ -228,6 +228,7 @@ fn tool_definitions() -> Value {
                 "cavities": { "type": "boolean" },
                 "near": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
                 "radius": { "type": "number" },
+                "limit": { "type": "integer", "minimum": 0, "description": "Maximum items returned per list (0 = unlimited; default 50 with compact: true when near is omitted)." },
                 "slices": { "type": "string", "description": "Optional cross-section profile spec e.g. 'z' or 'z:11'." },
                 "survey": { "type": "boolean", "default": false, "description": "Also run feature recognition and AP242 PMI survey." },
                 "compact": { "type": "boolean", "default": true }
@@ -248,6 +249,7 @@ fn tool_definitions() -> Value {
                 "overrides": { "type": "object", "additionalProperties": { "type": "number" } },
                 "render": { "type": "object", "description": "Optional visual diff render spec (view, output, inline_base64, clips, focus/radius/box, edges, hidden_lines, grid, mm_per_px, force)." },
                 "force": { "type": "boolean", "default": false },
+                "limit": { "type": "integer", "minimum": 0, "description": "Maximum surface and ranked differences returned (0 = unlimited; default 10 with compact: true)." },
                 "compact": { "type": "boolean", "default": true }
             }
         }

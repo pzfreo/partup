@@ -1,5 +1,20 @@
 # PartUp and partdown-conformance handover
 
+## CLI ergonomics, bounded compact JSON (`--limit`), multi-view single-pass render, and upstream `springrep` sync (#293, #295, #297, post-0.2.25)
+
+- **Uniform CLI flags, `--compact` everywhere, and `docs` aliases (`src/main.rs`, `src/cli_docs.rs`, `src/cli_audit.rs`, `src/cli_completions.rs`, `#297`)**:
+  - Accepted `--compact` uniformly across all `--json`-capable subcommands (adding `render`, `docs`, and `heal`) with `--compact requires --json` enforced consistently before `docs` dispatch.
+  - Added uniform `--flag=value` (and `-o=PATH`) parsing in `options()` across all value-taking flags (including negative-axis `--clip=-y=0`, `--near=X,Y,Z`, `--focus=X,Y,Z`, `--set=NAME=VALUE`) while rejecting `=value` on boolean flags.
+  - Added a dedicated `edit` topic card (direct face `offset`/`move`/`delete`) and canonical `docs` topic aliases (`delete`, `move`, `offset` → `edit`; `mirror`, `repeat`, `spin`, `pattern`, etc. → `patterns`; `sweeps`, `pipe` → `sweep`; plus common plural/feature aliases).
+- **Token-lean bounded `--compact` JSON and `--limit N` (`src/main.rs`, `src/cli_survey.rs`, `#295`)**:
+  - Added `--limit N` (`0` = unlimited) to `inspect`, `survey`, and `diff` (defaulting to `50` on `inspect --compact` without `--near` and `survey --compact`, and `10` on `diff --compact`).
+  - Sorted `inspect` geometry lists by ascending distance to `--near` before capping, emitted exact `*_total` / `*_returned`, `truncated`, and filter hints when truncated, and preserved single-line minified JSON output across all `--compact` subcommands.
+- **Single-pass multi-view rendering and combined `--info`/`--audit` (`src/main.rs`, `src/cli_completions.rs`, `#293`)**:
+  - Added repeatable `--out VIEW:PATH` (accepting all `--view` presets plus `lineart` = `sheet` + `--line-art --hidden-lines --grid`) on `render` and `build`, sharing a single `prepare_preview()` tessellation pass and atomic `output::Pending` commit across all outputs (omitting default `.png` on `render` when `--out` is specified).
+  - Added `--info` and `--audit` (plus `--min-wall`/`--min-fillet`/`--max-solids` with `--audit`) on `render`, `build`, and `inspect` to return geometry summaries and audit findings in the same pass.
+- **Upstream `springrep` fork sync (`pzfreo/springrep@b4a774c1`)**:
+  - Fast-forwarded `pzfreo/springrep` `main` to `springcraft-ai/springrep@b87989f` (which now includes all 6 merged upstream PRs `#1089`, `#1109`, `#1110`, `#1111`, `#1115`, `#1117`), pruned merged upstream PR branches, and rebased PartUp's `partup-main` branch to 3 minimal commits directly on top of `b87989f` (planar tangent cusps, seam fans, `PCurve::Rational` + tolerant NURBS STEP export).
+
 ## STEP round-trip rational pcurves & tolerant NURBS export fidelity (#290, post-0.2.25)
 
 - **Rational 2-D `PCURVE` preservation and tolerant NURBS round-trip (`springrep@ef472ac7`, `#290`)**:

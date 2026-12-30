@@ -444,6 +444,7 @@ pub fn print_heal(
     report: &HealReport,
     strict: bool,
     as_json: bool,
+    compact: bool,
 ) -> bool {
     let strict_ok = !strict || report.clean;
     if as_json {
@@ -474,52 +475,76 @@ pub fn print_heal(
                 }));
             }
         }
-        let metrics_before = report.metrics_before.as_ref().map(|m| {
+        let payload = if compact {
             json!({
-                "volume_mm3": m.volume_mm3,
-                "bbox_min_mm": m.bbox_min_mm,
-                "bbox_max_mm": m.bbox_max_mm,
-                "faces": m.faces,
-                "solids": m.solids,
-            })
-        });
-        let payload = json!({
-            "ok": strict_ok,
-            "command": "heal",
-            "input": input.to_string_lossy(),
-            "output": output.to_string_lossy(),
-            "name": report.name,
-            "changed": report.changed,
-            "clean": report.clean,
-            "actions": report.actions,
-            "max_displacement_mm": report.max_displacement_mm,
-            "delta_volume_mm3": report.delta_volume_mm3,
-            "delta_bbox_mm": report.delta_bbox_mm,
-            "metrics_before": metrics_before,
-            "metrics_after": {
-                "volume_mm3": report.metrics_after.volume_mm3,
-                "bbox_min_mm": report.metrics_after.bbox_min_mm,
-                "bbox_max_mm": report.metrics_after.bbox_max_mm,
+                "ok": strict_ok,
+                "command": "heal",
+                "input": input.to_string_lossy(),
+                "output": output.to_string_lossy(),
+                "name": report.name,
+                "changed": report.changed,
+                "clean": report.clean,
+                "actions": report.actions,
+                "max_displacement_mm": report.max_displacement_mm,
+                "delta_volume_mm3": report.delta_volume_mm3,
                 "faces": report.metrics_after.faces,
                 "solids": report.metrics_after.solids,
-            },
-            "import_diagnostics": {
-                "rejected": report.import_diagnostics.rejected,
-                "healed": report.import_diagnostics.healed_count,
-                "healed_max_moved_mm": report.import_diagnostics.healed_max_moved_mm,
-                "healed_max_surfaces_mm": report.import_diagnostics.healed_max_surfaces_mm,
-                "tolerant": report.import_diagnostics.tolerant_count,
-                "tolerant_max_mm": report.import_diagnostics.tolerant_max_mm,
-                "crossed": report.import_diagnostics.crossed_count,
-                "turned_bounds": report.import_diagnostics.turned_bounds_count,
-                "placement_adjustments": report.import_diagnostics.placement_adjustments_count,
-                "placement_max_moved_mm": report.import_diagnostics.placement_max_moved_mm,
-            },
-            "defects_before": heal_defects_json(&report.defects_before),
-            "defects_after": heal_defects_json(&report.defects_after),
-            "warnings": report.warnings,
-            "errors": errors,
-        });
+                "volume_mm3": report.metrics_after.volume_mm3,
+                "defects_before": audit_report_compact_json(&report.defects_before),
+                "defects_after": audit_report_compact_json(&report.defects_after),
+                "warning_count": report.warnings.len(),
+                "error_count": errors.len(),
+                "warnings": report.warnings.iter().take(10).collect::<Vec<_>>(),
+                "errors": errors.iter().take(10).collect::<Vec<_>>(),
+            })
+        } else {
+            let metrics_before = report.metrics_before.as_ref().map(|m| {
+                json!({
+                    "volume_mm3": m.volume_mm3,
+                    "bbox_min_mm": m.bbox_min_mm,
+                    "bbox_max_mm": m.bbox_max_mm,
+                    "faces": m.faces,
+                    "solids": m.solids,
+                })
+            });
+            json!({
+                "ok": strict_ok,
+                "command": "heal",
+                "input": input.to_string_lossy(),
+                "output": output.to_string_lossy(),
+                "name": report.name,
+                "changed": report.changed,
+                "clean": report.clean,
+                "actions": report.actions,
+                "max_displacement_mm": report.max_displacement_mm,
+                "delta_volume_mm3": report.delta_volume_mm3,
+                "delta_bbox_mm": report.delta_bbox_mm,
+                "metrics_before": metrics_before,
+                "metrics_after": {
+                    "volume_mm3": report.metrics_after.volume_mm3,
+                    "bbox_min_mm": report.metrics_after.bbox_min_mm,
+                    "bbox_max_mm": report.metrics_after.bbox_max_mm,
+                    "faces": report.metrics_after.faces,
+                    "solids": report.metrics_after.solids,
+                },
+                "import_diagnostics": {
+                    "rejected": report.import_diagnostics.rejected,
+                    "healed": report.import_diagnostics.healed_count,
+                    "healed_max_moved_mm": report.import_diagnostics.healed_max_moved_mm,
+                    "healed_max_surfaces_mm": report.import_diagnostics.healed_max_surfaces_mm,
+                    "tolerant": report.import_diagnostics.tolerant_count,
+                    "tolerant_max_mm": report.import_diagnostics.tolerant_max_mm,
+                    "crossed": report.import_diagnostics.crossed_count,
+                    "turned_bounds": report.import_diagnostics.turned_bounds_count,
+                    "placement_adjustments": report.import_diagnostics.placement_adjustments_count,
+                    "placement_max_moved_mm": report.import_diagnostics.placement_max_moved_mm,
+                },
+                "defects_before": heal_defects_json(&report.defects_before),
+                "defects_after": heal_defects_json(&report.defects_after),
+                "warnings": report.warnings,
+                "errors": errors,
+            })
+        };
         println!("{payload}");
         return strict_ok;
     }

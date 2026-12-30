@@ -223,6 +223,30 @@ const FLAG_SOCKET: FlagSpec = FlagSpec {
     value: ValueKind::Path,
     description: "Daemon Unix socket path",
 };
+const FLAG_LIMIT: FlagSpec = FlagSpec {
+    long: "--limit",
+    short: None,
+    value: ValueKind::Number,
+    description: "Maximum items returned per list (0 = unlimited)",
+};
+const FLAG_OUT: FlagSpec = FlagSpec {
+    long: "--out",
+    short: None,
+    value: ValueKind::String,
+    description: "Additional multi-view render output VIEW:PATH (repeatable; supports lineart)",
+};
+const FLAG_INFO: FlagSpec = FlagSpec {
+    long: "--info",
+    short: None,
+    value: ValueKind::None,
+    description: "Include geometry dimensions, bbox, volume, and topology summary",
+};
+const FLAG_AUDIT: FlagSpec = FlagSpec {
+    long: "--audit",
+    short: None,
+    value: ValueKind::None,
+    description: "Also run geometric quality audit",
+};
 
 const NEW_FLAGS: &[FlagSpec] = &[
     FlagSpec {
@@ -244,12 +268,7 @@ const CHECK_FLAGS: &[FlagSpec] = &[
     FLAG_WATCH,
     FLAG_MIN_WALL,
     FLAG_MAX_SOLIDS,
-    FlagSpec {
-        long: "--audit",
-        short: None,
-        value: ValueKind::None,
-        description: "Also run geometric quality audit",
-    },
+    FLAG_AUDIT,
     FLAG_MIN_FILLET,
     FLAG_JSON,
     FLAG_COMPACT,
@@ -267,12 +286,18 @@ const BUILD_FLAGS: &[FlagSpec] = &[
         value: ValueKind::None,
         description: "Round-trip audit exported STEP file",
     },
+    FLAG_AUDIT,
+    FLAG_INFO,
+    FLAG_MIN_WALL,
+    FLAG_MIN_FILLET,
+    FLAG_MAX_SOLIDS,
     FlagSpec {
         long: "--render",
         short: None,
         value: ValueKind::Path,
         description: "Also write a PNG preview from the built B-rep",
     },
+    FLAG_OUT,
     FLAG_VIEW,
     FLAG_CLIP,
     FLAG_FOCUS,
@@ -310,6 +335,7 @@ const BUILD_FLAGS: &[FlagSpec] = &[
 
 const RENDER_FLAGS: &[FlagSpec] = &[
     FLAG_OUTPUT,
+    FLAG_OUT,
     FLAG_FORCE,
     FLAG_WATCH,
     FLAG_VIEW,
@@ -323,7 +349,13 @@ const RENDER_FLAGS: &[FlagSpec] = &[
     FLAG_LINE_ART,
     FLAG_GRID,
     FLAG_MM_PER_PX,
+    FLAG_INFO,
+    FLAG_AUDIT,
+    FLAG_MIN_WALL,
+    FLAG_MIN_FILLET,
+    FLAG_MAX_SOLIDS,
     FLAG_JSON,
+    FLAG_COMPACT,
     FLAG_MAX_IMPORT_BYTES,
     FLAG_SET,
 ];
@@ -410,6 +442,12 @@ const INSPECT_FLAGS: &[FlagSpec] = &[
         description: "Filter geometry near X,Y,Z (requires --radius)",
     },
     FLAG_RADIUS,
+    FLAG_LIMIT,
+    FLAG_INFO,
+    FLAG_AUDIT,
+    FLAG_MIN_WALL,
+    FLAG_MIN_FILLET,
+    FLAG_MAX_SOLIDS,
     FLAG_JSON,
     FLAG_COMPACT,
     FLAG_MAX_IMPORT_BYTES,
@@ -423,6 +461,7 @@ const SURVEY_FLAGS: &[FlagSpec] = &[
         value: ValueKind::Number,
         description: "0-based part index in multi-part STEP",
     },
+    FLAG_LIMIT,
     FLAG_JSON,
     FLAG_COMPACT,
     FLAG_MAX_IMPORT_BYTES,
@@ -467,6 +506,7 @@ const HEAL_FLAGS: &[FlagSpec] = &[
         description: "Exit non-zero if fatal defects remain",
     },
     FLAG_JSON,
+    FLAG_COMPACT,
     FLAG_MAX_IMPORT_BYTES,
 ];
 
@@ -488,6 +528,7 @@ const DIFF_FLAGS: &[FlagSpec] = &[
     FLAG_GRID,
     FLAG_MM_PER_PX,
     FLAG_FORCE,
+    FLAG_LIMIT,
     FLAG_JSON,
     FLAG_COMPACT,
     FLAG_MAX_IMPORT_BYTES,
@@ -510,7 +551,7 @@ const DAEMON_FLAGS: &[FlagSpec] = &[
     FLAG_MAX_IMPORT_BYTES,
 ];
 
-const DOCS_FLAGS: &[FlagSpec] = &[FLAG_JSON];
+const DOCS_FLAGS: &[FlagSpec] = &[FLAG_JSON, FLAG_COMPACT];
 
 pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
@@ -795,7 +836,7 @@ fn generate_bash(examples: &[&str], docs_topics: &[&str]) -> String {
                      _partup_complete_files all \"$cur\"\n\
                      return 0\n\
                      ;;\n\
-                 --clip|--focus|--radius|--box|--mm-per-px|--slices|--near|--part|--min-wall|--min-fillet|--max-solids|--tolerance|--max-move|--max-import-bytes|--max-cache-mb|--idle-secs|--uuid-namespace)\n\
+                 --clip|--focus|--radius|--box|--mm-per-px|--slices|--near|--limit|--out|--part|--min-wall|--min-fillet|--max-solids|--tolerance|--max-move|--max-import-bytes|--max-cache-mb|--idle-secs|--uuid-namespace)\n\
                      COMPREPLY=()\n\
                      return 0\n\
                      ;;\n\
@@ -810,7 +851,7 @@ fn generate_bash(examples: &[&str], docs_topics: &[&str]) -> String {
                      return 0\n\
                      ;;\n\
                  docs)\n\
-                     COMPREPLY=( $(compgen -W \"{topics} --json --help -h\" -- \"$cur\") )\n\
+                     COMPREPLY=( $(compgen -W \"{topics} --json --compact --help -h\" -- \"$cur\") )\n\
                      return 0\n\
                      ;;\n\
                  completions)\n\
@@ -954,7 +995,7 @@ fn generate_zsh(examples: &[&str], docs_topics: &[&str]) -> String {
                              _arguments '(-h --help)'{{-h,--help}}'[Show help]' '1:example:({exs})'\n\
                              ;;\n\
                          docs)\n\
-                             _arguments '(-h --help)'{{-h,--help}}'[Show help]' '--json[Emit JSON output]' '*:topic:({topics})'\n\
+                             _arguments '(-h --help)'{{-h,--help}}'[Show help]' '--json[Emit JSON output]' '--compact[With --json, emit token-lean output]' '*:topic:({topics})'\n\
                              ;;\n\
                          completions)\n\
                              _arguments '(-h --help)'{{-h,--help}}'[Show help]' '1:shell:({shells})'\n\
@@ -973,7 +1014,7 @@ fn generate_zsh(examples: &[&str], docs_topics: &[&str]) -> String {
         );
         for f in cmd.flags {
             let desc = zsh_escape(f.description);
-            let repeat = if matches!(f.long, "--set" | "--clip") {
+            let repeat = if matches!(f.long, "--set" | "--clip" | "--out") {
                 "*"
             } else {
                 ""
