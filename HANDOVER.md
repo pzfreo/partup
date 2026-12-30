@@ -1,5 +1,20 @@
 # PartUp and partdown-conformance handover
 
+## Direct binary/ASCII STL export in `partup build` and `session`/`mcp` `build_verify_render` (#298, post-0.2.28)
+
+- **Library STL mesh export & `f32`-quantized watertight verifier (`src/stl.rs`, `src/render.rs`, `src/lib.rs`, `src/assembly.rs`, `src/inspect.rs`)**:
+  - Added `StlOptions` (`mesh_tol_mm`, `ascii`) and `StlExport` (`bytes`, `triangles`, `watertight`, `warnings`) with `export_stl()` / `export_stl_with(&StlOptions)` on `Compiled`, `Assembly`, and `LoadedStep`, plus zero-re-tessellation `Preview::export_stl(name, ascii)`.
+  - Encodes standard binary STL (80-byte non-`"solid "` header, 4-byte LE triangle count, 50-byte outward-normal facets in mm; exact size `84 + 50 * triangles`) and ASCII STL (`solid <name> ... endsolid <name>`), dropping `f64 -> f32` collapsed micro-triangles cleanly and verifying exact `f32` directed half-edge manifold closure (`watertight`).
+- **CLI, watch mode, completions, and `session`/`mcp` integration (`src/main.rs`, `src/cli_watch.rs`, `src/cli_session.rs`, `src/cli_mcp.rs`, `src/cli_completions.rs`, `README.md`)**:
+  - Extended `partup build` to auto-select binary STL for `-o *.stl` or `--format stl`, support single-pass dual export via `--stl PATH` (sharing one `prepare_preview()` pass with `--render` and repeatable `--out VIEW:PATH` when `--mesh-tol` is omitted), `--mesh-tol MM`, and `--ascii`, with strict usage checks and JSON metadata (`stl_output`, `stl_bytes`, `triangles`, `watertight`).
+  - Added `output_stl`, `mesh_tol_mm`, and `stl_ascii` to `session`/`mcp` `build_verify_render` with shared preview reuse, atomic rollback on check/verify failure, and MCP schema exposure; fixed a `usize` underflow in `delta_genus` when genus decreases across revisions in `SessionEngine`.
+  - Synced Bash, Zsh, Fish, and PowerShell completions and added clean-room tests in `src/stl.rs` and `tests/stl_export.rs`.
+
+## Upstream `springrep` contributions (post-0.2.28)
+
+- Opened Bucket B design discussion issue `springcraft-ai/springrep#1136` (`ReadOptions::repair` vs external boundary for topology-changing dirty-STEP repair).
+- Submitted 5 Carbon-reviewed, semver-safe Bucket A upstream PRs rebased on `springcraft-ai/springrep@9f5e235`: `#1137` (`trim_pcurve_spline`), `#1138` (`whole_fans` multi-loop fan merging), `#1139` (periodic kept NURBS pcurves), `#1140` (tolerant pcurve retention + `file_distance`/split-piece consistency), and `#1141` (tolerant closed B-spline rings in `no_length`).
+
 ## PartUp 0.2.28
 
 Patch release from main through 1d05fb1. See CHANGELOG.md for omitting under-covering 2D spline `PCURVE`s on STEP export (`pzfreo/springrep@bd605822`, `#290`, PR `#305`) and clean-room STEP round-trip regression tests (`#302`, PR `#304`). The 0.3.0 milestone remains separate.

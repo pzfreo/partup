@@ -1024,16 +1024,14 @@ fn options() -> Result<CliOutcome, String> {
         return Err("--set overrides require at least one .part or .asm input".into());
     }
     if o.cmd == "build" {
-        if o.build_format == Some(BuildFormat::Step)
-            && o.output.as_deref().is_some_and(is_stl_path)
+        if o.build_format == Some(BuildFormat::Step) && o.output.as_deref().is_some_and(is_stl_path)
         {
             return Err(
                 "--format step conflicts with .stl output path; omit --format or use --stl PATH"
                     .into(),
             );
         }
-        if o.build_format == Some(BuildFormat::Stl)
-            && o.output.as_deref().is_some_and(is_step_path)
+        if o.build_format == Some(BuildFormat::Stl) && o.output.as_deref().is_some_and(is_step_path)
         {
             return Err(
                 "--format stl conflicts with .step/.stp output path; use --stl PATH to export both STEP and STL"
@@ -3319,11 +3317,13 @@ fn run(o: &Options) -> Result<bool, Failure> {
         |preview: &partup::Preview,
          targets: &mut [(String, PathBuf, output::Pending, partup::RenderOptions)],
          warn: &mut dyn FnMut(&str)|
-         -> Result<(), Failure> {
+         -> Result<usize, Failure> {
             let mut warned = false;
+            let mut preview_warn_count = 0usize;
             for (_, _, pending, target_ro) in targets.iter_mut() {
                 let rendered = preview.render_png_report(target_ro).map_err(render_err)?;
                 if !warned {
+                    preview_warn_count = rendered.warnings.len();
                     for w in &rendered.warnings {
                         warn(w);
                     }
@@ -3331,7 +3331,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 }
                 pending.stage(&rendered.png)?;
             }
-            Ok(())
+            Ok(preview_warn_count)
         };
 
     if is_step_path(&o.input) {
@@ -3628,12 +3628,12 @@ fn run(o: &Options) -> Result<bool, Failure> {
             if o.primary_format() == BuildFormat::Stl {
                 let stl_exp = if !render_targets.is_empty() && stl_opts.mesh_tol_mm.is_none() {
                     let preview = a.prepare_preview().map_err(render_err)?;
-                    stage_views(&preview, &mut render_targets, &mut warn)?;
-                    let s = preview.export_stl(&a.name, stl_opts.ascii).map_err(export)?;
-                    for w in &s.warnings {
-                        if !warnings.contains(w) {
-                            warn(w);
-                        }
+                    let preview_warns = stage_views(&preview, &mut render_targets, &mut warn)?;
+                    let s = preview
+                        .export_stl(&a.name, stl_opts.ascii)
+                        .map_err(export)?;
+                    for w in s.warnings.iter().skip(preview_warns) {
+                        warn(w);
                     }
                     s
                 } else {
@@ -3672,12 +3672,12 @@ fn run(o: &Options) -> Result<bool, Failure> {
                     && stl_opts.mesh_tol_mm.is_none()
                 {
                     let preview = a.prepare_preview().map_err(render_err)?;
-                    stage_views(&preview, &mut render_targets, &mut warn)?;
-                    let s = preview.export_stl(&a.name, stl_opts.ascii).map_err(export)?;
-                    for w in &s.warnings {
-                        if !warnings.contains(w) {
-                            warn(w);
-                        }
+                    let preview_warns = stage_views(&preview, &mut render_targets, &mut warn)?;
+                    let s = preview
+                        .export_stl(&a.name, stl_opts.ascii)
+                        .map_err(export)?;
+                    for w in s.warnings.iter().skip(preview_warns) {
+                        warn(w);
                     }
                     Some(s)
                 } else {
@@ -3850,14 +3850,12 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 }
                 let stl_exp = if !render_targets.is_empty() && stl_opts.mesh_tol_mm.is_none() {
                     let preview = compiled.prepare_preview().map_err(render_err)?;
-                    stage_views(&preview, &mut render_targets, &mut warn)?;
+                    let preview_warns = stage_views(&preview, &mut render_targets, &mut warn)?;
                     let s = preview
                         .export_stl(&model.name, stl_opts.ascii)
                         .map_err(export)?;
-                    for w in &s.warnings {
-                        if !warnings.contains(w) {
-                            warn(w);
-                        }
+                    for w in s.warnings.iter().skip(preview_warns) {
+                        warn(w);
                     }
                     s
                 } else {
@@ -3909,14 +3907,12 @@ fn run(o: &Options) -> Result<bool, Failure> {
                     && stl_opts.mesh_tol_mm.is_none()
                 {
                     let preview = compiled.prepare_preview().map_err(render_err)?;
-                    stage_views(&preview, &mut render_targets, &mut warn)?;
+                    let preview_warns = stage_views(&preview, &mut render_targets, &mut warn)?;
                     let s = preview
                         .export_stl(&model.name, stl_opts.ascii)
                         .map_err(export)?;
-                    for w in &s.warnings {
-                        if !warnings.contains(w) {
-                            warn(w);
-                        }
+                    for w in s.warnings.iter().skip(preview_warns) {
+                        warn(w);
                     }
                     Some(s)
                 } else {

@@ -488,9 +488,63 @@ part "Plate" {
     let pj: Value = serde_json::from_slice(&plain.stdout).unwrap();
     assert!(pj.get("stl_output").is_none());
 
+    // 5b. Compose STL with --flag=value, repeatable --out VIEW:PATH, --info, and --audit
+    let multi_stl = dir.path().join("multi.stl");
+    let multi_iso = dir.path().join("multi_iso.png");
+    let multi_la = dir.path().join("multi_la.png");
+    let multi = Command::new(partup_bin())
+        .args([
+            "build",
+            part_path.to_str().unwrap(),
+            &format!("-o={}", multi_stl.to_str().unwrap()),
+            "--format=stl",
+            &format!("--out=iso:{}", multi_iso.to_str().unwrap()),
+            &format!("--out=lineart:{}", multi_la.to_str().unwrap()),
+            "--info",
+            "--audit",
+            "--json",
+            "--compact",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        multi.status.success(),
+        "multi stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&multi.stdout),
+        String::from_utf8_lossy(&multi.stderr)
+    );
+    let mj: Value = serde_json::from_slice(&multi.stdout).unwrap();
+    assert_eq!(mj["ok"], true);
+    assert_eq!(mj["stl_output"], multi_stl.to_string_lossy().as_ref());
+    assert_eq!(mj["watertight"], true);
+    assert!(mj.get("audit").is_some());
+    assert_eq!(mj["outputs"].as_array().unwrap().len(), 2);
+    assert!(multi_stl.is_file());
+    assert!(multi_iso.is_file());
+    assert!(multi_la.is_file());
+
+    // --stl=PATH and --mesh-tol=VALUE inline syntax
+    let eq_step = dir.path().join("eq.step");
+    let eq_stl = dir.path().join("eq.stl");
+    let eq_out = Command::new(partup_bin())
+        .args([
+            "build",
+            part_path.to_str().unwrap(),
+            &format!("-o={}", eq_step.to_str().unwrap()),
+            &format!("--stl={}", eq_stl.to_str().unwrap()),
+            "--mesh-tol=0.05",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(eq_out.status.success());
+    assert!(eq_step.is_file());
+    assert!(eq_stl.is_file());
+
     // 6. Strict usage validation (no silent drops)
     let bad_cases: &[(&[&str], &str)] = &[
         (&["-o", "a.step", "--ascii"], "--ascii requires STL"),
+        (&["-o", "a.stl", "--ascii=true"], "does not take a value"),
         (
             &["-o", "a.step", "--mesh-tol", "0.1"],
             "--mesh-tol requires STL",
@@ -508,6 +562,10 @@ part "Plate" {
         (
             &["-o", "a.step", "--stl", "same.stl", "--render", "same.stl"],
             "must differ",
+        ),
+        (
+            &["-o", "a.step", "--stl", "same.stl", "--out", "iso:same.stl"],
+            "duplicate output path",
         ),
     ];
     for (extra, needle) in bad_cases {
