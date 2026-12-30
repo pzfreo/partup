@@ -1,5 +1,15 @@
 # PartUp and partdown-conformance handover
 
+## STEP tolerant import & round-trip regression fix (#302, post-0.2.26)
+
+- **Restored tolerant STEP healing passes and fixed tolerant periodic/ring round-trips (`pzfreo/springrep@29df2e29`, `#302`)**:
+  - Restored the tolerant STEP import healing passes in `springrep` (`step::heal` and `step::topology`) that had been dropped when rebasing `partup-main` onto upstream `b87989f` in PR `#299`: multi-round `tolerate()` loop with micro-edge collapse (`try_collapse_short_edge`), vertex snapping (`try_snap_vertex`), endpoint-pinning `end_gap` midpoint rebuild with `midway` fallback, degenerate strip face collapse (remapping surviving face names and `turned` bounds via `Tolerated::face_origin`), near-pole vertex snapping and pole-splitting tolerance, planar tangent circle cusp repair, crossed face-tip zipping, and single-loop inverted `same_sense` repair — while retaining upstream `#1109`'s in-place vertex-splitting (`try_split_for_vertex` / `sub_edge_gap` / `recompute_vertices`) and `#1110`/`#1115`.
+  - Fixed three tolerant STEP round-trip edge cases in `springrep` (`21b6982c`, `29df2e29`):
+    1. `step::write::face_form`: preserve midpoint-aligned shifted fitted pcurves when a tolerant periodic NURBS face falls back to `kept(form)` after all loops close within `[a - 0.01*period, b + 0.01*period]`, without emitting partial loops on early exit.
+    2. `step::heal::pcurve_gaps` & `tolerate`: unify variant/remapped pcurve gap computation across `stated.is_some()` and `stated.is_none()`, dropping pcurves only when they exceed `too_wide` or the edge's widened tolerance `t`.
+    3. `step::topology::no_length`: recognize tolerant closed B-spline rings (`start == end`, `full_len > 10 * tol::LINEAR`, gaps `<= min(MAX_HEAL, 0.1 * full_len)`) as closed rather than zero-length.
+  - Moved the local `springrep` fork checkout to `~/repos/springrep`.
+
 ## PartUp 0.2.26
 
 Patch release from main through 8d4a791. See CHANGELOG.md for uniform `--compact`/`--flag=value` CLI ergonomics and `docs` aliases (`#297`), bounded compact JSON `--limit` and AABB-aware `--near` sorting (`#295`), single-pass multi-view `--out VIEW:PATH` and `--info`/`--audit` (`#293`), `springrep@b4a774c1` upstream sync (PR `#299`), rational 2D STEP `PCURVE` preservation and tolerant NURBS round-trips (`#290`, PR `#291`), Chrome WebMCP Origin Trial and late-host reconnect (`#289`), and updated README positioning (`#288`). The 0.3.0 milestone remains separate.
