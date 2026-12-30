@@ -17,11 +17,18 @@ pub use coordinate::{
     InterfaceChange, JointContract, PlacedComponentInfo, inspect_assembly_contract,
     integrate_assembly, validate_override_key,
 };
-use springrep::{geom::Surface, math::Vec3, measure, topo::Brep};
+use springrep::{
+    geom::Surface,
+    math::{Transform, Vec3},
+    measure,
+    topo::Brep,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 type Frames = BTreeMap<String, Frame>;
@@ -62,6 +69,245 @@ fn inherit(out: &mut Relationships, prefix: &str, child: Relationships) {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct PrototypeKey {
+    source_key: String,
+    params_key: String,
+    mirrors: Vec<u8>,
+}
+
+#[derive(Clone)]
+struct LeafPart {
+    rel_id: String,
+    proto_key: PrototypeKey,
+    proto_name: String,
+    proto_solid: Arc<Brep>,
+    color: Option<[f64; 3]>,
+    transform: Transform,
+    placed_solid: Option<Brep>,
+    joint_axis: Option<Vec3>,
+}
+
+#[derive(Clone)]
+struct ComponentPrototype {
+    name: String,
+    solid: Arc<Brep>,
+    color: Option<[f64; 3]>,
+}
+
+#[derive(Clone)]
+struct PlacedPart {
+    id: String,
+    prototype: usize,
+    transform: Transform,
+    solid: Brep,
+    centroid: Vec3,
+    joint_axis: Option<Vec3>,
+    color: Option<[f64; 3]>,
+}
+
+fn mirror_plane_tag(plane: Plane) -> u8 {
+    match plane {
+        Plane::Xy => 0,
+        Plane::Xz => 1,
+        Plane::Yz => 2,
+    }
+}
+
+fn mirror_plane_name(plane: Plane) -> &'static str {
+    match plane {
+        Plane::Xy => "xy",
+        Plane::Xz => "xz",
+        Plane::Yz => "yz",
+    }
+}
+
+fn canonical_overrides_key(params: &Overrides) -> String {
+    let mut out = String::new();
+    for (k, v) in params {
+        let _ = write!(out, "{k}={v:?};");
+    }
+    out
+}
+
+fn mirror_matrix(plane: Plane) -> [[f64; 3]; 3] {
+    let n = v(plane.world([0., 0.], 1.));
+    let reflect = |p: [f64; 3]| arr(v(p) - n * (2. * v(p).dot(n)));
+    [
+        reflect([1., 0., 0.]),
+        reflect([0., 1., 0.]),
+        reflect([0., 0., 1.]),
+    ]
+}
+
+fn mul3(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    std::array::from_fn(|i| {
+        std::array::from_fn(|j| a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j])
+    })
+}
+
+fn mul_mat_vec(m: [[f64; 3]; 3], p: Vec3) -> Vec3 {
+    Vec3::new(
+        m[0][0] * p.x + m[0][1] * p.y + m[0][2] * p.z,
+        m[1][0] * p.x + m[1][1] * p.y + m[1][2] * p.z,
+        m[2][0] * p.x + m[2][1] * p.y + m[2][2] * p.z,
+    )
+}
+
+fn compose_transform(parent: Transform, child: Transform) -> Result<Transform> {
+    let r = mul3(parent.r, child.r);
+    let t = parent.vector(child.t) + parent.t;
+    Transform::rigid(r, t).map_err(|e| Error::kernel(e.to_string()))
+}
+
+fn conjugate_mirror_transform(plane: Plane, tr: Transform) -> Result<Transform> {
+    let m = mirror_matrix(plane);
+    let r = mul3(mul3(m, tr.r), m);
+    let t = mul_mat_vec(m, tr.t);
+    Transform::rigid(r, t).map_err(|e| Error::kernel(e.to_string()))
+}
+
+fn is_identity_transform(tr: &Transform) -> bool {
+    tr.r == Transform::IDENTITY.r && tr.t == Vec3::ZERO
+}
+
+fn mirror_instance_leaves(result: &mut Instance, plane: Plane, file: &str) -> Result<()> {
+    let m = mirror_matrix(plane);
+    let tag = mirror_plane_tag(plane);
+    let pname = mirror_plane_name(plane);
+    let suffix = format!(" (mirrored {pname})");
+    if result.leaves.len() == 1
+        && result.leaves[0].placed_solid.is_none()
+        && is_identity_transform(&result.leaves[0].transform)
+    {
+        let leaf = &mut result.leaves[0];
+        leaf.proto_solid = Arc::new(result.solid.clone());
+        if leaf.proto_key.mirrors.last() == Some(&tag) {
+            leaf.proto_key.mirrors.pop();
+            if let Some(stripped) = leaf.proto_name.strip_suffix(&suffix) {
+                leaf.proto_name = stripped.to_owned();
+            }
+        } else {
+            leaf.proto_key.mirrors.push(tag);
+            leaf.proto_name.push_str(&suffix);
+        }
+        return Ok(());
+    }
+    for leaf in &mut result.leaves {
+        let mut proto = (*leaf.proto_solid).clone();
+        proto
+            .transform_similar(m, Vec3::ZERO)
+            .map_err(|e| Error::kernel(e.to_string()).with_file(file))?;
+        leaf.proto_solid = Arc::new(proto);
+        if leaf.proto_key.mirrors.last() == Some(&tag) {
+            leaf.proto_key.mirrors.pop();
+            if let Some(stripped) = leaf.proto_name.strip_suffix(&suffix) {
+                leaf.proto_name = stripped.to_owned();
+            }
+        } else {
+            leaf.proto_key.mirrors.push(tag);
+            leaf.proto_name.push_str(&suffix);
+        }
+        leaf.transform =
+            conjugate_mirror_transform(plane, leaf.transform).map_err(|e| e.with_file(file))?;
+        if let Some(ref mut ps) = leaf.placed_solid {
+            ps.transform_similar(m, Vec3::ZERO)
+                .map_err(|e| Error::kernel(e.to_string()).with_file(file))?;
+        }
+        if let Some(ref mut ax) = leaf.joint_axis {
+            *ax = mul_mat_vec(m, *ax);
+        }
+    }
+    Ok(())
+}
+
+fn collect_placed_leaves(
+    out: &mut Vec<LeafPart>,
+    prefix: &str,
+    leaves: Vec<LeafPart>,
+    sole_solid: &Brep,
+) {
+    let single = leaves.len() == 1;
+    for mut leaf in leaves {
+        leaf.rel_id = if leaf.rel_id.is_empty() {
+            prefix.to_owned()
+        } else {
+            format!("{prefix}.{}", leaf.rel_id)
+        };
+        if leaf.placed_solid.is_none() && single {
+            leaf.placed_solid = Some(sole_solid.clone());
+        }
+        out.push(leaf);
+    }
+}
+
+fn finalize_prototypes_and_instances(
+    leaves: Vec<LeafPart>,
+) -> (Vec<ComponentPrototype>, Vec<PlacedPart>) {
+    let mut proto_map: BTreeMap<PrototypeKey, usize> = BTreeMap::new();
+    let mut used_names: BTreeMap<String, usize> = BTreeMap::new();
+    let mut prototypes: Vec<ComponentPrototype> = Vec::new();
+    let mut instances: Vec<PlacedPart> = Vec::with_capacity(leaves.len());
+
+    for leaf in leaves {
+        let proto_idx = if let Some(&idx) = proto_map.get(&leaf.proto_key) {
+            idx
+        } else {
+            let idx = prototypes.len();
+            let count = used_names.entry(leaf.proto_name.clone()).or_insert(0);
+            *count += 1;
+            let unique_name = if *count == 1 {
+                leaf.proto_name
+            } else {
+                format!("{}_{}", leaf.proto_name, *count)
+            };
+            prototypes.push(ComponentPrototype {
+                name: unique_name,
+                solid: leaf.proto_solid,
+                color: leaf.color,
+            });
+            proto_map.insert(leaf.proto_key, idx);
+            idx
+        };
+        let solid = leaf
+            .placed_solid
+            .unwrap_or_else(|| (*prototypes[proto_idx].solid).clone());
+        let mp = measure::mass_properties(&solid);
+        let centroid =
+            if mp.centre.x.is_finite() && mp.centre.y.is_finite() && mp.centre.z.is_finite() {
+                mp.centre
+            } else {
+                let bb = measure::bbox(&solid);
+                (bb.min + bb.max) * 0.5
+            };
+        instances.push(PlacedPart {
+            id: leaf.rel_id,
+            prototype: proto_idx,
+            transform: leaf.transform,
+            solid,
+            centroid,
+            joint_axis: leaf.joint_axis,
+            color: leaf.color,
+        });
+    }
+    (prototypes, instances)
+}
+
+fn component_group_key(id: &str) -> String {
+    let mut out = String::with_capacity(id.len());
+    let mut in_bracket = false;
+    for ch in id.chars() {
+        if ch == '[' {
+            in_bracket = true;
+        } else if ch == ']' {
+            in_bracket = false;
+        } else if !in_bracket {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 pub struct Assembly {
     pub relationships: Relationships,
     pub version: crate::LanguageVersion,
@@ -74,22 +320,167 @@ pub struct Assembly {
     pub cylinders: Vec<[f64; 7]>,
     pub checks: Vec<crate::ir::CheckResult>,
     solid: Brep,
+    prototypes: Vec<ComponentPrototype>,
+    instances: Vec<PlacedPart>,
 }
 impl Assembly {
-    /// Tessellate once for repeated views of this solid. The returned
-    /// preview owns its mesh and remains a snapshot if the design changes.
+    fn resolved_display_colors(&self) -> Vec<Option<[f64; 3]>> {
+        let n = self.instances.len();
+        if n == 0 {
+            return Vec::new();
+        }
+        if n == 1 {
+            return vec![
+                self.instances[0]
+                    .color
+                    .map(|c| [c[0] * 255.0, c[1] * 255.0, c[2] * 255.0]),
+            ];
+        }
+        let palette = crate::render::ASSEMBLY_PALETTE;
+        let mut group_order: BTreeMap<String, usize> = BTreeMap::new();
+        let mut group_keys = Vec::with_capacity(n);
+        for inst in &self.instances {
+            let gk = component_group_key(&inst.id);
+            let next_idx = group_order.len();
+            let g_idx = *group_order.entry(gk).or_insert(next_idx);
+            group_keys.push(g_idx);
+        }
+        let by_group = group_order.len() >= 2;
+        self.instances
+            .iter()
+            .enumerate()
+            .map(|(i, inst)| {
+                if let Some(c) = inst.color {
+                    Some([c[0] * 255.0, c[1] * 255.0, c[2] * 255.0])
+                } else {
+                    let slot = if by_group { group_keys[i] } else { i };
+                    Some(palette[slot % palette.len()])
+                }
+            })
+            .collect()
+    }
+
+    fn compute_explode_vectors(&self) -> Vec<Vec3> {
+        let n = self.instances.len();
+        if n <= 1 {
+            return vec![Vec3::ZERO; n];
+        }
+        let asm_center = v(self.measurements.centroid);
+        let asm_diag = measure::bbox(&self.solid).diagonal().max(1.0);
+        let eps = (asm_diag * 1e-3).max(1e-2);
+        let mut vecs: Vec<Vec3> = self
+            .instances
+            .iter()
+            .map(|inst| inst.centroid - asm_center)
+            .collect();
+
+        // Cluster concentric components (identical or near-identical centroids)
+        // so e.g. a pin inside a bushing separates cleanly along the joint's Z axis.
+        let mut visited = vec![false; n];
+        for start in 0..n {
+            if visited[start] {
+                continue;
+            }
+            let mut cluster = vec![start];
+            visited[start] = true;
+            let mut head = 0;
+            while head < cluster.len() {
+                let u = cluster[head];
+                head += 1;
+                let cu = self.instances[u].centroid;
+                for (v_idx, seen) in visited.iter_mut().enumerate() {
+                    if !*seen && (self.instances[v_idx].centroid - cu).norm() <= eps {
+                        *seen = true;
+                        cluster.push(v_idx);
+                    }
+                }
+            }
+            if cluster.len() < 2 {
+                continue;
+            }
+            cluster.sort_unstable();
+            let axis = cluster
+                .iter()
+                .filter_map(|&idx| self.instances[idx].joint_axis)
+                .find(|ax| {
+                    let len = ax.norm();
+                    len.is_finite() && len > 1e-9
+                })
+                .map(|ax| ax * (1.0 / ax.norm()))
+                .unwrap_or_else(|| Vec3::new(0.0, 0.0, 1.0));
+
+            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            for &idx in &cluster {
+                let bb = measure::bbox(&self.instances[idx].solid);
+                for &x in &[bb.min.x, bb.max.x] {
+                    for &y in &[bb.min.y, bb.max.y] {
+                        for &z in &[bb.min.z, bb.max.z] {
+                            let proj = Vec3::new(x, y, z).dot(axis);
+                            if proj.is_finite() {
+                                lo = lo.min(proj);
+                                hi = hi.max(proj);
+                            }
+                        }
+                    }
+                }
+            }
+            let extent = if lo.is_finite() && hi.is_finite() && hi > lo {
+                hi - lo
+            } else {
+                asm_diag * 0.5
+            };
+            let step = extent.max(asm_diag * 0.35);
+            let k = cluster.len();
+            for (rank, &idx) in cluster.iter().enumerate() {
+                let offset = (rank as f64 - 0.5 * (k - 1) as f64) * step;
+                vecs[idx] += axis * offset;
+            }
+        }
+        vecs
+    }
+
+    fn preview_parts(&self) -> Vec<crate::render::AssemblyPreviewPart<'_>> {
+        let colors = self.resolved_display_colors();
+        let explode_vecs = self.compute_explode_vectors();
+        self.instances
+            .iter()
+            .zip(colors)
+            .zip(explode_vecs)
+            .map(
+                |((inst, color_rgb), explode_vec)| crate::render::AssemblyPreviewPart {
+                    body: &inst.solid,
+                    color_rgb,
+                    explode_vec,
+                },
+            )
+            .collect()
+    }
+
+    /// Tessellate once for repeated views of this assembly with per-component
+    /// colour coding and exploded-view metadata. The returned preview owns its
+    /// mesh at assembled coordinates and remains a snapshot if the design changes.
     pub fn prepare_preview(&self) -> Result<crate::Preview> {
-        crate::render::tessellate_body_with_fallback(&self.solid)
+        if self.instances.is_empty() {
+            return crate::render::tessellate_body_with_fallback(&self.solid);
+        }
+        let parts = self.preview_parts();
+        crate::render::tessellate_assembly_with_fallback(&parts)
+    }
+
+    /// Tessellate this assembly with components visually separated by `factor`
+    /// (`0.0..=10.0`). Does not mutate the underlying assembled B-rep or exports.
+    pub fn prepare_preview_exploded(&self, factor: f64) -> Result<crate::Preview> {
+        self.prepare_preview()?.exploded(factor)
     }
 
     pub fn render_png(&self) -> Result<Vec<u8>> {
-        crate::render::render(&self.solid)
+        self.render_png_with(&crate::RenderOptions::default())
     }
     pub fn render_png_with(&self, options: &crate::RenderOptions) -> Result<Vec<u8>> {
-        crate::render::render_with(&self.solid, options)
+        Ok(self.render_png_report(options)?.png)
     }
     pub fn render_png_report(&self, options: &crate::RenderOptions) -> Result<crate::RenderOutput> {
-        crate::render::render_report(&self.solid, options)
+        self.prepare_preview()?.render_png_report(options)
     }
     pub fn slice_profile(
         &self,
@@ -137,12 +528,26 @@ impl Assembly {
     }
     pub fn export_step(&self) -> Result<String> {
         crate::step::check_bounds(&self.solid)?;
-        springrep::step::write_with(
-            &self.solid,
-            &self.name,
-            &springrep::step::WriteOptions::default().pcurves(!self.uses_facets),
-        )
-        .map_err(|e| Error::export(e.to_string()))
+        let opts = springrep::step::WriteOptions::default().pcurves(!self.uses_facets);
+        if self.prototypes.is_empty() || self.instances.is_empty() {
+            return springrep::step::write_with(&self.solid, &self.name, &opts)
+                .map_err(|e| Error::export(e.to_string()));
+        }
+        for proto in &self.prototypes {
+            crate::step::check_bounds(&proto.solid)?;
+        }
+        let parts: Vec<springrep::step::Part<'_>> = self
+            .prototypes
+            .iter()
+            .map(|p| springrep::step::Part::new(&p.name, &p.solid, p.color))
+            .collect();
+        let instances: Vec<springrep::step::Instance<'_>> = self
+            .instances
+            .iter()
+            .map(|inst| springrep::step::Instance::new(&inst.id, inst.prototype, inst.transform))
+            .collect();
+        springrep::step::write_assembly_with(&self.name, &parts, &instances, &opts)
+            .map_err(|e| Error::export(e.to_string()))
     }
     pub fn export_stl(&self) -> Result<crate::StlExport> {
         crate::stl::export_brep_stl(&self.solid, &self.name, &crate::StlOptions::default())
@@ -754,6 +1159,7 @@ struct Instance {
     solid: Brep,
     frames: Frames,
     checks: Vec<crate::ir::CheckResult>,
+    leaves: Vec<LeafPart>,
 }
 fn compose(base: &Frame, offset: Option<&Frame>) -> Frame {
     let Some(f) = offset else { return base.clone() };
@@ -789,9 +1195,26 @@ impl Instance {
                 arr(rotate(v(axis)))[i]
             })
         });
+        let step = Transform::rigid(matrix, delta).map_err(|e| Error::kernel(e.to_string()))?;
+        let joint_axis = {
+            let len = tz.norm();
+            (len.is_finite() && len > 1e-9).then_some(tz * (1.0 / len))
+        };
         self.solid
             .transform_similar(matrix, delta)
             .map_err(|e| Error::kernel(e.to_string()))?;
+        for leaf in &mut self.leaves {
+            leaf.transform = compose_transform(step, leaf.transform)?;
+            if let Some(ref mut ps) = leaf.placed_solid {
+                ps.transform_similar(matrix, delta)
+                    .map_err(|e| Error::kernel(e.to_string()))?;
+            }
+            if let Some(ref mut ax) = leaf.joint_axis {
+                *ax = step.vector(*ax);
+            } else {
+                leaf.joint_axis = joint_axis;
+            }
+        }
         for f in self
             .frames
             .values_mut()
@@ -852,6 +1275,25 @@ impl Loader<'_> {
                 return Err(Error::model("cannot flatten component PMI").with_file(&u.file));
             }
             let (m, solid) = compiled.into_parts();
+            let color = m
+                .metadata
+                .color
+                .as_deref()
+                .and_then(crate::render::parse_color_rgb);
+            let leaf = LeafPart {
+                rel_id: String::new(),
+                proto_key: PrototypeKey {
+                    source_key: path.to_string_lossy().into_owned(),
+                    params_key: canonical_overrides_key(&u.params),
+                    mirrors: Vec::new(),
+                },
+                proto_name: m.name.clone(),
+                proto_solid: Arc::new(solid.clone()),
+                color,
+                transform: Transform::IDENTITY,
+                placed_solid: None,
+                joint_axis: None,
+            };
             Instance {
                 relationships: Relationships::new(),
                 uses_facets: m.uses_facets(),
@@ -859,6 +1301,7 @@ impl Loader<'_> {
                 frames: m.frames,
                 sets: m.frame_sets,
                 checks: Vec::new(),
+                leaves: vec![leaf],
             }
         };
         if let Some(plane) = u.mirror {
@@ -884,6 +1327,7 @@ impl Loader<'_> {
                 f.x = reflect(f.x);
                 f.z = reflect(f.z);
             }
+            mirror_instance_leaves(&mut result, plane, &u.file)?;
         }
         for (key, group) in &result.sets {
             for (i, f) in group.iter().enumerate() {
@@ -905,6 +1349,7 @@ impl Loader<'_> {
         let mut frames = plan.frames;
         let mut sets = BTreeMap::<String, Vec<Frame>>::new();
         let mut solid = Brep::new();
+        let mut leaves = Vec::new();
         let mut joints = BTreeMap::new();
         for j in plan.joints {
             let j_span = j.span;
@@ -975,18 +1420,16 @@ impl Loader<'_> {
                         let mut copy = instance.clone();
                         copy.place(&source, target, &j)
                             .map_err(|e| e.with_byte(j.span))?;
+                        let copy_id = format!("{}[{i}]", u.id);
                         for (key, f) in copy.frames {
-                            frames.insert(format!("{}[{i}].{key}", u.id), f);
+                            frames.insert(format!("{copy_id}.{key}"), f);
                         }
-                        components.insert(format!("{}[{i}]", u.id));
-                        inherit(
-                            &mut relationships,
-                            &format!("{}[{i}]", u.id),
-                            copy.relationships,
-                        );
+                        components.insert(copy_id.clone());
+                        inherit(&mut relationships, &copy_id, copy.relationships);
                         solid.append(&copy.solid);
+                        collect_placed_leaves(&mut leaves, &copy_id, copy.leaves, &copy.solid);
                         if need_geometry {
-                            placed.insert(format!("{}[{i}]", u.id), copy.solid);
+                            placed.insert(copy_id, copy.solid);
                         }
                     }
                     continue;
@@ -1010,6 +1453,7 @@ impl Loader<'_> {
             components.insert(u.id.clone());
             inherit(&mut relationships, &u.id, instance.relationships);
             solid.append(&instance.solid);
+            collect_placed_leaves(&mut leaves, &u.id, instance.leaves, &instance.solid);
             if need_geometry {
                 placed.insert(u.id, instance.solid);
             }
@@ -1068,6 +1512,7 @@ impl Loader<'_> {
             frames,
             sets,
             checks,
+            leaves,
         })
     }
 }
@@ -1150,6 +1595,7 @@ fn compile_assembly_inner(
         frames,
         uses_facets,
         checks,
+        leaves,
         ..
     } = Loader {
         root: &root,
@@ -1161,6 +1607,7 @@ fn compile_assembly_inner(
     if enforce_checks && let Some(failed) = checks.iter().find(|c| !c.passed) {
         return Err(Error::model(failed.detail.clone()).with_byte_opt(failed.byte));
     }
+    let (prototypes, instances) = finalize_prototypes_and_instances(leaves);
     let bb = measure::bbox(&solid);
     let mass = measure::mass_properties(&solid);
     let measurements = Measurements {
@@ -1197,5 +1644,7 @@ fn compile_assembly_inner(
         cylinders,
         measurements,
         checks,
+        prototypes,
+        instances,
     })
 }

@@ -2,8 +2,9 @@
 //! in-memory revision overrides, and selective spatial/interface validation (#256).
 
 use super::{
-    Assembly, Check, Frame, Frames, Instance, Loader, Plan, Relationship, Relationships, Use, arr,
-    inherit, parse, v,
+    Assembly, Check, Frame, Frames, Instance, LeafPart, Loader, Plan, PrototypeKey, Relationship,
+    Relationships, Use, arr, collect_placed_leaves, finalize_prototypes_and_instances, inherit,
+    mirror_instance_leaves, parse, v,
 };
 use crate::ast::{BindingKind, Part, PartRef, Profile, Statement};
 use crate::eval::{
@@ -13,7 +14,7 @@ use crate::ir::{CheckResult, Measurements, Parameter, ParameterType, Plane};
 use crate::{CompileOptions, Compiled, Error, Result};
 use springrep::{
     geom::Surface,
-    math::{Aabb, Vec3},
+    math::{Aabb, Transform, Vec3},
     measure,
     overlap::{Meeting, between},
     topo::Brep,
@@ -936,7 +937,7 @@ impl CachedLoader<'_> {
         let mut effective_params_key = canonical_params_key(&u.params);
         let mut result_id = None;
         let cache_key = ComponentCacheKey {
-            scope: scope_key,
+            scope: scope_key.clone(),
             source_hash: source_hash.clone(),
             params_key: effective_params_key.clone(),
             mirror,
@@ -970,13 +971,34 @@ impl CachedLoader<'_> {
             result_id = ov.result_id.clone();
             effective_params_key = canonical_numeric_params_key(&ov.compiled_overrides);
             let m = compiled.model();
+            let solid = compiled.solid().clone();
+            let color = m
+                .metadata
+                .color
+                .as_deref()
+                .and_then(crate::render::parse_color_rgb);
+            let leaf = LeafPart {
+                rel_id: String::new(),
+                proto_key: PrototypeKey {
+                    source_key: format!("{scope_key}:{source_hash}"),
+                    params_key: effective_params_key.clone(),
+                    mirrors: Vec::new(),
+                },
+                proto_name: m.name.clone(),
+                proto_solid: Arc::new(solid.clone()),
+                color,
+                transform: Transform::IDENTITY,
+                placed_solid: None,
+                joint_axis: None,
+            };
             let inst = Instance {
                 relationships: Relationships::new(),
                 uses_facets: m.uses_facets(),
-                solid: compiled.solid().clone(),
+                solid,
                 frames: m.frames.clone(),
                 sets: m.frame_sets.clone(),
                 checks: Vec::new(),
+                leaves: vec![leaf],
             };
             (apply_mirror_and_sets(inst, u.mirror, &u.file)?, true, false)
         } else if let Some(cached) = self.cache.get(&cache_key) {
@@ -1005,6 +1027,25 @@ impl CachedLoader<'_> {
                 return Err(Error::model("cannot flatten component PMI").with_file(&u.file));
             }
             let (m, solid) = compiled.into_parts();
+            let color = m
+                .metadata
+                .color
+                .as_deref()
+                .and_then(crate::render::parse_color_rgb);
+            let leaf = LeafPart {
+                rel_id: String::new(),
+                proto_key: PrototypeKey {
+                    source_key: format!("{scope_key}:{source_hash}"),
+                    params_key: effective_params_key.clone(),
+                    mirrors: Vec::new(),
+                },
+                proto_name: m.name.clone(),
+                proto_solid: Arc::new(solid.clone()),
+                color,
+                transform: Transform::IDENTITY,
+                placed_solid: None,
+                joint_axis: None,
+            };
             let inst = Instance {
                 relationships: Relationships::new(),
                 uses_facets: m.uses_facets(),
@@ -1012,6 +1053,7 @@ impl CachedLoader<'_> {
                 frames: m.frames,
                 sets: m.frame_sets,
                 checks: Vec::new(),
+                leaves: vec![leaf],
             };
             let inst = apply_mirror_and_sets(inst, u.mirror, &u.file)?;
             if !has_deps {
@@ -1079,6 +1121,7 @@ fn apply_mirror_and_sets(
             f.x = reflect(f.x);
             f.z = reflect(f.z);
         }
+        mirror_instance_leaves(&mut result, plane, file)?;
     }
     for (key, group) in &result.sets {
         for (i, f) in group.iter().enumerate() {
@@ -1233,6 +1276,7 @@ fn integrate_assembly_inner(
     let mut frames = plan.frames;
     let mut sets = BTreeMap::<String, Vec<Frame>>::new();
     let mut solid = Brep::new();
+    let mut leaves = Vec::new();
     let mut joints = BTreeMap::new();
     for j in plan.joints {
         let j_span = j.span;
@@ -1311,6 +1355,7 @@ fn integrate_assembly_inner(
                     components.insert(copy_id.clone());
                     inherit(&mut relationships, &copy_id, copy.relationships);
                     solid.append(&copy.solid);
+                    collect_placed_leaves(&mut leaves, &copy_id, copy.leaves, &copy.solid);
                     placed_boxes.insert(copy_id.clone(), bb);
                     placed.insert(copy_id.clone(), copy.solid);
                     placed_info.insert(
@@ -1357,6 +1402,12 @@ fn integrate_assembly_inner(
         components.insert(u.id.clone());
         inherit(&mut relationships, &u.id, loaded.instance.relationships);
         solid.append(&loaded.instance.solid);
+        collect_placed_leaves(
+            &mut leaves,
+            &u.id,
+            loaded.instance.leaves,
+            &loaded.instance.solid,
+        );
         placed_boxes.insert(u.id.clone(), bb);
         placed.insert(u.id.clone(), loaded.instance.solid);
         placed_info.insert(
@@ -1814,6 +1865,7 @@ fn integrate_assembly_inner(
         clearance_results,
     };
 
+    let (prototypes, instances) = finalize_prototypes_and_instances(leaves);
     let assembly = Assembly {
         relationships,
         version,
@@ -1826,6 +1878,8 @@ fn integrate_assembly_inner(
         cylinders,
         measurements,
         checks,
+        prototypes,
+        instances,
     };
 
     Ok(AssemblyIntegrationReport {

@@ -49,7 +49,7 @@ fn help(cmd: &str) -> Result<(), String> {
             "Usage: partup heal INPUT.step -o OUTPUT.step [--force] [--json] [--compact] [--tolerance MM] [--max-move MM] [--strict] [--max-import-bytes N]\n\nRun opt-in geometric/topological STEP repair passes, write a healed AP214 STEP file, and report before/after audit results.\n  -o, --output PATH      Destination path for the healed AP214 STEP file (required)\n  --force                Replace an existing regular output file after success\n  --tolerance MM         Initial sewing tolerance for open-shell fallback (default 0.001 mm)\n  --max-move MM          Maximum allowed geometric displacement in mm (default 0.5 mm)\n  --strict               Exit non-zero if post-export round-trip audit still finds fatal defects\n  --compact              With --json, emit token-lean structured output"
         ),
         "render" => println!(
-            "Usage: partup render FILE [-o OUTPUT.png] [--out VIEW:PATH]... [-w|--watch] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--line-art] [--grid] [--mm-per-px VAL] [--info] [--audit [--min-wall MM] [--min-fillet MM] [--max-solids N]] [--json] [--compact] [--force] [--set NAME=VALUE]...\n\nWrite one or more 768 × 768 orthographic previews for a .part, .asm, or .step file from a single tessellation pass. Use --force to replace existing outputs.\n  --out VIEW:PATH      Additional multi-view output (repeatable; VIEW accepts any --view preset or `lineart`)\n  -w, --watch          Watch input (and imported files) and overwrite output PNG on every save\n  --view VIEW          Camera preset: iso (default), iso-back, iso-bottom, front, back, right, left, top, bottom, sheet\n  --clip SPEC          Section half-space clip [+-]x|y|z[=<mm>] (repeatable; defaults to keeping <= offset)\n  --focus X,Y,Z        Frame tightly around [X,Y,Z] within --radius R (with ~15% padding)\n  --radius R           Half-extent radius in mm for --focus (positive)\n  --box X0,Y0,Z0,X1,Y1,Z1\n                       Frame tightly around an explicit 3D bounding box (with ~15% padding)\n  --edges / --no-edges Show or hide visible B-rep feature-edge overlays (default on for orthographic/sheet/line-art/hidden-lines views)\n  --hidden-lines       Draw occluded B-rep feature edges as dashed hidden lines\n  --line-art           White-background technical line-art mode (silhouettes and feature edges without shaded fill)\n  --grid               Draw calibrated world-space orthographic grid and scale bar\n  --mm-per-px VAL      Lock exact orthographic scale in mm per output pixel (and draw scale bar)\n  --info               Include resolved dimensions, bounding box, volume, and topology summary\n  --audit              Also run geometric quality audit on the loaded solid\n  --compact            With --json, emit token-lean structured output"
+            "Usage: partup render FILE [-o OUTPUT.png] [--out VIEW:PATH]... [-w|--watch] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--line-art] [--grid] [--mm-per-px VAL] [--explode FACTOR] [--info] [--audit [--min-wall MM] [--min-fillet MM] [--max-solids N]] [--json] [--compact] [--force] [--set NAME=VALUE]...\n\nWrite one or more 768 × 768 orthographic previews for a .part, .asm, or .step file from a single tessellation pass. Use --force to replace existing outputs.\n  --out VIEW:PATH      Additional multi-view output (repeatable; VIEW accepts any --view preset or `lineart`)\n  -w, --watch          Watch input (and imported files) and overwrite output PNG on every save\n  --view VIEW          Camera preset: iso (default), iso-back, iso-bottom, front, back, right, left, top, bottom, sheet\n  --clip SPEC          Section half-space clip [+-]x|y|z[=<mm>] (repeatable; defaults to keeping <= offset)\n  --focus X,Y,Z        Frame tightly around [X,Y,Z] within --radius R (with ~15% padding)\n  --radius R           Half-extent radius in mm for --focus (positive)\n  --box X0,Y0,Z0,X1,Y1,Z1\n                       Frame tightly around an explicit 3D bounding box (with ~15% padding)\n  --edges / --no-edges Show or hide visible B-rep feature-edge overlays (default on for orthographic/sheet/line-art/hidden-lines views)\n  --hidden-lines       Draw occluded B-rep feature edges as dashed hidden lines\n  --line-art           White-background technical line-art mode (silhouettes and feature edges without shaded fill)\n  --grid               Draw calibrated world-space orthographic grid and scale bar\n  --mm-per-px VAL      Lock exact orthographic scale in mm per output pixel (and draw scale bar)\n  --explode FACTOR     Visual exploded-view separation factor for assemblies in 0..=10 (rendered PNGs only)\n  --info               Include resolved dimensions, bounding box, volume, and topology summary\n  --audit              Also run geometric quality audit on the loaded solid\n  --compact            With --json, emit token-lean structured output"
         ),
         "info" => println!(
             "Usage: partup info FILE [--slices AXIS[:COUNT]] [--set NAME=VALUE]... [--json] [--compact]\n\nShow the resolved dimensions, bounding box, volume, mass (when material density is declared), solid count, parameters and ranges for a .part, .asm, or .step file.\n  --slices AXIS[:COUNT]  Sample cross-section areas along x, y, or z (default {} stations)\n  --json                 Emit machine-readable output.\n  --compact              With --json, emit token-lean structured output.",
@@ -65,7 +65,7 @@ fn help(cmd: &str) -> Result<(), String> {
             "Usage: partup diff FILE_A FILE_B [--render OUTPUT.png] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--grid] [--mm-per-px VAL] [--force] [--limit N] [--set NAME=VALUE]... [--json] [--compact]\n\nCompare volume, bounding box, analytic surfaces, ranked feature/spatial differences (largest first), and AP242 PMI between two .step, .part, or .asm files.\n  --render PATH        Write a visual geometric diff PNG (unchanged gray, added green, removed red)\n  --view VIEW          Camera preset for --render (default: iso; supports sheet, front, top, right, etc.)\n  --clip SPEC          Section clip for --render (repeatable)\n  --focus X,Y,Z        Close-up focus center for --render (requires --radius R)\n  --radius R           Half-extent radius in mm for --focus\n  --box X0,Y0,Z0,X1,Y1,Z1\n                       Close-up 3D bounding box for --render\n  --edges / --no-edges Toggle B-rep feature-edge overlay for --render\n  --hidden-lines       Draw occluded B-rep feature edges as dashed hidden lines in --render\n  --grid               Draw calibrated orthographic grid and scale bar in --render\n  --mm-per-px VAL      Lock exact orthographic scale in mm/px for --render\n  --force              Replace an existing regular --render output file\n  --limit N            Maximum surface/ranked differences returned (0 = unlimited; default 10 with --compact)\n  --compact            With --json, emit token-lean structured output"
         ),
         "build" => println!(
-            "Usage: partup build FILE [-w|--watch] [--json] [--compact] [--force] [-o OUTPUT] [--format step|stl] [--stl OUTPUT.stl] [--mesh-tol MM] [--ascii] [--verify] [--audit [--min-wall MM] [--min-fillet MM] [--max-solids N]] [--info] [--render OUTPUT.png] [--out VIEW:PATH]... [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--line-art] [--grid] [--mm-per-px VAL] [--max-import-bytes N] [--set NAME=VALUE]... [--ap242] [--no-uuids | --uuid-namespace UUID]\n\n  -o, --output PATH      Write STEP or STL to PATH (default: FILE with .step or .stl extension)\n  --format step|stl      Output format (auto-selected as stl when -o ends in .stl)\n  --stl PATH             Also write STL to PATH alongside STEP in a single pass\n  --mesh-tol MM          Chordal deflection tolerance in mm for STL export (positive)\n  --ascii                Emit ASCII STL instead of binary STL\n  -w, --watch            Watch input (and imported files) and rebuild output on every save\n  --verify               Round-trip readback and strict B-rep/mesh validity audit of the exported STEP\n  --audit                Also run geometric quality audit on the built B-rep\n  --info                 Include structured geometry summary in output\n  --render PATH          Also write a PNG preview from the same built B-rep\n  --out VIEW:PATH        Additional multi-view PNG preview from the same tessellation (repeatable; supports `lineart`)\n  --view VIEW            Camera preset for --render\n  --clip SPEC            Section clip for --render (repeatable)\n  --focus X,Y,Z          Close-up focus center for --render (requires --radius R)\n  --radius R             Half-extent radius in mm for --focus\n  --box X0,Y0,Z0,X1,Y1,Z1\n                         Close-up 3D bounding box for --render\n  --edges / --no-edges   Toggle B-rep feature-edge overlay for --render\n  --hidden-lines         Draw occluded B-rep feature edges as dashed hidden lines in --render\n  --line-art             White-background technical line-art mode for --render\n  --grid                 Draw calibrated orthographic grid and scale bar in --render\n  --mm-per-px VAL        Lock exact orthographic scale in mm/px for --render\n  --ap242                Request AP242 even without manufacturing data\n  --no-uuids             Omit stable AP242 identifiers\n  --uuid-namespace UUID  Use this part namespace and select AP242\n  --compact              With --json, emit token-lean structured output\n\nUse --force to replace an existing output after success. Geometry defaults to AP214 STEP; -o *.stl or --format stl writes binary STL.\nPMI selects AP242 for STEP. Assembly files produce a flat snapshot of the declared pose."
+            "Usage: partup build FILE [-w|--watch] [--json] [--compact] [--force] [-o OUTPUT] [--format step|stl] [--stl OUTPUT.stl] [--mesh-tol MM] [--ascii] [--verify] [--audit [--min-wall MM] [--min-fillet MM] [--max-solids N]] [--info] [--render OUTPUT.png] [--out VIEW:PATH]... [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--line-art] [--grid] [--mm-per-px VAL] [--explode FACTOR] [--max-import-bytes N] [--set NAME=VALUE]... [--ap242] [--no-uuids | --uuid-namespace UUID]\n\n  -o, --output PATH      Write STEP or STL to PATH (default: FILE with .step or .stl extension)\n  --format step|stl      Output format (auto-selected as stl when -o ends in .stl)\n  --stl PATH             Also write STL to PATH alongside STEP in a single pass\n  --mesh-tol MM          Chordal deflection tolerance in mm for STL export (positive)\n  --ascii                Emit ASCII STL instead of binary STL\n  -w, --watch            Watch input (and imported files) and rebuild output on every save\n  --verify               Round-trip readback and strict B-rep/mesh validity audit of the exported STEP\n  --audit                Also run geometric quality audit on the built B-rep\n  --info                 Include structured geometry summary in output\n  --render PATH          Also write a PNG preview from the same built B-rep\n  --out VIEW:PATH        Additional multi-view PNG preview from the same tessellation (repeatable; supports `lineart`)\n  --view VIEW            Camera preset for --render\n  --clip SPEC            Section clip for --render (repeatable)\n  --focus X,Y,Z          Close-up focus center for --render (requires --radius R)\n  --radius R             Half-extent radius in mm for --focus\n  --box X0,Y0,Z0,X1,Y1,Z1\n                         Close-up 3D bounding box for --render\n  --edges / --no-edges   Toggle B-rep feature-edge overlay for --render\n  --hidden-lines         Draw occluded B-rep feature edges as dashed hidden lines in --render\n  --line-art             White-background technical line-art mode for --render\n  --grid                 Draw calibrated orthographic grid and scale bar in --render\n  --mm-per-px VAL        Lock exact orthographic scale in mm/px for --render\n  --explode FACTOR       Visual exploded-view separation factor for assembly --render/--out (0..=10; never mutates STEP/STL)\n  --ap242                Request AP242 even without manufacturing data\n  --no-uuids             Omit stable AP242 identifiers\n  --uuid-namespace UUID  Use this part namespace and select AP242\n  --compact              With --json, emit token-lean structured output\n\nUse --force to replace an existing output after success. Geometry defaults to AP214 STEP; -o *.stl or --format stl writes binary STL.\nPMI selects AP242 for STEP. Assembly files export an AP214 STEP assembly hierarchy at the declared pose."
         ),
         "example" => {
             println!(
@@ -195,6 +195,7 @@ pub(crate) struct Options {
     pub(crate) render_line_art: bool,
     pub(crate) render_grid: bool,
     pub(crate) render_mm_per_px: Option<f64>,
+    pub(crate) render_explode: Option<f64>,
     pub(crate) render_output: Option<PathBuf>,
     pub(crate) render_outputs: Vec<RenderOutSpec>,
     pub(crate) slices: Option<(partup::ClipAxis, usize)>,
@@ -531,6 +532,23 @@ fn options() -> Result<CliOutcome, String> {
                         )
                     })?;
                 o.render_mm_per_px = Some(v);
+            }
+            "--explode"
+                if matches!(o.cmd.as_str(), "render" | "build") && o.render_explode.is_none() =>
+            {
+                let value = take_val("expected explode factor in 0..=10 after --explode")?;
+                let spec = value.to_str().ok_or("invalid --explode value")?;
+                let v = spec
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite() && (0.0..=10.0).contains(n))
+                    .ok_or_else(|| {
+                        format!(
+                            "expected finite explode factor within 0..=10 after --explode, got '{spec}'"
+                        )
+                    })?;
+                o.render_explode = Some(if v == 0.0 { 0.0 } else { v });
             }
             "--near" if o.cmd == "inspect" && o.near_point.is_none() => {
                 let value = take_val("expected X,Y,Z after --near")?;
@@ -912,6 +930,7 @@ fn options() -> Result<CliOutcome, String> {
             || o.render_line_art
             || o.render_grid
             || o.render_mm_per_px.is_some()
+            || o.render_explode.is_some()
             || (o.cmd == "diff" && o.force))
     {
         return Err(format!(
@@ -1166,6 +1185,7 @@ impl Options {
             line_art: self.render_line_art,
             grid: self.render_grid,
             mm_per_px: self.render_mm_per_px,
+            explode: self.render_explode.unwrap_or(0.0),
         }
     }
 
@@ -1179,6 +1199,7 @@ impl Options {
             line_art: self.render_line_art || spec.line_art,
             grid: self.render_grid || spec.grid,
             mm_per_px: self.render_mm_per_px,
+            explode: self.render_explode.unwrap_or(0.0),
         }
     }
 }
@@ -3456,6 +3477,9 @@ fn run(o: &Options) -> Result<bool, Failure> {
             if let Some(mpp) = ro.mm_per_px {
                 map.insert("mm_per_px".into(), json!(mpp));
             }
+            if ro.explode > 0.0 {
+                map.insert("explode".into(), json!(ro.explode));
+            }
             if o.info {
                 map.insert(
                     "info".into(),
@@ -3622,10 +3646,10 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 audit_report = Some(a.audit(&audit_options_from(o, true)));
             }
         } else if let Some(mut out) = primary_output.take() {
-            warn(
-                "exporting all solids in the declared pose without assembly hierarchy, joints or metadata",
-            );
             if o.primary_format() == BuildFormat::Stl {
+                warn(
+                    "exporting all solids in the declared pose without assembly hierarchy, joints or metadata",
+                );
                 let stl_exp = if !render_targets.is_empty() && stl_opts.mesh_tol_mm.is_none() {
                     let preview = a.prepare_preview().map_err(render_err)?;
                     let preview_warns = stage_views(&preview, &mut render_targets, &mut warn)?;
@@ -3665,6 +3689,9 @@ fn run(o: &Options) -> Result<bool, Failure> {
                     watertight: stl_exp.watertight,
                 });
             } else {
+                warn(
+                    "exporting assembly in the declared pose without joint kinematics or manufacturing metadata",
+                );
                 let step_data = a.export_step().map_err(export)?;
                 out.stage(step_data.as_bytes())?;
                 let stl_exp = if stl_pending.is_some()
@@ -4115,6 +4142,9 @@ fn run(o: &Options) -> Result<bool, Failure> {
             }
             if let Some(mpp) = ro.mm_per_px {
                 map.insert("mm_per_px".into(), json!(mpp));
+            }
+            if ro.explode > 0.0 {
+                map.insert("explode".into(), json!(ro.explode));
             }
         }
         println!("{payload}");

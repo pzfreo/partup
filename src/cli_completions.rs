@@ -196,6 +196,12 @@ const FLAG_MM_PER_PX: FlagSpec = FlagSpec {
     value: ValueKind::Number,
     description: "Lock exact orthographic scale in mm per pixel",
 };
+const FLAG_EXPLODE: FlagSpec = FlagSpec {
+    long: "--explode",
+    short: None,
+    value: ValueKind::Number,
+    description: "Exploded-view separation factor for assemblies (0..=10)",
+};
 const FLAG_MIN_WALL: FlagSpec = FlagSpec {
     long: "--min-wall",
     short: None,
@@ -336,6 +342,7 @@ const BUILD_FLAGS: &[FlagSpec] = &[
     FLAG_LINE_ART,
     FLAG_GRID,
     FLAG_MM_PER_PX,
+    FLAG_EXPLODE,
     FlagSpec {
         long: "--ap242",
         short: None,
@@ -376,6 +383,7 @@ const RENDER_FLAGS: &[FlagSpec] = &[
     FLAG_LINE_ART,
     FLAG_GRID,
     FLAG_MM_PER_PX,
+    FLAG_EXPLODE,
     FLAG_INFO,
     FLAG_AUDIT,
     FLAG_MIN_WALL,

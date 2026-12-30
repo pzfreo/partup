@@ -689,8 +689,8 @@ fn execute_watch_cycle(
                                 });
                             } else {
                                 warnings.push(
-                                        "exporting all solids in the declared pose without assembly hierarchy, joints or metadata".to_owned(),
-                                    );
+                                    "exporting assembly in the declared pose without joint kinematics or manufacturing metadata".to_owned(),
+                                );
                                 let step_data = a.export_step().map_err(export)?;
                                 let (stl_exp, png_data) = if stl_pending.is_some()
                                     && render_pending.is_some()

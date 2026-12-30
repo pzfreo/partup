@@ -27,6 +27,81 @@ const DIFF_REMOVED_GHOST_RGB: [f64; 3] = [232., 102., 94.];
 const BORDER_RGB: [u8; 3] = [180, 190, 200];
 const LABEL_RGB: [u8; 3] = [44, 62, 80];
 
+/// Deterministic, colourblind-aware CAD categorical palette (0..=255 RGB) for
+/// distinguishing components in multi-component assembly previews.
+pub(crate) const ASSEMBLY_PALETTE: [[f64; 3]; 10] = [
+    [91., 162., 214.],  // slate blue
+    [230., 159., 72.],  // warm amber
+    [76., 178., 154.],  // sage teal
+    [216., 104., 92.],  // terracotta coral
+    [152., 126., 208.], // soft violet
+    [208., 184., 96.],  // sand ochre
+    [72., 186., 212.],  // cerulean cyan
+    [206., 112., 156.], // rose berry
+    [136., 176., 94.],  // olive moss
+    [144., 156., 172.], // cool pewter
+];
+
+/// Parse a Partdown hex (`#RRGGBB` / `#RGB`) or common named colour into linear
+/// `[r, g, b]` in `0.0..=1.0`.
+pub(crate) fn parse_color_rgb(spec: &str) -> Option<[f64; 3]> {
+    let s = spec.trim();
+    if let Some(hex) = s.strip_prefix('#') {
+        if hex.len() == 6 && hex.is_ascii() {
+            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+            return Some([r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0]);
+        }
+        if hex.len() == 3 && hex.is_ascii() {
+            let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
+            let g = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
+            let b = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
+            return Some([r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0]);
+        }
+        return None;
+    }
+    let rgb = match s.to_ascii_lowercase().as_str() {
+        "red" => [214, 69, 65],
+        "green" => [68, 168, 96],
+        "blue" => [66, 135, 214],
+        "yellow" => [236, 204, 68],
+        "orange" => [234, 140, 56],
+        "amber" => [230, 159, 72],
+        "purple" | "violet" => [148, 108, 206],
+        "cyan" => [64, 186, 212],
+        "teal" => [56, 158, 148],
+        "sage" => [124, 168, 138],
+        "magenta" => [198, 78, 162],
+        "pink" => [226, 132, 168],
+        "coral" => [216, 104, 92],
+        "white" => [242, 244, 246],
+        "black" => [34, 38, 44],
+        "gray" | "grey" => [138, 144, 152],
+        "slate" => [102, 124, 148],
+        "silver" | "aluminum" | "aluminium" => [186, 194, 202],
+        "steel" => [142, 154, 166],
+        "titanium" => [132, 138, 146],
+        "gold" => [218, 180, 68],
+        "brass" => [202, 166, 78],
+        "bronze" => [174, 122, 68],
+        "copper" => [196, 114, 78],
+        "brown" => [138, 92, 62],
+        "sand" => [208, 184, 128],
+        "navy" => [44, 74, 128],
+        "indigo" => [82, 92, 184],
+        "olive" => [128, 148, 72],
+        "lime" => [148, 198, 68],
+        "maroon" => [138, 48, 56],
+        _ => return None,
+    };
+    Some([
+        rgb[0] as f64 / 255.0,
+        rgb[1] as f64 / 255.0,
+        rgb[2] as f64 / 255.0,
+    ])
+}
+
 /// Camera preset for deterministic orthographic previews.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum RenderView {
@@ -513,6 +588,10 @@ pub struct RenderOptions {
     /// Optional exact scale in millimetres per output pixel (positive and finite).
     /// When set, overrides auto-fit framing and draws a scale bar.
     pub mm_per_px: Option<f64>,
+    /// Visual exploded-view separation factor (`0.0..=10.0`; `0.0` = assembled).
+    /// Applies to multi-component assembly previews during rendering only;
+    /// never mutates exported STEP or STL geometry.
+    pub explode: f64,
 }
 
 /// Result of rendering a preview image, including any non-fatal fallback warnings.
@@ -553,6 +632,28 @@ pub struct PreviewMesh {
     pub warnings: Vec<String>,
 }
 
+/// Per-component slice of a tessellated [`Preview`] carrying display colour and
+/// visual explosion offset without duplicating or mutating base mesh storage.
+#[derive(Clone, Debug)]
+pub(crate) struct PreviewGroup {
+    pub(crate) vertex_range: std::ops::Range<usize>,
+    pub(crate) tri_range: std::ops::Range<usize>,
+    pub(crate) edge_range: std::ops::Range<usize>,
+    /// Optional base surface colour in `0.0..=255.0` RGB. `None` uses default `SURFACE_RGB`/`CUT_RGB`.
+    pub(crate) color_rgb: Option<[f64; 3]>,
+    /// Translation vector in mm applied at `explode = 1.0`.
+    pub(crate) explode_vec: Vec3,
+}
+
+/// Input descriptor for one placed component in an assembly preview.
+pub(crate) struct AssemblyPreviewPart<'a> {
+    pub(crate) body: &'a Brep,
+    /// Optional base surface colour in `0.0..=255.0` RGB.
+    pub(crate) color_rgb: Option<[f64; 3]>,
+    /// Translation vector in mm applied at `explode = 1.0`.
+    pub(crate) explode_vec: Vec3,
+}
+
 /// An immutable preview of one solid at the current tessellation settings.
 /// Reuse it across views and clips. Preparing a new solid requires a new
 /// preview. Dropping the preview releases its mesh.
@@ -561,18 +662,115 @@ pub struct Preview {
     triangles: Vec<[u32; 3]>,
     face_ranges: Vec<std::ops::Range<usize>>,
     edge_segments: Vec<[Vec3; 2]>,
+    groups: Vec<PreviewGroup>,
     warnings: Vec<String>,
 }
 
 impl Preview {
-    /// Render a view from this mesh. Clipping never changes later views.
+    /// Render a view from this mesh. Clipping and visual explosion never
+    /// mutate this preview or affect later views or STL exports.
     pub fn render_png_with(&self, options: &RenderOptions) -> Result<Vec<u8>> {
+        validate_render_options(options)?;
+        let (verts_storage, edges_storage);
+        let (positions, edge_segments): (&[Vec3], &[[Vec3; 2]]) =
+            if options.explode > 0.0 && !self.groups.is_empty() {
+                let mut v = self.positions.clone();
+                let mut e = self.edge_segments.clone();
+                for g in &self.groups {
+                    let shift = g.explode_vec * options.explode;
+                    if shift.norm() > 0.0 {
+                        for p in &mut v[g.vertex_range.clone()] {
+                            *p += shift;
+                        }
+                        for seg in &mut e[g.edge_range.clone()] {
+                            seg[0] += shift;
+                            seg[1] += shift;
+                        }
+                    }
+                }
+                verts_storage = v;
+                edges_storage = e;
+                (&verts_storage, &edges_storage)
+            } else {
+                (&self.positions, &self.edge_segments)
+            };
+        let tri_colors_storage = self.triangle_colors();
         render_mesh(
-            &self.positions,
+            positions,
             &self.triangles,
-            &self.edge_segments,
+            tri_colors_storage.as_deref(),
+            &self.groups,
+            edge_segments,
             options,
         )
+    }
+
+    fn triangle_colors(&self) -> Option<Vec<Option<[f64; 3]>>> {
+        if !self.groups.iter().any(|g| g.color_rgb.is_some()) {
+            return None;
+        }
+        let mut colors = vec![None; self.triangles.len()];
+        for g in &self.groups {
+            let start = g.tri_range.start.min(colors.len());
+            let end = g.tri_range.end.min(colors.len());
+            for slot in &mut colors[start..end] {
+                *slot = g.color_rgb;
+            }
+        }
+        Some(colors)
+    }
+
+    /// Return a new [`Preview`] with component meshes visually separated by
+    /// `factor` (`0.0..=10.0`). Does not affect the underlying B-rep solid.
+    pub fn exploded(&self, factor: f64) -> Result<Self> {
+        if !(factor.is_finite() && (0.0..=10.0).contains(&factor)) {
+            return Err(Error::usage(format!(
+                "explode factor must be finite and within 0.0..=10.0, got {factor}"
+            )));
+        }
+        let mut positions = self.positions.clone();
+        let mut edge_segments = self.edge_segments.clone();
+        let mut groups = self.groups.clone();
+        if factor > 0.0 {
+            for g in &mut groups {
+                let shift = g.explode_vec * factor;
+                if shift.norm() > 0.0 {
+                    for p in &mut positions[g.vertex_range.clone()] {
+                        *p += shift;
+                    }
+                    for seg in &mut edge_segments[g.edge_range.clone()] {
+                        seg[0] += shift;
+                        seg[1] += shift;
+                    }
+                }
+                g.explode_vec = Vec3::ZERO;
+            }
+        }
+        Ok(Self {
+            positions,
+            triangles: self.triangles.clone(),
+            face_ranges: self.face_ranges.clone(),
+            edge_segments,
+            groups,
+            warnings: self.warnings.clone(),
+        })
+    }
+
+    /// Per-component display colours in linear `0.0..=1.0` RGB when this preview
+    /// represents an assembly with per-component colour coding.
+    pub fn group_colors(&self) -> Vec<Option<[f32; 3]>> {
+        self.groups
+            .iter()
+            .map(|g| {
+                g.color_rgb.map(|c| {
+                    [
+                        (c[0] / 255.0) as f32,
+                        (c[1] / 255.0) as f32,
+                        (c[2] / 255.0) as f32,
+                    ]
+                })
+            })
+            .collect()
     }
 
     /// Render a view and include the warnings from preparing this mesh.
@@ -956,7 +1154,70 @@ pub(crate) fn tessellate_body_with_fallback(body: &Brep) -> Result<Preview> {
         triangles: m.triangles,
         face_ranges: m.face_ranges,
         edge_segments,
+        groups: Vec::new(),
         warnings: m.warnings,
+    })
+}
+
+pub(crate) fn tessellate_assembly_with_fallback(
+    parts: &[AssemblyPreviewPart<'_>],
+) -> Result<Preview> {
+    let mut positions = Vec::new();
+    let mut triangles = Vec::new();
+    let mut face_ranges = Vec::new();
+    let mut edge_segments = Vec::new();
+    let mut groups = Vec::with_capacity(parts.len());
+    let mut warnings = Vec::new();
+
+    for part in parts {
+        let span = springrep::measure::bbox(part.body).diagonal();
+        if !(span.is_finite() && span > 0.) {
+            continue;
+        }
+        let part_edges = extract_feature_edges(part.body, span);
+        let m = tessellate_raw_with_fallback(part.body, span)?;
+        let v_start = positions.len();
+        let t_start = triangles.len();
+        let e_start = edge_segments.len();
+        let v_base = u32::try_from(v_start)
+            .map_err(|_| Error::render("assembly preview vertex count overflow"))?;
+        positions.extend(m.positions);
+        triangles.extend(
+            m.triangles
+                .into_iter()
+                .map(|[a, b, c]| [a + v_base, b + v_base, c + v_base]),
+        );
+        face_ranges.extend(
+            m.face_ranges
+                .into_iter()
+                .map(|r| (r.start + t_start)..(r.end + t_start)),
+        );
+        edge_segments.extend(part_edges);
+        for w in m.warnings {
+            if !warnings.contains(&w) {
+                warnings.push(w);
+            }
+        }
+        groups.push(PreviewGroup {
+            vertex_range: v_start..positions.len(),
+            tri_range: t_start..triangles.len(),
+            edge_range: e_start..edge_segments.len(),
+            color_rgb: part.color_rgb,
+            explode_vec: part.explode_vec,
+        });
+    }
+
+    if triangles.is_empty() {
+        return Err(Error::render("empty solid"));
+    }
+
+    Ok(Preview {
+        positions,
+        triangles,
+        face_ranges,
+        edge_segments,
+        groups,
+        warnings,
     })
 }
 
@@ -1497,6 +1758,12 @@ fn validate_render_options(options: &RenderOptions) -> Result<()> {
             "mm-per-px must be finite and within 1e-9..=1e9, got {mm_per_px}"
         )));
     }
+    if !(options.explode.is_finite() && (0.0..=10.0).contains(&options.explode)) {
+        return Err(Error::usage(format!(
+            "explode factor must be finite and within 0.0..=10.0, got {}",
+            options.explode
+        )));
+    }
     Ok(())
 }
 
@@ -1524,6 +1791,8 @@ fn clip_preview_edges(
 fn render_mesh(
     vertices: &[Vec3],
     triangles: &[[u32; 3]],
+    tri_colors: Option<&[Option<[f64; 3]>]>,
+    groups: &[PreviewGroup],
     edge_segments: &[[Vec3; 2]],
     options: &RenderOptions,
 ) -> Result<Vec<u8>> {
@@ -1535,11 +1804,16 @@ fn render_mesh(
     validate_render_options(options)?;
     let clips = dedup_clips(&options.clips)?;
     let clipped_storage;
-    let (verts, tris, cut_caps): (&[Vec3], &[[u32; 3]], Vec<CutCap>) = if clips.is_empty() {
-        (vertices, triangles, Vec::new())
+    let (verts, tris, active_tri_colors, cut_caps) = if clips.is_empty() {
+        (vertices, triangles, tri_colors, Vec::new())
     } else {
-        clipped_storage = clip_mesh(vertices, triangles, &clips);
-        (&clipped_storage.0, &clipped_storage.1, clipped_storage.2)
+        clipped_storage = clip_mesh(vertices, triangles, tri_colors, groups, &clips);
+        (
+            clipped_storage.0.as_slice(),
+            clipped_storage.1.as_slice(),
+            clipped_storage.2.as_deref(),
+            clipped_storage.3,
+        )
     };
     if tris.is_empty() {
         return Err(Error::render("no visible faces"));
@@ -1552,7 +1826,15 @@ fn render_mesh(
         &clipped_edges_storage
     };
     if options.view == RenderView::Sheet {
-        render_sheet(verts, tris, active_edges, &cut_caps, &clips, options)
+        render_sheet(
+            verts,
+            tris,
+            active_tri_colors,
+            active_edges,
+            &cut_caps,
+            &clips,
+            options,
+        )
     } else {
         let show_edges = options.edges.unwrap_or_else(|| {
             options.view.is_orthographic() || options.line_art || options.hidden_lines
@@ -1560,6 +1842,7 @@ fn render_mesh(
         let pixels = rasterize_panel(
             verts,
             tris,
+            active_tri_colors,
             if show_edges || options.hidden_lines {
                 active_edges
             } else {
@@ -1589,6 +1872,8 @@ struct CutCap {
     uv_bounds: [f64; 4],
     /// Original 3D endpoints used to bound the screen scan.
     points_3d: Vec<Vec3>,
+    /// Optional component base RGB colour (`0.0..=255.0`); `None` uses default `CUT_RGB`.
+    color_rgb: Option<[f64; 3]>,
 }
 
 /// Extract oriented 2D cross-section segments of a closed triangle mesh on the
@@ -1674,75 +1959,115 @@ fn slice_triangle(
     ((p1[0] - p0[0]).hypot(p1[1] - p0[1]) > 1e-12).then_some(((p0, p1), [enter, exit]))
 }
 
+type ClippedMesh = (
+    Vec<Vec3>,
+    Vec<[u32; 3]>,
+    Option<Vec<Option<[f64; 3]>>>,
+    Vec<CutCap>,
+);
+
 fn clip_mesh(
     vertices: &[Vec3],
     triangles: &[[u32; 3]],
+    tri_colors: Option<&[Option<[f64; 3]>]>,
+    groups: &[PreviewGroup],
     clips: &[ClipPlane],
-) -> (Vec<Vec3>, Vec<[u32; 3]>, Vec<CutCap>) {
+) -> ClippedMesh {
+    let has_colors = tri_colors.is_some();
     // Collect cut-cap loops from the original closed mesh so each plane's
     // cross-section consists of closed loops even when multiple planes intersect.
+    // When component colours are active, slice each component group separately
+    // so each component's section cap carries its own colour.
     let mut caps = Vec::with_capacity(clips.len());
     for &plane in clips {
         let (e1, e2) = plane.plane_basis();
-        let (segments, points_3d) = slice_plane_segments(vertices, triangles, plane);
-        if !segments.is_empty() {
-            let mut uv_bounds = [
-                f64::INFINITY,
-                f64::INFINITY,
-                f64::NEG_INFINITY,
-                f64::NEG_INFINITY,
-            ];
-            for &(a, b) in &segments {
-                uv_bounds[0] = uv_bounds[0].min(a[0]).min(b[0]);
-                uv_bounds[1] = uv_bounds[1].min(a[1]).min(b[1]);
-                uv_bounds[2] = uv_bounds[2].max(a[0]).max(b[0]);
-                uv_bounds[3] = uv_bounds[3].max(a[1]).max(b[1]);
+        let mut push_cap = |tris: &[[u32; 3]], color_rgb: Option<[f64; 3]>| {
+            let (segments, points_3d) = slice_plane_segments(vertices, tris, plane);
+            if !segments.is_empty() {
+                let mut uv_bounds = [
+                    f64::INFINITY,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::NEG_INFINITY,
+                ];
+                for &(a, b) in &segments {
+                    uv_bounds[0] = uv_bounds[0].min(a[0]).min(b[0]);
+                    uv_bounds[1] = uv_bounds[1].min(a[1]).min(b[1]);
+                    uv_bounds[2] = uv_bounds[2].max(a[0]).max(b[0]);
+                    uv_bounds[3] = uv_bounds[3].max(a[1]).max(b[1]);
+                }
+                let bands = segment_bands(segments, uv_bounds);
+                caps.push(CutCap {
+                    plane,
+                    e1,
+                    e2,
+                    bands,
+                    uv_bounds,
+                    points_3d,
+                    color_rgb,
+                });
             }
-            let bands = segment_bands(segments, uv_bounds);
-            caps.push(CutCap {
-                plane,
-                e1,
-                e2,
-                bands,
-                uv_bounds,
-                points_3d,
-            });
+        };
+        if has_colors && !groups.is_empty() {
+            for g in groups {
+                let start = g.tri_range.start.min(triangles.len());
+                let end = g.tri_range.end.min(triangles.len());
+                if start < end {
+                    push_cap(&triangles[start..end], g.color_rgb);
+                }
+            }
+        } else {
+            push_cap(triangles, None);
         }
     }
 
     // Sequentially clip exterior triangles against every half-space.
-    let mut current: Vec<[Vec3; 3]> = triangles
+    let mut current: Vec<([Vec3; 3], Option<[f64; 3]>)> = triangles
         .iter()
-        .map(|&[a, b, c]| {
-            [
-                vertices[a as usize],
-                vertices[b as usize],
-                vertices[c as usize],
-            ]
+        .enumerate()
+        .map(|(idx, &[a, b, c])| {
+            let col = tri_colors.and_then(|tc| tc[idx]);
+            (
+                [
+                    vertices[a as usize],
+                    vertices[b as usize],
+                    vertices[c as usize],
+                ],
+                col,
+            )
         })
         .collect();
     let mut next = Vec::new();
     for &plane in clips {
         next.clear();
-        for tri in &current {
-            clip_triangle_against_plane(*tri, plane, &mut next);
+        for &(tri, col) in &current {
+            clip_triangle_against_plane(tri, col, plane, &mut next);
         }
         std::mem::swap(&mut current, &mut next);
     }
 
     let mut out_verts = Vec::with_capacity(current.len() * 3);
     let mut out_tris = Vec::with_capacity(current.len());
-    for [a, b, c] in current {
+    let mut out_colors = has_colors.then(|| Vec::with_capacity(current.len()));
+    for ([a, b, c], col) in current {
         let base = out_verts.len() as u32;
         out_verts.push(a);
         out_verts.push(b);
         out_verts.push(c);
         out_tris.push([base, base + 1, base + 2]);
+        if let Some(ref mut cols) = out_colors {
+            cols.push(col);
+        }
     }
-    (out_verts, out_tris, caps)
+    (out_verts, out_tris, out_colors, caps)
 }
 
-fn clip_triangle_against_plane(tri: [Vec3; 3], plane: ClipPlane, out: &mut Vec<[Vec3; 3]>) {
+fn clip_triangle_against_plane(
+    tri: [Vec3; 3],
+    color: Option<[f64; 3]>,
+    plane: ClipPlane,
+    out: &mut Vec<([Vec3; 3], Option<[f64; 3]>)>,
+) {
     let d = [
         plane.signed_distance(tri[0]),
         plane.signed_distance(tri[1]),
@@ -1753,7 +2078,7 @@ fn clip_triangle_against_plane(tri: [Vec3; 3], plane: ClipPlane, out: &mut Vec<[
     if d.iter().all(|&x| x.abs() <= 1e-12) {
         let normal = (tri[1] - tri[0]).cross(tri[2] - tri[0]);
         if normal.dot(plane.normal()) > 0. {
-            out.push(tri);
+            out.push((tri, color));
         }
         return;
     }
@@ -1763,7 +2088,7 @@ fn clip_triangle_against_plane(tri: [Vec3; 3], plane: ClipPlane, out: &mut Vec<[
         return;
     }
     if count == 3 {
-        out.push(tri);
+        out.push((tri, color));
         return;
     }
     let lerp = |p0: Vec3, p1: Vec3, d0: f64, d1: f64| {
@@ -1781,15 +2106,15 @@ fn clip_triangle_against_plane(tri: [Vec3; 3], plane: ClipPlane, out: &mut Vec<[
         let (da, db, dc) = (d[k], d[(k + 1) % 3], d[(k + 2) % 3]);
         let p_ab = lerp(a, b, da, db);
         let p_ca = lerp(c, a, dc, da);
-        out.push([a, p_ab, p_ca]);
+        out.push(([a, p_ab, p_ca], color));
     } else {
         let k = inside.iter().position(|&b| !b).unwrap();
         let (a, b, c) = (tri[k], tri[(k + 1) % 3], tri[(k + 2) % 3]);
         let (da, db, dc) = (d[k], d[(k + 1) % 3], d[(k + 2) % 3]);
         let p_ab = lerp(a, b, da, db);
         let p_ca = lerp(c, a, dc, da);
-        out.push([b, c, p_ca]);
-        out.push([b, p_ca, p_ab]);
+        out.push(([b, c, p_ca], color));
+        out.push(([b, p_ca, p_ab], color));
     }
 }
 
@@ -2396,6 +2721,7 @@ fn draw_diff_legend(canvas: &mut [[u8; 3]], width: usize, height: usize) {
 fn rasterize_panel(
     vertices: &[Vec3],
     triangles: &[[u32; 3]],
+    tri_colors: Option<&[Option<[f64; 3]>]>,
     edge_segments: &[[Vec3; 2]],
     cut_caps: &[CutCap],
     clips: &[ClipPlane],
@@ -2443,7 +2769,7 @@ fn rasterize_panel(
     let has_clips = !clips.is_empty();
     let light = Vec3::new(-0.42, -0.72, 0.55);
 
-    for &triangle in triangles {
+    for (tri_idx, &triangle) in triangles.iter().enumerate() {
         let [a, b, c] = triangle.map(|i| points[i as usize]);
         let u = b - a;
         let v = c - a;
@@ -2457,10 +2783,12 @@ fn rasterize_panel(
         } else {
             let n_screen = normal * (normal.z.signum() / normal_norm);
             let shade = 0.48 + 0.52 * n_screen.dot(light).max(0.);
-            let base_rgb = if has_clips && normal.z > 0. {
-                BACKFACE_RGB
-            } else {
-                SURFACE_RGB
+            let custom = tri_colors.and_then(|tc| tc[tri_idx]);
+            let base_rgb = match (custom, has_clips && normal.z > 0.) {
+                (Some(rgb), true) => rgb.map(|c| c * 0.72),
+                (Some(rgb), false) => rgb,
+                (None, true) => BACKFACE_RGB,
+                (None, false) => SURFACE_RGB,
             };
             base_rgb.map(|t| (t * shade) as u8)
         };
@@ -2551,7 +2879,11 @@ fn rasterize_panel(
         } else {
             let n_screen = Vec3::new(n_dot_r, -n_dot_u, n_dot_v);
             let shade = 0.48 + 0.52 * n_screen.dot(light).max(0.);
-            CUT_RGB.map(|t| (t * shade) as u8)
+            let cap_base = match cap.color_rgb {
+                Some(rgb) => rgb.map(|c| (c * 0.78 + 56.0).min(245.0)),
+                None => CUT_RGB,
+            };
+            cap_base.map(|t| (t * shade) as u8)
         };
 
         for j in y0..y1 {
@@ -2999,15 +3331,15 @@ fn render_diff_meshes(pa: &Preview, pb: &Preview, options: &RenderOptions) -> Re
     let (verts_a, tris_a, caps_a): (&[Vec3], &[[u32; 3]], Vec<CutCap>) = if clips.is_empty() {
         (&pa.positions, &pa.triangles, Vec::new())
     } else {
-        clipped_a = clip_mesh(&pa.positions, &pa.triangles, &clips);
-        (&clipped_a.0, &clipped_a.1, clipped_a.2)
+        clipped_a = clip_mesh(&pa.positions, &pa.triangles, None, &[], &clips);
+        (&clipped_a.0, &clipped_a.1, clipped_a.3)
     };
     let clipped_b;
     let (verts_b, tris_b, caps_b): (&[Vec3], &[[u32; 3]], Vec<CutCap>) = if clips.is_empty() {
         (&pb.positions, &pb.triangles, Vec::new())
     } else {
-        clipped_b = clip_mesh(&pb.positions, &pb.triangles, &clips);
-        (&clipped_b.0, &clipped_b.1, clipped_b.2)
+        clipped_b = clip_mesh(&pb.positions, &pb.triangles, None, &[], &clips);
+        (&clipped_b.0, &clipped_b.1, clipped_b.3)
     };
     if tris_a.is_empty() && tris_b.is_empty() {
         return Err(Error::render("no visible faces"));
@@ -3083,6 +3415,7 @@ fn render_diff_meshes(pa: &Preview, pb: &Preview, options: &RenderOptions) -> Re
 fn render_sheet(
     vertices: &[Vec3],
     triangles: &[[u32; 3]],
+    tri_colors: Option<&[Option<[f64; 3]>]>,
     edge_segments: &[[Vec3; 2]],
     cut_caps: &[CutCap],
     clips: &[ClipPlane],
@@ -3101,6 +3434,7 @@ fn render_sheet(
         let panel = rasterize_panel(
             vertices,
             triangles,
+            tri_colors,
             if show_edges || options.hidden_lines {
                 edge_segments
             } else {
@@ -3303,6 +3637,7 @@ mod tests {
             triangles: vec![[0, 1, 2]],
             face_ranges: std::iter::once(0..1).collect(),
             edge_segments: Vec::new(),
+            groups: Vec::new(),
             warnings: vec!["preview fallback: test".into()],
         };
         let mut first = preview
@@ -3771,7 +4106,8 @@ part "HoledFillet" {
         assert!(total >= 10);
         assert!(skipped.is_empty(), "unexpected skipped faces: {skipped:?}");
         assert!(!tris.is_empty());
-        let png = super::render_mesh(&verts, &tris, &[], &RenderOptions::default()).unwrap();
+        let png =
+            super::render_mesh(&verts, &tris, None, &[], &[], &RenderOptions::default()).unwrap();
         let (w, h, pixels) = decode_rgb_png(&png);
         assert_eq!((w, h), (SIZE, SIZE));
         assert!(pixels.iter().any(|&p| p != super::BG));
@@ -4404,6 +4740,7 @@ part "MeshTest" {
             triangles: vec![[0, 1, 2], [3, 4, 5], [0, 1, 6]],
             face_ranges: Vec::new(), // also exercises empty face_ranges fallback
             edge_segments: Vec::new(),
+            groups: Vec::new(),
             warnings: Vec::new(),
         };
         let mesh = preview.mesh();
@@ -4428,5 +4765,17 @@ part "MeshTest" {
             dot > 0.9999,
             "seam normals should match across cell boundary, got dot={dot}"
         );
+    }
+
+    #[test]
+    fn parse_color_rgb_handles_hex_short_hex_and_named_colors() {
+        use super::parse_color_rgb;
+        assert_eq!(parse_color_rgb("#ff0080"), Some([1.0, 0.0, 128.0 / 255.0]));
+        assert_eq!(parse_color_rgb(" #0f8 "), Some([0.0, 1.0, 136.0 / 255.0]));
+        assert!(parse_color_rgb("Steel").is_some());
+        assert!(parse_color_rgb("brass").is_some());
+        assert_eq!(parse_color_rgb("#12345"), None);
+        assert_eq!(parse_color_rgb("#zzzzzz"), None);
+        assert_eq!(parse_color_rgb("unknown_swatch"), None);
     }
 }
