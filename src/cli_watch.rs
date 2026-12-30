@@ -96,15 +96,31 @@ fn starter_template_v3(title: &str) -> String {
     )
 }
 
-/// Write a new starter `.part` file safely without overwriting existing files unless `force` is set.
+/// Write a new starter `.part` file (or bundled `.part`/`.asm` example with sibling
+/// `.part` dependencies) safely without overwriting existing files unless `force` is set.
 pub fn run_new(
     path: &Path,
     v3: bool,
     from_example: Option<&str>,
     examples: &[(&str, &str)],
     force: bool,
+    as_json: bool,
 ) -> Result<(), Failure> {
-    let contents = if let Some(example_name) = from_example {
+    let lower_out = path.to_string_lossy().to_ascii_lowercase();
+    if [".step", ".stp", ".stl"]
+        .iter()
+        .any(|ext| lower_out.ends_with(ext))
+    {
+        return Err(diagnostic(
+            path,
+            "E_OUTPUT",
+            "refusing to write a Partdown file over a STEP/STL geometry asset",
+        ));
+    }
+    let out_is_asm = lower_out.ends_with(".asm") || lower_out.ends_with(".asm.txt");
+    let out_is_part = lower_out.ends_with(".part") || lower_out.ends_with(".part.txt");
+
+    let (contents, example_is_asm) = if let Some(example_name) = from_example {
         let Some((_, source)) = examples.iter().find(|(n, _)| *n == example_name) else {
             let names: Vec<&str> = examples.iter().map(|(n, _)| *n).collect();
             let suggestion = did_you_mean_suffix(example_name, names.iter().copied());
@@ -116,14 +132,41 @@ pub fn run_new(
                 ),
             ));
         };
-        (*source).to_owned()
+        let is_asm = partup::is_assembly(source);
+        if is_asm && out_is_part {
+            return Err(diagnostic(
+                path,
+                "E_INPUT",
+                format!(
+                    "example '{example_name}' is an assembly (.asm) and cannot be written to a .part file; use a .asm output path"
+                ),
+            ));
+        }
+        if !is_asm && out_is_asm {
+            return Err(diagnostic(
+                path,
+                "E_INPUT",
+                format!(
+                    "example '{example_name}' is a part (.part) and cannot be written to an .asm file; use a .part output path"
+                ),
+            ));
+        }
+        ((*source).to_owned(), is_asm)
     } else {
+        if out_is_asm {
+            return Err(diagnostic(
+                path,
+                "E_INPUT",
+                "starter templates are .part files; use a .part path or `--from <assembly_example>` for .asm files",
+            ));
+        }
         let title = title_from_path(path);
-        if v3 {
+        let src = if v3 {
             starter_template_v3(&title)
         } else {
             starter_template_v2(&title)
-        }
+        };
+        (src, false)
     };
 
     match path.symlink_metadata() {
@@ -146,6 +189,77 @@ pub fn run_new(
         }
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => return Err(diagnostic(path, "E_OUTPUT", e)),
+    }
+
+    // If scaffolding a bundled assembly example, resolve any bundled sibling `.part`
+    // files referenced by its contract and stage them atomically into the same directory.
+    let mut sibling_targets: Vec<(String, PathBuf, &str, bool)> = Vec::new();
+    let mut siblings_skipped: Vec<String> = Vec::new();
+    if example_is_asm {
+        let parent_dir = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        let root = parent_dir
+            .canonicalize()
+            .map_err(|e| diagnostic(path, "E_OUTPUT", e))?;
+        if let Ok(contract) = partup::inspect_assembly_contract(
+            &contents,
+            &root,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            partup::CompileOptions::default(),
+        ) {
+            let mut seen = BTreeSet::new();
+            for comp in &contract.components {
+                if comp.nested || !seen.insert(comp.file.clone()) {
+                    continue;
+                }
+                let Some(stem) = comp.file.strip_suffix(".part") else {
+                    continue;
+                };
+                if !crate::cli_stubs::validate_sibling_filename(&comp.file, &[".part"]) {
+                    continue;
+                }
+                let Some((_, sib_src)) = examples.iter().find(|(n, _)| *n == stem) else {
+                    continue;
+                };
+                let sib_path = root.join(&comp.file);
+                match sib_path.symlink_metadata() {
+                    Ok(meta) => {
+                        if !meta.is_file() {
+                            return Err(diagnostic(
+                                &sib_path,
+                                "E_OUTPUT",
+                                "refusing to replace symlink or non-regular sibling file",
+                            ));
+                        }
+                        if !force {
+                            siblings_skipped.push(comp.file.clone());
+                            continue;
+                        }
+                        sibling_targets.push((comp.file.clone(), sib_path, *sib_src, true));
+                    }
+                    Err(e) if e.kind() == ErrorKind::NotFound => {
+                        sibling_targets.push((comp.file.clone(), sib_path, *sib_src, false));
+                    }
+                    Err(e) => return Err(diagnostic(&sib_path, "E_OUTPUT", e)),
+                }
+            }
+        }
+    }
+
+    // Two-phase stage sibling `.part` files first so any failure rolls back before writing `path`.
+    let sib_paths: Vec<PathBuf> = sibling_targets
+        .iter()
+        .map(|(_, p, _, _)| p.clone())
+        .collect();
+    let mut staged_siblings: Vec<(output::Pending<'_>, String)> =
+        Vec::with_capacity(sibling_targets.len());
+    for ((file, _, sib_src, _), sib_path_ref) in sibling_targets.iter().zip(&sib_paths) {
+        let mut pending = output::Pending::new_source(sib_path_ref, path, force)?;
+        pending.stage(sib_src.as_bytes())?;
+        staged_siblings.push((pending, file.clone()));
     }
 
     if force {
@@ -196,6 +310,33 @@ pub fn run_new(
         }
     }
 
+    let mut siblings_created: Vec<String> = Vec::with_capacity(staged_siblings.len());
+    for (pending, file) in staged_siblings {
+        pending.commit()?;
+        siblings_created.push(file);
+    }
+
+    if as_json {
+        let mode = if from_example.is_some() {
+            "example"
+        } else {
+            "starter"
+        };
+        let payload = json!({
+            "ok": true,
+            "command": "new",
+            "mode": mode,
+            "output": path.to_string_lossy(),
+            "version": if v3 { 3 } else { 2 },
+            "example": from_example,
+            "siblings_created": siblings_created,
+            "siblings_skipped": siblings_skipped,
+            "warnings": [],
+        });
+        println!("{payload}");
+        return Ok(());
+    }
+
     let style = Style::stdout();
     let badge = if style.is_colored() {
         format!("{} ", style.bold_green("✓"))
@@ -213,6 +354,20 @@ pub fn run_new(
         "{badge}Created {} ({kind})",
         style.bold(&path.display().to_string())
     );
+    if !siblings_created.is_empty() {
+        println!(
+            "  {} {}",
+            style.dim("Siblings:"),
+            siblings_created.join(", ")
+        );
+    }
+    if !siblings_skipped.is_empty() {
+        println!(
+            "  {} {} (already exist; use --force to overwrite)",
+            style.dim("Skipped:"),
+            siblings_skipped.join(", ")
+        );
+    }
     println!(
         "  {} partup check {} --watch",
         style.dim("Next:"),

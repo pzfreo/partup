@@ -23,13 +23,35 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("rail", include_str!("../examples/rail.part")),
     ("fin", include_str!("../examples/fin.part")),
     ("pin", include_str!("../examples/pin.part")),
+    ("link", include_str!("../examples/link.part")),
+    ("pair", include_str!("../examples/pair.asm")),
+    (
+        "gear_carrier",
+        include_str!("../examples/gear_carrier.part"),
+    ),
+    ("spur_gear", include_str!("../examples/spur_gear.part")),
+    ("gear_stage", include_str!("../examples/gear_stage.asm")),
+    (
+        "actuator_base",
+        include_str!("../examples/actuator_base.part"),
+    ),
+    ("leadscrew", include_str!("../examples/leadscrew.part")),
+    (
+        "leadscrew_carriage",
+        include_str!("../examples/leadscrew_carriage.part"),
+    ),
+    (
+        "slotted_lever",
+        include_str!("../examples/slotted_lever.part"),
+    ),
+    ("actuator", include_str!("../examples/actuator.asm")),
 ];
 
 fn help(cmd: &str) -> Result<(), String> {
     match cmd {
         "new" => {
             println!(
-                "Usage: partup new FILE [--v3 | --from EXAMPLE] [--force]\n\nScaffold a new starter .part file without overwriting an existing file.\n  --v3            Generate a Partdown 3 starter (unit-inferred params, material, checks)\n  --from EXAMPLE  Initialize from a bundled example (run `partup example` to list names)\n  --force         Replace an existing regular file"
+                "Usage:\n  partup new FILE [--v3 | --from EXAMPLE] [--force] [--json] [--compact]\n  partup new --stubs ASSEMBLY.asm [--force] [--json] [--compact]\n  partup new OUT.part --wrap COTS.step [--v3] [--force] [--json] [--compact] [--max-import-bytes N]\n\nScaffold a starter .part file, generate missing component stubs from an assembly contract, or wrap a sibling COTS STEP file with mounting/bore/shaft frames.\n  --v3            Generate a Partdown 3 starter or STEP wrapper\n  --from EXAMPLE  Initialize from a bundled example (run `partup example` to list names)\n  --stubs         Generate minimal valid .part stubs for missing components in ASSEMBLY.asm\n  --wrap STEP     Generate a frame-annotated wrapper .part for a sibling .step/.stp file\n  --force         Replace existing regular files\n  --json          Emit structured JSON output\n  --compact       With --json, emit token-lean structured output"
             );
             return Ok(());
         }
@@ -81,13 +103,13 @@ fn help(cmd: &str) -> Result<(), String> {
         }
         "mcp" => {
             println!(
-                "Usage: partup mcp [--max-cache-mb N] [--max-import-bytes N]\n\nRun a native zero-dependency stdio MCP server exposing build_verify_render, inspect, diff, docs, crop_image, assembly_contract, and assembly_integrate over JSON-RPC 2.0 with persistent in-memory incremental B-rep, component, and STEP caches.\n  --max-cache-mb N       Maximum in-memory cache budget in MiB (default 64)\n  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (unlimited by default)"
+                "Usage: partup mcp [--max-cache-mb N] [--max-import-bytes N]\n\nRun a native zero-dependency stdio MCP server exposing build_verify_render, inspect, diff, docs, crop_image, assembly_contract, assembly_integrate, and scaffold_stubs over JSON-RPC 2.0 with persistent in-memory incremental B-rep, component, and STEP caches.\n  --max-cache-mb N       Maximum in-memory cache budget in MiB (default 64)\n  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (unlimited by default)"
             );
             return Ok(());
         }
         "session" => {
             println!(
-                "Usage: partup session [--socket PATH] [--max-cache-mb N] [--max-import-bytes N]\n\nRun a persistent newline-delimited JSON session over stdin/stdout (operations: build_verify_render, inspect, diff, docs, crop_image, revisions, assembly_contract, assembly_integrate, status, clear_cache, shutdown). Pass --socket PATH to forward requests to a running `partup daemon`.\n  --socket PATH          Forward JSONL requests to a running daemon Unix socket\n  --max-cache-mb N       Maximum in-memory cache budget in MiB (default 64; local stdio mode only)\n  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (local stdio mode only)"
+                "Usage: partup session [--socket PATH] [--max-cache-mb N] [--max-import-bytes N]\n\nRun a persistent newline-delimited JSON session over stdin/stdout (operations: build_verify_render, inspect, diff, docs, crop_image, revisions, assembly_contract, assembly_integrate, scaffold_stubs, status, clear_cache, shutdown). Pass --socket PATH to forward requests to a running `partup daemon`.\n  --socket PATH          Forward JSONL requests to a running daemon Unix socket\n  --max-cache-mb N       Maximum in-memory cache budget in MiB (default 64; local stdio mode only)\n  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (local stdio mode only)"
             );
             return Ok(());
         }
@@ -185,6 +207,8 @@ pub(crate) struct Options {
     pub(crate) watch: bool,
     pub(crate) new_v3: bool,
     pub(crate) new_from: Option<String>,
+    pub(crate) new_stubs: bool,
+    pub(crate) new_wrap: Option<PathBuf>,
     pub(crate) view: Option<partup::RenderView>,
     pub(crate) clips: Vec<partup::ClipPlane>,
     pub(crate) focus_point: Option<[f64; 3]>,
@@ -471,6 +495,14 @@ fn options() -> Result<CliOutcome, String> {
                 let value = take_val("expected example name after --from")?;
                 o.new_from = Some(value.into_string().map_err(|_| "invalid example name")?);
             }
+            "--stubs" if o.cmd == "new" && !o.new_stubs => o.new_stubs = true,
+            "--wrap" if o.cmd == "new" && o.new_wrap.is_none() => {
+                let value = take_val("expected STEP file path after --wrap")?;
+                if value.is_empty() {
+                    return Err("expected non-empty STEP file path after --wrap".into());
+                }
+                o.new_wrap = Some(value.into());
+            }
             "--view"
                 if matches!(o.cmd.as_str(), "render" | "build" | "diff") && o.view.is_none() =>
             {
@@ -642,7 +674,7 @@ fn options() -> Result<CliOutcome, String> {
             }
             "--verify" if o.cmd == "build" && !o.verify => o.verify = true,
             "--max-import-bytes"
-                if !matches!(o.cmd.as_str(), "new" | "completions" | "example" | "docs")
+                if !matches!(o.cmd.as_str(), "completions" | "example" | "docs")
                     && o.max_import_bytes.is_none() =>
             {
                 let value = take_val("expected positive byte count after --max-import-bytes")?;
@@ -755,7 +787,7 @@ fn options() -> Result<CliOutcome, String> {
             "--json"
                 if !matches!(
                     o.cmd.as_str(),
-                    "new" | "completions" | "example" | "mcp" | "session" | "daemon"
+                    "completions" | "example" | "mcp" | "session" | "daemon"
                 ) && !o.json =>
             {
                 o.json = true
@@ -763,7 +795,7 @@ fn options() -> Result<CliOutcome, String> {
             "--compact"
                 if !matches!(
                     o.cmd.as_str(),
-                    "new" | "completions" | "example" | "mcp" | "session" | "daemon"
+                    "completions" | "example" | "mcp" | "session" | "daemon"
                 ) && !o.compact =>
             {
                 o.compact = true;
@@ -843,8 +875,33 @@ fn options() -> Result<CliOutcome, String> {
         return Ok(CliOutcome::Done);
     }
     if o.cmd == "new" {
+        if o.compact && !o.json {
+            return Err("--compact requires --json".into());
+        }
         if o.input.as_os_str().is_empty() {
-            return Err("missing output file path for new (e.g. `partup new bracket.part`)".into());
+            return Err(if o.new_stubs {
+                "missing assembly file path for `partup new --stubs` (e.g. `partup new --stubs sys.asm`)".into()
+            } else {
+                "missing output file path for new (e.g. `partup new bracket.part`)".into()
+            });
+        }
+        if o.new_stubs && o.new_wrap.is_some() {
+            return Err("--stubs cannot be combined with --wrap".into());
+        }
+        if o.new_stubs && o.new_from.is_some() {
+            return Err("--stubs cannot be combined with --from".into());
+        }
+        if o.new_stubs && o.new_v3 {
+            return Err(
+                "--stubs cannot be combined with --v3 (version is inferred from the .asm file)"
+                    .into(),
+            );
+        }
+        if o.new_wrap.is_some() && o.new_from.is_some() {
+            return Err("--wrap cannot be combined with --from".into());
+        }
+        if o.max_import_bytes.is_some() && o.new_wrap.is_none() {
+            return Err("--max-import-bytes on `new` requires --wrap".into());
         }
         if o.new_v3 && o.new_from.is_some() {
             return Err("--v3 cannot be combined with --from".into());
@@ -2884,6 +2941,7 @@ mod cli_crop;
 mod cli_docs;
 mod cli_mcp;
 mod cli_session;
+mod cli_stubs;
 mod cli_style;
 #[cfg(feature = "survey")]
 mod cli_survey;
@@ -4460,17 +4518,40 @@ fn main() -> ExitCode {
         }
     };
     if o.cmd == "new" {
-        return match cli_watch::run_new(
-            &o.input,
-            o.new_v3,
-            o.new_from.as_deref(),
-            EXAMPLES,
-            o.force,
-        ) {
+        let res = if o.new_stubs {
+            cli_stubs::run_new_stubs(&o.input, o.force, o.json, o.compact, o.max_import_bytes)
+        } else if let Some(ref step_path) = o.new_wrap {
+            cli_stubs::run_new_wrap(
+                &o.input,
+                step_path,
+                o.new_v3,
+                o.force,
+                o.json,
+                o.compact,
+                o.max_import_bytes,
+            )
+        } else {
+            cli_watch::run_new(
+                &o.input,
+                o.new_v3,
+                o.new_from.as_deref(),
+                EXAMPLES,
+                o.force,
+                o.json,
+            )
+        };
+        return match res {
             Ok(()) => ExitCode::SUCCESS,
             Err(errors) => {
-                for d in errors {
-                    diagnostics::print_error_human(&d);
+                if o.json {
+                    println!(
+                        "{}",
+                        json!({"ok":false,"command":"new","file":o.input.to_string_lossy(),"errors":errors,"warnings":[]})
+                    );
+                } else {
+                    for d in errors {
+                        diagnostics::print_error_human(&d);
+                    }
                 }
                 ExitCode::FAILURE
             }

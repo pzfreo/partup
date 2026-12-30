@@ -372,6 +372,25 @@ fn tool_definitions() -> Value {
             }
         }
     });
+    let scaffold_stubs = json!({
+        "name": "scaffold_stubs",
+        "description": "Generate minimal, valid, compilable .part component stubs directly from a Partdown assembly's interface contract (inferred parameters and required joint/pin_slot frames). Defaults to dry_run: true returning { file, source } stubs in JSON without writing to disk; pass write: true to atomically write missing sibling .part files into 'directory' (or the .asm parent directory) without overwriting existing files unless force: true.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "request_id": { "type": "string", "description": "Optional caller correlation ID echoed back in the response." },
+                "path": { "type": "string", "description": "Path to a Partdown assembly (.asm) file." },
+                "source": { "type": "string", "description": "Optional inline Partdown assembly (.asm) source." },
+                "directory": { "type": "string", "description": "Optional target directory for resolving/writing sibling .part stubs (alias: base_dir)." },
+                "base_dir": { "type": "string", "description": "Alias for 'directory'." },
+                "dry_run": { "type": "boolean", "description": "When true (default when write is omitted), return generated { file, source } stubs without writing to disk." },
+                "write": { "type": "boolean", "description": "When true, atomically write missing .part stubs to disk (existing files are skipped unless force: true)." },
+                "force": { "type": "boolean", "default": false, "description": "With write: true, overwrite existing regular .part files (never overwrites symlinks or the source .asm)." },
+                "overrides": { "type": "object", "additionalProperties": { "type": "number" }, "description": "Optional assembly parameter overrides used when inferring default stub values." },
+                "compact": { "type": "boolean", "default": true }
+            }
+        }
+    });
     Value::Array(vec![
         build_verify_render,
         inspect,
@@ -380,6 +399,7 @@ fn tool_definitions() -> Value {
         crop_image,
         assembly_contract,
         assembly_integrate,
+        scaffold_stubs,
     ])
 }
 
@@ -509,6 +529,7 @@ fn handle_mcp_request(engine: &mut SessionEngine, raw: &str) -> Option<Value> {
                     | "crop_image"
                     | "assembly_contract"
                     | "assembly_integrate"
+                    | "scaffold_stubs"
             ) {
                 return Some(jsonrpc_error(
                     req_id,

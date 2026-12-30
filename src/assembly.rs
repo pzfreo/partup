@@ -15,8 +15,9 @@ use crate::{
 pub use coordinate::{
     AssemblyBaseline, AssemblyContract, AssemblyIntegrationReport, CheckContract, CollisionPair,
     ComponentCache, ComponentContract, ComponentOverride, ContractParameter, FrameDrift,
-    InterfaceChange, JointContract, PlacedComponentInfo, inspect_assembly_contract,
-    integrate_assembly, integrate_assembly_with_options, validate_override_key,
+    InterfaceChange, JointContract, PassedParameter, PlacedComponentInfo,
+    inspect_assembly_contract, integrate_assembly, integrate_assembly_with_options,
+    validate_override_key,
 };
 use springrep::{
     geom::Surface,

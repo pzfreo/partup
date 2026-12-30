@@ -86,7 +86,7 @@ eval "$(partup completions bash)"    # Bash (add to ~/.bashrc)
 # PowerShell: partup completions powershell | Out-String | Invoke-Expression
 ```
 
-Run `partup example` to list all 13 bundled designs, or `partup docs cheatsheet` for a compact offline Partdown 2/3 syntax card.
+Run `partup example` to list all 23 bundled designs, or `partup docs cheatsheet` for a compact offline Partdown 2/3 syntax card.
 
 ---
 
@@ -96,7 +96,7 @@ Run `partup <command> --help` for full options. All inspection and build command
 
 | Group | Command | What it does |
 | --- | --- | --- |
-| **Author & Build** | `new` | Scaffold a starter Partdown 2 or `--v3` file, or copy `--from EXAMPLE` |
+| **Author & Build** | `new` | Scaffold a starter Partdown 2/`--v3` file, copy `--from EXAMPLE`, generate assembly `--stubs`, or `--wrap` a sibling COTS `.step` |
 | | `check` | Validate syntax, build in memory, run declared & CLI checks (`--pose NAME\|all`, `--min-wall`, `--audit`, `--watch`) |
 | | `build` | Export AP214/AP242 STEP and/or watertight binary/ASCII STL (`--pose NAME`, `-o *.stl`, `--format stl`, `--stl PATH`, `--mesh-tol`, `--ascii`), with optional `--verify`, single-pass `--render`, and `--watch` |
 | | `render` | Headless 768×768 PNG previews (`--pose NAME`, `--view sheet\|iso\|front\|...`, `--clip`, `--focus`, `--line-art`, `--grid`, `--watch`) |
@@ -109,8 +109,8 @@ Run `partup <command> --help` for full options. All inspection and build command
 | **Agents & Automation** | `mcp` | Native zero-dependency stdio MCP server with warm incremental caches |
 | | `session` | Persistent JSONL session worker over stdio or `--socket` to a daemon |
 | | `daemon` | Local Unix-socket daemon sharing warm B-rep/STEP caches across CLI calls |
-| **Reference & Shell** | `example` | List or print the 13 bundled parametric examples |
-| | `docs` | Built-in canonical Partdown 2/3 syntax reference (`cheatsheet` or batched topics) |
+| **Reference & Shell** | `example` | List or print the 23 bundled parametric examples (parts & multi-part mechanisms) |
+| | `docs` | Built-in canonical Partdown 2/3 syntax reference (`cheatsheet`, `mechanisms`, or batched topics) |
 | | `completions` | Generate `bash`, `zsh`, `fish`, or `powershell` completions with dynamic `--set` param lookup |
 
 ---
@@ -140,14 +140,15 @@ claude mcp add partup -- partup mcp
 }
 ```
 
-`partup mcp` speaks JSON-RPC 2.0 over stdio (zero external dependencies), embeds a compact Partdown 2/3 quick-reference directly in `initialize.result.instructions`, and exposes 7 tools backed by a bounded LRU `IncrementalCache` (prefix reuse), `ComponentCache`, STEP cache, and immutable revision snapshots (`result_id` / `last_good_id`):
+`partup mcp` speaks JSON-RPC 2.0 over stdio (zero external dependencies), embeds a compact Partdown 2/3 quick-reference directly in `initialize.result.instructions`, and exposes 8 tools backed by a bounded LRU `IncrementalCache` (prefix reuse), `ComponentCache`, STEP cache, and immutable revision snapshots (`result_id` / `last_good_id`):
 
 - **`build_verify_render`** — compile, verify checks/audit/STEP round-trip, optionally export STEP and/or binary/ASCII STL (`output_stl`, `mesh_tol_mm`), and render inline PNGs from one shared tessellation.
 - **`inspect`** — query analytic surfaces, feature edges, coaxial stacks, blend chains, cavity pairings, or exact trimmed point-to-edge/face distances.
 - **`diff`** — compute volume/surface/ranked-feature/PMI diffs and visual diff overlays between files or cached revisions.
-- **`docs`** — fetch `cheatsheet` or batch multiple canonical Partdown 2/3 syntax cards in one call.
+- **`docs`** — fetch `cheatsheet`, `mechanisms`, or batch multiple canonical Partdown 2/3 syntax cards in one call.
 - **`crop_image`** — pure-Rust PNG/JPEG/WebP zoom/crop with normalized coordinate grid overlays for inspecting dense renders or drawings.
 - **`assembly_contract`** & **`assembly_integrate`** — extract frame/joint/parameter contracts without 3D builds and run selective pairwise collision/clearance integration across multi-agent component revisions.
+- **`scaffold_stubs`** — generate minimal, compilable `.part` component stubs (inferred parameters and required joint/`pin_slot` frames) directly from an assembly contract (`dry_run: true` by default, or `write: true` to stage atomically).
 
 ### Shell scripting & structured diagnostics
 
@@ -168,7 +169,7 @@ The [Partdown 2 reference](https://pzfreo.github.io/partup/partdown-2/reference/
 | Extrude, revolve, cut, loft, direct face edits, and Booleans | [Solid operations](https://pzfreo.github.io/partup/partdown-2/reference/features/) | [hub.part](https://github.com/pzfreo/partup/blob/main/examples/hub.part) · [roller.part](https://github.com/pzfreo/partup/blob/main/examples/roller.part) |
 | M3–M12 pilots, counterbores/countersinks, shells, fillets, chamfers | [Holes & shells](https://pzfreo.github.io/partup/partdown-2/reference/drilling/) · [Finishes](https://pzfreo.github.io/partup/partdown-2/reference/finishes/) | [bushing.part](https://github.com/pzfreo/partup/blob/main/examples/bushing.part) |
 | Spatial spline sweeps, tubes, helices, skins, and sculpts | [Sweeps](https://pzfreo.github.io/partup/partdown-2/reference/sweeps/) · [Surfaces](https://pzfreo.github.io/partup/partdown-2/reference/surfaces/) | [rail.part](https://github.com/pzfreo/partup/blob/main/examples/rail.part) · [elbow.part](https://github.com/pzfreo/partup/blob/main/examples/elbow.part) |
-| Sibling `.part`/`.step` imports and framed static assemblies | [Imports](https://pzfreo.github.io/partup/partdown-2/reference/imports/) · [Assemblies](https://pzfreo.github.io/partup/partdown-2/reference/assemblies/) | [pair.asm](https://github.com/pzfreo/partup/blob/main/examples/pair.asm) · [link.part](https://github.com/pzfreo/partup/blob/main/examples/link.part) |
+| Sibling `.part`/`.step` imports, assemblies, and mechanisms | [Imports](https://pzfreo.github.io/partup/partdown-2/reference/imports/) · [Assemblies](https://pzfreo.github.io/partup/partdown-2/reference/assemblies/) | [pair.asm](https://github.com/pzfreo/partup/blob/main/examples/pair.asm) · [gear_stage.asm](https://github.com/pzfreo/partup/blob/main/examples/gear_stage.asm) · [actuator.asm](https://github.com/pzfreo/partup/blob/main/examples/actuator.asm) |
 | Materials, ISO 286 fits, datums, and AP242 semantic PMI | [Manufacturing](https://pzfreo.github.io/partup/partdown-2/reference/materials/) | [bearing.part](https://github.com/pzfreo/partup/blob/main/examples/bearing.part) |
 
 ### AP214 & AP242 STEP export

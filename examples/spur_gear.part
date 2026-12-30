@@ -1,0 +1,19 @@
+partdown 2
+// Parametric external spur gear with central shaft bore.
+part "Spur Gear" {
+  param teeth: count = 18 in 18..64 "Tooth count (20 deg undercut limit >= 18)"
+  param m: length = 2 in 1..4 "Gear module"
+  param face_w: length = 8 in 4..20 "Gear face width"
+  param bore_d: length = 8.5 in 4..20 "Central bore diameter"
+  param backlash: length = 0.2 in 0.05..0.5 "Tooth backlash"
+
+  material "POM" (density: 1.41 g/cm3)
+
+  sketch gear_s on xy {
+    profile = gear(teeth, module: m, backlash: backlash) - circle(d: bore_d)
+  }
+  body = extrude(gear_s, face_w)
+
+  // Coaxial hub frame at bottom plane with +Z pointing along gear axis.
+  frame hub = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

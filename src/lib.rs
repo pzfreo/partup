@@ -28,7 +28,7 @@ pub use assembly::{
     Assembly, AssemblyBaseline, AssemblyContract, AssemblyIntegrationReport, AssemblyOptions,
     COMPONENT_PMI_EXPORT_WARNING, CheckContract, CollisionPair, ComponentCache, ComponentContract,
     ComponentOverride, ContractParameter, FrameDrift, InterfaceChange, JointContract,
-    PlacedComponentInfo, Relationship, compile_assembly, compile_assembly_pose,
+    PassedParameter, PlacedComponentInfo, Relationship, compile_assembly, compile_assembly_pose,
     compile_assembly_pose_report, compile_assembly_report, compile_assembly_report_with_options,
     compile_assembly_with, compile_assembly_with_options, inspect_assembly_contract,
     inspect_assembly_poses, integrate_assembly, integrate_assembly_with_options, is_assembly,
