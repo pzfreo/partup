@@ -98,12 +98,12 @@ Run `partup <command> --help` for full options. All inspection and build command
 | --- | --- | --- |
 | **Author & Build** | `new` | Scaffold a starter Partdown 2/`--v3` file, copy `--from EXAMPLE`, generate assembly `--stubs`, or `--wrap` a sibling COTS `.step` |
 | | `check` | Validate syntax, build in memory, run declared & CLI checks (`--pose NAME\|all`, `--min-wall`, `--audit`, `--watch`) |
-| | `build` | Export AP214/AP242 STEP and/or watertight binary/ASCII STL (`--pose NAME`, `-o *.stl`, `--format stl`, `--stl PATH`, `--mesh-tol`, `--ascii`), with optional `--verify`, single-pass `--render`, and `--watch` |
-| | `render` | Headless 768×768 PNG previews (`--pose NAME`, `--view sheet\|iso\|front\|...`, `--clip`, `--focus`, `--line-art`, `--grid`, `--watch`) |
-| **Inspect & Verify** | `info` | Dimensions, bounding box, volume, mass, Euler-Poincaré topology, parameters, declared assembly poses, and `--slices` cross-sections |
+| | `build` | Export AP214/AP242 STEP (including hierarchical AP214 assembly STEP with per-instance placements & `COLOUR_RGB`) and/or watertight binary/ASCII STL (`--pose NAME`, `-o *.stl`, `--format stl`, `--stl PATH`, `--mesh-tol`, `--ascii`), with optional `--verify`, single-pass `--render` (`--explode`), and `--watch` |
+| | `render` | Headless 768×768 PNG previews (`--pose NAME`, `--explode FACTOR`, per-component assembly colours, `--view sheet\|iso\|front\|...`, `--clip`, `--focus`, `--line-art`, `--grid`, `--watch`) |
+| **Inspect & Verify** | `info` | Dimensions, bounding box, volume, mass & density-weighted assembly center of mass, Euler-Poincaré topology, parameters, declared assembly poses (`--pose NAME`), and `--slices` cross-sections |
 | | `inspect` | Analytic B-rep surfaces (`--planes`, `--cylinders`, `--cones`, `--tori`), `--edges`, `--stacks`, `--blends`, `--cavities`, `--exact` distances, `--pose NAME`, and assembly `--contract` |
 | | `survey` | Manufacturing feature & pattern recognition (holes, bosses, pockets, slots, fillets) + AP242 PMI via `quiddity` & `haecceity` |
-| | `audit` | Check B-rep/mesh validity, thin walls, tiny/suspect fillets, slivers, open shells, and vanished finishes (`--strict`) |
+| | `audit` | Check B-rep/mesh validity, thin walls, tiny/suspect fillets, slivers, open shells, vanished finishes, and assembly moving-joint clearances & coupled gear meshes (`--pose NAME`, `--strict`) |
 | | `heal` | Opt-in multi-pass STEP repair guarded by `--max-move` with before/after round-trip audit |
 | | `diff` | Compare volume, bbox, surfaces, ranked features, and PMI between two `.step`/`.part`/`.asm` files (with `--render` visual diff) |
 | **Agents & Automation** | `mcp` | Native zero-dependency stdio MCP server with warm incremental caches |
@@ -142,12 +142,12 @@ claude mcp add partup -- partup mcp
 
 `partup mcp` speaks JSON-RPC 2.0 over stdio (zero external dependencies), embeds a compact Partdown 2/3 quick-reference directly in `initialize.result.instructions`, and exposes 8 tools backed by a bounded LRU `IncrementalCache` (prefix reuse), `ComponentCache`, STEP cache, and immutable revision snapshots (`result_id` / `last_good_id`):
 
-- **`build_verify_render`** — compile, verify checks/audit/STEP round-trip, optionally export STEP and/or binary/ASCII STL (`output_stl`, `mesh_tol_mm`), and render inline PNGs from one shared tessellation.
-- **`inspect`** — query analytic surfaces, feature edges, coaxial stacks, blend chains, cavity pairings, or exact trimmed point-to-edge/face distances.
+- **`build_verify_render`** — compile, verify checks/audit/STEP round-trip (including assembly `pose`, `check_poses`, `sweep_steps`, and mechanical fit/gear audit), optionally export hierarchical AP214/AP242 STEP and/or binary/ASCII STL (`output_stl`, `mesh_tol_mm`), and render inline PNGs (including `--explode` views) from one shared tessellation.
+- **`inspect`** — query analytic surfaces, feature edges, coaxial stacks, blend chains, cavity pairings, or exact trimmed point-to-edge/face distances (with optional assembly `pose`).
 - **`diff`** — compute volume/surface/ranked-feature/PMI diffs and visual diff overlays between files or cached revisions.
 - **`docs`** — fetch `cheatsheet`, `mechanisms`, or batch multiple canonical Partdown 2/3 syntax cards in one call.
 - **`crop_image`** — pure-Rust PNG/JPEG/WebP zoom/crop with normalized coordinate grid overlays for inspecting dense renders or drawings.
-- **`assembly_contract`** & **`assembly_integrate`** — extract frame/joint/parameter contracts without 3D builds and run selective pairwise collision/clearance integration across multi-agent component revisions.
+- **`assembly_contract`** & **`assembly_integrate`** — extract frame/joint/parameter/pose contracts without 3D builds and run selective pairwise collision/clearance integration, multi-pose/sweep verification, and exploded renders across multi-agent component revisions.
 - **`scaffold_stubs`** — generate minimal, compilable `.part` component stubs (inferred parameters and required joint/`pin_slot` frames) directly from an assembly contract (`dry_run: true` by default, or `write: true` to stage atomically).
 
 ### Shell scripting & structured diagnostics
@@ -242,8 +242,8 @@ print(out)
 
 PartUp implements a documented clean-room subset of Partdown 2 and a growing Partdown 3 preview. Key boundaries to be aware of:
 
-- **Static assembly export:** Assemblies export a flat AP214 STEP or STL snapshot at the active pose (activate declared poses with `--pose NAME`, verify all poses with `check --pose all`, or sweep joint limits via Partdown 3 `check no_collisions(sweep: [...])` and MCP `check_poses`/`sweep_steps`); joint kinematics, assembly hierarchy, and component-level PMI are omitted from assembly export with a warning.
-- **IR-only metadata:** Materials, colours, manufacturing routes, and named frames are retained in the IR and JSON reports (and omitted from STEP with a warning).
+- **Hierarchical AP214 assembly STEP & static pose export:** Assemblies export a hierarchical AP214 STEP assembly (`NEXT_ASSEMBLY_USAGE_OCCURRENCE` per-instance placements, deduplicated prototypes, and `COLOUR_RGB` styling) or a static STL mesh snapshot at the active pose (activate declared poses with `--pose NAME`, verify all poses with `check --pose all`, or sweep joint limits via Partdown 3 `check no_collisions(sweep: [...])` and MCP `check_poses`/`sweep_steps`); joint kinematics and component-level PMI are omitted from assembly export with a warning.
+- **IR-only metadata:** Component colours are exported as `COLOUR_RGB` in hierarchical AP214 assembly STEP and used in assembly renders; materials (used for density-weighted mass and center-of-mass roll-up), manufacturing routes, and named frames are retained in the IR and JSON reports (and omitted from STEP with a warning).
 - **Faceted geometry:** Sculpted forms and imported STL meshes are approximate faceted surfaces — inspect critical fits carefully before manufacture.
 - **Unsupported sheet-metal `flange`:** Dedicated native sheet-metal `flange` commands are not yet supported.
 - **Experimental extensions off by default:** Non-standard extensions (explicit binary Booleans `union`/`difference`/`intersection`, sketch `*`, `edges(at: ...)`, `precisionSweep`, `directEdit`, `readStep`) require the `experimental` Cargo feature.

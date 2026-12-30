@@ -638,8 +638,8 @@ fn audit_moving_joint_clearances(mech: &MechAuditData, warnings: &mut Vec<AuditW
             continue;
         }
 
-        let require_on_joint_axis = joint.parent_component.is_none()
-            || matches!(joint.kind, "revolute" | "cylindrical");
+        let require_on_joint_axis =
+            joint.parent_component.is_none() || matches!(joint.kind, "revolute" | "cylindrical");
         let partner_solids: Vec<(&str, &Brep)> = if let Some(ref parent_id) = joint.parent_component
         {
             if parent_id == &joint.child_component {

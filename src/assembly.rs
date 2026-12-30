@@ -2060,10 +2060,8 @@ impl PreparedAssembly {
                         instance.insert_leaves_into(id, &mut leaves);
                     }
                     if let Some(ref mut combined) = solid {
-                        mass_entries.extend(mech_audit::prefix_mass_entries(
-                            instance.mass_entries,
-                            id,
-                        ));
+                        mass_entries
+                            .extend(mech_audit::prefix_mass_entries(instance.mass_entries, id));
                         mech.insert_component(id, &instance.solid, instance.mech);
                         combined.append(&instance.solid);
                         collect_placed_leaves(

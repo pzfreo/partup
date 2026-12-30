@@ -3175,8 +3175,9 @@ fn run(o: &Options) -> Result<bool, Failure> {
         if doc.kind == partup::DocumentKind::Assembly {
             let ao = audit_options_from(o, true);
             let asm_opts = o.assembly_options();
-            let a = partup::compile_assembly_pose_report(&source, &o.input, &o.overrides, &asm_opts)
-                .map_err(geometry)?;
+            let a =
+                partup::compile_assembly_pose_report(&source, &o.input, &o.overrides, &asm_opts)
+                    .map_err(geometry)?;
             let report = a.audit(&ao);
             return Ok(cli_audit::print_audit(&cli_audit::AuditView {
                 file: &o.input,
