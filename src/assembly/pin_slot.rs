@@ -111,18 +111,22 @@ fn pin_extent(b: &Brep, origin: Vec3, z: Vec3) -> Result<(f64, [f64; 2])> {
 pub(super) fn verify(
     frames: &Frames,
     placed: &BTreeMap<String, Brep>,
+    leaves: &BTreeMap<String, Brep>,
     slot: &str,
     pin: &str,
     same_way: bool,
 ) -> Result<()> {
     let endpoint = |id: &str| {
         let (part, _) = id
-            .split_once('.')
+            .rsplit_once('.')
             .ok_or_else(|| Error::model("expected component.frame"))?;
+        let body = leaves
+            .get(part)
+            .or_else(|| placed.get(part))
+            .or_else(|| id.split_once('.').and_then(|(root, _)| placed.get(root)))
+            .ok_or_else(|| Error::model(format!("missing component {part}")))?;
         Ok::<_, Error>((
-            placed
-                .get(part)
-                .ok_or_else(|| Error::model(format!("missing component {part}")))?,
+            body,
             frames
                 .get(id)
                 .ok_or_else(|| Error::model(format!("missing frame {id}")))?,

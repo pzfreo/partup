@@ -157,6 +157,7 @@ part "Bracket" {
             "crop_image",
             "assembly_contract",
             "assembly_integrate",
+            "scaffold_stubs",
         ]
     );
 

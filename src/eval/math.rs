@@ -37,6 +37,12 @@ pub(crate) fn numeric_overrides(raw: &BTreeMap<String, f64>) -> Overrides {
 }
 
 impl Value {
+    /// Deterministic key representation with `-0.0` normalized to `+0.0`.
+    pub(crate) fn canonical_key(self) -> String {
+        let n = if self.n == 0.0 { 0.0 } else { self.n };
+        format!("{n:?}|{:?}|{:?}|{}", self.dim, self.alternate, self.pitch)
+    }
+
     pub(super) fn for_kind(self, kind: ParameterType) -> Result<f64> {
         let expected = parameter(self.n, kind)?;
         if kind == ParameterType::Count && self.pitch {
@@ -46,6 +52,26 @@ impl Value {
             return Err(Error::model(format!("expected {kind}")));
         }
         Ok(self.n)
+    }
+
+    /// Infer the most specific [`ParameterType`] and numeric value for stub
+    /// scaffolding, along with whether the expression carried an explicit
+    /// physical or scalar dimension.
+    pub(crate) fn inferred_parameter(self) -> (ParameterType, f64, bool) {
+        match self.dim {
+            Some(LENGTH) => (ParameterType::Length, self.n, true),
+            Some(ANGLE) => (ParameterType::Angle, self.n, true),
+            Some(MASS) => (ParameterType::Mass, self.n, true),
+            Some(SCALAR) => {
+                if self.n.fract() == 0.0 && self.n.abs() <= 9_007_199_254_740_991.0 {
+                    (ParameterType::Count, self.n, true)
+                } else {
+                    (ParameterType::Ratio, self.n, true)
+                }
+            }
+            None => (ParameterType::Length, self.n, false),
+            Some(_) => (ParameterType::Ratio, self.n, true),
+        }
     }
 }
 

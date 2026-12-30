@@ -51,7 +51,7 @@ assembly "Frame sets and copies" {
 
 ## Static assembly checks
 
-Checks run after placement in the active pose. `no_collisions()` rejects shared material between any two direct component instances. Touching is allowed. `clearance(a,b) >= gap` requires two distinct placed instances, no shared material and at least the specified nonnegative distance between them. Coordinates and gaps use millimetres. Each nested assembly counts as one component in its parent. Put checks inside it to test its own children. Checks do not sweep joint ranges or activate named poses.
+Checks run after placement in the active pose. `no_collisions()` rejects shared material between any two leaf component instances (reporting all colliding pairs with 3D overlap coordinates, including qualified leaf paths across nested assemblies such as `sub.arm`). Touching is allowed. `clearance(a,b) >= gap` requires two distinct placed instances (either top-level components, nested assemblies, or qualified leaf children), no shared material and at least the specified nonnegative distance between them. Coordinates and gaps use millimetres. Activate declared poses with `--pose NAME`, verify all declared poses with `partup check --pose all`, or sweep movable joint limits in Partdown 3 with `check no_collisions(sweep: [...])`.
 
 ## Individual copy indices
 
@@ -108,7 +108,7 @@ assembly "Ratio followers" {
 
 ## Cylindrical joints and poses
 
-`at` sets angular position and `at_z` sets axial travel. The corresponding limits are inclusive. A named pose checks alternate coordinates against the limits. The build still uses the joint declarations.
+`at` sets angular position and `at_z` sets axial travel. The corresponding limits are inclusive. A named pose checks alternate coordinates (and dependent follower/pitch limits) against the limits and can be activated via `--pose NAME` or verified together with `partup check --pose all`. Without `--pose`, builds use the joint declarations.
 
 **`cylinder.asm`**
 

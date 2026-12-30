@@ -1,0 +1,28 @@
+partdown 2
+// Parametric carrier plate with two integral shafts spaced by center distance `cd`.
+part "Gear Carrier" {
+  param cd: length = 42 in 20..160 "Shaft center distance"
+  param shaft_d: length = 8 in 4..16 "Shaft diameter"
+  param shaft_h: length = 10 in 4..30 "Shaft height"
+  param base_t: length = 5 in 2..15 "Plate thickness"
+
+  material "6061-T6" (density: 2.7 g/cm3)
+
+  sketch base_s on xy {
+    plate_prof = move(rect(cd + 24, 24, corner: 6), by: [cd / 2, 0])
+  }
+  plate = extrude(base_s, base_t)
+
+  sketch shafts_s on plate.top {
+    pin_a = circle(d: shaft_d)
+    pin_b = move(circle(d: shaft_d), by: [cd, 0])
+    pins = pin_a + pin_b
+  }
+  shafts = extrude(shafts_s, shaft_h)
+
+  // Feature-anchored shaft seating frames (+Z points outward along shafts).
+  frame shaft_a = place(plate.top, at: [0, 0])
+  frame shaft_b = place(plate.top, at: [cd, 0])
+
+  check min_wall >= 2 mm
+}

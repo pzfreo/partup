@@ -28,15 +28,29 @@ impl<'a> Pending<'a> {
                 "refusing to replace input, source or non-regular file",
             ));
         }
+        Self::new_inner(path, input, force)
+    }
+
+    /// Stage a generated `.part` source file (`partup new --stubs` / `--wrap`),
+    /// refusing `.asm`/STEP/STL paths, symlinks, non-regular files, and overwriting `input`.
+    pub fn new_source(path: &'a Path, input: &Path, force: bool) -> Result<Self, Failure> {
+        let lower = path.to_string_lossy().to_ascii_lowercase();
+        if [".asm", ".asm.txt", ".step", ".stp", ".stl"]
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+        {
+            return Err(diagnostic(
+                path,
+                "E_OUTPUT",
+                "refusing to replace assembly or geometry asset with a generated .part file",
+            ));
+        }
+        Self::new_inner(path, input, force)
+    }
+
+    fn new_inner(path: &'a Path, input: &Path, force: bool) -> Result<Self, Failure> {
         match path.symlink_metadata() {
             Ok(m) => {
-                if !force {
-                    return Err(diagnostic(
-                        path,
-                        "E_EXISTS",
-                        "file already exists (use --force to replace)",
-                    ));
-                }
                 if !m.is_file()
                     || matches!(
                         (path.canonicalize(), input.canonicalize()),
@@ -47,6 +61,13 @@ impl<'a> Pending<'a> {
                         path,
                         "E_OUTPUT",
                         "refusing to replace input, source or non-regular file",
+                    ));
+                }
+                if !force {
+                    return Err(diagnostic(
+                        path,
+                        "E_EXISTS",
+                        "file already exists (use --force to replace)",
                     ));
                 }
             }
@@ -215,5 +236,35 @@ mod tests {
         let err = pending.commit().unwrap_err();
         assert_eq!(err[0]["code"], "E_EXISTS");
         assert_eq!(fs::read(&raced).unwrap(), b"other");
+
+        // Pending::new_source allows staging generated .part files while refusing
+        // overwrites without --force and refusing to replace the input file.
+        let stub = dir.0.join("stub.part");
+        Pending::new_source(&stub, &input, false)
+            .unwrap()
+            .publish(b"partdown 2\n")
+            .unwrap();
+        assert_eq!(fs::read(&stub).unwrap(), b"partdown 2\n");
+        let err = Pending::new_source(&stub, &input, false).err().unwrap();
+        assert_eq!(err[0]["code"], "E_EXISTS");
+        Pending::new_source(&stub, &input, true)
+            .unwrap()
+            .publish(b"partdown 3\n")
+            .unwrap();
+        assert_eq!(fs::read(&stub).unwrap(), b"partdown 3\n");
+        let err = Pending::new_source(&input, &input, true).err().unwrap();
+        assert_eq!(err[0]["code"], "E_OUTPUT");
+        for forbidden in [
+            "sys.asm",
+            "sys.asm.txt",
+            "cots.step",
+            "cots.stp",
+            "mesh.stl",
+        ] {
+            let err = Pending::new_source(&dir.0.join(forbidden), &input, true)
+                .err()
+                .unwrap();
+            assert_eq!(err[0]["code"], "E_OUTPUT", "{forbidden}");
+        }
     }
 }

@@ -12,8 +12,8 @@
 use crate::cli_survey;
 use crate::{
     DiffView, LoadedInput, MassInfo, canonical_target, cli_audit, cli_docs, diagnostics,
-    diff_payload_json, inspect_payload_json, is_step_path, mass_from_model, output, read_step_file,
-    verify_exported_step,
+    diff_payload_json, insert_mass_json, inspect_payload_json, is_step_path, mass_from_assembly,
+    mass_from_model, output, read_step_file, verify_exported_step,
 };
 use base64::Engine as _;
 use partup::ir::Measurements;
@@ -232,6 +232,7 @@ impl SessionEngine {
             "revisions" => self.op_revisions(params),
             "assembly_contract" => self.op_assembly_contract(params),
             "assembly_integrate" => self.op_assembly_integrate(params),
+            "scaffold_stubs" => crate::cli_stubs::op_scaffold_stubs(params, self.max_import_bytes),
             "status" => SessionReply {
                 payload: json!({
                     "ok": true,
@@ -267,7 +268,7 @@ impl SessionEngine {
             other => usage_error(
                 other,
                 format!(
-                    "unknown session operation '{other}'; expected build_verify_render, inspect, diff, docs, crop_image, revisions, assembly_contract, assembly_integrate, status, or clear_cache"
+                    "unknown session operation '{other}'; expected build_verify_render, inspect, diff, docs, crop_image, revisions, assembly_contract, assembly_integrate, scaffold_stubs, status, or clear_cache"
                 ),
             ),
         }
@@ -451,6 +452,7 @@ impl SessionEngine {
         source: &str,
         anchor_path: Option<&Path>,
         overrides: &BTreeMap<String, f64>,
+        asm_options: Option<&partup::AssemblyOptions>,
         warnings: &mut Vec<String>,
     ) -> Result<(CompiledDocument, Vec<RevisionImportDep>), Vec<Value>> {
         let display_path = anchor_path.unwrap_or_else(|| Path::new("<inline.part>"));
@@ -465,15 +467,24 @@ impl SessionEngine {
                     "inline assembly requires 'path' or 'base_dir' to resolve component files",
                 ));
             };
-            let a = partup::compile_assembly_report_with_options(
-                source,
-                asm_path,
-                overrides,
-                self.compile_opts(),
-            )
-            .map_err(geometry)?;
+            let effective_opts = asm_options.cloned().unwrap_or(partup::AssemblyOptions {
+                max_import_bytes: self.max_import_bytes,
+                ..Default::default()
+            });
+            let a =
+                partup::compile_assembly_pose_report(source, asm_path, overrides, &effective_opts)
+                    .map_err(geometry)?;
             let imports = collect_assembly_imports(source, Some(asm_path), self.max_import_bytes);
             return Ok((CompiledDocument::Assembly(Box::new(a)), imports));
+        }
+        if asm_options
+            .is_some_and(|o| o.pose.is_some() || o.check_all_poses || o.sweep_steps.is_some())
+        {
+            return Err(diagnostics::diagnostic(
+                display_path,
+                "E_USAGE",
+                "'pose', 'check_poses', and 'sweep_steps' are only supported for assembly (.asm) inputs",
+            ));
         }
         let part = partup::parse(source)
             .map_err(|e| diagnostics::syntax(display_path, source, &e, true))?;
@@ -501,10 +512,18 @@ impl SessionEngine {
         path: Option<&Path>,
         source: Option<&str>,
         overrides: &BTreeMap<String, f64>,
+        pose: Option<&str>,
         warnings: &mut Vec<String>,
     ) -> Result<SessionSolid, Vec<Value>> {
+        let asm_opts = pose.map(|p| partup::AssemblyOptions {
+            pose: Some(p.to_owned()),
+            check_all_poses: false,
+            sweep_steps: None,
+            max_import_bytes: self.max_import_bytes,
+        });
         if let Some(src) = source {
-            let (doc, _) = self.compile_part_source(src, path, overrides, warnings)?;
+            let (doc, _) =
+                self.compile_part_source(src, path, overrides, asm_opts.as_ref(), warnings)?;
             return Ok(match doc {
                 CompiledDocument::Part(compiled) => {
                     SessionSolid::Owned(LoadedInput::Part(compiled))
@@ -522,11 +541,19 @@ impl SessionEngine {
             ));
         };
         if is_step_path(p) {
+            if pose.is_some() {
+                return Err(diagnostics::diagnostic(
+                    p,
+                    "E_USAGE",
+                    "'pose' is only supported for assembly (.asm) inputs",
+                ));
+            }
             let loaded = self.load_step_cached(p, warnings)?;
             return Ok(SessionSolid::Step(loaded));
         }
         let src = fs::read_to_string(p).map_err(|e| diagnostics::diagnostic(p, "E_INPUT", e))?;
-        let (doc, _) = self.compile_part_source(&src, Some(p), overrides, warnings)?;
+        let (doc, _) =
+            self.compile_part_source(&src, Some(p), overrides, asm_opts.as_ref(), warnings)?;
         Ok(match doc {
             CompiledDocument::Part(compiled) => SessionSolid::Owned(LoadedInput::Part(compiled)),
             CompiledDocument::Assembly(assembly) => {
@@ -605,10 +632,30 @@ impl SessionEngine {
             Ok(m) => m,
             Err(e) => return usage_error("build_verify_render", e),
         };
-        let render_specs = match parse_render_specs(obj.get("renders"), force) {
+        let pose = match parse_opt_pose(obj) {
+            Ok(p) => p,
+            Err(e) => return usage_error("build_verify_render", e),
+        };
+        let check_poses = match parse_opt_bool(obj, "check_poses") {
+            Ok(v) => v.unwrap_or(false),
+            Err(e) => return usage_error("build_verify_render", e),
+        };
+        let sweep_steps = match parse_opt_sweep_steps(obj) {
             Ok(v) => v,
             Err(e) => return usage_error("build_verify_render", e),
         };
+        let top_explode = match parse_opt_explode(obj, "explode") {
+            Ok(v) => v,
+            Err(e) => return usage_error("build_verify_render", e),
+        };
+        let render_specs =
+            match parse_render_specs(obj.get("renders"), force, top_explode.unwrap_or(0.0)) {
+                Ok(v) => v,
+                Err(e) => return usage_error("build_verify_render", e),
+            };
+        if top_explode.is_some_and(|e| e > 0.0) && render_specs.is_empty() {
+            return usage_error("build_verify_render", "'explode' requires 'renders'");
+        }
         let diff_against = match parse_opt_str(obj, "diff_against") {
             Ok(v) => v.map(PathBuf::from),
             Err(e) => return usage_error("build_verify_render", e),
@@ -625,7 +672,7 @@ impl SessionEngine {
         }
         let diff_render_spec = match obj.get("diff_render") {
             None | Some(Value::Null) => None,
-            Some(v) => match parse_single_render_spec(v, force, false) {
+            Some(v) => match parse_single_render_spec(v, force, false, 0.0) {
                 Ok(s) => Some(s),
                 Err(e) => return usage_error("build_verify_render", e),
             },
@@ -887,10 +934,17 @@ impl SessionEngine {
         }
 
         let mut warnings = Vec::new();
+        let asm_options = partup::AssemblyOptions {
+            pose: pose.clone(),
+            check_all_poses: check_poses,
+            sweep_steps,
+            max_import_bytes: self.max_import_bytes,
+        };
         let (doc, import_deps) = match self.compile_part_source(
             &source_owned,
             anchor_path.as_deref(),
             &effective_overrides,
+            Some(&asm_options),
             &mut warnings,
         ) {
             Ok(d) => d,
@@ -920,6 +974,8 @@ impl SessionEngine {
 
         let mut images = Vec::new();
         let mut design_checks = Vec::new();
+        let mut assembly_collisions: Vec<partup::CollisionPair> = Vec::new();
+        let mut assembly_poses: Option<BTreeMap<String, BTreeMap<String, f64>>> = None;
         let audit_report: Option<partup::AuditReport>;
         let mut step_audit_report: Option<partup::AuditReport> = None;
         let mut valid_step: Option<bool> = None;
@@ -1251,7 +1307,7 @@ impl SessionEngine {
                         diagnostics::diagnostic(
                             display_path,
                             "E_EXPORT",
-                            "assembly export supports the declared pose and AP214 only",
+                            "assembly export supports AP214 only",
                         ),
                         warnings,
                         &session_id,
@@ -1260,6 +1316,13 @@ impl SessionEngine {
                         prior_last_good_id.as_deref(),
                     );
                 }
+                if assembly.has_component_pmi
+                    && (output_step.is_some() || output_stl.is_some() || verify_step)
+                {
+                    warnings.push(partup::COMPONENT_PMI_EXPORT_WARNING.to_owned());
+                }
+                assembly_collisions = assembly.collisions.clone();
+                assembly_poses = Some(assembly.poses.clone());
                 design_checks.extend(assembly.checks.iter().cloned());
                 let mut asm_audit_opts = partup::AuditOptions::for_assembly();
                 if let Some(w) = min_wall {
@@ -1526,13 +1589,14 @@ impl SessionEngine {
                     import_deps,
                 );
                 let g = assembly.measurements.clone();
+                let asm_mass = mass_from_assembly(&assembly);
                 let topology = assembly.topology();
                 let faces = assembly.faces;
                 let name = assembly.name.clone();
                 (
                     name,
                     g,
-                    MassInfo::default(),
+                    asm_mass,
                     faces,
                     topology,
                     deps,
@@ -1551,6 +1615,7 @@ impl SessionEngine {
                 Some(ref_path.as_path()),
                 None,
                 &empty_overrides,
+                None,
                 &mut warnings,
             ) {
                 Ok(s) => Some((ref_path.clone(), s)),
@@ -1854,15 +1919,7 @@ impl SessionEngine {
                 cli_audit::topology_json(&topology)
             },
         );
-        if let Some(d) = mass.density_kg_m3 {
-            map.insert("density_kg_m3".into(), json!(d));
-        }
-        if let Some(mg) = mass.mass_g {
-            map.insert("mass_g".into(), json!(mg));
-        }
-        if let Some(mlb) = mass.mass_lb {
-            map.insert("mass_lb".into(), json!(mlb));
-        }
+        insert_mass_json(&mut map, mass);
         if let Some(out_s) = written_step {
             map.insert("output_step".into(), json!(out_s));
         }
@@ -1874,6 +1931,29 @@ impl SessionEngine {
         }
         if let Some(vs) = valid_step {
             map.insert("valid_step".into(), json!(vs));
+        }
+        if let Some(ref p) = pose {
+            map.insert("pose".into(), json!(p));
+        }
+        if let Some(ref ps) = assembly_poses {
+            map.insert("poses".into(), json!(ps));
+        }
+        if !assembly_collisions.is_empty() {
+            map.insert(
+                "collisions".into(),
+                json!(
+                    assembly_collisions
+                        .iter()
+                        .map(|c| json!({
+                            "a": c.a,
+                            "b": c.b,
+                            "overlap_bbox_min_mm": c.overlap_bbox_min_mm,
+                            "overlap_bbox_max_mm": c.overlap_bbox_max_mm,
+                            "location_mm": c.location_mm,
+                        }))
+                        .collect::<Vec<_>>()
+                ),
+            );
         }
         if !design_checks.is_empty() {
             map.insert(
@@ -2021,6 +2101,25 @@ impl SessionEngine {
             Ok(m) => m,
             Err(e) => return usage_error("inspect", e),
         };
+        let pose = match parse_opt_pose(obj) {
+            Ok(p) => p,
+            Err(e) => return usage_error("inspect", e),
+        };
+        if pose.is_some() && result_id_req.is_some() {
+            return usage_error(
+                "inspect",
+                "'pose' cannot be used with immutable 'result_id'",
+            );
+        }
+        if pose.is_some()
+            && inline_source.is_none()
+            && path_buf.as_deref().is_some_and(is_step_path)
+        {
+            return usage_error(
+                "inspect",
+                "'pose' requires an assembly (.asm) input, not a .step file",
+            );
+        }
         if !overrides.is_empty() && result_id_req.is_some() {
             return usage_error(
                 "inspect",
@@ -2206,6 +2305,7 @@ impl SessionEngine {
                 anchor_path.as_deref(),
                 inline_source,
                 &overrides,
+                pose.as_deref(),
                 &mut warnings,
             ) {
                 Ok(s) => s,
@@ -2239,6 +2339,9 @@ impl SessionEngine {
             let mut payload = exact_distance_payload_json(display_path, &name, &report, &warnings);
             if let Some(map) = payload.as_object_mut() {
                 map.insert("op".into(), json!("inspect"));
+                if let Some(ref p) = pose {
+                    map.insert("pose".into(), json!(p));
+                }
                 if let Some((rid, deps, maybe_src)) = rev_meta {
                     map.insert("result_id".into(), json!(rid));
                     map.insert("dependencies".into(), deps.to_json(compact));
@@ -2269,7 +2372,7 @@ impl SessionEngine {
                 partup::SolidRef::Assembly(a) => (
                     a.name.clone(),
                     a.measurements.clone(),
-                    MassInfo::default(),
+                    mass_from_assembly(a),
                     a.topology(),
                     a.inspect(&inspect_opts),
                 ),
@@ -2355,6 +2458,9 @@ impl SessionEngine {
         );
         let map = payload.as_object_mut().unwrap();
         map.insert("op".into(), json!("inspect"));
+        if let Some(ref p) = pose {
+            map.insert("pose".into(), json!(p));
+        }
         map.insert(
             "topology".into(),
             if compact {
@@ -2363,15 +2469,7 @@ impl SessionEngine {
                 cli_audit::topology_json(&topology)
             },
         );
-        if let Some(d) = mass.density_kg_m3 {
-            map.insert("density_kg_m3".into(), json!(d));
-        }
-        if let Some(mg) = mass.mass_g {
-            map.insert("mass_g".into(), json!(mg));
-        }
-        if let Some(mlb) = mass.mass_lb {
-            map.insert("mass_lb".into(), json!(mlb));
-        }
+        insert_mass_json(map, mass);
         if let Some((rid, deps, maybe_src)) = rev_meta {
             map.insert("result_id".into(), json!(rid));
             map.insert("dependencies".into(), deps.to_json(compact));
@@ -2449,7 +2547,7 @@ impl SessionEngine {
         }
         let render_spec = match obj.get("render") {
             None | Some(Value::Null) => None,
-            Some(v) => match parse_single_render_spec(v, force, false) {
+            Some(v) => match parse_single_render_spec(v, force, false, 0.0) {
                 Ok(s) => Some(s),
                 Err(e) => return usage_error("diff", e),
             },
@@ -2474,11 +2572,16 @@ impl SessionEngine {
 
         let mut warnings = Vec::new();
         let (label_a, solid_a) = if let Some(ref pa) = a_path_opt {
-            let s =
-                match self.load_input_cached(Some(pa.as_path()), None, &overrides, &mut warnings) {
-                    Ok(s) => s,
-                    Err(errs) => return error_reply("diff", pa, errs, warnings),
-                };
+            let s = match self.load_input_cached(
+                Some(pa.as_path()),
+                None,
+                &overrides,
+                None,
+                &mut warnings,
+            ) {
+                Ok(s) => s,
+                Err(errs) => return error_reply("diff", pa, errs, warnings),
+            };
             (pa.clone(), s)
         } else {
             let rid = a_rev_opt.as_deref().unwrap();
@@ -2489,11 +2592,16 @@ impl SessionEngine {
             (PathBuf::from(&rev.result_id), SessionSolid::Revision(rev))
         };
         let (label_b, solid_b) = if let Some(ref pb) = b_path_opt {
-            let s =
-                match self.load_input_cached(Some(pb.as_path()), None, &overrides, &mut warnings) {
-                    Ok(s) => s,
-                    Err(errs) => return error_reply("diff", pb, errs, warnings),
-                };
+            let s = match self.load_input_cached(
+                Some(pb.as_path()),
+                None,
+                &overrides,
+                None,
+                &mut warnings,
+            ) {
+                Ok(s) => s,
+                Err(errs) => return error_reply("diff", pb, errs, warnings),
+            };
             (pb.clone(), s)
         } else {
             let rid = b_rev_opt.as_deref().unwrap();
@@ -2959,10 +3067,30 @@ impl SessionEngine {
             Ok(v) => v,
             Err(e) => return usage_error("assembly_integrate", e),
         };
-        let render_specs = match parse_render_specs(obj.get("renders"), force) {
+        let pose = match parse_opt_pose(obj) {
             Ok(v) => v,
             Err(e) => return usage_error("assembly_integrate", e),
         };
+        let check_poses = match parse_opt_bool(obj, "check_poses") {
+            Ok(v) => v.unwrap_or(false),
+            Err(e) => return usage_error("assembly_integrate", e),
+        };
+        let sweep_steps = match parse_opt_sweep_steps(obj) {
+            Ok(v) => v,
+            Err(e) => return usage_error("assembly_integrate", e),
+        };
+        let top_explode = match parse_opt_explode(obj, "explode") {
+            Ok(v) => v,
+            Err(e) => return usage_error("assembly_integrate", e),
+        };
+        let render_specs =
+            match parse_render_specs(obj.get("renders"), force, top_explode.unwrap_or(0.0)) {
+                Ok(v) => v,
+                Err(e) => return usage_error("assembly_integrate", e),
+            };
+        if top_explode.is_some_and(|e| e > 0.0) && render_specs.is_empty() {
+            return usage_error("assembly_integrate", "'explode' requires 'renders'");
+        }
 
         let mut prior_last_good_id = self
             .sessions
@@ -3137,15 +3265,20 @@ impl SessionEngine {
             }
         }
 
-        let compile_opts = self.compile_opts();
-        let report = match partup::integrate_assembly(
+        let asm_options = partup::AssemblyOptions {
+            pose: pose.clone(),
+            check_all_poses: check_poses,
+            sweep_steps,
+            max_import_bytes: self.max_import_bytes,
+        };
+        let report = match partup::integrate_assembly_with_options(
             &src,
             &anchor,
             &overrides,
             &component_overrides,
             baseline.as_deref(),
             &mut self.component_cache,
-            compile_opts,
+            &asm_options,
         ) {
             Ok(r) => r,
             Err(e) => {
@@ -3167,6 +3300,9 @@ impl SessionEngine {
         let mut staged: Vec<output::Pending<'_>> = Vec::new();
 
         if let Some(ref out_path) = output_step {
+            if report.assembly.has_component_pmi {
+                warnings.push(partup::COMPONENT_PMI_EXPORT_WARNING.to_owned());
+            }
             let mut pending = match output::Pending::new(out_path, display_path, force) {
                 Ok(p) => p,
                 Err(errs) => {
@@ -3282,6 +3418,7 @@ impl SessionEngine {
             }
         }
 
+        let poses_json = json!(report.assembly.poses);
         let g = report.assembly.measurements.clone();
         let topology = report.assembly.topology();
         let faces = report.assembly.faces;
@@ -3443,6 +3580,7 @@ impl SessionEngine {
             .len()
             .saturating_add(faces.saturating_mul(2048))
             .max(8192);
+        let asm_mass = mass_from_assembly(&report.assembly);
         let stored_id = self.store_revision_with_flag(
             StoredRevision {
                 result_id: rid,
@@ -3454,7 +3592,7 @@ impl SessionEngine {
                 overrides,
                 measurements: g.clone(),
                 topology: topology.clone(),
-                mass: MassInfo::default(),
+                mass: asm_mass,
                 faces,
                 dependencies: deps,
                 loaded: LoadedInput::Assembly(Box::new(report.assembly)),
@@ -3514,6 +3652,11 @@ impl SessionEngine {
             "warnings": warnings,
         });
         let map = payload.as_object_mut().unwrap();
+        insert_mass_json(map, asm_mass);
+        map.insert("poses".into(), poses_json);
+        if let Some(ref p) = pose {
+            map.insert("pose".into(), json!(p));
+        }
         if let Some(rev_num) = input_revision {
             map.insert("input_revision".into(), json!(rev_num));
         }
@@ -3730,6 +3873,7 @@ pub(crate) fn contract_to_json(c: &partup::AssemblyContract, compact: bool) -> V
         },
         "parameters": params,
         "assembly_frames": c.assembly_frames,
+        "poses": c.poses,
         "components": components,
         "joints": joints,
         "checks": checks,
@@ -4224,6 +4368,9 @@ fn render_from_preview<'a>(
     if let Some(mpp) = spec.options.mm_per_px {
         item.insert("mm_per_px".into(), json!(mpp));
     }
+    if spec.options.explode > 0.0 {
+        item.insert("explode".into(), json!(spec.options.explode));
+    }
     if let Some(ref out_path) = spec.output {
         let mut pending = output::Pending::new(out_path, source_path, spec.force)?;
         pending.stage(&rendered.png)?;
@@ -4255,6 +4402,35 @@ fn parse_opt_str<'a>(map: &'a Map<String, Value>, key: &str) -> Result<Option<&'
         Some(Value::String(s)) => Ok(Some(s.as_str())),
         Some(_) => Err(format!("'{key}' must be a string")),
     }
+}
+
+fn parse_opt_pose(map: &Map<String, Value>) -> Result<Option<String>, String> {
+    match parse_opt_str(map, "pose")? {
+        None => Ok(None),
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err("'pose' must be non-empty".into());
+            }
+            if trimmed == "all" {
+                return Err("use 'check_poses': true to verify all declared poses".into());
+            }
+            Ok(Some(trimmed.to_owned()))
+        }
+    }
+}
+
+fn parse_opt_sweep_steps(map: &Map<String, Value>) -> Result<Option<usize>, String> {
+    let Some(v) = map.get("sweep_steps").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let Some(n) = v.as_u64().and_then(|u| usize::try_from(u).ok()) else {
+        return Err("'sweep_steps' must be an integer in 2..=128".into());
+    };
+    if !(2..=128).contains(&n) {
+        return Err("'sweep_steps' must be between 2 and 128".into());
+    }
+    Ok(Some(n))
 }
 
 fn parse_opt_u64(map: &Map<String, Value>, key: &str) -> Result<Option<u64>, String> {
@@ -4334,7 +4510,24 @@ fn parse_vec3_json(val: &Value) -> Result<[f64; 3], String> {
     Ok(out)
 }
 
-fn parse_render_specs(val: Option<&Value>, default_force: bool) -> Result<Vec<RenderSpec>, String> {
+fn parse_opt_explode(map: &Map<String, Value>, key: &str) -> Result<Option<f64>, String> {
+    let Some(v) = map.get(key).filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let Some(n) = v
+        .as_f64()
+        .filter(|x| x.is_finite() && (0.0..=10.0).contains(x))
+    else {
+        return Err(format!("'{key}' must be a finite number in 0.0..=10.0"));
+    };
+    Ok(Some(if n == 0.0 { 0.0 } else { n }))
+}
+
+fn parse_render_specs(
+    val: Option<&Value>,
+    default_force: bool,
+    default_explode: f64,
+) -> Result<Vec<RenderSpec>, String> {
     let Some(v) = val.filter(|v| !v.is_null()) else {
         return Ok(Vec::new());
     };
@@ -4348,7 +4541,12 @@ fn parse_render_specs(val: Option<&Value>, default_force: bool) -> Result<Vec<Re
     }
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
-        out.push(parse_single_render_spec(item, default_force, true)?);
+        out.push(parse_single_render_spec(
+            item,
+            default_force,
+            true,
+            default_explode,
+        )?);
     }
     Ok(out)
 }
@@ -4357,6 +4555,7 @@ fn parse_single_render_spec(
     val: &Value,
     default_force: bool,
     allow_line_art: bool,
+    default_explode: f64,
 ) -> Result<RenderSpec, String> {
     let Some(map) = val.as_object() else {
         return Err("render spec must be a JSON object".into());
@@ -4442,6 +4641,11 @@ fn parse_single_render_spec(
         }
         None => None,
     };
+    let explode_opt = parse_opt_explode(map, "explode")?;
+    if explode_opt.is_some() && !allow_line_art {
+        return Err("'explode' is not supported on visual diff renders".into());
+    }
+    let explode = explode_opt.unwrap_or(default_explode);
     let output = parse_opt_str(map, "output")?.map(PathBuf::from);
     let inline_base64 = parse_opt_bool(map, "inline_base64")?.unwrap_or(output.is_none());
     let force = parse_opt_bool(map, "force")?.unwrap_or(default_force);
@@ -4456,6 +4660,7 @@ fn parse_single_render_spec(
             line_art,
             grid,
             mm_per_px,
+            explode,
         },
         output,
         inline_base64,

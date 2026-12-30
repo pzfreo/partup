@@ -23,13 +23,35 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("rail", include_str!("../examples/rail.part")),
     ("fin", include_str!("../examples/fin.part")),
     ("pin", include_str!("../examples/pin.part")),
+    ("link", include_str!("../examples/link.part")),
+    ("pair", include_str!("../examples/pair.asm")),
+    (
+        "gear_carrier",
+        include_str!("../examples/gear_carrier.part"),
+    ),
+    ("spur_gear", include_str!("../examples/spur_gear.part")),
+    ("gear_stage", include_str!("../examples/gear_stage.asm")),
+    (
+        "actuator_base",
+        include_str!("../examples/actuator_base.part"),
+    ),
+    ("leadscrew", include_str!("../examples/leadscrew.part")),
+    (
+        "leadscrew_carriage",
+        include_str!("../examples/leadscrew_carriage.part"),
+    ),
+    (
+        "slotted_lever",
+        include_str!("../examples/slotted_lever.part"),
+    ),
+    ("actuator", include_str!("../examples/actuator.asm")),
 ];
 
 fn help(cmd: &str) -> Result<(), String> {
     match cmd {
         "new" => {
             println!(
-                "Usage: partup new FILE [--v3 | --from EXAMPLE] [--force]\n\nScaffold a new starter .part file without overwriting an existing file.\n  --v3            Generate a Partdown 3 starter (unit-inferred params, material, checks)\n  --from EXAMPLE  Initialize from a bundled example (run `partup example` to list names)\n  --force         Replace an existing regular file"
+                "Usage:\n  partup new FILE [--v3 | --from EXAMPLE] [--force] [--json] [--compact]\n  partup new --stubs ASSEMBLY.asm [--force] [--json] [--compact]\n  partup new OUT.part --wrap COTS.step [--v3] [--force] [--json] [--compact] [--max-import-bytes N]\n\nScaffold a starter .part file, generate missing component stubs from an assembly contract, or wrap a sibling COTS STEP file with mounting/bore/shaft frames.\n  --v3            Generate a Partdown 3 starter or STEP wrapper\n  --from EXAMPLE  Initialize from a bundled example (run `partup example` to list names)\n  --stubs         Generate minimal valid .part stubs for missing components in ASSEMBLY.asm\n  --wrap STEP     Generate a frame-annotated wrapper .part for a sibling .step/.stp file\n  --force         Replace existing regular files\n  --json          Emit structured JSON output\n  --compact       With --json, emit token-lean structured output"
             );
             return Ok(());
         }
@@ -40,23 +62,23 @@ fn help(cmd: &str) -> Result<(), String> {
             return Ok(());
         }
         "check" => println!(
-            "Usage: partup check FILE [-w|--watch] [--min-wall MM] [--max-solids N] [--audit] [--min-fillet MM] [--json] [--compact] [--set NAME=VALUE]...\n\nBuild the model in memory, evaluate all declared and CLI checks, and print dimensions in mm. No file is written.\n  -w, --watch          Watch input (and imported files) and incrementally rebuild on save\n  --min-wall MM        Require minimum wall thickness >= MM\n  --max-solids N       Require at most N disconnected solids\n  --audit              Also run geometric quality audit and include warnings\n  --min-fillet MM      Minimum fillet radius threshold when --audit is set (default 0.15)\n  --compact            With --json, emit token-lean structured output"
+            "Usage: partup check FILE [--pose NAME|all] [-w|--watch] [--min-wall MM] [--max-solids N] [--audit] [--min-fillet MM] [--json] [--compact] [--set NAME=VALUE]...\n\nBuild the model in memory, evaluate all declared and CLI checks, and print dimensions in mm. No file is written.\n  --pose NAME|all      Activate a declared assembly pose, or `all` to verify default + every declared pose\n  -w, --watch          Watch input (and imported files) and incrementally rebuild on save\n  --min-wall MM        Require minimum wall thickness >= MM\n  --max-solids N       Require at most N disconnected solids\n  --audit              Also run geometric quality audit and include warnings\n  --min-fillet MM      Minimum fillet radius threshold when --audit is set (default 0.15)\n  --compact            With --json, emit token-lean structured output"
         ),
         "audit" => println!(
-            "Usage: partup audit FILE [--min-wall MM] [--min-fillet MM] [--max-solids N] [--strict] [--json] [--compact] [--set NAME=VALUE]...\n\nAudit a .part, .asm, or .step solid for B-rep/mesh validity, thin walls, tiny/suspect fillets, sliver faces, and vanished finishes.\n  --min-wall MM        Warn when minimum wall thickness < MM (default 0.8; 0 disables)\n  --min-fillet MM      Warn when fillet/blend radius < MM (default 0.15; 0 disables)\n  --max-solids N       Warn when solid count exceeds N (default 1)\n  --strict             Exit non-zero if any audit warning or check failure is found\n  --compact            With --json, emit token-lean structured output"
+            "Usage: partup audit FILE [--pose NAME] [--min-wall MM] [--min-fillet MM] [--max-solids N] [--strict] [--json] [--compact] [--set NAME=VALUE]...\n\nAudit a .part, .asm, or .step solid for B-rep/mesh validity, thin walls, tiny/suspect fillets, sliver faces, vanished finishes, and assembly mechanical fits/gears.\n  --pose NAME          Activate a declared assembly pose (.asm only)\n  --min-wall MM        Warn when minimum wall thickness < MM (default 0.8; 0 disables)\n  --min-fillet MM      Warn when fillet/blend radius < MM (default 0.15; 0 disables)\n  --max-solids N       Warn when solid count exceeds N (default 1)\n  --strict             Exit non-zero if any audit warning or check failure is found\n  --compact            With --json, emit token-lean structured output"
         ),
         "heal" => println!(
             "Usage: partup heal INPUT.step -o OUTPUT.step [--force] [--json] [--compact] [--tolerance MM] [--max-move MM] [--strict] [--max-import-bytes N]\n\nRun opt-in geometric/topological STEP repair passes, write a healed AP214 STEP file, and report before/after audit results.\n  -o, --output PATH      Destination path for the healed AP214 STEP file (required)\n  --force                Replace an existing regular output file after success\n  --tolerance MM         Initial sewing tolerance for open-shell fallback (default 0.001 mm)\n  --max-move MM          Maximum allowed geometric displacement in mm (default 0.5 mm)\n  --strict               Exit non-zero if post-export round-trip audit still finds fatal defects\n  --compact              With --json, emit token-lean structured output"
         ),
         "render" => println!(
-            "Usage: partup render FILE [-o OUTPUT.png] [--out VIEW:PATH]... [-w|--watch] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--line-art] [--grid] [--mm-per-px VAL] [--info] [--audit [--min-wall MM] [--min-fillet MM] [--max-solids N]] [--json] [--compact] [--force] [--set NAME=VALUE]...\n\nWrite one or more 768 × 768 orthographic previews for a .part, .asm, or .step file from a single tessellation pass. Use --force to replace existing outputs.\n  --out VIEW:PATH      Additional multi-view output (repeatable; VIEW accepts any --view preset or `lineart`)\n  -w, --watch          Watch input (and imported files) and overwrite output PNG on every save\n  --view VIEW          Camera preset: iso (default), iso-back, iso-bottom, front, back, right, left, top, bottom, sheet\n  --clip SPEC          Section half-space clip [+-]x|y|z[=<mm>] (repeatable; defaults to keeping <= offset)\n  --focus X,Y,Z        Frame tightly around [X,Y,Z] within --radius R (with ~15% padding)\n  --radius R           Half-extent radius in mm for --focus (positive)\n  --box X0,Y0,Z0,X1,Y1,Z1\n                       Frame tightly around an explicit 3D bounding box (with ~15% padding)\n  --edges / --no-edges Show or hide visible B-rep feature-edge overlays (default on for orthographic/sheet/line-art/hidden-lines views)\n  --hidden-lines       Draw occluded B-rep feature edges as dashed hidden lines\n  --line-art           White-background technical line-art mode (silhouettes and feature edges without shaded fill)\n  --grid               Draw calibrated world-space orthographic grid and scale bar\n  --mm-per-px VAL      Lock exact orthographic scale in mm per output pixel (and draw scale bar)\n  --info               Include resolved dimensions, bounding box, volume, and topology summary\n  --audit              Also run geometric quality audit on the loaded solid\n  --compact            With --json, emit token-lean structured output"
+            "Usage: partup render FILE [-o OUTPUT.png] [--out VIEW:PATH]... [--pose NAME] [-w|--watch] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--line-art] [--grid] [--mm-per-px VAL] [--explode FACTOR] [--info] [--audit [--min-wall MM] [--min-fillet MM] [--max-solids N]] [--json] [--compact] [--force] [--set NAME=VALUE]...\n\nWrite one or more 768 × 768 orthographic previews for a .part, .asm, or .step file from a single tessellation pass. Use --force to replace existing outputs.\n  --out VIEW:PATH      Additional multi-view output (repeatable; VIEW accepts any --view preset or `lineart`)\n  --pose NAME          Activate a declared assembly pose (.asm only)\n  -w, --watch          Watch input (and imported files) and overwrite output PNG on every save\n  --view VIEW          Camera preset: iso (default), iso-back, iso-bottom, front, back, right, left, top, bottom, sheet\n  --clip SPEC          Section half-space clip [+-]x|y|z[=<mm>] (repeatable; defaults to keeping <= offset)\n  --focus X,Y,Z        Frame tightly around [X,Y,Z] within --radius R (with ~15% padding)\n  --radius R           Half-extent radius in mm for --focus (positive)\n  --box X0,Y0,Z0,X1,Y1,Z1\n                       Frame tightly around an explicit 3D bounding box (with ~15% padding)\n  --edges / --no-edges Show or hide visible B-rep feature-edge overlays (default on for orthographic/sheet/line-art/hidden-lines views)\n  --hidden-lines       Draw occluded B-rep feature edges as dashed hidden lines\n  --line-art           White-background technical line-art mode (silhouettes and feature edges without shaded fill)\n  --grid               Draw calibrated world-space orthographic grid and scale bar\n  --mm-per-px VAL      Lock exact orthographic scale in mm per output pixel (and draw scale bar)\n  --explode FACTOR     Visual exploded-view separation factor for assemblies in 0..=10 (rendered PNGs only)\n  --info               Include resolved dimensions, bounding box, volume, and topology summary\n  --audit              Also run geometric quality audit on the loaded solid\n  --compact            With --json, emit token-lean structured output"
         ),
         "info" => println!(
-            "Usage: partup info FILE [--slices AXIS[:COUNT]] [--set NAME=VALUE]... [--json] [--compact]\n\nShow the resolved dimensions, bounding box, volume, mass (when material density is declared), solid count, parameters and ranges for a .part, .asm, or .step file.\n  --slices AXIS[:COUNT]  Sample cross-section areas along x, y, or z (default {} stations)\n  --json                 Emit machine-readable output.\n  --compact              With --json, emit token-lean structured output.",
+            "Usage: partup info FILE [--pose NAME] [--slices AXIS[:COUNT]] [--set NAME=VALUE]... [--json] [--compact]\n\nShow the resolved dimensions, bounding box, volume, mass & center of mass (when material density is declared), solid count, parameters, ranges, and assembly poses for a .part, .asm, or .step file.\n  --pose NAME            Activate a declared assembly pose (.asm only)\n  --slices AXIS[:COUNT]  Sample cross-section areas along x, y, or z (default {} stations)\n  --json                 Emit machine-readable output.\n  --compact              With --json, emit token-lean structured output.",
             partup::DEFAULT_SLICE_COUNT
         ),
         "inspect" => println!(
-            "Usage: partup inspect FILE [--planes] [--cylinders] [--cones] [--tori] [--edges] [--stacks] [--blends] [--cavities] [--contract] [--exact [--edges] [--faces]] [--near X,Y,Z --radius R] [--limit N] [--info] [--audit [--min-wall MM] [--min-fillet MM] [--max-solids N]] [--set NAME=VALUE]... [--json] [--compact]\n\nSummarize analytic B-rep surfaces, edges, and structural geometry (planes, cylinders, cones, tori, edges, coaxial stacks, blend chains, cavity pairings) for a .step, .part, or .asm file, extract an assembly's interface contract, or run an exact trimmed point-to-edge/face distance query.\n  --planes             Include grouped planar faces\n  --cylinders          Include cylindrical faces with axial span and convex/concave sense\n  --cones              Include conical faces\n  --tori               Include toroidal faces\n  --edges              Include B-rep feature edges (or restrict --exact to edges)\n  --faces              With --exact, restrict exact distance query to trimmed faces\n  --exact              Exact read-only trimmed point-to-edge/face distance query (requires --near and --radius)\n  --stacks             Include coaxial stepped-bore and shaft stacks\n  --blends             Include tangent constant-radius fillet/round chains\n  --cavities           Include boss/wall over interior pocket/cavity pairings\n  --contract           Extract an assembly's published/required frames, parameters, joints, and check contract without building 3D geometry\n  --near X,Y,Z         Filter and sort faces/edges/structures within --radius R of [X,Y,Z]\n  --radius R           Search radius in mm (requires --near; 0 allowed)\n  --limit N            Maximum items returned per list (0 = unlimited; default 50 with --compact without --near)\n  --info               Include full bounding box, volume, centroid, mass, and topology summary\n  --audit              Also run geometric quality audit on the loaded solid\n  --compact            With --json, emit token-lean structured output"
+            "Usage: partup inspect FILE [--pose NAME] [--planes] [--cylinders] [--cones] [--tori] [--edges] [--stacks] [--blends] [--cavities] [--contract] [--exact [--edges] [--faces]] [--near X,Y,Z --radius R] [--limit N] [--info] [--audit [--min-wall MM] [--min-fillet MM] [--max-solids N]] [--set NAME=VALUE]... [--json] [--compact]\n\nSummarize analytic B-rep surfaces, edges, and structural geometry (planes, cylinders, cones, tori, edges, coaxial stacks, blend chains, cavity pairings) for a .step, .part, or .asm file, extract an assembly's interface contract, or run an exact trimmed point-to-edge/face distance query.\n  --pose NAME          Activate a declared assembly pose (.asm only)\n  --planes             Include grouped planar faces\n  --cylinders          Include cylindrical faces with axial span and convex/concave sense\n  --cones              Include conical faces\n  --tori               Include toroidal faces\n  --edges              Include B-rep feature edges (or restrict --exact to edges)\n  --faces              With --exact, restrict exact distance query to trimmed faces\n  --exact              Exact read-only trimmed point-to-edge/face distance query (requires --near and --radius)\n  --stacks             Include coaxial stepped-bore and shaft stacks\n  --blends             Include tangent constant-radius fillet/round chains\n  --cavities           Include boss/wall over interior pocket/cavity pairings\n  --contract           Extract an assembly's published/required frames, parameters, joints, poses, and check contract without building 3D geometry\n  --near X,Y,Z         Filter and sort faces/edges/structures within --radius R of [X,Y,Z]\n  --radius R           Search radius in mm (requires --near; 0 allowed)\n  --limit N            Maximum items returned per list (0 = unlimited; default 50 with --compact without --near)\n  --info               Include full bounding box, volume, centroid, mass, and topology summary\n  --audit              Also run geometric quality audit on the loaded solid\n  --compact            With --json, emit token-lean structured output"
         ),
         "survey" => println!(
             "Usage: partup survey FILE [--part N] [--limit N] [--set NAME=VALUE]... [--json] [--compact]\n\nRecognize holes, bosses, pockets, slots, fillets, chamfers, repeated patterns and AP242 semantic PMI in plain terms for a .step, .part, or .asm file.\n  --part N             Select 0-based part definition in a multi-part STEP file\n  --limit N            Maximum features/patterns returned (0 = unlimited; default 50 with --compact)\n  --compact            With --json, emit token-lean structured output"
@@ -65,7 +87,7 @@ fn help(cmd: &str) -> Result<(), String> {
             "Usage: partup diff FILE_A FILE_B [--render OUTPUT.png] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--grid] [--mm-per-px VAL] [--force] [--limit N] [--set NAME=VALUE]... [--json] [--compact]\n\nCompare volume, bounding box, analytic surfaces, ranked feature/spatial differences (largest first), and AP242 PMI between two .step, .part, or .asm files.\n  --render PATH        Write a visual geometric diff PNG (unchanged gray, added green, removed red)\n  --view VIEW          Camera preset for --render (default: iso; supports sheet, front, top, right, etc.)\n  --clip SPEC          Section clip for --render (repeatable)\n  --focus X,Y,Z        Close-up focus center for --render (requires --radius R)\n  --radius R           Half-extent radius in mm for --focus\n  --box X0,Y0,Z0,X1,Y1,Z1\n                       Close-up 3D bounding box for --render\n  --edges / --no-edges Toggle B-rep feature-edge overlay for --render\n  --hidden-lines       Draw occluded B-rep feature edges as dashed hidden lines in --render\n  --grid               Draw calibrated orthographic grid and scale bar in --render\n  --mm-per-px VAL      Lock exact orthographic scale in mm/px for --render\n  --force              Replace an existing regular --render output file\n  --limit N            Maximum surface/ranked differences returned (0 = unlimited; default 10 with --compact)\n  --compact            With --json, emit token-lean structured output"
         ),
         "build" => println!(
-            "Usage: partup build FILE [-w|--watch] [--json] [--compact] [--force] [-o OUTPUT] [--format step|stl] [--stl OUTPUT.stl] [--mesh-tol MM] [--ascii] [--verify] [--audit [--min-wall MM] [--min-fillet MM] [--max-solids N]] [--info] [--render OUTPUT.png] [--out VIEW:PATH]... [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--line-art] [--grid] [--mm-per-px VAL] [--max-import-bytes N] [--set NAME=VALUE]... [--ap242] [--no-uuids | --uuid-namespace UUID]\n\n  -o, --output PATH      Write STEP or STL to PATH (default: FILE with .step or .stl extension)\n  --format step|stl      Output format (auto-selected as stl when -o ends in .stl)\n  --stl PATH             Also write STL to PATH alongside STEP in a single pass\n  --mesh-tol MM          Chordal deflection tolerance in mm for STL export (positive)\n  --ascii                Emit ASCII STL instead of binary STL\n  -w, --watch            Watch input (and imported files) and rebuild output on every save\n  --verify               Round-trip readback and strict B-rep/mesh validity audit of the exported STEP\n  --audit                Also run geometric quality audit on the built B-rep\n  --info                 Include structured geometry summary in output\n  --render PATH          Also write a PNG preview from the same built B-rep\n  --out VIEW:PATH        Additional multi-view PNG preview from the same tessellation (repeatable; supports `lineart`)\n  --view VIEW            Camera preset for --render\n  --clip SPEC            Section clip for --render (repeatable)\n  --focus X,Y,Z          Close-up focus center for --render (requires --radius R)\n  --radius R             Half-extent radius in mm for --focus\n  --box X0,Y0,Z0,X1,Y1,Z1\n                         Close-up 3D bounding box for --render\n  --edges / --no-edges   Toggle B-rep feature-edge overlay for --render\n  --hidden-lines         Draw occluded B-rep feature edges as dashed hidden lines in --render\n  --line-art             White-background technical line-art mode for --render\n  --grid                 Draw calibrated orthographic grid and scale bar in --render\n  --mm-per-px VAL        Lock exact orthographic scale in mm/px for --render\n  --ap242                Request AP242 even without manufacturing data\n  --no-uuids             Omit stable AP242 identifiers\n  --uuid-namespace UUID  Use this part namespace and select AP242\n  --compact              With --json, emit token-lean structured output\n\nUse --force to replace an existing output after success. Geometry defaults to AP214 STEP; -o *.stl or --format stl writes binary STL.\nPMI selects AP242 for STEP. Assembly files produce a flat snapshot of the declared pose."
+            "Usage: partup build FILE [--pose NAME] [-w|--watch] [--json] [--compact] [--force] [-o OUTPUT] [--format step|stl] [--stl OUTPUT.stl] [--mesh-tol MM] [--ascii] [--verify] [--audit [--min-wall MM] [--min-fillet MM] [--max-solids N]] [--info] [--render OUTPUT.png] [--out VIEW:PATH]... [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--line-art] [--grid] [--mm-per-px VAL] [--explode FACTOR] [--max-import-bytes N] [--set NAME=VALUE]... [--ap242] [--no-uuids | --uuid-namespace UUID]\n\n  -o, --output PATH      Write STEP or STL to PATH (default: FILE with .step or .stl extension)\n  --pose NAME            Activate a declared assembly pose (.asm only)\n  --format step|stl      Output format (auto-selected as stl when -o ends in .stl)\n  --stl PATH             Also write STL to PATH alongside STEP in a single pass\n  --mesh-tol MM          Chordal deflection tolerance in mm for STL export (positive)\n  --ascii                Emit ASCII STL instead of binary STL\n  -w, --watch            Watch input (and imported files) and rebuild output on every save\n  --verify               Round-trip readback and strict B-rep/mesh validity audit of the exported STEP\n  --audit                Also run geometric quality audit on the built B-rep\n  --info                 Include structured geometry summary in output\n  --render PATH          Also write a PNG preview from the same built B-rep\n  --out VIEW:PATH        Additional multi-view PNG preview from the same tessellation (repeatable; supports `lineart`)\n  --view VIEW            Camera preset for --render\n  --clip SPEC            Section clip for --render (repeatable)\n  --focus X,Y,Z          Close-up focus center for --render (requires --radius R)\n  --radius R             Half-extent radius in mm for --focus\n  --box X0,Y0,Z0,X1,Y1,Z1\n                         Close-up 3D bounding box for --render\n  --edges / --no-edges   Toggle B-rep feature-edge overlay for --render\n  --hidden-lines         Draw occluded B-rep feature edges as dashed hidden lines in --render\n  --line-art             White-background technical line-art mode for --render\n  --grid                 Draw calibrated orthographic grid and scale bar in --render\n  --mm-per-px VAL        Lock exact orthographic scale in mm/px for --render\n  --explode FACTOR       Visual exploded-view separation factor for assembly --render/--out (0..=10; never mutates STEP/STL)\n  --ap242                Request AP242 even without manufacturing data\n  --no-uuids             Omit stable AP242 identifiers\n  --uuid-namespace UUID  Use this part namespace and select AP242\n  --compact              With --json, emit token-lean structured output\n\nUse --force to replace an existing output after success. Geometry defaults to AP214 STEP; -o *.stl or --format stl writes binary STL.\nPMI selects AP242 for STEP. Assembly files export an AP214 STEP assembly hierarchy at the active pose."
         ),
         "example" => {
             println!(
@@ -81,13 +103,13 @@ fn help(cmd: &str) -> Result<(), String> {
         }
         "mcp" => {
             println!(
-                "Usage: partup mcp [--max-cache-mb N] [--max-import-bytes N]\n\nRun a native zero-dependency stdio MCP server exposing build_verify_render, inspect, diff, docs, crop_image, assembly_contract, and assembly_integrate over JSON-RPC 2.0 with persistent in-memory incremental B-rep, component, and STEP caches.\n  --max-cache-mb N       Maximum in-memory cache budget in MiB (default 64)\n  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (unlimited by default)"
+                "Usage: partup mcp [--max-cache-mb N] [--max-import-bytes N]\n\nRun a native zero-dependency stdio MCP server exposing build_verify_render, inspect, diff, docs, crop_image, assembly_contract, assembly_integrate, and scaffold_stubs over JSON-RPC 2.0 with persistent in-memory incremental B-rep, component, and STEP caches.\n  --max-cache-mb N       Maximum in-memory cache budget in MiB (default 64)\n  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (unlimited by default)"
             );
             return Ok(());
         }
         "session" => {
             println!(
-                "Usage: partup session [--socket PATH] [--max-cache-mb N] [--max-import-bytes N]\n\nRun a persistent newline-delimited JSON session over stdin/stdout (operations: build_verify_render, inspect, diff, docs, crop_image, revisions, assembly_contract, assembly_integrate, status, clear_cache, shutdown). Pass --socket PATH to forward requests to a running `partup daemon`.\n  --socket PATH          Forward JSONL requests to a running daemon Unix socket\n  --max-cache-mb N       Maximum in-memory cache budget in MiB (default 64; local stdio mode only)\n  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (local stdio mode only)"
+                "Usage: partup session [--socket PATH] [--max-cache-mb N] [--max-import-bytes N]\n\nRun a persistent newline-delimited JSON session over stdin/stdout (operations: build_verify_render, inspect, diff, docs, crop_image, revisions, assembly_contract, assembly_integrate, scaffold_stubs, status, clear_cache, shutdown). Pass --socket PATH to forward requests to a running `partup daemon`.\n  --socket PATH          Forward JSONL requests to a running daemon Unix socket\n  --max-cache-mb N       Maximum in-memory cache budget in MiB (default 64; local stdio mode only)\n  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (local stdio mode only)"
             );
             return Ok(());
         }
@@ -185,6 +207,8 @@ pub(crate) struct Options {
     pub(crate) watch: bool,
     pub(crate) new_v3: bool,
     pub(crate) new_from: Option<String>,
+    pub(crate) new_stubs: bool,
+    pub(crate) new_wrap: Option<PathBuf>,
     pub(crate) view: Option<partup::RenderView>,
     pub(crate) clips: Vec<partup::ClipPlane>,
     pub(crate) focus_point: Option<[f64; 3]>,
@@ -195,6 +219,7 @@ pub(crate) struct Options {
     pub(crate) render_line_art: bool,
     pub(crate) render_grid: bool,
     pub(crate) render_mm_per_px: Option<f64>,
+    pub(crate) render_explode: Option<f64>,
     pub(crate) render_output: Option<PathBuf>,
     pub(crate) render_outputs: Vec<RenderOutSpec>,
     pub(crate) slices: Option<(partup::ClipAxis, usize)>,
@@ -223,6 +248,7 @@ pub(crate) struct Options {
     pub(crate) input_b: Option<PathBuf>,
     pub(crate) doc_topics: Vec<String>,
     pub(crate) output: Option<PathBuf>,
+    pub(crate) pose: Option<String>,
     pub(crate) overrides: BTreeMap<String, f64>,
 }
 
@@ -315,6 +341,24 @@ fn options() -> Result<CliOutcome, String> {
             }
             if let Some(p) = path {
                 cli_completions::print_param_completions(&p, names_only);
+            }
+            return Ok(CliOutcome::Done);
+        }
+        "__complete-poses" => {
+            let mut path: Option<PathBuf> = None;
+            let mut names_only = false;
+            let mut include_all = false;
+            for arg in args {
+                if arg == "--names-only" {
+                    names_only = true;
+                } else if arg == "--include-all" {
+                    include_all = true;
+                } else if path.is_none() {
+                    path = Some(arg.into());
+                }
+            }
+            if let Some(p) = path {
+                cli_completions::print_pose_completions(&p, names_only, include_all);
             }
             return Ok(CliOutcome::Done);
         }
@@ -422,6 +466,22 @@ fn options() -> Result<CliOutcome, String> {
                 let spec = value.to_str().ok_or("invalid --out value")?;
                 o.render_outputs.push(parse_render_out_spec(spec)?);
             }
+            "--pose"
+                if matches!(
+                    o.cmd.as_str(),
+                    "check" | "build" | "render" | "info" | "inspect" | "audit"
+                ) && o.pose.is_none() =>
+            {
+                let value = take_val("expected pose name after --pose")?;
+                let spec = value.to_str().ok_or("invalid --pose value")?.trim();
+                if spec.is_empty() {
+                    return Err("expected non-empty pose name after --pose".into());
+                }
+                if o.cmd != "check" && spec == "all" {
+                    return Err("--pose all is only supported on check".into());
+                }
+                o.pose = Some(spec.to_owned());
+            }
             "--force"
                 if matches!(o.cmd.as_str(), "new" | "build" | "render" | "heal" | "diff")
                     && !o.force =>
@@ -437,6 +497,14 @@ fn options() -> Result<CliOutcome, String> {
             "--from" if o.cmd == "new" && o.new_from.is_none() => {
                 let value = take_val("expected example name after --from")?;
                 o.new_from = Some(value.into_string().map_err(|_| "invalid example name")?);
+            }
+            "--stubs" if o.cmd == "new" && !o.new_stubs => o.new_stubs = true,
+            "--wrap" if o.cmd == "new" && o.new_wrap.is_none() => {
+                let value = take_val("expected STEP file path after --wrap")?;
+                if value.is_empty() {
+                    return Err("expected non-empty STEP file path after --wrap".into());
+                }
+                o.new_wrap = Some(value.into());
             }
             "--view"
                 if matches!(o.cmd.as_str(), "render" | "build" | "diff") && o.view.is_none() =>
@@ -532,6 +600,23 @@ fn options() -> Result<CliOutcome, String> {
                     })?;
                 o.render_mm_per_px = Some(v);
             }
+            "--explode"
+                if matches!(o.cmd.as_str(), "render" | "build") && o.render_explode.is_none() =>
+            {
+                let value = take_val("expected explode factor in 0..=10 after --explode")?;
+                let spec = value.to_str().ok_or("invalid --explode value")?;
+                let v = spec
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite() && (0.0..=10.0).contains(n))
+                    .ok_or_else(|| {
+                        format!(
+                            "expected finite explode factor within 0..=10 after --explode, got '{spec}'"
+                        )
+                    })?;
+                o.render_explode = Some(if v == 0.0 { 0.0 } else { v });
+            }
             "--near" if o.cmd == "inspect" && o.near_point.is_none() => {
                 let value = take_val("expected X,Y,Z after --near")?;
                 let spec = value.to_str().ok_or("invalid --near coordinates")?;
@@ -609,7 +694,7 @@ fn options() -> Result<CliOutcome, String> {
             }
             "--verify" if o.cmd == "build" && !o.verify => o.verify = true,
             "--max-import-bytes"
-                if !matches!(o.cmd.as_str(), "new" | "completions" | "example" | "docs")
+                if !matches!(o.cmd.as_str(), "completions" | "example" | "docs")
                     && o.max_import_bytes.is_none() =>
             {
                 let value = take_val("expected positive byte count after --max-import-bytes")?;
@@ -722,7 +807,7 @@ fn options() -> Result<CliOutcome, String> {
             "--json"
                 if !matches!(
                     o.cmd.as_str(),
-                    "new" | "completions" | "example" | "mcp" | "session" | "daemon"
+                    "completions" | "example" | "mcp" | "session" | "daemon"
                 ) && !o.json =>
             {
                 o.json = true
@@ -730,7 +815,7 @@ fn options() -> Result<CliOutcome, String> {
             "--compact"
                 if !matches!(
                     o.cmd.as_str(),
-                    "new" | "completions" | "example" | "mcp" | "session" | "daemon"
+                    "completions" | "example" | "mcp" | "session" | "daemon"
                 ) && !o.compact =>
             {
                 o.compact = true;
@@ -810,8 +895,33 @@ fn options() -> Result<CliOutcome, String> {
         return Ok(CliOutcome::Done);
     }
     if o.cmd == "new" {
+        if o.compact && !o.json {
+            return Err("--compact requires --json".into());
+        }
         if o.input.as_os_str().is_empty() {
-            return Err("missing output file path for new (e.g. `partup new bracket.part`)".into());
+            return Err(if o.new_stubs {
+                "missing assembly file path for `partup new --stubs` (e.g. `partup new --stubs sys.asm`)".into()
+            } else {
+                "missing output file path for new (e.g. `partup new bracket.part`)".into()
+            });
+        }
+        if o.new_stubs && o.new_wrap.is_some() {
+            return Err("--stubs cannot be combined with --wrap".into());
+        }
+        if o.new_stubs && o.new_from.is_some() {
+            return Err("--stubs cannot be combined with --from".into());
+        }
+        if o.new_stubs && o.new_v3 {
+            return Err(
+                "--stubs cannot be combined with --v3 (version is inferred from the .asm file)"
+                    .into(),
+            );
+        }
+        if o.new_wrap.is_some() && o.new_from.is_some() {
+            return Err("--wrap cannot be combined with --from".into());
+        }
+        if o.max_import_bytes.is_some() && o.new_wrap.is_none() {
+            return Err("--max-import-bytes on `new` requires --wrap".into());
         }
         if o.new_v3 && o.new_from.is_some() {
             return Err("--v3 cannot be combined with --from".into());
@@ -912,6 +1022,7 @@ fn options() -> Result<CliOutcome, String> {
             || o.render_line_art
             || o.render_grid
             || o.render_mm_per_px.is_some()
+            || o.render_explode.is_some()
             || (o.cmd == "diff" && o.force))
     {
         return Err(format!(
@@ -927,6 +1038,9 @@ fn options() -> Result<CliOutcome, String> {
     if o.cmd == "inspect" {
         if o.inspect_faces && !o.inspect_exact {
             return Err("--faces on inspect requires --exact".into());
+        }
+        if o.inspect_contract && o.pose.is_some() {
+            return Err("--pose cannot be combined with --contract".into());
         }
         if o.inspect_contract
             && (o.inspect.planes
@@ -1007,6 +1121,9 @@ fn options() -> Result<CliOutcome, String> {
             "--min-wall, --min-fillet, and --max-solids on {} require --audit",
             o.cmd
         ));
+    }
+    if o.pose.is_some() && is_step_path(&o.input) {
+        return Err("--pose requires an assembly (.asm) input".into());
     }
     if matches!(
         o.cmd.as_str(),
@@ -1156,6 +1273,24 @@ impl Options {
         }
     }
 
+    pub(crate) fn assembly_options(&self) -> partup::AssemblyOptions {
+        if self.cmd == "check" && self.pose.as_deref() == Some("all") {
+            partup::AssemblyOptions {
+                pose: None,
+                check_all_poses: true,
+                sweep_steps: None,
+                max_import_bytes: self.max_import_bytes,
+            }
+        } else {
+            partup::AssemblyOptions {
+                pose: self.pose.clone(),
+                check_all_poses: false,
+                sweep_steps: None,
+                max_import_bytes: self.max_import_bytes,
+            }
+        }
+    }
+
     pub(crate) fn render_options(&self) -> partup::RenderOptions {
         partup::RenderOptions {
             view: self.view.unwrap_or_default(),
@@ -1166,6 +1301,7 @@ impl Options {
             line_art: self.render_line_art,
             grid: self.render_grid,
             mm_per_px: self.render_mm_per_px,
+            explode: self.render_explode.unwrap_or(0.0),
         }
     }
 
@@ -1179,6 +1315,7 @@ impl Options {
             line_art: self.render_line_art || spec.line_art,
             grid: self.render_grid || spec.grid,
             mm_per_px: self.render_mm_per_px,
+            explode: self.render_explode.unwrap_or(0.0),
         }
     }
 }
@@ -1188,6 +1325,10 @@ pub(crate) struct MassInfo {
     pub(crate) density_kg_m3: Option<f64>,
     pub(crate) mass_g: Option<f64>,
     pub(crate) mass_lb: Option<f64>,
+    pub(crate) center_of_mass_mm: Option<[f64; 3]>,
+    pub(crate) known_mass_g: Option<f64>,
+    pub(crate) known_components: usize,
+    pub(crate) total_components: usize,
 }
 
 const GRAMS_PER_LB: f64 = 453.592_37;
@@ -1211,6 +1352,7 @@ pub(crate) fn mass_from_model(model: &partup::Model, volume_mm3: f64) -> MassInf
                 density_kg_m3: Some(density_kg_m3),
                 mass_g: Some(mass_g),
                 mass_lb: Some(mass_lb),
+                ..MassInfo::default()
             };
         }
     }
@@ -1224,13 +1366,46 @@ pub(crate) fn mass_from_model(model: &partup::Model, volume_mm3: f64) -> MassInf
                 density_kg_m3: None,
                 mass_g: Some(declared_g),
                 mass_lb: Some(mass_lb),
+                ..MassInfo::default()
             };
         }
     }
     MassInfo::default()
 }
 
-fn insert_mass_json(map: &mut serde_json::Map<String, serde_json::Value>, mass: MassInfo) {
+pub(crate) fn mass_from_assembly(assembly: &partup::Assembly) -> MassInfo {
+    if let Some(mass_g) = assembly.mass.mass_g
+        && mass_g.is_finite()
+        && mass_g > 0.0
+    {
+        let mass_lb = mass_g / GRAMS_PER_LB;
+        if mass_lb.is_finite() {
+            return MassInfo {
+                density_kg_m3: None,
+                mass_g: Some(mass_g),
+                mass_lb: Some(mass_lb),
+                center_of_mass_mm: assembly.mass.center_of_mass_mm,
+                known_mass_g: None,
+                known_components: assembly.mass.known_components,
+                total_components: assembly.mass.total_components,
+            };
+        }
+    }
+    if assembly.mass.partial_coverage {
+        return MassInfo {
+            known_mass_g: Some(assembly.mass.known_mass_g),
+            known_components: assembly.mass.known_components,
+            total_components: assembly.mass.total_components,
+            ..MassInfo::default()
+        };
+    }
+    MassInfo::default()
+}
+
+pub(crate) fn insert_mass_json(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+    mass: MassInfo,
+) {
     if let Some(rho) = mass.density_kg_m3 {
         map.insert("density_kg_m3".into(), json!(rho));
     }
@@ -1239,6 +1414,20 @@ fn insert_mass_json(map: &mut serde_json::Map<String, serde_json::Value>, mass: 
     }
     if let Some(lb) = mass.mass_lb {
         map.insert("mass_lb".into(), json!(lb));
+    }
+    if let Some(com) = mass.center_of_mass_mm {
+        map.insert("center_of_mass_mm".into(), json!(com));
+    }
+    if let Some(known_g) = mass.known_mass_g {
+        map.insert(
+            "mass_coverage".into(),
+            json!({
+                "complete": false,
+                "known_components": mass.known_components,
+                "total_components": mass.total_components,
+                "known_mass_g": known_g,
+            }),
+        );
     }
 }
 
@@ -1250,6 +1439,8 @@ struct InfoReport<'a> {
     faces: usize,
     topology: &'a partup::TopologySummary,
     parameters: &'a [Parameter],
+    poses: Option<&'a BTreeMap<String, BTreeMap<String, f64>>>,
+    active_pose: Option<&'a str>,
     pmi: bool,
     slices: Option<(partup::ClipAxis, &'a [partup::CrossSection])>,
     as_json: bool,
@@ -1321,6 +1512,18 @@ fn info(r: InfoReport<'_>) {
             })
         };
         insert_mass_json(payload.as_object_mut().unwrap(), r.mass);
+        if let Some(poses) = r.poses {
+            payload
+                .as_object_mut()
+                .unwrap()
+                .insert("poses".into(), json!(poses));
+        }
+        if let Some(p) = r.active_pose {
+            payload
+                .as_object_mut()
+                .unwrap()
+                .insert("pose".into(), json!(p));
+        }
         if let Some((axis, sections)) = r.slices {
             let map = payload.as_object_mut().unwrap();
             map.insert("slice_axis".into(), json!(axis.as_str()));
@@ -1358,6 +1561,17 @@ fn info(r: InfoReport<'_>) {
         } else {
             println!("  Mass     {mass_g:.3} g ({mass_lb:.4} lb)");
         }
+    } else if let Some(known_g) = r.mass.known_mass_g {
+        println!(
+            "  Mass     incomplete ({}/{} components with density, {known_g:.3} g known)",
+            r.mass.known_components, r.mass.total_components
+        );
+    }
+    if let Some([cx, cy, cz]) = r.mass.center_of_mass_mm {
+        println!("  CoM      [{cx:.3}, {cy:.3}, {cz:.3}] mm");
+    }
+    if let Some(p) = r.active_pose {
+        println!("  Pose     {p}");
     }
     if let Some((axis, sections)) = r.slices {
         let [u_ax, v_ax] = axis.plane_axes();
@@ -1388,6 +1602,19 @@ fn info(r: InfoReport<'_>) {
             p.kind.as_str(),
             p.default
         );
+    }
+    if let Some(poses) = r.poses
+        && !poses.is_empty()
+    {
+        println!("\nPoses (activate with --pose NAME)");
+        for (name, coords) in poses {
+            let axes = coords
+                .iter()
+                .map(|(k, v)| format!("{k}: {v}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!("  {name} = [{axes}]");
+        }
     }
 }
 
@@ -1919,6 +2146,7 @@ pub(crate) fn inspect_payload_json(
 struct InspectPrint<'a> {
     file: &'a Path,
     name: &'a str,
+    pose: Option<&'a str>,
     g: &'a Measurements,
     mass: MassInfo,
     faces: usize,
@@ -1967,6 +2195,7 @@ fn print_inspect(p: &InspectPrint<'_>) {
     let InspectPrint {
         file,
         name,
+        pose,
         g,
         mass,
         faces,
@@ -1984,6 +2213,9 @@ fn print_inspect(p: &InspectPrint<'_>) {
         let mut payload =
             inspect_payload_json(file, name, g, report, warnings, compact, limit, near);
         let map = payload.as_object_mut().unwrap();
+        if let Some(p) = pose {
+            map.insert("pose".into(), json!(p));
+        }
         if include_info {
             map.insert(
                 "info".into(),
@@ -2629,7 +2861,8 @@ impl LoadedInput {
                 let model = c.model();
                 mass_from_model(model, model.measurements().volume)
             }
-            Self::Assembly(_) | Self::Step(_) => MassInfo::default(),
+            Self::Assembly(a) => mass_from_assembly(a),
+            Self::Step(_) => MassInfo::default(),
         }
     }
 
@@ -2734,6 +2967,7 @@ fn load_any(
     path: &Path,
     overrides: &BTreeMap<String, f64>,
     compile_opts: partup::CompileOptions,
+    pose: Option<&str>,
     warnings: &mut Vec<String>,
     quiet_warnings: bool,
 ) -> Result<LoadedInput, Failure> {
@@ -2744,6 +2978,13 @@ fn load_any(
         warnings.push(s.to_owned());
     };
     if is_step_path(path) {
+        if pose.is_some() {
+            return Err(diagnostic(
+                path,
+                "E_USAGE",
+                "--pose is only supported for assembly (.asm) files",
+            ));
+        }
         let bytes = read_step_file(path, compile_opts.max_import_bytes)?;
         let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("step");
         let loaded = partup::load_step(&bytes, name).map_err(|e| diagnostic(path, "E_MODEL", e))?;
@@ -2757,10 +2998,23 @@ fn load_any(
         .map_err(|e| diagnostics::syntax(path, &source, &e, false))?;
     let geometry = |e: partup::Error| diagnostics::model(path, &source, &e);
     if doc.kind == partup::DocumentKind::Assembly {
-        let a = partup::compile_assembly_with_options(&source, path, overrides, compile_opts)
-            .map_err(geometry)?;
+        let asm_opts = partup::AssemblyOptions {
+            pose: pose.map(str::to_owned),
+            check_all_poses: false,
+            sweep_steps: None,
+            max_import_bytes: compile_opts.max_import_bytes,
+        };
+        let a =
+            partup::compile_assembly_pose(&source, path, overrides, &asm_opts).map_err(geometry)?;
         Ok(LoadedInput::Assembly(Box::new(a)))
     } else {
+        if pose.is_some() {
+            return Err(diagnostic(
+                path,
+                "E_USAGE",
+                "--pose is only supported for assembly (.asm) files",
+            ));
+        }
         let part =
             partup::parse(&source).map_err(|e| diagnostics::syntax(path, &source, &e, true))?;
         if !overrides.is_empty() {
@@ -2781,6 +3035,7 @@ mod cli_crop;
 mod cli_docs;
 mod cli_mcp;
 mod cli_session;
+mod cli_stubs;
 mod cli_style;
 #[cfg(feature = "survey")]
 mod cli_survey;
@@ -2919,13 +3174,10 @@ fn run(o: &Options) -> Result<bool, Failure> {
         let geometry = |e: partup::Error| diagnostics::model(&o.input, &source, &e);
         if doc.kind == partup::DocumentKind::Assembly {
             let ao = audit_options_from(o, true);
-            let a = partup::compile_assembly_report_with_options(
-                &source,
-                &o.input,
-                &o.overrides,
-                compile_opts,
-            )
-            .map_err(geometry)?;
+            let asm_opts = o.assembly_options();
+            let a =
+                partup::compile_assembly_pose_report(&source, &o.input, &o.overrides, &asm_opts)
+                    .map_err(geometry)?;
             let report = a.audit(&ao);
             return Ok(cli_audit::print_audit(&cli_audit::AuditView {
                 file: &o.input,
@@ -2938,6 +3190,13 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 as_json: o.json,
                 compact: o.compact,
             }));
+        }
+        if o.pose.is_some() {
+            return Err(diagnostic(
+                &o.input,
+                "E_USAGE",
+                "--pose is only supported for assembly (.asm) files",
+            ));
         }
         let ao = audit_options_from(o, false);
         let part =
@@ -2990,7 +3249,14 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 partup::survey_step_bytes_part(&bytes, name, o.part_index)
                     .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?
             } else {
-                let loaded = load_any(&o.input, &o.overrides, compile_opts, &mut warnings, true)?;
+                let loaded = load_any(
+                    &o.input,
+                    &o.overrides,
+                    compile_opts,
+                    None,
+                    &mut warnings,
+                    true,
+                )?;
                 let bytes = loaded
                     .step_bytes()
                     .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?;
@@ -3010,8 +3276,22 @@ fn run(o: &Options) -> Result<bool, Failure> {
             .as_ref()
             .map(|p| output::Pending::new(p, &o.input, o.force))
             .transpose()?;
-        let a = load_any(&o.input, &o.overrides, compile_opts, &mut warnings, o.json)?;
-        let b = load_any(b_path, &o.overrides, compile_opts, &mut warnings, o.json)?;
+        let a = load_any(
+            &o.input,
+            &o.overrides,
+            compile_opts,
+            None,
+            &mut warnings,
+            o.json,
+        )?;
+        let b = load_any(
+            b_path,
+            &o.overrides,
+            compile_opts,
+            None,
+            &mut warnings,
+            o.json,
+        )?;
         let diff = partup::diff_solids(a.as_solid_ref(), b.as_solid_ref())
             .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?;
         if let Some(pending) = render_pending {
@@ -3093,10 +3373,11 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 println!("{payload}");
             } else {
                 println!(
-                    "Assembly contract: {} ({} components, {} joints, {} checks)",
+                    "Assembly contract: {} ({} components, {} joints, {} poses, {} checks)",
                     contract.name,
                     contract.components.len(),
                     contract.joints.len(),
+                    contract.poses.len(),
                     contract.checks.len()
                 );
                 for c in &contract.components {
@@ -3113,11 +3394,22 @@ fn run(o: &Options) -> Result<bool, Failure> {
                         }
                     );
                 }
+                if !contract.poses.is_empty() {
+                    let names: Vec<&str> = contract.poses.keys().map(String::as_str).collect();
+                    println!("  poses: [{}]", names.join(", "));
+                }
             }
             return Ok(true);
         }
         let mut warnings = Vec::new();
-        let loaded = load_any(&o.input, &o.overrides, compile_opts, &mut warnings, o.json)?;
+        let loaded = load_any(
+            &o.input,
+            &o.overrides,
+            compile_opts,
+            o.pose.as_deref(),
+            &mut warnings,
+            o.json,
+        )?;
         if o.inspect_exact {
             let (pt, radius) = o
                 .inspect
@@ -3138,6 +3430,9 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 );
                 if let Some(map) = payload.as_object_mut() {
                     map.insert("command".into(), serde_json::json!("inspect"));
+                    if let Some(ref p) = o.pose {
+                        map.insert("pose".into(), serde_json::json!(p));
+                    }
                 }
                 println!("{payload}");
             } else {
@@ -3214,6 +3509,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
         print_inspect(&InspectPrint {
             file: &o.input,
             name: loaded.name(),
+            pose: o.pose.as_deref(),
             g: &g,
             mass,
             faces,
@@ -3369,6 +3665,8 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 faces: loaded.faces(),
                 topology: &topology,
                 parameters: &[],
+                poses: None,
+                active_pose: None,
                 pmi: false,
                 slices: sliced.as_ref().map(|(ax, s)| (*ax, s.as_slice())),
                 as_json: o.json,
@@ -3456,6 +3754,9 @@ fn run(o: &Options) -> Result<bool, Failure> {
             if let Some(mpp) = ro.mm_per_px {
                 map.insert("mm_per_px".into(), json!(mpp));
             }
+            if ro.explode > 0.0 {
+                map.insert("explode".into(), json!(ro.explode));
+            }
             if o.info {
                 map.insert(
                     "info".into(),
@@ -3526,6 +3827,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
         watertight: bool,
     }
     let mut design_checks: Vec<partup::CheckResult> = Vec::new();
+    let mut assembly_collisions: Vec<partup::CollisionPair> = Vec::new();
     let mut audit_report: Option<partup::AuditReport> = None;
     let mut valid_step: Option<bool> = None;
     let mut verify_errors: Vec<serde_json::Value> = Vec::new();
@@ -3537,21 +3839,18 @@ fn run(o: &Options) -> Result<bool, Failure> {
             return Err(diagnostic(
                 &o.input,
                 "E_EXPORT",
-                "assembly export supports the declared pose and AP214 only",
+                "assembly export supports AP214 only",
             ));
         }
+        let asm_opts = o.assembly_options();
         let a = if o.cmd == "check" {
-            partup::compile_assembly_report_with_options(
-                &source,
-                &o.input,
-                &o.overrides,
-                compile_opts,
-            )
-            .map_err(geometry)?
+            partup::compile_assembly_pose_report(&source, &o.input, &o.overrides, &asm_opts)
+                .map_err(geometry)?
         } else {
-            partup::compile_assembly_with_options(&source, &o.input, &o.overrides, compile_opts)
+            partup::compile_assembly_pose(&source, &o.input, &o.overrides, &asm_opts)
                 .map_err(geometry)?
         };
+        assembly_collisions = a.collisions.clone();
         if a.uses_facets {
             warn(facets)
         }
@@ -3599,11 +3898,13 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 version: Some(a.version),
                 name: &a.name,
                 measurements: &a.measurements,
-                mass: MassInfo::default(),
+                mass: mass_from_assembly(&a),
                 faces: a.faces,
                 topology: &topology,
                 parameters: &a.parameters,
-                pmi: false,
+                poses: Some(&a.poses),
+                active_pose: a.active_pose.as_deref(),
+                pmi: a.has_component_pmi,
                 slices: sliced.as_ref().map(|(ax, s)| (*ax, s.as_slice())),
                 as_json: o.json,
                 compact: o.compact,
@@ -3622,10 +3923,19 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 audit_report = Some(a.audit(&audit_options_from(o, true)));
             }
         } else if let Some(mut out) = primary_output.take() {
-            warn(
-                "exporting all solids in the declared pose without assembly hierarchy, joints or metadata",
-            );
             if o.primary_format() == BuildFormat::Stl {
+                if let Some(ref p) = a.active_pose {
+                    warn(&format!(
+                        "exporting all solids in pose '{p}' without assembly hierarchy, joints or metadata"
+                    ));
+                } else {
+                    warn(
+                        "exporting all solids in the declared pose without assembly hierarchy, joints or metadata",
+                    );
+                }
+                if a.has_component_pmi {
+                    warn(partup::COMPONENT_PMI_EXPORT_WARNING);
+                }
                 let stl_exp = if !render_targets.is_empty() && stl_opts.mesh_tol_mm.is_none() {
                     let preview = a.prepare_preview().map_err(render_err)?;
                     let preview_warns = stage_views(&preview, &mut render_targets, &mut warn)?;
@@ -3665,6 +3975,18 @@ fn run(o: &Options) -> Result<bool, Failure> {
                     watertight: stl_exp.watertight,
                 });
             } else {
+                if let Some(ref p) = a.active_pose {
+                    warn(&format!(
+                        "exporting assembly in pose '{p}' without joint kinematics or manufacturing metadata"
+                    ));
+                } else {
+                    warn(
+                        "exporting assembly in the declared pose without joint kinematics or manufacturing metadata",
+                    );
+                }
+                if a.has_component_pmi {
+                    warn(partup::COMPONENT_PMI_EXPORT_WARNING);
+                }
                 let step_data = a.export_step().map_err(export)?;
                 out.stage(step_data.as_bytes())?;
                 let stl_exp = if stl_pending.is_some()
@@ -3741,15 +4063,23 @@ fn run(o: &Options) -> Result<bool, Failure> {
             }
         }
         let topology = a.topology();
+        let asm_mass = mass_from_assembly(&a);
         (
             a.name,
             a.measurements,
-            MassInfo::default(),
+            asm_mass,
             a.faces,
             a.version,
             topology,
         )
     } else {
+        if o.pose.is_some() {
+            return Err(diagnostic(
+                &o.input,
+                "E_USAGE",
+                "--pose is only supported for assembly (.asm) files",
+            ));
+        }
         let part =
             partup::parse(&source).map_err(|e| diagnostics::syntax(&o.input, &source, &e, true))?;
         if o.cmd != "info" && !o.overrides.is_empty() {
@@ -3820,6 +4150,8 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 faces: model.topology.face_count,
                 topology: &topology,
                 parameters: &model.parameters,
+                poses: None,
+                active_pose: None,
                 pmi: !model.pmi.is_empty(),
                 slices: sliced.as_ref().map(|(ax, s)| (*ax, s.as_slice())),
                 as_json: o.json,
@@ -4034,6 +4366,26 @@ fn run(o: &Options) -> Result<bool, Failure> {
         };
         let map = payload.as_object_mut().unwrap();
         insert_mass_json(map, mass);
+        if let Some(ref p) = o.pose {
+            map.insert("pose".into(), json!(p));
+        }
+        if !assembly_collisions.is_empty() {
+            map.insert(
+                "collisions".into(),
+                json!(
+                    assembly_collisions
+                        .iter()
+                        .map(|c| json!({
+                            "a": c.a,
+                            "b": c.b,
+                            "overlap_bbox_min_mm": c.overlap_bbox_min_mm,
+                            "overlap_bbox_max_mm": c.overlap_bbox_max_mm,
+                            "location_mm": c.location_mm,
+                        }))
+                        .collect::<Vec<_>>()
+                ),
+            );
+        }
         if let Some(vs) = valid_step {
             map.insert("valid_step".into(), json!(vs));
         }
@@ -4115,6 +4467,9 @@ fn run(o: &Options) -> Result<bool, Failure> {
             }
             if let Some(mpp) = ro.mm_per_px {
                 map.insert("mm_per_px".into(), json!(mpp));
+            }
+            if ro.explode > 0.0 {
+                map.insert("explode".into(), json!(ro.explode));
             }
         }
         println!("{payload}");
@@ -4227,6 +4582,9 @@ fn run(o: &Options) -> Result<bool, Failure> {
         if let (Some(mass_g), Some(mass_lb)) = (mass.mass_g, mass.mass_lb) {
             println!("mass: {mass_g:.3} g ({mass_lb:.4} lb)");
         }
+        if let Some([cx, cy, cz]) = mass.center_of_mass_mm {
+            println!("center_of_mass: [{cx:.3}, {cy:.3}, {cz:.3}] mm");
+        }
         cli_audit::print_checks_human(&design_checks, Some(&source));
         if !checks_ok {
             for d in &all_errors {
@@ -4283,17 +4641,40 @@ fn main() -> ExitCode {
         }
     };
     if o.cmd == "new" {
-        return match cli_watch::run_new(
-            &o.input,
-            o.new_v3,
-            o.new_from.as_deref(),
-            EXAMPLES,
-            o.force,
-        ) {
+        let res = if o.new_stubs {
+            cli_stubs::run_new_stubs(&o.input, o.force, o.json, o.compact, o.max_import_bytes)
+        } else if let Some(ref step_path) = o.new_wrap {
+            cli_stubs::run_new_wrap(
+                &o.input,
+                step_path,
+                o.new_v3,
+                o.force,
+                o.json,
+                o.compact,
+                o.max_import_bytes,
+            )
+        } else {
+            cli_watch::run_new(
+                &o.input,
+                o.new_v3,
+                o.new_from.as_deref(),
+                EXAMPLES,
+                o.force,
+                o.json,
+            )
+        };
+        return match res {
             Ok(()) => ExitCode::SUCCESS,
             Err(errors) => {
-                for d in errors {
-                    diagnostics::print_error_human(&d);
+                if o.json {
+                    println!(
+                        "{}",
+                        json!({"ok":false,"command":"new","file":o.input.to_string_lossy(),"errors":errors,"warnings":[]})
+                    );
+                } else {
+                    for d in errors {
+                        diagnostics::print_error_human(&d);
+                    }
                 }
                 ExitCode::FAILURE
             }

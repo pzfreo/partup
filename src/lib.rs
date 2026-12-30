@@ -25,12 +25,14 @@ mod parser;
 mod step;
 mod stl;
 pub use assembly::{
-    Assembly, AssemblyBaseline, AssemblyContract, AssemblyIntegrationReport, CheckContract,
-    CollisionPair, ComponentCache, ComponentContract, ComponentOverride, ContractParameter,
-    FrameDrift, InterfaceChange, JointContract, PlacedComponentInfo, Relationship,
-    compile_assembly, compile_assembly_report, compile_assembly_report_with_options,
-    compile_assembly_with, compile_assembly_with_options, inspect_assembly_contract,
-    integrate_assembly, is_assembly, validate_override_key,
+    Assembly, AssemblyBaseline, AssemblyContract, AssemblyIntegrationReport, AssemblyMass,
+    AssemblyOptions, COMPONENT_PMI_EXPORT_WARNING, CheckContract, CollisionPair, ComponentCache,
+    ComponentContract, ComponentMass, ComponentOverride, ContractParameter, FrameDrift,
+    InterfaceChange, JointContract, PassedParameter, PlacedComponentInfo, Relationship,
+    compile_assembly, compile_assembly_pose, compile_assembly_pose_report, compile_assembly_report,
+    compile_assembly_report_with_options, compile_assembly_with, compile_assembly_with_options,
+    inspect_assembly_contract, inspect_assembly_poses, integrate_assembly,
+    integrate_assembly_with_options, is_assembly, validate_override_key,
 };
 pub use audit::{
     AuditOptions, AuditReport, AuditSeverity, AuditWarning, SolidTopology, TopologySummary,

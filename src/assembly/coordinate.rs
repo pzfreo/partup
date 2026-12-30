@@ -2,8 +2,12 @@
 //! in-memory revision overrides, and selective spatial/interface validation (#256).
 
 use super::{
-    Assembly, Check, Frame, Frames, Instance, Loader, Plan, Relationship, Relationships, Use, arr,
-    inherit, parse, v,
+    Assembly, AssemblyOptions, Check, Frame, Frames, Instance, LeafPart, Loader, PlacementStep,
+    Plan, PreparedAssembly, PrototypeKey, Relationship, Relationships, Use, arr,
+    bounded_driver_axes, canonical_overrides_key, check_clearance, collect_placed_leaves,
+    finalize_prototypes_and_instances, format_collisions_detail, format_sweep_spec, inherit,
+    lookup_pose_overrides, mech_audit, mirror_instance_leaves, overlap_box, parse,
+    push_unique_collisions, resolve_clearance_leaves, resolve_joint_coordinates, v,
 };
 use crate::ast::{BindingKind, Part, PartRef, Profile, Statement};
 use crate::eval::{
@@ -13,14 +17,13 @@ use crate::ir::{CheckResult, Measurements, Parameter, ParameterType, Plane};
 use crate::{CompileOptions, Compiled, Error, Result};
 use springrep::{
     geom::Surface,
-    math::{Aabb, Vec3},
+    math::{Aabb, Transform, Vec3},
     measure,
     overlap::{Meeting, between},
     topo::Brep,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt::Write as _,
     fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -104,6 +107,16 @@ pub struct ContractParameter {
     pub label: String,
 }
 
+/// Typed argument passed to a component `use` declaration in an assembly.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PassedParameter {
+    pub name: String,
+    pub kind: ParameterType,
+    pub value: f64,
+    /// True when the assembly expression carried an explicit unit or typed parameter dimension.
+    pub explicit_type: bool,
+}
+
 /// Joint connection summary in an [`AssemblyContract`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct JointContract {
@@ -139,6 +152,8 @@ pub struct ComponentContract {
     pub source_hash: Option<String>,
     pub overridden: bool,
     pub passed_parameters: Vec<String>,
+    /// Evaluated argument types and values passed to this `use` declaration.
+    pub passed_parameter_values: Vec<PassedParameter>,
     pub published_parameters: Vec<ContractParameter>,
     /// Exact frame names required on this component by assembly joints and `pin_slot` relationships.
     pub required_frames: Vec<String>,
@@ -161,6 +176,7 @@ pub struct AssemblyContract {
     pub version: crate::LanguageVersion,
     pub parameters: Vec<Parameter>,
     pub assembly_frames: Vec<String>,
+    pub poses: BTreeMap<String, BTreeMap<String, f64>>,
     pub components: Vec<ComponentContract>,
     pub joints: Vec<JointContract>,
     pub checks: Vec<CheckContract>,
@@ -356,12 +372,36 @@ impl ComponentCache {
     }
 }
 
+fn brep_approx_bytes(b: &Brep) -> usize {
+    let faces = b.face_ids().count();
+    let edges = b.edge_ids().count();
+    let verts = b.vertex_ids().count();
+    faces * 1024 + edges * 256 + verts * 128
+}
+
 fn estimate_instance_bytes(inst: &Instance) -> usize {
-    let faces = inst.solid.face_ids().count();
-    let edges = inst.solid.edge_ids().count();
-    let verts = inst.solid.vertex_ids().count();
+    let mut total = brep_approx_bytes(&inst.solid);
     let frames = inst.frames.len() + inst.sets.values().map(Vec::len).sum::<usize>();
-    (faces * 1024 + edges * 256 + verts * 128 + frames * 96).max(4096)
+    total += frames * 96;
+    for leaf_body in inst.leaves.values() {
+        total += brep_approx_bytes(leaf_body);
+    }
+    let mut seen_protos = BTreeSet::new();
+    for leaf in &inst.placed_parts {
+        let ptr = Arc::as_ptr(&leaf.proto_solid) as usize;
+        if seen_protos.insert(ptr) {
+            total += brep_approx_bytes(&leaf.proto_solid);
+        }
+        if let Some(ref ps) = leaf.placed_solid {
+            total += brep_approx_bytes(ps);
+        }
+    }
+    for mech_body in inst.mech.solids.values() {
+        total += brep_approx_bytes(mech_body);
+    }
+    total += inst.mech.joints.len() * 128;
+    total += inst.mass_entries.len() * 96;
+    total.max(4096)
 }
 
 fn mirror_tag(plane: Option<Plane>) -> Option<u8> {
@@ -385,19 +425,11 @@ fn norm_zero(x: f64) -> f64 {
 }
 
 fn canonical_params_key(params: &Overrides) -> String {
-    let mut out = String::new();
-    for (k, v) in params {
-        let _ = write!(out, "{k}={v:?};");
-    }
-    out
+    canonical_overrides_key(params)
 }
 
 fn canonical_numeric_params_key(overrides: &BTreeMap<String, f64>) -> String {
-    let mut out = String::new();
-    for (k, &v) in overrides {
-        let _ = write!(out, "{k}={:?};", norm_zero(v));
-    }
-    out
+    canonical_overrides_key(&numeric_overrides(overrides))
 }
 
 fn transform_has_import(tr: &crate::ast::Transform) -> bool {
@@ -647,12 +679,17 @@ pub fn inspect_assembly_contract(
     let has_no_collisions = plan
         .checks
         .iter()
-        .any(|c| matches!(c, Check::NoCollisions(_)));
+        .any(|c| matches!(c, Check::NoCollisions(_) | Check::NoCollisionsSweep { .. }));
     for c in &plan.checks {
         match c {
             Check::NoCollisions(_) => checks.push(CheckContract {
                 kind: "no_collisions".into(),
                 components: Vec::new(),
+                min_mm: None,
+            }),
+            Check::NoCollisionsSweep { axes, .. } => checks.push(CheckContract {
+                kind: "no_collisions_sweep".into(),
+                components: axes.iter().map(|a| a.axis.clone()).collect(),
                 min_mm: None,
             }),
             Check::Clearance(a, b, min, _) => {
@@ -811,6 +848,20 @@ pub fn inspect_assembly_contract(
             referenced_by_checks.insert(0, "no_collisions()".into());
         }
 
+        let passed_parameter_values: Vec<PassedParameter> = u
+            .params
+            .iter()
+            .map(|(name, val)| {
+                let (kind, value, explicit_type) = val.inferred_parameter();
+                PassedParameter {
+                    name: name.clone(),
+                    kind,
+                    value,
+                    explicit_type,
+                }
+            })
+            .collect();
+
         components.push(ComponentContract {
             id: u.id.clone(),
             file: u.file.clone(),
@@ -820,6 +871,7 @@ pub fn inspect_assembly_contract(
             source_hash,
             overridden,
             passed_parameters: u.params.keys().cloned().collect(),
+            passed_parameter_values,
             published_parameters,
             required_frames: required,
             published_frames,
@@ -851,6 +903,7 @@ pub fn inspect_assembly_contract(
         version: plan.version,
         parameters: plan.parameters,
         assembly_frames,
+        poses: plan.poses,
         components,
         joints,
         checks,
@@ -936,7 +989,7 @@ impl CachedLoader<'_> {
         let mut effective_params_key = canonical_params_key(&u.params);
         let mut result_id = None;
         let cache_key = ComponentCacheKey {
-            scope: scope_key,
+            scope: scope_key.clone(),
             source_hash: source_hash.clone(),
             params_key: effective_params_key.clone(),
             mirror,
@@ -964,19 +1017,42 @@ impl CachedLoader<'_> {
             && let Some(compiled) = &ov.compiled
             && u.params.is_empty()
         {
-            if !compiled.model().pmi.is_empty() {
-                return Err(Error::model("cannot flatten component PMI").with_file(&u.file));
-            }
             result_id = ov.result_id.clone();
             effective_params_key = canonical_numeric_params_key(&ov.compiled_overrides);
             let m = compiled.model();
+            let solid = compiled.solid().clone();
+            let color = m
+                .metadata
+                .color
+                .as_deref()
+                .and_then(crate::render::parse_color_rgb);
+            let leaf = LeafPart {
+                rel_id: String::new(),
+                proto_key: PrototypeKey {
+                    source_key: format!("{scope_key}:{source_hash}"),
+                    params_key: effective_params_key.clone(),
+                    mirrors: Vec::new(),
+                },
+                proto_name: m.name.clone(),
+                proto_solid: Arc::new(solid.clone()),
+                color,
+                transform: Transform::IDENTITY,
+                placed_solid: None,
+                joint_axis: None,
+            };
+            let entry = mech_audit::component_mass_from_part(m, &solid);
             let inst = Instance {
                 relationships: Relationships::new(),
                 uses_facets: m.uses_facets(),
-                solid: compiled.solid().clone(),
+                has_component_pmi: !m.pmi.is_empty(),
+                solid,
+                leaves: BTreeMap::new(),
                 frames: m.frames.clone(),
                 sets: m.frame_sets.clone(),
                 checks: Vec::new(),
+                placed_parts: vec![leaf],
+                mass_entries: vec![entry],
+                mech: mech_audit::MechAuditData::default(),
             };
             (apply_mirror_and_sets(inst, u.mirror, &u.file)?, true, false)
         } else if let Some(cached) = self.cache.get(&cache_key) {
@@ -998,20 +1074,40 @@ impl CachedLoader<'_> {
                         e.in_file(&u.file, &text)
                     },
                 )?;
-            if !compiled.model().pmi.is_empty() {
-                if !overridden {
-                    self.stack.remove(&virtual_path);
-                }
-                return Err(Error::model("cannot flatten component PMI").with_file(&u.file));
-            }
+            let has_component_pmi = !compiled.model().pmi.is_empty();
             let (m, solid) = compiled.into_parts();
+            let color = m
+                .metadata
+                .color
+                .as_deref()
+                .and_then(crate::render::parse_color_rgb);
+            let leaf = LeafPart {
+                rel_id: String::new(),
+                proto_key: PrototypeKey {
+                    source_key: format!("{scope_key}:{source_hash}"),
+                    params_key: effective_params_key.clone(),
+                    mirrors: Vec::new(),
+                },
+                proto_name: m.name.clone(),
+                proto_solid: Arc::new(solid.clone()),
+                color,
+                transform: Transform::IDENTITY,
+                placed_solid: None,
+                joint_axis: None,
+            };
+            let entry = mech_audit::component_mass_from_part(&m, &solid);
             let inst = Instance {
                 relationships: Relationships::new(),
                 uses_facets: m.uses_facets(),
+                has_component_pmi,
                 solid,
+                leaves: BTreeMap::new(),
                 frames: m.frames,
                 sets: m.frame_sets,
                 checks: Vec::new(),
+                placed_parts: vec![leaf],
+                mass_entries: vec![entry],
+                mech: mech_audit::MechAuditData::default(),
             };
             let inst = apply_mirror_and_sets(inst, u.mirror, &u.file)?;
             if !has_deps {
@@ -1059,17 +1155,19 @@ fn apply_mirror_and_sets(
     if let Some(plane) = mirror {
         let n = v(plane.world([0., 0.], 1.));
         let reflect = |p: [f64; 3]| arr(v(p) - n * (2. * v(p).dot(n)));
+        let refl_matrix = [
+            reflect([1., 0., 0.]),
+            reflect([0., 1., 0.]),
+            reflect([0., 0., 1.]),
+        ];
         result
             .solid
-            .transform_similar(
-                [
-                    reflect([1., 0., 0.]),
-                    reflect([0., 1., 0.]),
-                    reflect([0., 0., 1.]),
-                ],
-                Vec3::ZERO,
-            )
+            .transform_similar(refl_matrix, Vec3::ZERO)
             .map_err(|e| Error::kernel(e.to_string()).with_file(file))?;
+        for leaf in result.leaves.values_mut() {
+            leaf.transform_similar(refl_matrix, Vec3::ZERO)
+                .map_err(|e| Error::kernel(e.to_string()).with_file(file))?;
+        }
         for f in result
             .frames
             .values_mut()
@@ -1079,6 +1177,9 @@ fn apply_mirror_and_sets(
             f.x = reflect(f.x);
             f.z = reflect(f.z);
         }
+        mirror_instance_leaves(&mut result, plane, file)?;
+        mech_audit::transform_mass_entries(&mut result.mass_entries, reflect);
+        result.mech.mirror(refl_matrix, reflect, file)?;
     }
     for (key, group) in &result.sets {
         for (i, f) in group.iter().enumerate() {
@@ -1097,23 +1198,8 @@ fn boxes_overlap_with_margin(a: &Aabb, b: &Aabb, margin: f64) -> bool {
         && b.max.z + margin >= a.min.z
 }
 
-fn overlap_box(a: &Aabb, b: &Aabb) -> ([f64; 3], [f64; 3], [f64; 3]) {
-    let lo = [
-        a.min.x.max(b.min.x),
-        a.min.y.max(b.min.y),
-        a.min.z.max(b.min.z),
-    ];
-    let hi = [
-        a.max.x.min(b.max.x),
-        a.max.y.min(b.max.y),
-        a.max.z.min(b.max.z),
-    ];
-    let mid = [
-        0.5 * (lo[0] + hi[0]),
-        0.5 * (lo[1] + hi[1]),
-        0.5 * (lo[2] + hi[2]),
-    ];
-    (lo, hi, mid)
+fn root_of_leaf(id: &str) -> &str {
+    id.split('.').next().unwrap_or(id)
 }
 
 fn ordered_pair(a: &str, b: &str) -> (String, String) {
@@ -1167,6 +1253,33 @@ pub fn integrate_assembly(
     cache: &mut ComponentCache,
     options: CompileOptions,
 ) -> Result<AssemblyIntegrationReport> {
+    let asm_options = AssemblyOptions {
+        max_import_bytes: options.max_import_bytes,
+        ..Default::default()
+    };
+    integrate_assembly_with_options(
+        source,
+        path,
+        overrides,
+        component_overrides,
+        baseline,
+        cache,
+        &asm_options,
+    )
+}
+
+/// Integrate an assembly with explicit [`AssemblyOptions`] (named pose activation,
+/// `check_all_poses`, or `sweep_steps`) in addition to component overrides, caching,
+/// and selective baseline validation.
+pub fn integrate_assembly_with_options(
+    source: &str,
+    path: &Path,
+    overrides: &BTreeMap<String, f64>,
+    component_overrides: &BTreeMap<String, ComponentOverride>,
+    baseline: Option<&AssemblyBaseline>,
+    cache: &mut ComponentCache,
+    asm_options: &AssemblyOptions,
+) -> Result<AssemblyIntegrationReport> {
     for key in component_overrides.keys() {
         validate_override_key(key)?;
     }
@@ -1177,7 +1290,7 @@ pub fn integrate_assembly(
         component_overrides,
         baseline,
         cache,
-        options.max_import_bytes,
+        asm_options,
     )
     .map_err(|e| e.resolve_byte(source))
 }
@@ -1189,11 +1302,19 @@ fn integrate_assembly_inner(
     component_overrides: &BTreeMap<String, ComponentOverride>,
     baseline: Option<&AssemblyBaseline>,
     cache: &mut ComponentCache,
-    max_import_bytes: Option<u64>,
+    asm_options: &AssemblyOptions,
 ) -> Result<AssemblyIntegrationReport> {
     let plan = parse(source, &numeric_overrides(overrides))?;
+    let active_overrides = lookup_pose_overrides(&plan.poses, asm_options.pose.as_deref())?;
+    let active_resolved = resolve_joint_coordinates(
+        &plan.joints,
+        &active_overrides,
+        asm_options.pose.as_deref(),
+        None,
+    )?;
     let version = plan.version;
     let parameters = plan.parameters.clone();
+    let poses = plan.poses.clone();
     let name = plan.name.clone();
     let req_frames = collect_required_frames_per_component(&plan);
     let joint_links: Vec<(Option<String>, String)> = plan
@@ -1213,12 +1334,19 @@ fn integrate_assembly_inner(
         })
         .collect();
 
+    let need_repose = asm_options.check_all_poses
+        || asm_options.sweep_steps.is_some()
+        || plan
+            .checks
+            .iter()
+            .any(|c| matches!(c, Check::NoCollisionsSweep { .. }));
+
     let (root, stack) = resolve_root_and_stack(path)?;
     let mut loader = CachedLoader {
         root: &root,
         stack,
         remaining: 128,
-        max_import_bytes,
+        max_import_bytes: asm_options.max_import_bytes,
         component_overrides,
         used_overrides: BTreeSet::new(),
         cache,
@@ -1229,23 +1357,28 @@ fn integrate_assembly_inner(
     let mut relationships = Relationships::new();
     let mut placed: BTreeMap<String, Brep> = BTreeMap::new();
     let mut placed_boxes: BTreeMap<String, Aabb> = BTreeMap::new();
+    let mut leaves: BTreeMap<String, Brep> = BTreeMap::new();
+    let mut leaf_boxes: BTreeMap<String, Aabb> = BTreeMap::new();
     let mut placed_info: BTreeMap<String, PlacedComponentInfo> = BTreeMap::new();
-    let mut frames = plan.frames;
+    let mut mass_entries = Vec::new();
+    let mut mech = mech_audit::MechAuditData::default();
+    let mut frames = plan.frames.clone();
     let mut sets = BTreeMap::<String, Vec<Frame>>::new();
     let mut solid = Brep::new();
+    let mut placed_parts = Vec::new();
     let mut joints = BTreeMap::new();
-    for j in plan.joints {
+    for j in &plan.joints {
         let j_span = j.span;
         let (id, _) = j
             .child
             .split_once('.')
             .ok_or_else(|| Error::model("expected child.frame").with_byte(j_span))?;
-        if joints.insert(id.to_string(), j).is_some() {
+        if joints.insert(id.to_string(), j.clone()).is_some() {
             return Err(Error::model("multiple joints drive a component").with_byte(j_span));
         }
     }
     let mut pending = vec![];
-    for u in plan.uses {
+    for u in &plan.uses {
         if u.copies == 0 {
             joints.remove(&u.id);
             continue;
@@ -1261,12 +1394,14 @@ fn integrate_assembly_inner(
                 pending.push(item);
             }
         } else {
-            pending.push(u);
+            pending.push(u.clone());
         }
     }
 
     let mut grounded = false;
     let mut uses_facets = false;
+    let mut has_component_pmi = false;
+    let mut proto_steps: Vec<PlacementStep> = Vec::new();
     while !pending.is_empty() {
         let i = pending
             .iter()
@@ -1284,12 +1419,18 @@ fn integrate_assembly_inner(
         let u = pending.remove(i);
         let mut loaded = loader.load(&u)?;
         uses_facets |= loaded.instance.uses_facets;
+        has_component_pmi |= loaded.instance.has_component_pmi;
+        let saved_proto = need_repose.then(|| loaded.instance.clone());
         if let Some(j) = joints.remove(&u.id) {
-            let key = j.child.split_once('.').unwrap().1;
+            let (angle, travel) = active_resolved
+                .get(&j.name)
+                .copied()
+                .unwrap_or((j.angle, j.travel));
+            let key = j.child.split_once('.').unwrap().1.to_owned();
             let source_frame = loaded
                 .instance
                 .frames
-                .get(key)
+                .get(&key)
                 .ok_or_else(|| {
                     Error::model(format!("unknown frame {}", j.child)).with_byte(j.span)
                 })?
@@ -1298,19 +1439,38 @@ fn integrate_assembly_inner(
                 if targets.len() != u.copies {
                     return Err(Error::model("wrong number of copies for joint").with_byte(j.span));
                 }
+                if let Some(proto) = saved_proto {
+                    proto_steps.push(PlacementStep::FrameSetCopies {
+                        id: u.id.clone(),
+                        joint: j.clone(),
+                        source_key: key.clone(),
+                        proto,
+                    });
+                }
                 for (idx, target) in targets.iter().enumerate() {
                     let mut copy = loaded.instance.clone();
-                    copy.place(&source_frame, target, &j)
+                    copy.place_at(&source_frame, target, &j, angle, travel)
                         .map_err(|e| e.with_byte(j.span))?;
                     let copy_id = format!("{}[{idx}]", u.id);
                     let bb = measure::bbox(&copy.solid);
                     let world_frames = copy.frames.clone();
-                    for (fk, f) in copy.frames {
+                    for (fk, f) in copy.frames.clone() {
                         frames.insert(format!("{copy_id}.{fk}"), f);
                     }
                     components.insert(copy_id.clone());
+                    copy.insert_leaves_into(&copy_id, &mut leaves);
                     inherit(&mut relationships, &copy_id, copy.relationships);
+                    mass_entries
+                        .extend(mech_audit::prefix_mass_entries(copy.mass_entries, &copy_id));
+                    mech.record_joint(&j, target, &copy_id, format!("{}[{idx}]", j.name), travel);
+                    mech.insert_component(&copy_id, &copy.solid, copy.mech);
                     solid.append(&copy.solid);
+                    collect_placed_leaves(
+                        &mut placed_parts,
+                        &copy_id,
+                        copy.placed_parts,
+                        &copy.solid,
+                    );
                     placed_boxes.insert(copy_id.clone(), bb);
                     placed.insert(copy_id.clone(), copy.solid);
                     placed_info.insert(
@@ -1338,25 +1498,57 @@ fn integrate_assembly_inner(
             if u.copies != 1 {
                 return Err(Error::model("copies require a frame set").with_byte(u.span));
             }
+            if let Some(proto) = saved_proto {
+                proto_steps.push(PlacementStep::Single {
+                    id: u.id.clone(),
+                    joint: Some(j.clone()),
+                    source_key: Some(key.clone()),
+                    proto,
+                });
+            }
+            let parent_frame = frames[&j.parent].clone();
             loaded
                 .instance
-                .place(&source_frame, &frames[&j.parent], &j)
+                .place_at(&source_frame, &parent_frame, &j, angle, travel)
                 .map_err(|e| e.with_byte(j.span))?;
-        } else if u.copies != 1 {
-            return Err(Error::model("copies require a parent joint").with_byte(u.span));
+            mech.record_joint(&j, &parent_frame, &u.id, j.name.clone(), travel);
+        } else {
+            if u.copies != 1 {
+                return Err(Error::model("copies require a parent joint").with_byte(u.span));
+            }
+            if let Some(proto) = saved_proto {
+                proto_steps.push(PlacementStep::Single {
+                    id: u.id.clone(),
+                    joint: None,
+                    source_key: None,
+                    proto,
+                });
+            }
         }
         grounded = true;
         let bb = measure::bbox(&loaded.instance.solid);
         let world_frames = loaded.instance.frames.clone();
-        for (k, f) in loaded.instance.frames {
+        for (k, f) in loaded.instance.frames.clone() {
             frames.insert(format!("{}.{}", u.id, k), f);
         }
-        for (k, v) in loaded.instance.sets {
+        for (k, v) in loaded.instance.sets.clone() {
             sets.insert(format!("{}.{}", u.id, k), v);
         }
         components.insert(u.id.clone());
+        loaded.instance.insert_leaves_into(&u.id, &mut leaves);
         inherit(&mut relationships, &u.id, loaded.instance.relationships);
+        mass_entries.extend(mech_audit::prefix_mass_entries(
+            loaded.instance.mass_entries,
+            &u.id,
+        ));
+        mech.insert_component(&u.id, &loaded.instance.solid, loaded.instance.mech);
         solid.append(&loaded.instance.solid);
+        collect_placed_leaves(
+            &mut placed_parts,
+            &u.id,
+            loaded.instance.placed_parts,
+            &loaded.instance.solid,
+        );
         placed_boxes.insert(u.id.clone(), bb);
         placed.insert(u.id.clone(), loaded.instance.solid);
         placed_info.insert(
@@ -1379,6 +1571,10 @@ fn integrate_assembly_inner(
         );
     }
 
+    for (lid, lbody) in &leaves {
+        leaf_boxes.insert(lid.clone(), measure::bbox(lbody));
+    }
+
     for key in component_overrides.keys() {
         if !loader.used_overrides.contains(key) {
             return Err(Error::model(format!("unknown component override '{key}'")));
@@ -1389,9 +1585,9 @@ fn integrate_assembly_inner(
         return Err(Error::model("unknown joint component").with_byte(j.span));
     }
 
-    for (rel_name, rel) in plan.relationships {
-        let rel_span = plan.relationship_spans.get(&rel_name).copied();
-        match &rel {
+    for (rel_name, rel) in &plan.relationships {
+        let rel_span = plan.relationship_spans.get(rel_name).copied();
+        match rel {
             Relationship::Motor { drive, driven } => {
                 if !components.contains(drive) || !components.contains(driven) {
                     return Err(Error::model(format!(
@@ -1404,32 +1600,21 @@ fn integrate_assembly_inner(
                 fastener,
                 recipient,
             } => {
-                let root_comp = |id: &str| -> Result<String> {
-                    let group = format!("{id}[");
-                    if !components.contains(id) && !components.iter().any(|k| k.starts_with(&group))
-                    {
-                        return Err(Error::model(format!("unknown fit component {id}"))
-                            .with_byte_opt(rel_span));
-                    }
-                    Ok(base_component_id(id).to_owned())
-                };
-                if root_comp(fastener)? == root_comp(recipient)? {
-                    return Err(Error::model(format!(
-                        "fit {rel_name} requires distinct components"
-                    ))
-                    .with_byte_opt(rel_span));
-                }
+                mech_audit::verify_threaded(rel_name, fastener, recipient, &components, &placed)
+                    .map_err(|e| e.with_byte_opt(rel_span))?;
             }
             Relationship::PinSlot {
                 slot,
                 pin,
                 same_way,
-            } => super::pin_slot::verify(&frames, &placed, slot, pin, *same_way).map_err(|e| {
-                e.context(format!("pin_slot {rel_name}"))
-                    .with_byte_opt(rel_span)
-            })?,
+            } => super::pin_slot::verify(&frames, &placed, &leaves, slot, pin, *same_way).map_err(
+                |e| {
+                    e.context(format!("pin_slot {rel_name}"))
+                        .with_byte_opt(rel_span)
+                },
+            )?,
         }
-        relationships.insert(rel_name, rel);
+        relationships.insert(rel_name.clone(), rel.clone());
     }
 
     // Classify changed, moved, and reused components relative to baseline.
@@ -1529,12 +1714,22 @@ fn integrate_assembly_inner(
         }
     }
     for check in &plan.checks {
-        if let Check::Clearance(a, b, min, _) = check
-            && (dirty_for_checks.contains(a) || dirty_for_checks.contains(b))
-            && let (Some(ba), Some(bb)) = (placed_boxes.get(a), placed_boxes.get(b))
-            && boxes_overlap_with_margin(ba, bb, *min)
-        {
-            spatial_pairs_set.insert(ordered_pair(a, b));
+        if let Check::Clearance(a, b, min, _) = check {
+            let la = resolve_clearance_leaves(a, &leaves);
+            let lb = resolve_clearance_leaves(b, &leaves);
+            let any_dirty = la
+                .iter()
+                .chain(lb.iter())
+                .any(|(k, _)| dirty_for_checks.contains(root_of_leaf(k)));
+            if any_dirty
+                && la.iter().any(|(ka, _)| {
+                    lb.iter().any(|(kb, _)| {
+                        boxes_overlap_with_margin(&leaf_boxes[*ka], &leaf_boxes[*kb], *min)
+                    })
+                })
+            {
+                spatial_pairs_set.insert(ordered_pair(a, b));
+            }
         }
     }
 
@@ -1546,31 +1741,42 @@ fn integrate_assembly_inner(
     let mut rechecked_pairs = 0usize;
     let mut reused_clean_pairs = 0usize;
 
-    let meeting = |a: &str, b: &str| {
-        let body = |id: &str| {
-            placed
-                .get(id)
-                .ok_or_else(|| Error::model(format!("unknown placed component {id}")))
-        };
-        between(body(a)?, body(b)?)
-            .map_err(|e| Error::kernel(format!("cannot check {a} and {b}: {e}")))
-    };
+    let leaf_ids: Vec<&String> = leaf_boxes.keys().collect();
+    let prepared_for_repose = need_repose.then(|| PreparedAssembly {
+        plan: Plan {
+            relationships: plan.relationships.clone(),
+            relationship_spans: plan.relationship_spans.clone(),
+            checks: plan.checks.clone(),
+            version: plan.version,
+            parameters: plan.parameters.clone(),
+            name: plan.name.clone(),
+            uses: Vec::new(),
+            frames: plan.frames.clone(),
+            joints: plan.joints.clone(),
+            poses: plan.poses.clone(),
+        },
+        steps: proto_steps,
+        uses_facets,
+        has_component_pmi,
+    });
 
     for check in &plan.checks {
         match check {
             Check::NoCollisions(span) => {
                 let mut check_collisions = Vec::new();
-                for (i, a) in placed_ids.iter().enumerate() {
-                    let ba = &placed_boxes[*a];
-                    for b in &placed_ids[i + 1..] {
-                        let bb = &placed_boxes[*b];
+                for (i, a) in leaf_ids.iter().enumerate() {
+                    let ba = &leaf_boxes[*a];
+                    let root_a = root_of_leaf(a);
+                    for b in &leaf_ids[i + 1..] {
+                        let bb = &leaf_boxes[*b];
+                        let root_b = root_of_leaf(b);
                         let pair = ordered_pair(a, b);
                         if !boxes_overlap_with_margin(ba, bb, 0.0) {
                             clean_collision_pairs.insert(pair);
                             continue;
                         }
-                        if !dirty_for_checks.contains(*a)
-                            && !dirty_for_checks.contains(*b)
+                        if !dirty_for_checks.contains(root_a)
+                            && !dirty_for_checks.contains(root_b)
                             && baseline
                                 .is_some_and(|base| base.clean_collision_pairs.contains(&pair))
                         {
@@ -1579,10 +1785,10 @@ fn integrate_assembly_inner(
                             continue;
                         }
                         rechecked_pairs += 1;
-                        if matches!(
-                            meeting(a, b).map_err(|e| e.with_byte(*span))?,
-                            Meeting::Shared(_)
-                        ) {
+                        let meeting = between(&leaves[*a], &leaves[*b]).map_err(|e| {
+                            Error::kernel(format!("cannot check {a} and {b}: {e}")).with_byte(*span)
+                        })?;
+                        if matches!(meeting, Meeting::Shared(_)) {
                             let (lo, hi, mid) = overlap_box(ba, bb);
                             check_collisions.push(CollisionPair {
                                 a: (*a).clone(),
@@ -1598,33 +1804,14 @@ fn integrate_assembly_inner(
                 }
                 let (passed, detail, location_mm) = if check_collisions.is_empty() {
                     (true, "no component collisions detected".into(), None)
-                } else if check_collisions.len() == 1 {
-                    let c = &check_collisions[0];
-                    (
-                        false,
-                        format!("no_collisions failed: {} and {} share material", c.a, c.b),
-                        Some(c.location_mm),
-                    )
                 } else {
-                    let list: Vec<String> = check_collisions
-                        .iter()
-                        .map(|c| format!("({}, {})", c.a, c.b))
-                        .collect();
                     (
                         false,
-                        format!(
-                            "no_collisions failed: {} colliding pairs: {}",
-                            check_collisions.len(),
-                            list.join(", ")
-                        ),
+                        format_collisions_detail("no_collisions failed", &check_collisions),
                         Some(check_collisions[0].location_mm),
                     )
                 };
-                for c in check_collisions {
-                    if !collisions.iter().any(|e| e.a == c.a && e.b == c.b) {
-                        collisions.push(c);
-                    }
-                }
+                push_unique_collisions(&mut collisions, &check_collisions);
                 checks.push(CheckResult {
                     name: "no_collisions()".into(),
                     kind: "no_collisions".into(),
@@ -1637,12 +1824,32 @@ fn integrate_assembly_inner(
                     byte: Some(*span),
                 });
             }
+            Check::NoCollisionsSweep { axes, span } => {
+                let prepared = prepared_for_repose.as_ref().expect("repose prepared");
+                let cname = format!("no_collisions(sweep: [{}])", format_sweep_spec(axes));
+                let (res, found) = prepared.run_sweep_check(
+                    axes,
+                    &active_overrides,
+                    None,
+                    cname,
+                    "no_collisions",
+                    Some(*span),
+                    false,
+                )?;
+                push_unique_collisions(&mut collisions, &found);
+                checks.push(res);
+            }
             Check::Clearance(a, b, min, span) => {
+                let leaves_a = resolve_clearance_leaves(a, &leaves);
+                let leaves_b = resolve_clearance_leaves(b, &leaves);
+                let all_clean = !leaves_a.is_empty()
+                    && !leaves_b.is_empty()
+                    && leaves_a
+                        .iter()
+                        .chain(leaves_b.iter())
+                        .all(|(k, _)| !dirty_for_checks.contains(root_of_leaf(k)));
                 let key = (a.clone(), b.clone(), norm_zero(*min).to_bits());
-                if placed.contains_key(a)
-                    && placed.contains_key(b)
-                    && !dirty_for_checks.contains(a)
-                    && !dirty_for_checks.contains(b)
+                if all_clean
                     && let Some(prev) = baseline.and_then(|base| base.clearance_results.get(&key))
                     && prev.passed
                 {
@@ -1654,56 +1861,49 @@ fn integrate_assembly_inner(
                     continue;
                 }
                 rechecked_pairs += 1;
-                let (passed, measured, detail, location_mm) = match meeting(a, b)
-                    .map_err(|e| e.with_byte(*span))?
-                {
-                    Meeting::Shared(_) => {
-                        let loc = placed_boxes
-                            .get(a)
-                            .zip(placed_boxes.get(b))
-                            .map(|(ba, bb)| overlap_box(ba, bb).2);
-                        (
-                            false,
-                            Some(0.0),
-                            format!("clearance failed: {a} and {b} share material"),
-                            loc,
-                        )
-                    }
-                    Meeting::Touching => {
-                        let ok = 0.0 >= *min;
-                        let msg = if ok {
-                            format!("clearance({a}, {b}) is 0 mm (>= {min} mm)")
-                        } else {
-                            format!(
-                                "clearance failed: {a} and {b} have 0 mm, need at least {min} mm"
-                            )
-                        };
-                        (ok, Some(0.0), msg, None)
-                    }
-                    Meeting::Apart(d) => {
-                        let ok = d >= *min;
-                        let msg = if ok {
-                            format!("clearance({a}, {b}) is {d:.4} mm (>= {min} mm)")
-                        } else {
-                            format!(
-                                "clearance failed: {a} and {b} have {d} mm, need at least {min} mm"
-                            )
-                        };
-                        (ok, Some(d), msg, None)
-                    }
-                };
-                let res = CheckResult {
-                    name: format!("clearance({a}, {b}) >= {min} mm"),
-                    kind: "clearance".into(),
-                    passed,
-                    measured,
-                    limit: Some(*min),
-                    unit: Some("mm".into()),
-                    detail,
-                    location_mm,
-                    byte: Some(*span),
-                };
+                let res = check_clearance(a, b, *min, *span, &leaves, None)?;
                 clearance_results.insert(key, res.clone());
+                checks.push(res);
+            }
+        }
+    }
+
+    if let Some(ref prepared) = prepared_for_repose {
+        if asm_options.check_all_poses {
+            prepared.verify_extra_poses(
+                asm_options.pose.as_deref(),
+                &mut checks,
+                &mut collisions,
+            )?;
+        }
+        if let Some(steps) = asm_options.sweep_steps {
+            if !(2..=128).contains(&steps) {
+                return Err(Error::model("sweep_steps must be between 2 and 128"));
+            }
+            let axes = bounded_driver_axes(&plan.joints);
+            if axes.is_empty() {
+                checks.push(CheckResult {
+                    name: format!("kinematic_sweep(steps: {steps})"),
+                    kind: "kinematic_sweep".into(),
+                    passed: true,
+                    measured: Some(0.0),
+                    limit: None,
+                    unit: Some("poses".into()),
+                    detail: "no bounded non-follower joints to sweep".into(),
+                    location_mm: None,
+                    byte: None,
+                });
+            } else {
+                let (res, found) = prepared.run_sweep_check(
+                    &axes,
+                    &active_overrides,
+                    Some(steps),
+                    format!("kinematic_sweep(steps: {steps})"),
+                    "kinematic_sweep",
+                    None,
+                    true,
+                )?;
+                push_unique_collisions(&mut collisions, &found);
                 checks.push(res);
             }
         }
@@ -1719,13 +1919,18 @@ fn integrate_assembly_inner(
     for c in &collisions {
         affected.insert(c.a.clone());
         affected.insert(c.b.clone());
+        affected.insert(root_of_leaf(&c.a).to_owned());
+        affected.insert(root_of_leaf(&c.b).to_owned());
     }
     for (idx, chk) in plan.checks.iter().enumerate() {
         if let Check::Clearance(a, b, _, _) = chk
+            && idx < checks.len()
             && !checks[idx].passed
         {
             affected.insert(a.clone());
             affected.insert(b.clone());
+            affected.insert(root_of_leaf(a).to_owned());
+            affected.insert(root_of_leaf(b).to_owned());
         }
     }
     // Transitively propagate downstream children of any component whose required interface
@@ -1759,6 +1964,10 @@ fn integrate_assembly_inner(
     let mut fp: u64 = 0xcbf2_9ce4_8422_2325;
     hash_str(&mut fp, "asm");
     hash_str(&mut fp, source);
+    if let Some(ref pose_name) = asm_options.pose {
+        hash_str(&mut fp, "pose");
+        hash_str(&mut fp, pose_name);
+    }
     hash_str(&mut fp, "ov");
     for (k, &val) in overrides {
         hash_str(&mut fp, &format!("{k}={:?}", norm_zero(val)));
@@ -1814,18 +2023,30 @@ fn integrate_assembly_inner(
         clearance_results,
     };
 
+    let (prototypes, instances) = finalize_prototypes_and_instances(placed_parts);
+    let mass_summary = mech_audit::compute_assembly_mass(mass_entries);
     let assembly = Assembly {
         relationships,
         version,
         parameters,
         uses_facets,
+        has_component_pmi,
+        poses,
+        active_pose: asm_options.pose.clone(),
+        collisions: collisions.clone(),
         name,
         frames,
+        mass_g: mass_summary.mass_g,
+        center_of_mass_mm: mass_summary.center_of_mass_mm,
+        mass: mass_summary,
         solid,
+        mech,
         faces,
         cylinders,
         measurements,
         checks,
+        prototypes,
+        instances,
     };
 
     Ok(AssemblyIntegrationReport {

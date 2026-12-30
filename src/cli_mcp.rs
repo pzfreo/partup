@@ -162,6 +162,7 @@ fn tool_definitions() -> Value {
             "line_art": { "type": "boolean" },
             "grid": { "type": "boolean" },
             "mm_per_px": { "type": "number" },
+            "explode": { "type": "number", "minimum": 0.0, "maximum": 10.0, "description": "Visual exploded-view separation factor for assemblies (0.0..=10.0; affects rendered PNGs only)." },
             "output": { "type": "string", "description": "Optional path to save the rendered PNG." },
             "inline_base64": { "type": "boolean", "description": "Return PNG as an inline MCP image content block (defaults true when output is omitted)." },
             "force": { "type": "boolean" }
@@ -181,6 +182,9 @@ fn tool_definitions() -> Value {
                 "from_result_id": { "type": "string", "description": "Optional immutable revision ID (e.g. 'rev-1' or 'last_good') to restore or re-evaluate from." },
                 "base_dir": { "type": "string", "description": "Optional directory for sibling imports when evaluating inline 'source'." },
                 "overrides": { "type": "object", "additionalProperties": { "type": "number" }, "description": "Parameter overrides (lengths in mm, angles in degrees, masses in grams)." },
+                "pose": { "type": "string", "description": "Optional declared pose name to activate for an assembly (.asm) input." },
+                "check_poses": { "type": "boolean", "default": false, "description": "For an assembly (.asm), also verify declared checks and pin_slot closures across the default pose and every declared pose." },
+                "sweep_steps": { "type": "integer", "minimum": 2, "maximum": 128, "description": "For an assembly (.asm), sweep bounded non-follower driver joints across their declared finite limits (2..=128 steps per axis)." },
                 "audit": { "type": "boolean", "default": true, "description": "Run B-rep/mesh/wall/fillet/sliver quality audit." },
                 "min_wall": { "type": "number", "description": "Minimum wall thickness check/audit threshold in mm." },
                 "min_fillet": { "type": "number", "description": "Minimum fillet radius audit threshold in mm." },
@@ -192,6 +196,7 @@ fn tool_definitions() -> Value {
                 "ap242": { "type": "boolean", "default": false, "description": "Force AP242 STEP export even without PMI." },
                 "verify_step": { "type": "boolean", "default": false, "description": "Run strict STEP round-trip readback verification after export." },
                 "force": { "type": "boolean", "default": false, "description": "Allow replacing existing regular output files." },
+                "explode": { "type": "number", "minimum": 0.0, "maximum": 10.0, "default": 0.0, "description": "Optional default visual exploded-view separation factor for assembly renders (0.0..=10.0; never mutates STEP/STL)." },
                 "renders": {
                     "type": "array",
                     "description": "Zero or more diagnostic PNG views rendered from one shared tessellation.",
@@ -218,6 +223,7 @@ fn tool_definitions() -> Value {
                 "source": { "type": "string", "description": "Optional inline Partdown 2/3 source." },
                 "base_dir": { "type": "string", "description": "Optional directory for sibling imports when inspecting inline 'source'." },
                 "overrides": { "type": "object", "additionalProperties": { "type": "number" } },
+                "pose": { "type": "string", "description": "Optional declared pose name to activate for an assembly (.asm) input." },
                 "planes": { "type": "boolean" },
                 "cylinders": { "type": "boolean" },
                 "cones": { "type": "boolean" },
@@ -350,10 +356,14 @@ fn tool_definitions() -> Value {
                 "source": { "type": "string", "description": "Optional inline Partdown assembly source." },
                 "base_dir": { "type": "string", "description": "Optional directory for sibling components when using inline 'source'." },
                 "overrides": { "type": "object", "additionalProperties": { "type": "number" } },
+                "pose": { "type": "string", "description": "Optional declared pose name to activate for this integration." },
+                "check_poses": { "type": "boolean", "default": false, "description": "Also verify declared checks and pin_slot closures across the default pose and every declared pose." },
+                "sweep_steps": { "type": "integer", "minimum": 2, "maximum": 128, "description": "Sweep bounded non-follower driver joints across their declared finite limits (2..=128 steps per axis)." },
                 "component_results": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Map of component id or sibling filename to an immutable stored result_id from any session." },
                 "component_sources": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Map of component id or sibling filename to inline candidate Partdown source." },
                 "baseline_result_id": { "type": "string", "description": "Optional previous integrated assembly result_id (or 'last_good') for selective validation and interface drift diffing." },
                 "output_step": { "type": "string", "description": "Optional path to write the integrated AP214 assembly STEP." },
+                "explode": { "type": "number", "minimum": 0.0, "maximum": 10.0, "default": 0.0, "description": "Optional default visual exploded-view separation factor for assembly renders (0.0..=10.0; never mutates STEP)." },
                 "renders": {
                     "type": "array",
                     "description": "Optional diagnostic PNG views rendered from the integrated assembly.",
@@ -365,6 +375,25 @@ fn tool_definitions() -> Value {
             }
         }
     });
+    let scaffold_stubs = json!({
+        "name": "scaffold_stubs",
+        "description": "Generate minimal, valid, compilable .part component stubs directly from a Partdown assembly's interface contract (inferred parameters and required joint/pin_slot frames). Defaults to dry_run: true returning { file, source } stubs in JSON without writing to disk; pass write: true to atomically write missing sibling .part files into 'directory' (or the .asm parent directory) without overwriting existing files unless force: true.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "request_id": { "type": "string", "description": "Optional caller correlation ID echoed back in the response." },
+                "path": { "type": "string", "description": "Path to a Partdown assembly (.asm) file." },
+                "source": { "type": "string", "description": "Optional inline Partdown assembly (.asm) source." },
+                "directory": { "type": "string", "description": "Optional target directory for resolving/writing sibling .part stubs (alias: base_dir)." },
+                "base_dir": { "type": "string", "description": "Alias for 'directory'." },
+                "dry_run": { "type": "boolean", "description": "When true (default when write is omitted), return generated { file, source } stubs without writing to disk." },
+                "write": { "type": "boolean", "description": "When true, atomically write missing .part stubs to disk (existing files are skipped unless force: true)." },
+                "force": { "type": "boolean", "default": false, "description": "With write: true, overwrite existing regular .part files (never overwrites symlinks or the source .asm)." },
+                "overrides": { "type": "object", "additionalProperties": { "type": "number" }, "description": "Optional assembly parameter overrides used when inferring default stub values." },
+                "compact": { "type": "boolean", "default": true }
+            }
+        }
+    });
     Value::Array(vec![
         build_verify_render,
         inspect,
@@ -373,6 +402,7 @@ fn tool_definitions() -> Value {
         crop_image,
         assembly_contract,
         assembly_integrate,
+        scaffold_stubs,
     ])
 }
 
@@ -502,6 +532,7 @@ fn handle_mcp_request(engine: &mut SessionEngine, raw: &str) -> Option<Value> {
                     | "crop_image"
                     | "assembly_contract"
                     | "assembly_integrate"
+                    | "scaffold_stubs"
             ) {
                 return Some(jsonrpc_error(
                     req_id,
