@@ -54,6 +54,7 @@ pub enum ValueKind {
     Format,
     Example,
     ParamSet,
+    Pose,
     Number,
     String,
 }
@@ -117,6 +118,12 @@ const FLAG_SET: FlagSpec = FlagSpec {
     short: None,
     value: ValueKind::ParamSet,
     description: "Override a parameter (NAME=VALUE)",
+};
+const FLAG_POSE: FlagSpec = FlagSpec {
+    long: "--pose",
+    short: None,
+    value: ValueKind::Pose,
+    description: "Activate a declared assembly pose (or `all` on check)",
 };
 const FLAG_MAX_IMPORT_BYTES: FlagSpec = FlagSpec {
     long: "--max-import-bytes",
@@ -268,6 +275,7 @@ const NEW_FLAGS: &[FlagSpec] = &[
 ];
 
 const CHECK_FLAGS: &[FlagSpec] = &[
+    FLAG_POSE,
     FLAG_WATCH,
     FLAG_MIN_WALL,
     FLAG_MAX_SOLIDS,
@@ -357,12 +365,14 @@ const BUILD_FLAGS: &[FlagSpec] = &[
     FLAG_JSON,
     FLAG_COMPACT,
     FLAG_MAX_IMPORT_BYTES,
+    FLAG_POSE,
     FLAG_SET,
 ];
 
 const RENDER_FLAGS: &[FlagSpec] = &[
     FLAG_OUTPUT,
     FLAG_OUT,
+    FLAG_POSE,
     FLAG_FORCE,
     FLAG_WATCH,
     FLAG_VIEW,
@@ -478,6 +488,7 @@ const INSPECT_FLAGS: &[FlagSpec] = &[
     FLAG_JSON,
     FLAG_COMPACT,
     FLAG_MAX_IMPORT_BYTES,
+    FLAG_POSE,
     FLAG_SET,
 ];
 
@@ -864,6 +875,21 @@ fn generate_bash(examples: &[&str], docs_topics: &[&str]) -> String {
                      fi\n\
                      return 0\n\
                      ;;\n\
+                 --pose)\n\
+                     local src extra\n\
+                     COMPREPLY=()\n\
+                     src=\"$(_partup_find_input_file)\"\n\
+                     extra=()\n\
+                     [[ \"$cmd\" == \"check\" ]] && extra=(--include-all)\n\
+                     if [[ -n \"$src\" ]]; then\n\
+                         while IFS= read -r item; do\n\
+                             [[ \"$item\" == \"$cur\"* ]] && COMPREPLY+=(\"$item\")\n\
+                         done < <(partup __complete-poses \"$src\" --names-only \"${{extra[@]}}\" 2>/dev/null)\n\
+                     elif [[ \"$cmd\" == \"check\" ]]; then\n\
+                         COMPREPLY=( $(compgen -W \"all\" -- \"$cur\") )\n\
+                     fi\n\
+                     return 0\n\
+                     ;;\n\
                  -o|--output|--stl|--render|--socket)\n\
                      _partup_complete_files all \"$cur\"\n\
                      return 0\n\
@@ -997,6 +1023,40 @@ fn generate_zsh(examples: &[&str], docs_topics: &[&str]) -> String {
              fi\n\
          }}\n\
          \n\
+         _partup_poses() {{\n\
+             local w src name desc\n\
+             local -a items extra\n\
+             for w in \"${{words[@]:1}}\"; do\n\
+                 case \"$w\" in\n\
+                     -*) continue ;;\n\
+                     *.asm|*.asm.txt)\n\
+                         if [[ -f \"$w\" ]]; then\n\
+                             src=\"$w\"\n\
+                             break\n\
+                         fi\n\
+                         ;;\n\
+                 esac\n\
+             done\n\
+             [[ \"$words[1]\" == \"check\" ]] && extra=(--include-all)\n\
+             if [[ -z \"$src\" ]]; then\n\
+                 if [[ \"$words[1]\" == \"check\" ]]; then\n\
+                     items+=('all:Check default and all declared poses')\n\
+                     _describe -t poses 'pose' items\n\
+                 else\n\
+                     _message 'POSE'\n\
+                 fi\n\
+                 return 0\n\
+             fi\n\
+             while IFS=$'\\t' read -r name desc; do\n\
+                 [[ -n \"$name\" ]] && items+=(\"${{name}}:${{desc}}\")\n\
+             done < <(partup __complete-poses \"$src\" \"${{extra[@]}}\" 2>/dev/null)\n\
+             if (( ${{#items[@]}} > 0 )); then\n\
+                 _describe -t poses 'pose' items\n\
+             else\n\
+                 _message 'POSE'\n\
+             fi\n\
+         }}\n\
+         \n\
          _partup() {{\n\
              local -a commands\n\
              commands=("
@@ -1059,6 +1119,7 @@ fn generate_zsh(examples: &[&str], docs_topics: &[&str]) -> String {
                 ValueKind::Format => format!(":format:({formats})"),
                 ValueKind::Example => format!(":example:({exs})"),
                 ValueKind::ParamSet => ":param:_partup_params".to_owned(),
+                ValueKind::Pose => ":pose:_partup_poses".to_owned(),
                 ValueKind::Number => ":number: ".to_owned(),
                 ValueKind::String => ":value: ".to_owned(),
             };
@@ -1162,6 +1223,26 @@ fn generate_fish(examples: &[&str], docs_topics: &[&str]) -> String {
              end\n\
          end\n\
          \n\
+         function __partup_complete_poses\n\
+             set -l tokens (commandline -xp 2>/dev/null; or commandline -opc)\n\
+             set -l extra\n\
+             if test (count $tokens) -ge 2; and test \"$tokens[2]\" = \"check\"\n\
+                 set extra --include-all\n\
+             end\n\
+             if test (count $tokens) -ge 3\n\
+                 for raw in $tokens[3..-1]\n\
+                     set -l tok (string trim -c \"\\\"'\" -- $raw)\n\
+                     if string match -qr '\\.asm(\\.txt)?$' -- $tok; and test -f $tok\n\
+                         partup __complete-poses $tok $extra 2>/dev/null\n\
+                         return 0\n\
+                     end\n\
+                 end\n\
+             end\n\
+             if test (count $extra) -gt 0\n\
+                 printf 'all\\tCheck default and all declared poses\\n'\n\
+             end\n\
+         end\n\
+         \n\
          complete -c partup -f\n\
          complete -c partup -n '__fish_use_subcommand' -s h -l help -d 'Show help'\n\
          complete -c partup -n '__fish_use_subcommand' -s V -l version -d 'Show version'"
@@ -1220,6 +1301,7 @@ fn generate_fish(examples: &[&str], docs_topics: &[&str]) -> String {
                 ValueKind::Format => format!(" -x -a '{formats}'"),
                 ValueKind::Example => format!(" -x -a '{exs}'"),
                 ValueKind::ParamSet => " -x -a '(__partup_complete_params)'".to_owned(),
+                ValueKind::Pose => " -x -a '(__partup_complete_poses)'".to_owned(),
                 ValueKind::Number | ValueKind::String => " -x".to_owned(),
             };
             let _ = writeln!(
@@ -1356,6 +1438,27 @@ fn generate_powershell(examples: &[&str], docs_topics: &[&str]) -> String {
                              [System.Management.Automation.CompletionResult]::new($name, $name, 'ParameterValue', $desc)\n\
                          }}\n\
                      }}\n\
+                 }}\n\
+                 return\n\
+             }}\n\
+             if ($prev -eq '--pose') {{\n\
+                 $src = if ($tokens.Count -ge 3) {{\n\
+                     $tokens[2..($tokens.Count - 1)] | Where-Object {{\n\
+                         $_ -match '\\.asm(\\.txt)?$' -and (Test-Path -LiteralPath $_ -PathType Leaf)\n\
+                     }} | Select-Object -First 1\n\
+                 }} else {{ $null }}\n\
+                 if ($src) {{\n\
+                     $extra = if ($cmd -eq 'check') {{ @('--include-all') }} else {{ @() }}\n\
+                     & partup __complete-poses $src @extra 2>$null | ForEach-Object {{\n\
+                         $parts = $_ -split \"`t\", 2\n\
+                         $name = $parts[0]\n\
+                         $desc = if ($parts.Count -gt 1) {{ $parts[1] }} else {{ 'Pose' }}\n\
+                         if ($name -like \"$wordToComplete*\") {{\n\
+                             [System.Management.Automation.CompletionResult]::new($name, $name, 'ParameterValue', $desc)\n\
+                         }}\n\
+                     }}\n\
+                 }} elseif ($cmd -eq 'check' -and 'all' -like \"$wordToComplete*\") {{\n\
+                     [System.Management.Automation.CompletionResult]::new('all', 'all', 'ParameterValue', 'Check default and all declared poses')\n\
                  }}\n\
                  return\n\
              }}\n\
@@ -1499,6 +1602,55 @@ pub fn print_param_completions(path: &Path, names_only: bool) {
             println!("{name_eq}");
         } else {
             println!("{name_eq}\t{desc}");
+        }
+    }
+}
+
+/// Extract declared assembly pose completions (`name`, description) without reading
+/// sibling files or building 3D geometry.
+pub fn extract_pose_completions(path: &Path, include_all: bool) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let Ok(meta) = fs::metadata(path) else {
+        return out;
+    };
+    if !meta.is_file() || meta.len() > MAX_COMPLETE_FILE_BYTES {
+        return out;
+    }
+    let Ok(source) = fs::read_to_string(path) else {
+        return out;
+    };
+    let Ok(header) = partup::document_header(&source) else {
+        return out;
+    };
+    if header.kind != partup::DocumentKind::Assembly {
+        return out;
+    }
+    if include_all {
+        out.push((
+            "all".to_owned(),
+            "Check default and all declared poses".to_owned(),
+        ));
+    }
+    let Ok(poses) = partup::inspect_assembly_poses(&source) else {
+        return out;
+    };
+    for (name, coords) in poses {
+        let desc = coords
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push((name, sanitize_completion_desc(&desc)));
+    }
+    out
+}
+
+pub fn print_pose_completions(path: &Path, names_only: bool, include_all: bool) {
+    for (name, desc) in extract_pose_completions(path, include_all) {
+        if names_only {
+            println!("{name}");
+        } else {
+            println!("{name}\t{desc}");
         }
     }
 }

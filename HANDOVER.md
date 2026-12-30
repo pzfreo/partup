@@ -1,5 +1,17 @@
 # PartUp and partdown-conformance handover
 
+## Multi-pose activation (`--pose`), kinematic sweeps, component PMI in assemblies, and all-pairs nested collision diagnostics (#311, #312, post-0.2.29)
+
+- **Named poses, follower coupling, rigid re-posing, and Partdown 3 collision sweeps (`src/assembly.rs`, `src/assembly/coordinate.rs`, `src/assembly/pin_slot.rs`, `src/lib.rs`, `#311`)**:
+  - Retained declared `pose name = [axis: val, ...]` maps in `Plan`, `Assembly` (`poses`, `active_pose`), `AssemblyContract`, and `partup info <FILE.asm> [--json] [--compact]`.
+  - Added `resolve_joint_coordinates` to automatically recompute dependent `follows:` followers (`ratio`, `per_turn`) and helical `pitch` travel in declaration order whenever a pose or sweep sample activates, validating driven joint/axial limits and rejecting inconsistent explicit follower coordinates (`"inconsistent follower position in pose '...'"`).
+  - Refactored `Loader` into `PreparedAssembly` so child `.part`/`.asm` prototypes are loaded and compiled once, and activating named poses, `--pose all`, Partdown 3 `check no_collisions(sweep: [...])` (1-axis 17 steps, 2-axis 9×9, 3-axis 5³, bounded `<= 256` poses, supporting `[joint]` and `[joint: lo..hi]`), or MCP `check_poses` / `sweep_steps` (`2..=128`) only re-runs rigid transforms + `pin_slot::verify` + collision/clearance checks.
+  - Added `--pose <NAME>` (and `--pose=NAME`, plus `--pose all` on `check`) to `check`, `build`, `render`, `inspect`, `--watch`, shell completions (`__complete-poses` across bash/zsh/fish/powershell), and `pose`/`check_poses`/`sweep_steps` to `session`/`mcp` `build_verify_render` and `assembly_integrate` (plus `pose` on `inspect`), cleanly rejecting `--pose` on non-assembly `.part`/`.step` inputs.
+- **Component PMI in assemblies & all-pairs 3D nested leaf collision diagnostics (`src/assembly.rs`, `src/assembly/coordinate.rs`, `src/main.rs`, `src/cli_watch.rs`, `src/cli_session.rs`, `src/cli_audit.rs`, `#312`)**:
+  - Removed the `"cannot flatten component PMI"` rejection in both `Loader` and `CachedLoader`, tracking `has_component_pmi` across direct and nested `.asm` builds and emitting `COMPONENT_PMI_EXPORT_WARNING` (`"component-level PMI is retained in the IR only and omitted from assembly export"`) on STEP/STL assembly export.
+  - Preserved leaf component solids across nested `.asm` instances (`sub.arm`, `sub.base`) and upgraded collision checking to collect **all** colliding leaf pairs with 3D overlap AABBs and `location_mm` midpoints while `clearance(...)` accepts both top-level nested assembly names and qualified leaf paths; exposed structured `collisions` on `Assembly` and JSON CLI/watch/session replies.
+- **Verification**: Added clean-room integration tests in `tests/assembly_poses_and_pmi.rs` and updated `tests/m10.rs`, `README.md`, `docs/compatibility.md`, `docs/guide/partdown-2/reference/assemblies.md`, and `docs/guide/partdown-3/index.md`.
+
 ## PartUp 0.2.29
 
 Patch release from main through f7b204f. See CHANGELOG.md for direct binary/ASCII STL export in `partup build`, `--watch`, and `session`/`mcp` `build_verify_render` (`#298`, PR `#306`). The 0.3.0 milestone remains separate.

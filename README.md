@@ -97,11 +97,11 @@ Run `partup <command> --help` for full options. All inspection and build command
 | Group | Command | What it does |
 | --- | --- | --- |
 | **Author & Build** | `new` | Scaffold a starter Partdown 2 or `--v3` file, or copy `--from EXAMPLE` |
-| | `check` | Validate syntax, build in memory, run declared & CLI checks (`--min-wall`, `--audit`, `--watch`) |
-| | `build` | Export AP214/AP242 STEP and/or watertight binary/ASCII STL (`-o *.stl`, `--format stl`, `--stl PATH`, `--mesh-tol`, `--ascii`), with optional `--verify`, single-pass `--render`, and `--watch` |
-| | `render` | Headless 768×768 PNG previews (`--view sheet\|iso\|front\|...`, `--clip`, `--focus`, `--line-art`, `--grid`, `--watch`) |
-| **Inspect & Verify** | `info` | Dimensions, bounding box, volume, mass, Euler-Poincaré topology, parameters, and `--slices` cross-sections |
-| | `inspect` | Analytic B-rep surfaces (`--planes`, `--cylinders`, `--cones`, `--tori`), `--edges`, `--stacks`, `--blends`, `--cavities`, `--exact` distances, and assembly `--contract` |
+| | `check` | Validate syntax, build in memory, run declared & CLI checks (`--pose NAME\|all`, `--min-wall`, `--audit`, `--watch`) |
+| | `build` | Export AP214/AP242 STEP and/or watertight binary/ASCII STL (`--pose NAME`, `-o *.stl`, `--format stl`, `--stl PATH`, `--mesh-tol`, `--ascii`), with optional `--verify`, single-pass `--render`, and `--watch` |
+| | `render` | Headless 768×768 PNG previews (`--pose NAME`, `--view sheet\|iso\|front\|...`, `--clip`, `--focus`, `--line-art`, `--grid`, `--watch`) |
+| **Inspect & Verify** | `info` | Dimensions, bounding box, volume, mass, Euler-Poincaré topology, parameters, declared assembly poses, and `--slices` cross-sections |
+| | `inspect` | Analytic B-rep surfaces (`--planes`, `--cylinders`, `--cones`, `--tori`), `--edges`, `--stacks`, `--blends`, `--cavities`, `--exact` distances, `--pose NAME`, and assembly `--contract` |
 | | `survey` | Manufacturing feature & pattern recognition (holes, bosses, pockets, slots, fillets) + AP242 PMI via `quiddity` & `haecceity` |
 | | `audit` | Check B-rep/mesh validity, thin walls, tiny/suspect fillets, slivers, open shells, and vanished finishes (`--strict`) |
 | | `heal` | Opt-in multi-pass STEP repair guarded by `--max-move` with before/after round-trip audit |
@@ -241,7 +241,7 @@ print(out)
 
 PartUp implements a documented clean-room subset of Partdown 2 and a growing Partdown 3 preview. Key boundaries to be aware of:
 
-- **Static assembly export:** Assemblies export a flat AP214 snapshot at the declared pose; joint kinematics and assembly hierarchy are omitted from STEP (static pose checks like `check no_collisions()` and `check clearance(...)` are verified in memory).
+- **Static assembly export:** Assemblies export a flat AP214 STEP or STL snapshot at the active pose (activate declared poses with `--pose NAME`, verify all poses with `check --pose all`, or sweep joint limits via Partdown 3 `check no_collisions(sweep: [...])` and MCP `check_poses`/`sweep_steps`); joint kinematics, assembly hierarchy, and component-level PMI are omitted from assembly export with a warning.
 - **IR-only metadata:** Materials, colours, manufacturing routes, and named frames are retained in the IR and JSON reports (and omitted from STEP with a warning).
 - **Faceted geometry:** Sculpted forms and imported STL meshes are approximate faceted surfaces — inspect critical fits carefully before manufacture.
 - **Unsupported sheet-metal `flange`:** Dedicated native sheet-metal `flange` commands are not yet supported.
