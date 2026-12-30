@@ -1884,3 +1884,206 @@ END-ISO-10303-21;
     assert_partup_zero_edit_roundtrip(&dir, "inv_sense", step_text, 6, 1000.0, 1e-4);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Clean-room regression for #290: a stored 2-D `B_SPLINE_CURVE_WITH_KNOTS` `PCURVE` whose knot
+/// domain `[a, b]` stops short of the 3-D edge's parameter range `[t0, t1]` (accepted on tolerant
+/// import because `BSpline::eval` extrapolates outside `[a, b]`) must NOT be emitted as an
+/// invalid under-covering `PCURVE` on STEP export, while a sibling full-domain `PCurve::Spline`
+/// on the same face is preserved.
+#[test]
+fn regression_290_under_covering_pcurve_is_omitted_on_step_write() {
+    let dir = temp_dir("reg290_under_pcurve");
+    // 10×10×10 box with a NURBS top face ([0,1]×[0,1]):
+    // - Bottom edge #90 bows by 0.006 mm in -Z (midpoint 0.003 mm > stated 2e-3 mm), forcing
+    //   `topology::built` past `exact()` into `tolerant(&file)`.
+    // - Top edge #98 spans t ∈ [0.0, 1.0] while its file 2-D PCURVE #84 covers only knot domain
+    //   [0.0001, 1.0] with #82 = (0.00015, 0.) (extrapolated uv(0.0) ≈ (5e-5, 0) -> 5e-4 mm gap
+    //   <= stated 2e-3 mm, so tolerant read stores it as PCurve::Spline).
+    // - Sibling top edge #99 spans t ∈ [0.0, 1.0] with a full-domain 2-D PCURVE #89 carrying a
+    //   distinctive interior knot (0., 0.37, 1.) as a positive control.
+    let step_text = r#"ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('under-covering 2D pcurve domain regression'),'2;1');
+FILE_NAME('under_pcurve.step','2026-01-01T00:00:00',(''),(''),'','external','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;
+DATA;
+#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#2=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#3=(NAMED_UNIT(*)SOLID_ANGLE_UNIT()SI_UNIT($,.STERADIAN.));
+#4=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(2.E-3),#1,'tol','');
+#5=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#4))GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2,#3))REPRESENTATION_CONTEXT('3D',''));
+#6=(GEOMETRIC_REPRESENTATION_CONTEXT(2)PARAMETRIC_REPRESENTATION_CONTEXT()REPRESENTATION_CONTEXT('2D',''));
+#10=CARTESIAN_POINT('',(0.,0.,0.));
+#11=CARTESIAN_POINT('',(10.,0.,0.));
+#12=CARTESIAN_POINT('',(10.,10.,0.));
+#13=CARTESIAN_POINT('',(0.,10.,0.));
+#14=CARTESIAN_POINT('',(0.,0.,10.));
+#15=CARTESIAN_POINT('',(10.,0.,10.));
+#16=CARTESIAN_POINT('',(10.,10.,10.));
+#17=CARTESIAN_POINT('',(0.,10.,10.));
+#20=VERTEX_POINT('',#10);
+#21=VERTEX_POINT('',#11);
+#22=VERTEX_POINT('',#12);
+#23=VERTEX_POINT('',#13);
+#24=VERTEX_POINT('',#14);
+#25=VERTEX_POINT('',#15);
+#26=VERTEX_POINT('',#16);
+#27=VERTEX_POINT('',#17);
+#30=DIRECTION('',(1.,0.,0.));
+#31=DIRECTION('',(0.,1.,0.));
+#32=DIRECTION('',(0.,0.,1.));
+#33=DIRECTION('',(-1.,0.,0.));
+#34=DIRECTION('',(0.,-1.,0.));
+#35=DIRECTION('',(0.,0.,-1.));
+#40=AXIS2_PLACEMENT_3D('',#10,#35,#30);
+#41=PLANE('',#40);
+#42=AXIS2_PLACEMENT_3D('',#10,#34,#30);
+#43=PLANE('',#42);
+#44=AXIS2_PLACEMENT_3D('',#11,#30,#31);
+#45=PLANE('',#44);
+#46=AXIS2_PLACEMENT_3D('',#12,#31,#33);
+#47=PLANE('',#46);
+#48=AXIS2_PLACEMENT_3D('',#13,#33,#34);
+#49=PLANE('',#48);
+#50=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#14,#17),(#15,#16)),.UNSPECIFIED.,.F.,.F.,.F.,(2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.);
+#60=VECTOR('',#30,1.);
+#61=VECTOR('',#31,1.);
+#62=VECTOR('',#33,1.);
+#63=VECTOR('',#34,1.);
+#64=VECTOR('',#32,1.);
+#700=CARTESIAN_POINT('',(5.,0.,-0.006));
+#70=B_SPLINE_CURVE_WITH_KNOTS('',2,(#10,#700,#11),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.);
+#71=LINE('',#11,#61);
+#72=LINE('',#12,#62);
+#73=LINE('',#13,#63);
+#74=LINE('',#10,#64);
+#75=LINE('',#11,#64);
+#76=LINE('',#12,#64);
+#77=LINE('',#13,#64);
+#780=CARTESIAN_POINT('',(5.,0.,10.0005));
+#78=B_SPLINE_CURVE_WITH_KNOTS('',2,(#14,#780,#15),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.);
+#79=B_SPLINE_CURVE_WITH_KNOTS('',1,(#15,#16),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#80=LINE('',#16,#62);
+#81=LINE('',#17,#63);
+#82=CARTESIAN_POINT('',(0.00015,0.));
+#83=CARTESIAN_POINT('',(1.,0.));
+#84=B_SPLINE_CURVE_WITH_KNOTS('',1,(#82,#83),.UNSPECIFIED.,.F.,.F.,(2,2),(0.0001,1.),.UNSPECIFIED.);
+#85=DEFINITIONAL_REPRESENTATION('',(#84),#6);
+#86=PCURVE('',#50,#85);
+#87=SURFACE_CURVE('',#78,(#86),.PCURVE_S1.);
+#880=CARTESIAN_POINT('',(1.,0.));
+#881=CARTESIAN_POINT('',(1.,0.37));
+#882=CARTESIAN_POINT('',(1.,1.));
+#89=B_SPLINE_CURVE_WITH_KNOTS('',1,(#880,#881,#882),.UNSPECIFIED.,.F.,.F.,(2,1,2),(0.,0.37,1.),.UNSPECIFIED.);
+#890=DEFINITIONAL_REPRESENTATION('',(#89),#6);
+#891=PCURVE('',#50,#890);
+#892=SURFACE_CURVE('',#79,(#891),.PCURVE_S1.);
+#90=EDGE_CURVE('',#20,#21,#70,.T.);
+#91=EDGE_CURVE('',#21,#22,#71,.T.);
+#92=EDGE_CURVE('',#22,#23,#72,.T.);
+#93=EDGE_CURVE('',#23,#20,#73,.T.);
+#94=EDGE_CURVE('',#20,#24,#74,.T.);
+#95=EDGE_CURVE('',#21,#25,#75,.T.);
+#96=EDGE_CURVE('',#22,#26,#76,.T.);
+#97=EDGE_CURVE('',#23,#27,#77,.T.);
+#98=EDGE_CURVE('',#24,#25,#87,.T.);
+#99=EDGE_CURVE('',#25,#26,#892,.T.);
+#100=EDGE_CURVE('',#26,#27,#80,.T.);
+#101=EDGE_CURVE('',#27,#24,#81,.T.);
+#110=ORIENTED_EDGE('',*,*,#93,.F.);
+#111=ORIENTED_EDGE('',*,*,#92,.F.);
+#112=ORIENTED_EDGE('',*,*,#91,.F.);
+#113=ORIENTED_EDGE('',*,*,#90,.F.);
+#114=EDGE_LOOP('',(#110,#111,#112,#113));
+#115=FACE_OUTER_BOUND('',#114,.T.);
+#116=ADVANCED_FACE('bot',(#115),#41,.T.);
+#120=ORIENTED_EDGE('',*,*,#90,.T.);
+#121=ORIENTED_EDGE('',*,*,#95,.T.);
+#122=ORIENTED_EDGE('',*,*,#98,.F.);
+#123=ORIENTED_EDGE('',*,*,#94,.F.);
+#124=EDGE_LOOP('',(#120,#121,#122,#123));
+#125=FACE_OUTER_BOUND('',#124,.T.);
+#126=ADVANCED_FACE('front',(#125),#43,.T.);
+#130=ORIENTED_EDGE('',*,*,#91,.T.);
+#131=ORIENTED_EDGE('',*,*,#96,.T.);
+#132=ORIENTED_EDGE('',*,*,#99,.F.);
+#133=ORIENTED_EDGE('',*,*,#95,.F.);
+#134=EDGE_LOOP('',(#130,#131,#132,#133));
+#135=FACE_OUTER_BOUND('',#134,.T.);
+#136=ADVANCED_FACE('right',(#135),#45,.T.);
+#140=ORIENTED_EDGE('',*,*,#92,.T.);
+#141=ORIENTED_EDGE('',*,*,#97,.T.);
+#142=ORIENTED_EDGE('',*,*,#100,.F.);
+#143=ORIENTED_EDGE('',*,*,#96,.F.);
+#144=EDGE_LOOP('',(#140,#141,#142,#143));
+#145=FACE_OUTER_BOUND('',#144,.T.);
+#146=ADVANCED_FACE('back',(#145),#47,.T.);
+#150=ORIENTED_EDGE('',*,*,#93,.T.);
+#151=ORIENTED_EDGE('',*,*,#94,.T.);
+#152=ORIENTED_EDGE('',*,*,#101,.F.);
+#153=ORIENTED_EDGE('',*,*,#97,.F.);
+#154=EDGE_LOOP('',(#150,#151,#152,#153));
+#155=FACE_OUTER_BOUND('',#154,.T.);
+#156=ADVANCED_FACE('left',(#155),#49,.T.);
+#160=ORIENTED_EDGE('',*,*,#98,.T.);
+#161=ORIENTED_EDGE('',*,*,#99,.T.);
+#162=ORIENTED_EDGE('',*,*,#100,.T.);
+#163=ORIENTED_EDGE('',*,*,#101,.T.);
+#164=EDGE_LOOP('',(#160,#161,#162,#163));
+#165=FACE_OUTER_BOUND('',#164,.T.);
+#166=ADVANCED_FACE('top',(#165),#50,.T.);
+#170=CLOSED_SHELL('',(#116,#126,#136,#146,#156,#166));
+#171=MANIFOLD_SOLID_BREP('under_pcurve_box',#170);
+#172=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#171),#5);
+ENDSEC;
+END-ISO-10303-21;
+"#;
+    // Verify input actually takes the tolerant path and stores both the under-covering spline
+    // pcurve ([0.0001, 1.0] on edge.range = [0.0, 1.0]) and the full-domain control spline pcurve.
+    let imported = step::read_part(step_text.as_bytes(), "in").expect("read under_pcurve input");
+    assert!(
+        !imported.tolerant().1.is_empty(),
+        "fixture must enter tolerant import path (got exact B-rep)"
+    );
+    let mut saw_under_covering = false;
+    let mut saw_control_spline = false;
+    for cid in imported.coedge_ids() {
+        let co = imported.coedge(cid);
+        if let springrep::topo::PCurve::Spline { uv } = &co.pcurve {
+            let (a, b) = uv.domain();
+            let (t0, t1) = imported.edge(co.edge).range;
+            if t0 < a - 1e-6 && (a - 0.0001).abs() < 1e-9 && (b - 1.0).abs() < 1e-9 {
+                saw_under_covering = true;
+            }
+            if (a - 0.0).abs() < 1e-9
+                && (b - 1.0).abs() < 1e-9
+                && (t0 - 0.0).abs() < 1e-9
+                && (t1 - 1.0).abs() < 1e-9
+                && uv.knots().iter().any(|&k| (k - 0.37).abs() < 1e-9)
+            {
+                saw_control_spline = true;
+            }
+        }
+    }
+    assert!(
+        saw_under_covering,
+        "fixture must store the under-covering [0.0001, 1.0] PCurve::Spline on read"
+    );
+    assert!(
+        saw_control_spline,
+        "fixture must store the sibling full-domain (0, 0.37, 1) PCurve::Spline on read"
+    );
+
+    assert_partup_zero_edit_roundtrip(&dir, "under_pcurve", step_text, 6, 1000.0, 1e-4);
+    let out_step = fs::read_to_string(dir.join("under_pcurve_out.step")).expect("read out STEP");
+    assert!(
+        out_step.contains("0.37"),
+        "positive control full-domain PCurve::Spline (knot 0.37) must be preserved on STEP export:\n{out_step}"
+    );
+    assert!(
+        !out_step.contains("0.0001"),
+        "under-covering 2D PCURVE knot domain (0.0001, 1.0) must not be emitted:\n{out_step}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
