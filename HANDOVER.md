@@ -1,5 +1,11 @@
 # PartUp and partdown-conformance handover
 
+## Omit under-covering spline `PCURVE`s on STEP export (#290, post-0.2.27)
+
+- **Prevent out-of-domain 2D `PCURVE` emission (`pzfreo/springrep@bd605822`, `#290`)**:
+  - Updated `springrep::step::write::trim_pcurve_spline` to return `Option<Curve2>` and return `None` when a stored `PCurve::Spline` or `PCurve::Rational`'s knot domain `[a, b]` fails to cover `edge.range` within `1e-7 * (b - a).abs().max(1.0)` rather than silently clamping `edge.range` onto `[a, b]` and writing an invalid under-covering STEP `PCURVE`.
+  - Added unit test `step::write::tests::trim_pcurve_spline_rejects_under_covering_knot_domain` in `springrep` and clean-room end-to-end regression test `regression_290_under_covering_pcurve_is_omitted_on_step_write` in `tests/step_roundtrip_and_offset_perf.rs`.
+
 ## PartUp 0.2.27
 
 Patch release from main through 3472d2f. See CHANGELOG.md for the `v0.2.26` tolerant STEP import & round-trip regression fix (`pzfreo/springrep@29df2e29`, `#302`, PR `#303`). The 0.3.0 milestone remains separate.
