@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.28
+
+Patch release from main through 1d05fb1. See CHANGELOG.md for omitting under-covering 2D spline `PCURVE`s on STEP export (`pzfreo/springrep@bd605822`, `#290`, PR `#305`) and clean-room STEP round-trip regression tests (`#302`, PR `#304`). The 0.3.0 milestone remains separate.
+
 ## Omit under-covering spline `PCURVE`s on STEP export (#290, post-0.2.27)
 
 - **Prevent out-of-domain 2D `PCURVE` emission (`pzfreo/springrep@bd605822`, `#290`)**:

@@ -1,5 +1,11 @@
 # PartUp releases
 
+## 0.2.28
+
+- Fixed under-covering 2D spline `PCURVE` emission on STEP export by updating `springrep` to `pzfreo/springrep@bd605822`: `step::write::trim_pcurve_spline` now returns `None` when a stored `PCurve::Spline` or `PCurve::Rational`'s knot domain `[a, b]` fails to cover `edge.range` within `1e-7 * (b - a).abs().max(1.0)`, eliminating the remaining OCCT open mesh edges on complex BSpline STEP passthroughs, and added clean-room STEP round-trip regression tests covering `#302` and `#290` ([#290](https://github.com/pzfreo/partup/issues/290), [#304](https://github.com/pzfreo/partup/pull/304), [#305](https://github.com/pzfreo/partup/pull/305)).
+
+The default CLI includes AP242 and `survey` (`quiddity` `0.7.4`) and keeps experimental features off.
+
 ## 0.2.27
 
 - Fixed the `v0.2.26` tolerant STEP import and zero-edit round-trip regression by updating `springrep` to `pzfreo/springrep@29df2e29`: restored multi-round tolerant micro-edge collapse, vertex/pole snapping, degenerate strip collapse (with face name and `turned` bound remapping via `Tolerated::face_origin`), planar tangent cusp repair, crossed face-tip zipping, and single-loop inverted `same_sense` repair alongside upstream `#1109`/`#1110`/`#1115`, preserved midpoint-aligned shifted pcurves on tolerant periodic NURBS `face_form::kept` fallbacks, unified variant/remapped `pcurve_gaps` filtering against edge tolerance `t`, and recognized tolerant closed B-spline rings in `no_length` ([#302](https://github.com/pzfreo/partup/issues/302), [#303](https://github.com/pzfreo/partup/pull/303)).
