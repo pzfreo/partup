@@ -1188,6 +1188,10 @@ pub(crate) struct MassInfo {
     pub(crate) density_kg_m3: Option<f64>,
     pub(crate) mass_g: Option<f64>,
     pub(crate) mass_lb: Option<f64>,
+    pub(crate) center_of_mass_mm: Option<[f64; 3]>,
+    pub(crate) known_mass_g: Option<f64>,
+    pub(crate) known_components: usize,
+    pub(crate) total_components: usize,
 }
 
 const GRAMS_PER_LB: f64 = 453.592_37;
@@ -1211,6 +1215,7 @@ pub(crate) fn mass_from_model(model: &partup::Model, volume_mm3: f64) -> MassInf
                 density_kg_m3: Some(density_kg_m3),
                 mass_g: Some(mass_g),
                 mass_lb: Some(mass_lb),
+                ..MassInfo::default()
             };
         }
     }
@@ -1224,13 +1229,46 @@ pub(crate) fn mass_from_model(model: &partup::Model, volume_mm3: f64) -> MassInf
                 density_kg_m3: None,
                 mass_g: Some(declared_g),
                 mass_lb: Some(mass_lb),
+                ..MassInfo::default()
             };
         }
     }
     MassInfo::default()
 }
 
-fn insert_mass_json(map: &mut serde_json::Map<String, serde_json::Value>, mass: MassInfo) {
+pub(crate) fn mass_from_assembly(assembly: &partup::Assembly) -> MassInfo {
+    if let Some(mass_g) = assembly.mass.mass_g
+        && mass_g.is_finite()
+        && mass_g > 0.0
+    {
+        let mass_lb = mass_g / GRAMS_PER_LB;
+        if mass_lb.is_finite() {
+            return MassInfo {
+                density_kg_m3: None,
+                mass_g: Some(mass_g),
+                mass_lb: Some(mass_lb),
+                center_of_mass_mm: assembly.mass.center_of_mass_mm,
+                known_mass_g: None,
+                known_components: assembly.mass.known_components,
+                total_components: assembly.mass.total_components,
+            };
+        }
+    }
+    if assembly.mass.partial_coverage {
+        return MassInfo {
+            known_mass_g: Some(assembly.mass.known_mass_g),
+            known_components: assembly.mass.known_components,
+            total_components: assembly.mass.total_components,
+            ..MassInfo::default()
+        };
+    }
+    MassInfo::default()
+}
+
+pub(crate) fn insert_mass_json(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+    mass: MassInfo,
+) {
     if let Some(rho) = mass.density_kg_m3 {
         map.insert("density_kg_m3".into(), json!(rho));
     }
@@ -1239,6 +1277,20 @@ fn insert_mass_json(map: &mut serde_json::Map<String, serde_json::Value>, mass: 
     }
     if let Some(lb) = mass.mass_lb {
         map.insert("mass_lb".into(), json!(lb));
+    }
+    if let Some(com) = mass.center_of_mass_mm {
+        map.insert("center_of_mass_mm".into(), json!(com));
+    }
+    if let Some(known_g) = mass.known_mass_g {
+        map.insert(
+            "mass_coverage".into(),
+            json!({
+                "complete": false,
+                "known_components": mass.known_components,
+                "total_components": mass.total_components,
+                "known_mass_g": known_g,
+            }),
+        );
     }
 }
 
@@ -1358,6 +1410,14 @@ fn info(r: InfoReport<'_>) {
         } else {
             println!("  Mass     {mass_g:.3} g ({mass_lb:.4} lb)");
         }
+    } else if let Some(known_g) = r.mass.known_mass_g {
+        println!(
+            "  Mass     incomplete ({}/{} components with density, {known_g:.3} g known)",
+            r.mass.known_components, r.mass.total_components
+        );
+    }
+    if let Some([cx, cy, cz]) = r.mass.center_of_mass_mm {
+        println!("  CoM      [{cx:.3}, {cy:.3}, {cz:.3}] mm");
     }
     if let Some((axis, sections)) = r.slices {
         let [u_ax, v_ax] = axis.plane_axes();
@@ -2629,7 +2689,8 @@ impl LoadedInput {
                 let model = c.model();
                 mass_from_model(model, model.measurements().volume)
             }
-            Self::Assembly(_) | Self::Step(_) => MassInfo::default(),
+            Self::Assembly(a) => mass_from_assembly(a),
+            Self::Step(_) => MassInfo::default(),
         }
     }
 
@@ -3599,7 +3660,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 version: Some(a.version),
                 name: &a.name,
                 measurements: &a.measurements,
-                mass: MassInfo::default(),
+                mass: mass_from_assembly(&a),
                 faces: a.faces,
                 topology: &topology,
                 parameters: &a.parameters,
@@ -3741,10 +3802,11 @@ fn run(o: &Options) -> Result<bool, Failure> {
             }
         }
         let topology = a.topology();
+        let asm_mass = mass_from_assembly(&a);
         (
             a.name,
             a.measurements,
-            MassInfo::default(),
+            asm_mass,
             a.faces,
             a.version,
             topology,
@@ -4226,6 +4288,9 @@ fn run(o: &Options) -> Result<bool, Failure> {
         println!("topology: {}", topology.format_short());
         if let (Some(mass_g), Some(mass_lb)) = (mass.mass_g, mass.mass_lb) {
             println!("mass: {mass_g:.3} g ({mass_lb:.4} lb)");
+        }
+        if let Some([cx, cy, cz]) = mass.center_of_mass_mm {
+            println!("center_of_mass: [{cx:.3}, {cy:.3}, {cz:.3}] mm");
         }
         cli_audit::print_checks_human(&design_checks, Some(&source));
         if !checks_ok {

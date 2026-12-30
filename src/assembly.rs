@@ -1,6 +1,7 @@
 //! Static poses. A joint maps a child attachment frame onto an already
 //! positioned parent frame. Solids are never fused at a joint.
 mod coordinate;
+mod mech_audit;
 mod pin_slot;
 use crate::parser::{DocumentKind, Reader, binding, document, document_header};
 use crate::{
@@ -17,6 +18,7 @@ pub use coordinate::{
     InterfaceChange, JointContract, PlacedComponentInfo, inspect_assembly_contract,
     integrate_assembly, validate_override_key,
 };
+pub use mech_audit::{AssemblyMass, ComponentMass};
 use springrep::{geom::Surface, math::Vec3, measure, topo::Brep};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -73,7 +75,14 @@ pub struct Assembly {
     pub faces: usize,
     pub cylinders: Vec<[f64; 7]>,
     pub checks: Vec<crate::ir::CheckResult>,
+    /// Total assembly mass in grams when every placed component declares a known mass/density.
+    pub mass_g: Option<f64>,
+    /// Density-weighted center of mass in mm when every placed component declares a known mass/density.
+    pub center_of_mass_mm: Option<[f64; 3]>,
+    /// Detailed density-weighted mass roll-up and material coverage summary.
+    pub mass: AssemblyMass,
     solid: Brep,
+    mech: mech_audit::MechAuditData,
 }
 impl Assembly {
     /// Tessellate once for repeated views of this solid. The returned
@@ -123,14 +132,20 @@ impl Assembly {
         crate::audit::topology_of(&self.solid)
     }
     pub fn audit(&self, options: &crate::AuditOptions) -> crate::AuditReport {
-        crate::audit::audit_brep_with_lazy_step(
+        let mut report = crate::audit::audit_brep_with_lazy_step(
             &self.solid,
             None,
             None,
             || self.export_step().ok().map(String::into_bytes),
             false,
             options,
-        )
+        );
+        let mech_warnings = mech_audit::audit_assembly_mechanics(&self.mech);
+        if !mech_warnings.is_empty() {
+            report.warnings.extend(mech_warnings);
+            report.passed = false;
+        }
+        report
     }
     pub(crate) fn solid(&self) -> &Brep {
         &self.solid
@@ -175,6 +190,8 @@ struct Joint {
     same: bool,
     angle: f64,
     travel: f64,
+    follows: Option<String>,
+    ratio: Option<f64>,
     span: usize,
 }
 enum Check {
@@ -417,12 +434,12 @@ fn joint(
         }
     }
     r.expect(")")?;
-    if let Some(driver) = follows {
-        let value = positions.get(&driver).ok_or_else(|| {
+    if let Some(ref driver) = follows {
+        let value = positions.get(driver).ok_or_else(|| {
             r.error("expected earlier driver joint")
                 .with_kind(ErrorKind::Model)
         })?;
-        let driven = match (ratio, per_turn, linear.contains(&driver)) {
+        let driven = match (ratio, per_turn, linear.contains(driver)) {
             (Some(scale), None, is_slide) if slide == is_slide => value * scale,
             (None, Some(p), true) if turn && p != 0. => value / p * 360.,
             (None, Some(p), false) if slide && p != 0. => value / 360. * p,
@@ -490,6 +507,8 @@ fn joint(
         same,
         angle,
         travel,
+        follows,
+        ratio,
         span: 0,
     })
 }
@@ -754,6 +773,8 @@ struct Instance {
     solid: Brep,
     frames: Frames,
     checks: Vec<crate::ir::CheckResult>,
+    mass_entries: Vec<ComponentMass>,
+    mech: mech_audit::MechAuditData,
 }
 fn compose(base: &Frame, offset: Option<&Frame>) -> Frame {
     let Some(f) = offset else { return base.clone() };
@@ -801,6 +822,8 @@ impl Instance {
             f.x = arr(rotate(v(f.x)));
             f.z = arr(rotate(v(f.z)));
         }
+        mech_audit::transform_mass_entries(&mut self.mass_entries, |p| arr(rotate(v(p)) + delta));
+        self.mech.transform_rigid(matrix, delta, rotate)?;
         Ok(())
     }
 }
@@ -852,6 +875,7 @@ impl Loader<'_> {
                 return Err(Error::model("cannot flatten component PMI").with_file(&u.file));
             }
             let (m, solid) = compiled.into_parts();
+            let entry = mech_audit::component_mass_from_part(&m, &solid);
             Instance {
                 relationships: Relationships::new(),
                 uses_facets: m.uses_facets(),
@@ -859,21 +883,21 @@ impl Loader<'_> {
                 frames: m.frames,
                 sets: m.frame_sets,
                 checks: Vec::new(),
+                mass_entries: vec![entry],
+                mech: mech_audit::MechAuditData::default(),
             }
         };
         if let Some(plane) = u.mirror {
             let n = v(plane.world([0., 0.], 1.));
             let reflect = |p: [f64; 3]| arr(v(p) - n * (2. * v(p).dot(n)));
+            let mirror_matrix = [
+                reflect([1., 0., 0.]),
+                reflect([0., 1., 0.]),
+                reflect([0., 0., 1.]),
+            ];
             result
                 .solid
-                .transform_similar(
-                    [
-                        reflect([1., 0., 0.]),
-                        reflect([0., 1., 0.]),
-                        reflect([0., 0., 1.]),
-                    ],
-                    Vec3::ZERO,
-                )
+                .transform_similar(mirror_matrix, Vec3::ZERO)
                 .map_err(|e| Error::kernel(e.to_string()).with_file(&u.file))?;
             for f in result
                 .frames
@@ -884,6 +908,8 @@ impl Loader<'_> {
                 f.x = reflect(f.x);
                 f.z = reflect(f.z);
             }
+            mech_audit::transform_mass_entries(&mut result.mass_entries, reflect);
+            result.mech.mirror(mirror_matrix, reflect, &u.file)?;
         }
         for (key, group) in &result.sets {
             for (i, f) in group.iter().enumerate() {
@@ -896,12 +922,9 @@ impl Loader<'_> {
     fn solve(&mut self, plan: Plan) -> Result<Instance> {
         let mut components = BTreeSet::new();
         let mut relationships = Relationships::new();
-        let need_geometry = !plan.checks.is_empty()
-            || plan
-                .relationships
-                .values()
-                .any(|r| matches!(r, Relationship::PinSlot { .. }));
         let mut placed = BTreeMap::new();
+        let mut mass_entries = Vec::new();
+        let mut mech = mech_audit::MechAuditData::default();
         let mut frames = plan.frames;
         let mut sets = BTreeMap::<String, Vec<Frame>>::new();
         let mut solid = Brep::new();
@@ -975,28 +998,30 @@ impl Loader<'_> {
                         let mut copy = instance.clone();
                         copy.place(&source, target, &j)
                             .map_err(|e| e.with_byte(j.span))?;
+                        let copy_id = format!("{}[{i}]", u.id);
                         for (key, f) in copy.frames {
-                            frames.insert(format!("{}[{i}].{key}", u.id), f);
+                            frames.insert(format!("{copy_id}.{key}"), f);
                         }
-                        components.insert(format!("{}[{i}]", u.id));
-                        inherit(
-                            &mut relationships,
-                            &format!("{}[{i}]", u.id),
-                            copy.relationships,
-                        );
+                        components.insert(copy_id.clone());
+                        inherit(&mut relationships, &copy_id, copy.relationships);
+                        mass_entries
+                            .extend(mech_audit::prefix_mass_entries(copy.mass_entries, &copy_id));
+                        mech.record_joint(&j, target, &copy_id, format!("{}[{i}]", j.name));
+                        mech.insert_component(&copy_id, &copy.solid, copy.mech);
                         solid.append(&copy.solid);
-                        if need_geometry {
-                            placed.insert(format!("{}[{i}]", u.id), copy.solid);
-                        }
+                        placed.insert(copy_id, copy.solid);
                     }
+                    grounded = true;
                     continue;
                 }
                 if u.copies != 1 {
                     return Err(Error::model("copies require a frame set").with_byte(u.span));
                 }
+                let parent_frame = frames[&j.parent].clone();
                 instance
-                    .place(&source, &frames[&j.parent], &j)
+                    .place(&source, &parent_frame, &j)
                     .map_err(|e| e.with_byte(j.span))?;
+                mech.record_joint(&j, &parent_frame, &u.id, j.name.clone());
             } else if u.copies != 1 {
                 return Err(Error::model("copies require a parent joint").with_byte(u.span));
             }
@@ -1009,10 +1034,13 @@ impl Loader<'_> {
             }
             components.insert(u.id.clone());
             inherit(&mut relationships, &u.id, instance.relationships);
+            mass_entries.extend(mech_audit::prefix_mass_entries(
+                instance.mass_entries,
+                &u.id,
+            ));
+            mech.insert_component(&u.id, &instance.solid, instance.mech);
             solid.append(&instance.solid);
-            if need_geometry {
-                placed.insert(u.id, instance.solid);
-            }
+            placed.insert(u.id, instance.solid);
         }
         if let Some((_, j)) = joints.into_iter().next() {
             return Err(Error::model("unknown joint component").with_byte(j.span));
@@ -1032,22 +1060,8 @@ impl Loader<'_> {
                     fastener,
                     recipient,
                 } => {
-                    let root = |id: &str| -> Result<String> {
-                        let group = format!("{id}[");
-                        if !components.contains(id)
-                            && !components.iter().any(|k| k.starts_with(&group))
-                        {
-                            return Err(Error::model(format!("unknown fit component {id}"))
-                                .with_byte_opt(rel_span));
-                        }
-                        Ok(id.split('[').next().unwrap().to_owned())
-                    };
-                    if root(fastener)? == root(recipient)? {
-                        return Err(Error::model(format!(
-                            "fit {name} requires distinct components"
-                        ))
-                        .with_byte_opt(rel_span));
-                    }
+                    mech_audit::verify_threaded(&name, fastener, recipient, &components, &placed)
+                        .map_err(|e| e.with_byte_opt(rel_span))?;
                 }
                 Relationship::PinSlot {
                     slot,
@@ -1068,6 +1082,8 @@ impl Loader<'_> {
             frames,
             sets,
             checks,
+            mass_entries,
+            mech,
         })
     }
 }
@@ -1150,6 +1166,8 @@ fn compile_assembly_inner(
         frames,
         uses_facets,
         checks,
+        mass_entries,
+        mech,
         ..
     } = Loader {
         root: &root,
@@ -1185,6 +1203,7 @@ fn compile_assembly_inner(
         }
     }
     let faces = solid.face_ids().count();
+    let mass_summary = mech_audit::compute_assembly_mass(mass_entries);
     Ok(Assembly {
         relationships,
         version,
@@ -1192,7 +1211,11 @@ fn compile_assembly_inner(
         uses_facets,
         name,
         frames,
+        mass_g: mass_summary.mass_g,
+        center_of_mass_mm: mass_summary.center_of_mass_mm,
+        mass: mass_summary,
         solid,
+        mech,
         faces,
         cylinders,
         measurements,

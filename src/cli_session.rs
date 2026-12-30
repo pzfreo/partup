@@ -12,8 +12,8 @@
 use crate::cli_survey;
 use crate::{
     DiffView, LoadedInput, MassInfo, canonical_target, cli_audit, cli_docs, diagnostics,
-    diff_payload_json, inspect_payload_json, is_step_path, mass_from_model, output, read_step_file,
-    verify_exported_step,
+    diff_payload_json, insert_mass_json, inspect_payload_json, is_step_path, mass_from_assembly,
+    mass_from_model, output, read_step_file, verify_exported_step,
 };
 use base64::Engine as _;
 use partup::ir::Measurements;
@@ -1526,13 +1526,14 @@ impl SessionEngine {
                     import_deps,
                 );
                 let g = assembly.measurements.clone();
+                let asm_mass = mass_from_assembly(&assembly);
                 let topology = assembly.topology();
                 let faces = assembly.faces;
                 let name = assembly.name.clone();
                 (
                     name,
                     g,
-                    MassInfo::default(),
+                    asm_mass,
                     faces,
                     topology,
                     deps,
@@ -1854,15 +1855,7 @@ impl SessionEngine {
                 cli_audit::topology_json(&topology)
             },
         );
-        if let Some(d) = mass.density_kg_m3 {
-            map.insert("density_kg_m3".into(), json!(d));
-        }
-        if let Some(mg) = mass.mass_g {
-            map.insert("mass_g".into(), json!(mg));
-        }
-        if let Some(mlb) = mass.mass_lb {
-            map.insert("mass_lb".into(), json!(mlb));
-        }
+        insert_mass_json(&mut map, mass);
         if let Some(out_s) = written_step {
             map.insert("output_step".into(), json!(out_s));
         }
@@ -2269,7 +2262,7 @@ impl SessionEngine {
                 partup::SolidRef::Assembly(a) => (
                     a.name.clone(),
                     a.measurements.clone(),
-                    MassInfo::default(),
+                    mass_from_assembly(a),
                     a.topology(),
                     a.inspect(&inspect_opts),
                 ),
@@ -2363,15 +2356,7 @@ impl SessionEngine {
                 cli_audit::topology_json(&topology)
             },
         );
-        if let Some(d) = mass.density_kg_m3 {
-            map.insert("density_kg_m3".into(), json!(d));
-        }
-        if let Some(mg) = mass.mass_g {
-            map.insert("mass_g".into(), json!(mg));
-        }
-        if let Some(mlb) = mass.mass_lb {
-            map.insert("mass_lb".into(), json!(mlb));
-        }
+        insert_mass_json(map, mass);
         if let Some((rid, deps, maybe_src)) = rev_meta {
             map.insert("result_id".into(), json!(rid));
             map.insert("dependencies".into(), deps.to_json(compact));
@@ -3443,6 +3428,7 @@ impl SessionEngine {
             .len()
             .saturating_add(faces.saturating_mul(2048))
             .max(8192);
+        let asm_mass = mass_from_assembly(&report.assembly);
         let stored_id = self.store_revision_with_flag(
             StoredRevision {
                 result_id: rid,
@@ -3454,7 +3440,7 @@ impl SessionEngine {
                 overrides,
                 measurements: g.clone(),
                 topology: topology.clone(),
-                mass: MassInfo::default(),
+                mass: asm_mass,
                 faces,
                 dependencies: deps,
                 loaded: LoadedInput::Assembly(Box::new(report.assembly)),
@@ -3514,6 +3500,7 @@ impl SessionEngine {
             "warnings": warnings,
         });
         let map = payload.as_object_mut().unwrap();
+        insert_mass_json(map, asm_mass);
         if let Some(rev_num) = input_revision {
             map.insert("input_revision".into(), json!(rev_num));
         }
