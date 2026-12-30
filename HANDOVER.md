@@ -1,5 +1,13 @@
 # PartUp and partdown-conformance handover
 
+## STEP round-trip rational pcurves & tolerant NURBS export fidelity (#290, post-0.2.25)
+
+- **Rational 2-D `PCURVE` preservation and tolerant NURBS round-trip (`springrep@ef472ac7`, `#290`)**:
+  - Extended `springrep::step::geometry` to read `PCURVE`s from `INTERSECTION_CURVE`, unwrap `TRIMMED_CURVE` in `pcurves_of`/`curve_2d`, and scan multi-item `DEFINITIONAL_REPRESENTATION` lists.
+  - Hardened `step::topology::file_track` with `springrep#1109`'s vertex-tolerance corner checks (`start_tol`, `closes`, `pole_free`, `carried <= 2 * start_tol`, UV sort), lifted `PCurve::Rational` onto non-`Nurbs` analytic/swept/revolved surfaces with STEP-to-internal unit/affine scaling (including in `step::heal::pcurve_gaps`), added exact affine knot reparameterization (forward/reversed with pinned end knots) in `file_track`, `step::heal::pcurve_gaps`, and `step::heal::file_distance`, and kept sub-uncertainty `PCurve::Rational` coedges in `step::topology::built` even when 3-D curves already agree within `tol::LINEAR`.
+  - Updated `step::write` to trim written `PCurve::Spline`/`PCurve::Rational` to `edge.range` via `spline_piece`, smoothly `C^1`-anchor tolerant `PCurve::Projected` corner UVs within `edge_tol + fit_budget` without perturbing exact neighbours, skip `net_over_face` zero-margin knot clipping and `fold_cuts` midpoint splits on tolerant NURBS faces/edges, and adopt `springrep#1115`'s trimmed-UV-bounds NURBS `movement` and uncapped `fit_budget_for`.
+  - Added clean-room end-to-end tests in `tests/step_roundtrip_and_offset_perf.rs` verifying analytic (`CYLINDRICAL_SURFACE` + `PLANE`), `INTERSECTION_CURVE`, `TRIMMED_CURVE`, multi-item `DEFINITIONAL_REPRESENTATION`, and reparameterized `RATIONAL_B_SPLINE_CURVE` preservation (exact count and homogeneous weights) plus tilted/curved sub-domain tolerant NURBS self-re-import (`partup info --json`, zero warnings, zero open mesh edges, no tolerance spread across two round-trips).
+
 ## PartUp 0.2.25
 
 Patch release from main through 7f71282. See CHANGELOG.md for CLI shell completions with dynamic `--set` parameter completion, `-w`/`--watch` live incremental rebuilds, `partup new` scaffolding, grouped `--help`, TTY styling, caret source snippets, and typo suggestions (PR `#287`), plus the updated playground Drilling jig parameters, README/docs playground + PyPI getting-started updates, and docs-only CI path filters (PR `#285`). The 0.3.0 milestone remains separate.
