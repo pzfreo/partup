@@ -1,0 +1,37 @@
+partdown 2
+// Linear actuator base with end bearing posts and leadscrew clearance bore.
+part "Actuator Base" {
+  param stroke: length = 24 in 12..60 "Nominal stroke"
+  param bore_d: length = 5.5 in 3..12 "Leadscrew bearing bore"
+
+  material "6061-T6" (density: 2.7 g/cm3)
+
+  let half_span = stroke / 2 + 19
+
+  sketch base_s on xy {
+    plate_prof = rect(2 * half_span + 10, 28, corner: 4)
+  }
+  plate = extrude(base_s, 6)
+
+  sketch posts_s on plate.top {
+    left_post = move(rect(8, 24), by: [-half_span, 0])
+    right_post = move(rect(8, 24), by: [half_span, 0])
+    both = left_post + right_post
+  }
+  posts = extrude(posts_s, 12)
+
+  // Horizontal bearing bore through both end posts at z = 11.5 mm.
+  sketch bore_s on place(origin: [-(half_span + 6), 0, 11.5], z: [1, 0, 0], x: [0, 1, 0]) {
+    hole_prof = circle(d: bore_d)
+  }
+  screw_bore = cut(bore_s)
+
+  // Screw axis frame at outer face of left post (+Z along +X).
+  frame screw_mount = place(origin: [-(half_span + 4), 0, 11.5], z: [1, 0, 0], x: [0, 0, 1])
+  // Prismatic guide rail frame (+Z along +X travel direction).
+  frame rail = place(origin: [0, 0, 11.5], z: [1, 0, 0], x: [0, 0, 1])
+  // Slotted guide bar mounting seat on top of end posts.
+  frame guide_seat = place(posts.top, at: [0, 0])
+
+  check min_wall >= 2 mm
+}

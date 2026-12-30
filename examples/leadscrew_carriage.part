@@ -1,0 +1,32 @@
+partdown 2
+// Sliding leadscrew carriage carrying a vertical guide pin.
+part "Leadscrew Carriage" {
+  param bore_d: length = 5.5 in 3..12 "Leadscrew clearance bore"
+  param pin_d: length = 6 in 4..10 "Guide pin diameter"
+
+  material "6061-T6" (density: 2.7 g/cm3)
+
+  sketch body_s on xy {
+    block = rect(14, 16, corner: 2)
+  }
+  body = extrude(body_s, 10)
+
+  // Horizontal leadscrew clearance bore along X at mid-height z = 5 mm.
+  sketch bore_s on place(origin: [-10, 0, 5], z: [1, 0, 0], x: [0, 1, 0]) {
+    hole_prof = circle(d: bore_d)
+  }
+  screw_bore = cut(bore_s)
+
+  // Vertical convex guide pin rising from carriage top for pin_slot engagement.
+  sketch pin_s on body.top {
+    peg = circle(d: pin_d)
+  }
+  pin = extrude(pin_s, 10)
+
+  // Prismatic frame aligned with travel along +Z (= world +X) and local +X (= world +Z).
+  frame slide_f = place(origin: [0, 0, 5], z: [1, 0, 0], x: [0, 0, 1])
+  // Feature-anchored pin axis frame on carriage top.
+  frame pin_f = place(body.top, at: [0, 0])
+
+  check min_wall >= 1.5 mm
+}

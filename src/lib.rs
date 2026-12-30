@@ -27,7 +27,7 @@ mod stl;
 pub use assembly::{
     Assembly, AssemblyBaseline, AssemblyContract, AssemblyIntegrationReport, CheckContract,
     CollisionPair, ComponentCache, ComponentContract, ComponentOverride, ContractParameter,
-    FrameDrift, InterfaceChange, JointContract, PlacedComponentInfo, Relationship,
+    FrameDrift, InterfaceChange, JointContract, PassedParameter, PlacedComponentInfo, Relationship,
     compile_assembly, compile_assembly_report, compile_assembly_report_with_options,
     compile_assembly_with, compile_assembly_with_options, inspect_assembly_contract,
     integrate_assembly, is_assembly, validate_override_key,

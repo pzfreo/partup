@@ -256,7 +256,7 @@ const NEW_FLAGS: &[FlagSpec] = &[
         long: "--v3",
         short: None,
         value: ValueKind::None,
-        description: "Generate a Partdown 3 starter file",
+        description: "Generate a Partdown 3 starter file or STEP wrapper",
     },
     FlagSpec {
         long: "--from",
@@ -264,7 +264,22 @@ const NEW_FLAGS: &[FlagSpec] = &[
         value: ValueKind::Example,
         description: "Initialize from a bundled example",
     },
+    FlagSpec {
+        long: "--stubs",
+        short: None,
+        value: ValueKind::None,
+        description: "Generate missing .part stubs from an assembly contract",
+    },
+    FlagSpec {
+        long: "--wrap",
+        short: None,
+        value: ValueKind::Path,
+        description: "Wrap a sibling .step/.stp file with mounting and bore/shaft frames",
+    },
     FLAG_FORCE,
+    FLAG_JSON,
+    FLAG_COMPACT,
+    FLAG_MAX_IMPORT_BYTES,
 ];
 
 const CHECK_FLAGS: &[FlagSpec] = &[
@@ -584,7 +599,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "new",
         group: Group::Author,
-        summary: "Scaffold a new starter .part file (or copy a bundled example)",
+        summary: "Scaffold a starter .part, assembly --stubs, or COTS STEP --wrap",
         positional: PositionalKind::NewFile,
         flags: NEW_FLAGS,
     },

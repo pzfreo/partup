@@ -103,6 +103,7 @@ pub fn run_new(
     from_example: Option<&str>,
     examples: &[(&str, &str)],
     force: bool,
+    as_json: bool,
 ) -> Result<(), Failure> {
     let contents = if let Some(example_name) = from_example {
         let Some((_, source)) = examples.iter().find(|(n, _)| *n == example_name) else {
@@ -194,6 +195,25 @@ pub fn run_new(
             let _ = fs::remove_file(path);
             return Err(diagnostic(path, "E_OUTPUT", e));
         }
+    }
+
+    if as_json {
+        let mode = if from_example.is_some() {
+            "example"
+        } else {
+            "starter"
+        };
+        let payload = json!({
+            "ok": true,
+            "command": "new",
+            "mode": mode,
+            "output": path.to_string_lossy(),
+            "version": if v3 { 3 } else { 2 },
+            "example": from_example,
+            "warnings": [],
+        });
+        println!("{payload}");
+        return Ok(());
     }
 
     let style = Style::stdout();

@@ -232,6 +232,7 @@ impl SessionEngine {
             "revisions" => self.op_revisions(params),
             "assembly_contract" => self.op_assembly_contract(params),
             "assembly_integrate" => self.op_assembly_integrate(params),
+            "scaffold_stubs" => crate::cli_stubs::op_scaffold_stubs(params, self.max_import_bytes),
             "status" => SessionReply {
                 payload: json!({
                     "ok": true,
@@ -267,7 +268,7 @@ impl SessionEngine {
             other => usage_error(
                 other,
                 format!(
-                    "unknown session operation '{other}'; expected build_verify_render, inspect, diff, docs, crop_image, revisions, assembly_contract, assembly_integrate, status, or clear_cache"
+                    "unknown session operation '{other}'; expected build_verify_render, inspect, diff, docs, crop_image, revisions, assembly_contract, assembly_integrate, scaffold_stubs, status, or clear_cache"
                 ),
             ),
         }

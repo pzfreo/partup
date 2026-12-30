@@ -1,0 +1,22 @@
+partdown 2
+// Slotted guide bar constraining the carriage guide pin via `pin_slot`.
+part "Slotted Lever" {
+  param stroke: length = 24 in 12..60 "Slot travel span"
+  param slot_w: length = 6.5 in 4..14 "Through-slot width"
+
+  material "6061-T6" (density: 2.7 g/cm3)
+
+  sketch bar_s on xy {
+    outer = rect(stroke + 44, 18, corner: 3)
+    track = slot(from: [-stroke / 2, 0], to: [stroke / 2, 0], width: slot_w)
+    prof = outer - track
+  }
+  bar = extrude(bar_s, 6)
+
+  // Bottom face frame (+Z points downward) for flush seating on base posts.
+  frame seat = place(bar.bottom, at: [0, 0])
+  // Slot centerline frame (+X along slot travel, +Z along slot normal).
+  frame slot_f = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+
+  check min_wall >= 2 mm
+}

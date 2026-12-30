@@ -14,9 +14,9 @@ pub const MAX_DOCS_BATCH_TOPICS: usize = 32;
 
 /// Compact canonical Partdown 2/3 quick-reference embedded in MCP `initialize.result.instructions` (#267).
 pub const MCP_QUICK_REFERENCE: &str = "\
-PartUp native Partdown 2/3 CAD MCP server (persistent B-rep prefix, component & STEP caches).
-Tools: build_verify_render | inspect | diff | docs | crop_image | assembly_contract | assembly_integrate.
-Full reference: docs(topic: \"cheatsheet\") or batch docs(topics: [\"fillet\", \"edges\", \"shell\"]).
+PartUp Partdown 2/3 CAD MCP server (persistent B-rep prefix, component & STEP caches).
+Tools: build_verify_render | inspect | diff | docs | crop_image | assembly_contract | assembly_integrate | scaffold_stubs.
+Ref: docs(topic: \"cheatsheet\"|\"mechanisms\") or docs(topics: [\"fillet\", \"edges\"]).
 
 STRUCTURE & METADATA (comments use `//`)
   partdown 2   // or `partdown 3` (unit-inferred params, `inch`, inline `skin(..., side: inside)`)
@@ -47,12 +47,12 @@ SELECTORS
   Faces: feat.top|bottom|start|end|sides|walls|floor | feat.near([x,y,z]) | feat.side(prof.top|edge[0])
   Edges: edges(feat.top | feat | feat, circular | feat_a, feat_b[, convex|concave] | near: [x,y,z])
 
-TOP 5 SYNTAX GOTCHAS
-  1. 3-point arcs use `through:` (NOT `via:`); `radius:` and `center:` require `way: cw|ccw`.
+TOP 5 GOTCHAS
+  1. 3-pt arcs use `through:` (NOT `via:`); `radius:`/`center:` need `way: cw|ccw`.
   2. 2D intersection is `&` (NOT `*`); comments are `//` (NOT `#`).
-  3. Omit `depth:` for through-cuts/holes; use positive heights with `down: true` or `both: true`.
-  4. `.near([x,y,z])` must lie strictly inside one face; use inspect(edges:true, near:...) for edge midpoints.
-  5. Use `crop_image` with `box_norm` + `grid_overlay: true` to zoom into dense drawings/renders.";
+  3. Omit `depth:` for through-cuts/holes; use positive heights with `down: true`/`both: true`.
+  4. `.near([x,y,z])` must lie inside one face; use inspect(edges:true, near:...) for midpoints.
+  5. Use `crop_image` (`box_norm` + `grid_overlay: true`) to zoom into dense renders.";
 
 const TOPICS: &[DocTopic] = &[
     DocTopic {
@@ -311,7 +311,62 @@ assembly \"Unit\" {
         summary: "Multi-part assemblies with frames, joints, and relationships",
         syntax: "partdown 2\nassembly \"<name>\" {\n  use <inst> = part(\"file.part\"[, param: val][, copies: N][, mirror: xy|xz|yz])\n  frame <f> = place(origin: [x, y, z], z: [nx, ny, nz])\n  joint <j> = fixed|revolute|prismatic|cylindrical(parent, child[, same_way: true])\n}",
         example: "partdown 2\nassembly \"Demo\" {\n  use a = part(\"base.part\")\n  use b = part(\"lid.part\")\n  joint seat = fixed(a.mount, b.foot, same_way: true)\n}",
-        notes: "Assemblies export a flat AP214 STEP snapshot in the declared pose.",
+        notes: "Assemblies export a flat AP214 STEP snapshot in the declared pose. See `partup docs mechanisms` for gears, frame normals, leadscrews, and pin-slot closures.",
+    },
+    DocTopic {
+        topic: "mechanisms",
+        summary: "AI recipe card for multi-part mechanisms: contracts, frame normals, gears, leadscrews, and pin-slots",
+        syntax: "\
+// 1. TOP-DOWN .ASM-FIRST CONTRACT WORKFLOW
+//   a) Author sys.asm with master params, `use` components, joints/closures, and checks.
+//   b) Inspect contract: `partup inspect sys.asm --contract --json` (or MCP `assembly_contract`).
+//   c) Generate compiling stubs: `partup new --stubs sys.asm` (or MCP `scaffold_stubs`).
+//   d) Wrap COTS STEP parts with mounting/bore/shaft frames: `partup new m.part --wrap m.step`.
+//   e) Replace each stub with feature-anchored geometry; iterate via `assembly_integrate` / `check`.
+//
+// 2. `same_way` FRAME-NORMAL RULE (MOST COMMON ASSEMBLY BUG)
+//   Feature frames (`body.top`, `body.bottom`, `axis(bore, at: plate.top)`) point +Z OUTWARD
+//   from solid material into free space.
+//   - Flush face-to-face mating (e.g. lid.bottom onto box.top): normals OPPOSE -> `same_way: false` (default).
+//   - Coaxial stacking in the same axial direction (shaft in bore, gear on pin, hinge stack):
+//     normals ALIGN -> `same_way: true`.
+//
+// 3. FEATURE-ANCHORED FRAMES (AVOID MAGIC COORDINATES)
+//   frame seat   = place(body.top, at: [x, y])       // single frame anchored to face +Z normal
+//   frame bore_f = axis(bore, at: plate.top)         // single frame for sketch-cut bore;
+//                                                    // indexed set `part.bore_f[0]` (or `copies: N`)
+//                                                    // when `bore` is a `hole(...)` feature
+//
+// 4. EXTERNAL SPUR-GEAR MESHING & EVEN-TOOTH PHASE ALIGNMENT
+//   Pitch radius: r = m * z / 2    Center distance: cd = m * (z1 + z2) / 2
+//   Undercut limit: z * sin(pressure_angle)^2 >= 2  (z >= 18 at default 20 deg; z >= 14 at 25 deg).
+//   `gear(z, module: m, backlash: b)` centers tooth 0 on +X.
+//   When driven gear `z2` is EVEN, a tooth tip points along -X toward gear 1's tooth 0 (tip clash!).
+//   Fix: rotate driven gear by half a tooth pitch (`180 deg / z2`) via `offset_b` on the follower joint:
+//     let phase_b = 180 deg / z2    // 0 deg when z2 is odd
+//     joint drive  = revolute(carrier.shaft_a, g1.hub, same_way: true, limit: 0..360 deg, at: 0 deg)
+//     joint driven = revolute(carrier.shaft_b, g2.hub, same_way: true,
+//       follows: drive, ratio: -z1 / z2,
+//       offset_b: place(origin: [0, 0, 0], z: [0, 0, 1], x: [cos(phase_b), sin(phase_b), 0]))
+//
+// 5. ROTARY<->LINEAR, HELICAL & PIN-SLOT CLOSURES
+//   Leadscrew / rack-and-pinion:
+//     joint slide = prismatic(base.rail, nut.seat, same_way: true, follows: drive, per_turn: 4 mm)
+//   Helical screw motion:
+//     joint screw = cylindrical(base.boss, bolt.shank, same_way: true, pitch: 2 mm, at: 180 deg)
+//   Pin-in-slot closure (verified geometrically after joint tree solves):
+//     close guide = pin_slot(lever.slot_f, carriage.pin_f, same_way: true)
+//     // Requires a through-slot aligned on `slot_f.x` straddling origin and a convex cylindrical pin on `pin_f.z`.
+//
+// 6. EXPLICIT RUNNING CLEARANCES & ASSERTIONS
+//   Radial/axial running gaps: 0.15..0.25 mm (3D print), 0.02..0.05 mm (machined).
+//   Offset gears/levers axially off carrier plates (`offset_a: place(origin: [0, 0, gap], ...)`)
+//   so parts clear both radially and axially:
+//     check no_collisions()
+//     check clearance(carrier, g1) >= 0.2 mm
+//     check clearance(g1, g2) >= 0.05 mm",
+        example: "partdown 2\nassembly \"GearPair\" {\n  param m: length = 2 in 1..4\n  param z1: count = 18 in 18..40\n  param z2: count = 24 in 18..60\n  param gap: length = 0.25 in 0.1..0.5\n  let cd = m * (z1 + z2) / 2\n  let phase_b = 180 deg / z2\n  use carrier = part(\"gear_carrier.part\", cd: cd)\n  use g1 = part(\"spur_gear.part\", teeth: z1, m: m)\n  use g2 = part(\"spur_gear.part\", teeth: z2, m: m)\n  joint drive = revolute(carrier.shaft_a, g1.hub, same_way: true,\n    offset_a: place(origin: [0, 0, gap], z: [0, 0, 1], x: [1, 0, 0]),\n    limit: 0..360 deg, at: 15 deg)\n  joint driven = revolute(carrier.shaft_b, g2.hub, same_way: true,\n    offset_a: place(origin: [0, 0, gap], z: [0, 0, 1], x: [1, 0, 0]),\n    offset_b: place(origin: [0, 0, 0], z: [0, 0, 1], x: [cos(phase_b), sin(phase_b), 0]),\n    follows: drive, ratio: -z1 / z2)\n  check no_collisions()\n}",
+        notes: "See bundled working examples `examples/gear_stage.asm` and `examples/actuator.asm`. Use `partup new --stubs FILE.asm` to scaffold missing `.part` contracts and `partup new OUT.part --wrap COTS.step` for off-the-shelf STEP parts.",
     },
     DocTopic {
         topic: "edit",
@@ -373,6 +428,12 @@ const TOPIC_ALIASES: &[(&str, &str)] = &[
     ("assemblies", "assembly"),
     ("joint", "assembly"),
     ("joints", "assembly"),
+    ("mechanism", "mechanisms"),
+    ("gears", "mechanisms"),
+    ("gearbox", "mechanisms"),
+    ("linkages", "mechanisms"),
+    ("linkage", "mechanisms"),
+    ("actuators", "mechanisms"),
     ("materials", "material"),
     ("density", "material"),
     ("mass", "material"),
@@ -627,6 +688,16 @@ mod tests {
                 std::fs::write(
                     dir.join("lid.part"),
                     "partdown 2\npart \"Lid\" {\n  sketch s on xy { a = rect(10, 10) }\n  b = extrude(s, 2)\n  frame foot = place(b.bottom, at: [0, 0])\n}\n",
+                )
+                .unwrap();
+                std::fs::write(
+                    dir.join("gear_carrier.part"),
+                    "partdown 2\npart \"Carrier\" {\n  param cd: length = 42\n  sketch s on xy { p = move(rect(cd + 16, 16), by: [cd / 2, 0]) }\n  plate = extrude(s, 4)\n  frame shaft_a = place(plate.top, at: [0, 0])\n  frame shaft_b = place(plate.top, at: [cd, 0])\n}\n",
+                )
+                .unwrap();
+                std::fs::write(
+                    dir.join("spur_gear.part"),
+                    "partdown 2\npart \"Gear\" {\n  param teeth: count = 18\n  param m: length = 2\n  sketch s on xy { g = gear(teeth, module: m, backlash: 0.2) - circle(d: 6) }\n  body = extrude(s, 6)\n  frame hub = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])\n}\n",
                 )
                 .unwrap();
                 let asm_path = dir.join("demo.asm");

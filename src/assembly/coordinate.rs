@@ -104,6 +104,16 @@ pub struct ContractParameter {
     pub label: String,
 }
 
+/// Typed argument passed to a component `use` declaration in an assembly.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PassedParameter {
+    pub name: String,
+    pub kind: ParameterType,
+    pub value: f64,
+    /// True when the assembly expression carried an explicit unit or typed parameter dimension.
+    pub explicit_type: bool,
+}
+
 /// Joint connection summary in an [`AssemblyContract`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct JointContract {
@@ -139,6 +149,8 @@ pub struct ComponentContract {
     pub source_hash: Option<String>,
     pub overridden: bool,
     pub passed_parameters: Vec<String>,
+    /// Evaluated argument types and values passed to this `use` declaration.
+    pub passed_parameter_values: Vec<PassedParameter>,
     pub published_parameters: Vec<ContractParameter>,
     /// Exact frame names required on this component by assembly joints and `pin_slot` relationships.
     pub required_frames: Vec<String>,
@@ -811,6 +823,20 @@ pub fn inspect_assembly_contract(
             referenced_by_checks.insert(0, "no_collisions()".into());
         }
 
+        let passed_parameter_values: Vec<PassedParameter> = u
+            .params
+            .iter()
+            .map(|(name, val)| {
+                let (kind, value, explicit_type) = val.inferred_parameter();
+                PassedParameter {
+                    name: name.clone(),
+                    kind,
+                    value,
+                    explicit_type,
+                }
+            })
+            .collect();
+
         components.push(ComponentContract {
             id: u.id.clone(),
             file: u.file.clone(),
@@ -820,6 +846,7 @@ pub fn inspect_assembly_contract(
             source_hash,
             overridden,
             passed_parameters: u.params.keys().cloned().collect(),
+            passed_parameter_values,
             published_parameters,
             required_frames: required,
             published_frames,

@@ -1,5 +1,15 @@
 # PartUp and partdown-conformance handover
 
+## Contract-to-stub scaffolding, COTS STEP wrappers, and mechanisms AI docs/examples (#314, #316, post-0.2.29)
+
+- **Contract-to-stub scaffolding (`partup new --stubs`, session/MCP `scaffold_stubs`) & COTS STEP frame wrapper (`partup new --wrap`) (`src/cli_stubs.rs`, `src/assembly/coordinate.rs`, `src/eval/math.rs`, `src/output.rs`, `src/main.rs`, `src/cli_session.rs`, `src/cli_mcp.rs`, `src/cli_completions.rs`, `#314`)**:
+  - Extended `ComponentContract` with evaluated `PassedParameter` types/values (`inferred_parameter` on `Value`) and added `Pending::new_source` for atomic staging of generated `.part` files (refusing symlinks, non-regular files, path traversal, and overwriting source inputs).
+  - Added `partup new --stubs FILE.asm [--force] [--json] [--compact]` and session/MCP `scaffold_stubs` (`dry_run: true` default returning `{ file, source }`, or `write: true` into `directory`), grouping shared `.part` components across multiple `use` declarations, inferring V2/V3 `param` types (`length`/`angle`/`count`/`ratio`/`mass`), generating compiling placeholder solids + required frames (including frame sets for `copies: N` / indexed frames), skipping existing `.part` files unless `--force`.
+  - Added `partup new OUT.part --wrap COTS.step [--v3] [--force] [--json] [--compact]`, enforcing sibling-directory STEP import rules with actionable hints, inspecting planes/cylinders via `inspect_brep`, deduplicating split coaxial half-cylinders, and generating deterministic `origin_frame`, top 6 planar mounting frames (`mount_bottom`/`mount_top`/etc. with normal and area comments), and top 8 bore/shaft frames (`bore_N`/`shaft_N` with diameter, span, and concave/convex comments).
+- **`partup docs mechanisms` recipe card & multi-part mechanism examples (`src/cli_docs.rs`, `examples/gear_stage.asm`, `examples/actuator.asm`, `README.md`, `#316`)**:
+  - Added canonical `mechanisms` topic (aliases: `mechanism`, `gears`, `gearbox`, `linkages`, `linkage`, `actuators`) covering top-down `.asm`-first contracts, the `same_way` outward-normal rule, feature-anchored frames, external spur-gear center distance/undercut limit/`180 deg / z2` even-tooth phase alignment, rotary↔linear `per_turn`/helical/`pin_slot` closures, and explicit running clearances; updated `MCP_QUICK_REFERENCE` and shell completions.
+  - Added two original, clean-room multi-part working mechanisms: `examples/gear_stage.asm` (`gear_carrier.part`, `spur_gear.part`) and `examples/actuator.asm` (`actuator_base.part`, `leadscrew.part`, `leadscrew_carriage.part`, `slotted_lever.part`), verified in `tests/assembly_stubs_and_mechanisms.rs` for `check`, `audit --strict`, and `build --verify --stl` (watertight).
+
 ## PartUp 0.2.29
 
 Patch release from main through f7b204f. See CHANGELOG.md for direct binary/ASCII STL export in `partup build`, `--watch`, and `session`/`mcp` `build_verify_render` (`#298`, PR `#306`). The 0.3.0 milestone remains separate.

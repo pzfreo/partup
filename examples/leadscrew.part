@@ -1,0 +1,21 @@
+partdown 2
+// Rotary leadscrew shaft with drive handwheel.
+part "Leadscrew" {
+  param shaft_d: length = 5 in 3..10 "Shaft diameter"
+  param shaft_len: length = 64 in 30..140 "Shaft length"
+
+  material "304 Stainless" (density: 8.0 g/cm3)
+
+  sketch wheel_s on xy {
+    wheel = circle(d: 18)
+  }
+  wheel = extrude(wheel_s, 6, down: true)
+
+  sketch shaft_s on xy {
+    rod = circle(d: shaft_d)
+  }
+  shaft = extrude(shaft_s, shaft_len)
+
+  // Drive frame offset 2 mm forward of handwheel so wheel clears both base plate and post.
+  frame mount = place(origin: [0, 0, 2], z: [0, 0, 1], x: [1, 0, 0])
+}
