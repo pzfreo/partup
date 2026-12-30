@@ -1,5 +1,11 @@
 # PartUp releases
 
+## 0.2.29
+
+- Added direct binary and ASCII STL mesh export across the Rust library (`Compiled`, `Assembly`, `LoadedStep`, and zero-re-tessellation `Preview::export_stl`), `partup build` (auto-selected on `-o *.stl` or `--format stl`, single-pass dual STEP+STL export via `--stl PATH`, bounded `--mesh-tol 1e-5..=1e6` mm, `--ascii`, `--watch` parity, omitted-PMI/metadata warnings, and JSON `stl_output`/`stl_bytes`/`triangles`/`watertight` reporting), `partup session`/`partup mcp` `build_verify_render` (`output_stl`, `mesh_tol_mm`, `stl_ascii` with shared preview reuse and atomic rollback), and Bash/Zsh/Fish/PowerShell completions, backed by an exact `f32`-quantized directed half-edge manifold watertightness verifier; also fixed a `usize` underflow in `SessionEngine`'s `delta_genus` calculation ([#298](https://github.com/pzfreo/partup/issues/298), [#306](https://github.com/pzfreo/partup/pull/306)).
+
+The default CLI includes AP242 and `survey` (`quiddity` `0.7.4`) and keeps experimental features off.
+
 ## 0.2.28
 
 - Fixed under-covering 2D spline `PCURVE` emission on STEP export by updating `springrep` to `pzfreo/springrep@bd605822`: `step::write::trim_pcurve_spline` now returns `None` when a stored `PCurve::Spline` or `PCurve::Rational`'s knot domain `[a, b]` fails to cover `edge.range` within `1e-7 * (b - a).abs().max(1.0)`, eliminating the remaining OCCT open mesh edges on complex BSpline STEP passthroughs, and added clean-room STEP round-trip regression tests covering `#302` and `#290` ([#290](https://github.com/pzfreo/partup/issues/290), [#304](https://github.com/pzfreo/partup/pull/304), [#305](https://github.com/pzfreo/partup/pull/305)).

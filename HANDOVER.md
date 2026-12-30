@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.29
+
+Patch release from main through f7b204f. See CHANGELOG.md for direct binary/ASCII STL export in `partup build`, `--watch`, and `session`/`mcp` `build_verify_render` (`#298`, PR `#306`). The 0.3.0 milestone remains separate.
+
 ## Direct binary/ASCII STL export in `partup build` and `session`/`mcp` `build_verify_render` (#298, post-0.2.28)
 
 - **Library STL mesh export & `f32`-quantized watertight verifier (`src/stl.rs`, `src/render.rs`, `src/lib.rs`, `src/assembly.rs`, `src/inspect.rs`)**:
