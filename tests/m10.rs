@@ -126,7 +126,7 @@ fn static_pair_checks() {
                     .err()
                     .unwrap()
                     .to_string()
-                    .contains("nonempty collision sweeps")
+                    .contains("requires a declared movable joint")
             );
         } else {
             assert!(pair(7, 6, empty).is_err());

@@ -38,12 +38,18 @@ pub fn check_result_json(check: &CheckResult, source: Option<&str>) -> Value {
 }
 
 pub fn check_result_compact_json(check: &CheckResult) -> Value {
-    json!({
+    let mut obj = json!({
         "name": check.name,
         "passed": check.passed,
         "measured": check.measured,
         "limit": check.limit,
-    })
+    });
+    if let Some(loc) = check.location_mm {
+        obj.as_object_mut()
+            .unwrap()
+            .insert("location_mm".into(), json!(loc));
+    }
+    obj
 }
 
 pub fn failed_check_diagnostics(
@@ -56,13 +62,19 @@ pub fn failed_check_diagnostics(
         .filter(|c| !c.passed)
         .map(|c| {
             let (line, column) = resolve_check_line_col(source, c.byte);
-            json!({
+            let mut obj = json!({
                 "file": file.to_string_lossy(),
                 "code": "E_MODEL",
                 "line": line,
                 "column": column,
                 "message": c.detail,
-            })
+            });
+            if let Some(loc) = c.location_mm {
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert("location_mm".into(), json!(loc));
+            }
+            obj
         })
         .collect()
 }

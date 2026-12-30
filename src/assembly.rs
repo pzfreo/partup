@@ -1,5 +1,6 @@
-//! Static poses. A joint maps a child attachment frame onto an already
-//! positioned parent frame. Solids are never fused at a joint.
+//! Static poses, multi-pose activation, and kinematic sweeps. A joint maps a child
+//! attachment frame onto an already positioned parent frame. Solids are never fused
+//! at a joint.
 mod coordinate;
 mod pin_slot;
 use crate::parser::{DocumentKind, Reader, binding, document, document_header};
@@ -9,22 +10,51 @@ use crate::{
         Env, Overrides, compile_component, numeric_overrides, resolve_sibling_file,
         validate_sibling_name,
     },
-    ir::{Frame, Measurements, Parameter, ParameterType, Plane},
+    ir::{CheckResult, Frame, Measurements, Parameter, ParameterType, Plane},
 };
 pub use coordinate::{
     AssemblyBaseline, AssemblyContract, AssemblyIntegrationReport, CheckContract, CollisionPair,
     ComponentCache, ComponentContract, ComponentOverride, ContractParameter, FrameDrift,
     InterfaceChange, JointContract, PlacedComponentInfo, inspect_assembly_contract,
-    integrate_assembly, validate_override_key,
+    integrate_assembly, integrate_assembly_with_options, validate_override_key,
 };
-use springrep::{geom::Surface, math::Vec3, measure, topo::Brep};
+use springrep::{
+    geom::Surface,
+    math::{Aabb, Vec3},
+    measure,
+    overlap::{Meeting, between},
+    topo::Brep,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    ops::RangeInclusive,
     path::{Path, PathBuf},
 };
 
+/// Standard non-fatal warning emitted when exporting an assembly that includes
+/// component-level semantic PMI.
+pub const COMPONENT_PMI_EXPORT_WARNING: &str =
+    "component-level PMI is retained in the IR only and omitted from assembly export";
+
+const MAX_SWEEP_POSES: usize = 256;
+const MAX_SWEEP_AXES: usize = 8;
+const MAX_EXPLICIT_SWEEP_POSES: usize = 512;
+
 type Frames = BTreeMap<String, Frame>;
+
+/// Pose selection and kinematic verification options for assembly compilation.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct AssemblyOptions {
+    /// Optional declared pose name to activate (`None` = default joint `at:`/`at_z:` pose).
+    pub pose: Option<String>,
+    /// Verify the default pose plus every declared `pose` (declared checks and `pin_slot` closures).
+    pub check_all_poses: bool,
+    /// Optional kinematic sweep sample count per bounded non-follower driver axis (`2..=128`).
+    pub sweep_steps: Option<usize>,
+    /// Optional maximum byte size for imported STEP, STL, and SVG files (`None` = unlimited).
+    pub max_import_bytes: Option<u64>,
+}
 
 /// Component relationships declared by the author, including nested instances.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,11 +98,20 @@ pub struct Assembly {
     pub name: String,
     pub parameters: Vec<Parameter>,
     pub frames: Frames,
+    /// Declared named poses (`pose name = [axis: value, ...]`) with angles in degrees
+    /// and linear travels in millimetres.
+    pub poses: BTreeMap<String, BTreeMap<String, f64>>,
+    /// Active pose name (`None` for the default pose declared on joints).
+    pub active_pose: Option<String>,
+    /// True when any imported `.part` (direct or nested) carries semantic PMI.
+    pub has_component_pmi: bool,
+    /// All colliding leaf component pairs detected during assembly verification.
+    pub collisions: Vec<CollisionPair>,
     pub measurements: Measurements,
     pub uses_facets: bool,
     pub faces: usize,
     pub cylinders: Vec<[f64; 7]>,
-    pub checks: Vec<crate::ir::CheckResult>,
+    pub checks: Vec<CheckResult>,
     solid: Brep,
 }
 impl Assembly {
@@ -164,6 +203,20 @@ struct Use {
     mirror: Option<Plane>,
     span: usize,
 }
+#[derive(Clone, Debug)]
+enum FollowerConversion {
+    Ratio(f64),
+    /// Driver is linear (mm) -> follower is angular (deg): `value / p * 360.0`.
+    LinearToTurn(f64),
+    /// Driver is angular (deg) -> follower is linear (mm): `value / 360.0 * p`.
+    TurnToLinear(f64),
+}
+#[derive(Clone, Debug)]
+struct FollowerRule {
+    driver: String,
+    conversion: FollowerConversion,
+}
+#[derive(Clone)]
 struct Joint {
     name: String,
     kind: &'static str,
@@ -175,123 +228,543 @@ struct Joint {
     same: bool,
     angle: f64,
     travel: f64,
+    limit: Option<RangeInclusive<f64>>,
+    axial_limit: Option<RangeInclusive<f64>>,
+    follower: Option<FollowerRule>,
+    pitch: Option<f64>,
     span: usize,
 }
+#[derive(Clone, Debug)]
+struct SweepAxis {
+    axis: String,
+    lo: f64,
+    hi: f64,
+    linear: bool,
+    explicit_range: bool,
+}
+#[derive(Clone)]
 enum Check {
     NoCollisions(usize),
+    NoCollisionsSweep { axes: Vec<SweepAxis>, span: usize },
     Clearance(String, String, f64, usize),
 }
 
-fn verify_pose(
-    checks: &[Check],
-    placed: &BTreeMap<String, Brep>,
-) -> Result<Vec<crate::ir::CheckResult>> {
-    use springrep::overlap::{Meeting, between};
-    let meeting = |a: &str, b: &str| {
-        let body = |id: &str| {
-            placed
-                .get(id)
-                .ok_or_else(|| Error::model(format!("unknown placed component {id}")))
-        };
-        between(body(a)?, body(b)?)
-            .map_err(|e| Error::kernel(format!("cannot check {a} and {b}: {e}")))
-    };
-    let mut results = Vec::with_capacity(checks.len());
-    for check in checks {
-        match check {
-            Check::NoCollisions(span) => {
-                let boxes: Vec<_> = placed
-                    .iter()
-                    .map(|(id, b)| (id, measure::bbox(b)))
-                    .collect();
-                let mut collision: Option<(String, String)> = None;
-                'pairs: for (i, (a, x)) in boxes.iter().enumerate() {
-                    for (b, y) in &boxes[i + 1..] {
-                        // Strict separation proves absence of shared material.
-                        if x.max.x < y.min.x
-                            || y.max.x < x.min.x
-                            || x.max.y < y.min.y
-                            || y.max.y < x.min.y
-                            || x.max.z < y.min.z
-                            || y.max.z < x.min.z
-                        {
-                            continue;
-                        }
-                        if matches!(
-                            meeting(a, b).map_err(|e| e.with_byte(*span))?,
-                            Meeting::Shared(_)
-                        ) {
-                            collision = Some(((*a).clone(), (*b).clone()));
-                            break 'pairs;
-                        }
-                    }
-                }
-                let (passed, detail) = match collision {
-                    None => (true, "no component collisions detected".into()),
-                    Some((a, b)) => (
-                        false,
-                        format!("no_collisions failed: {a} and {b} share material"),
-                    ),
-                };
-                results.push(crate::ir::CheckResult {
-                    name: "no_collisions()".into(),
-                    kind: "no_collisions".into(),
-                    passed,
-                    measured: None,
-                    limit: None,
-                    unit: None,
-                    detail,
-                    location_mm: None,
-                    byte: Some(*span),
-                });
+fn overlap_box(a: &Aabb, b: &Aabb) -> ([f64; 3], [f64; 3], [f64; 3]) {
+    let lo = [
+        a.min.x.max(b.min.x),
+        a.min.y.max(b.min.y),
+        a.min.z.max(b.min.z),
+    ];
+    let hi = [
+        a.max.x.min(b.max.x).max(lo[0]),
+        a.max.y.min(b.max.y).max(lo[1]),
+        a.max.z.min(b.max.z).max(lo[2]),
+    ];
+    let mid = [
+        0.5 * (lo[0] + hi[0]),
+        0.5 * (lo[1] + hi[1]),
+        0.5 * (lo[2] + hi[2]),
+    ];
+    (lo, hi, mid)
+}
+
+fn format_coord_value(v: f64) -> String {
+    let v = if v.abs() < 1e-12 { 0.0 } else { v };
+    if (v - v.round()).abs() < 1e-6 {
+        format!("{}", v.round() as i64)
+    } else {
+        let s = format!("{v:.3}");
+        s.trim_end_matches('0').trim_end_matches('.').to_owned()
+    }
+}
+
+fn format_sweep_coords(axes: &[SweepAxis], sample: &BTreeMap<String, f64>) -> String {
+    axes.iter()
+        .filter_map(|ax| {
+            let val = sample.get(&ax.axis)?;
+            let unit = if ax.linear { "mm" } else { "deg" };
+            Some(format!("{} = {} {unit}", ax.axis, format_coord_value(*val)))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn format_sweep_spec(axes: &[SweepAxis]) -> String {
+    axes.iter()
+        .map(|ax| {
+            if ax.explicit_range {
+                let unit = if ax.linear { " mm" } else { " deg" };
+                format!(
+                    "{}: {}..{}{unit}",
+                    ax.axis,
+                    format_coord_value(ax.lo),
+                    format_coord_value(ax.hi)
+                )
+            } else {
+                ax.axis.clone()
             }
-            Check::Clearance(a, b, min, span) => {
-                let (passed, measured, detail) = match meeting(a, b)
-                    .map_err(|e| e.with_byte(*span))?
-                {
-                    Meeting::Shared(_) => (
-                        false,
-                        Some(0.0),
-                        format!("clearance failed: {a} and {b} share material"),
-                    ),
-                    Meeting::Touching => {
-                        let ok = 0.0 >= *min;
-                        let msg = if ok {
-                            format!("clearance({a}, {b}) is 0 mm (>= {min} mm)")
-                        } else {
-                            format!(
-                                "clearance failed: {a} and {b} have 0 mm, need at least {min} mm"
-                            )
-                        };
-                        (ok, Some(0.0), msg)
-                    }
-                    Meeting::Apart(d) => {
-                        let ok = d >= *min;
-                        let msg = if ok {
-                            format!("clearance({a}, {b}) is {d:.4} mm (>= {min} mm)")
-                        } else {
-                            format!(
-                                "clearance failed: {a} and {b} have {d} mm, need at least {min} mm"
-                            )
-                        };
-                        (ok, Some(d), msg)
-                    }
-                };
-                results.push(crate::ir::CheckResult {
-                    name: format!("clearance({a}, {b}) >= {min} mm"),
-                    kind: "clearance".into(),
-                    passed,
-                    measured,
-                    limit: Some(*min),
-                    unit: Some("mm".into()),
-                    detail,
-                    location_mm: None,
-                    byte: Some(*span),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn format_collisions_detail(prefix: &str, collisions: &[CollisionPair]) -> String {
+    if collisions.len() == 1 {
+        let c = &collisions[0];
+        format!(
+            "{prefix}: {} and {} share material near [{:.3}, {:.3}, {:.3}] mm",
+            c.a, c.b, c.location_mm[0], c.location_mm[1], c.location_mm[2]
+        )
+    } else {
+        let items: Vec<String> = collisions
+            .iter()
+            .map(|c| {
+                format!(
+                    "{} and {} share material near [{:.3}, {:.3}, {:.3}] mm",
+                    c.a, c.b, c.location_mm[0], c.location_mm[1], c.location_mm[2]
+                )
+            })
+            .collect();
+        format!(
+            "{prefix} ({} pairs): {}",
+            collisions.len(),
+            items.join("; ")
+        )
+    }
+}
+
+fn push_unique_collisions(target: &mut Vec<CollisionPair>, incoming: &[CollisionPair]) {
+    for c in incoming {
+        if !target.iter().any(|e| {
+            e.a == c.a
+                && e.b == c.b
+                && (e.location_mm[0] - c.location_mm[0]).abs() < 1e-6
+                && (e.location_mm[1] - c.location_mm[1]).abs() < 1e-6
+                && (e.location_mm[2] - c.location_mm[2]).abs() < 1e-6
+        }) {
+            target.push(c.clone());
+        }
+    }
+}
+
+fn detect_leaf_collisions(
+    leaves: &BTreeMap<String, Brep>,
+    span: Option<usize>,
+) -> Result<Vec<CollisionPair>> {
+    let boxes: Vec<(&String, &Brep, Aabb)> = leaves
+        .iter()
+        .map(|(id, b)| (id, b, measure::bbox(b)))
+        .collect();
+    let mut collisions = Vec::new();
+    for (i, (a, body_a, x)) in boxes.iter().enumerate() {
+        for (b, body_b, y) in &boxes[i + 1..] {
+            // Strict separation proves absence of shared material.
+            if x.max.x < y.min.x
+                || y.max.x < x.min.x
+                || x.max.y < y.min.y
+                || y.max.y < x.min.y
+                || x.max.z < y.min.z
+                || y.max.z < x.min.z
+            {
+                continue;
+            }
+            let meeting = between(body_a, body_b).map_err(|e| {
+                Error::kernel(format!("cannot check {a} and {b}: {e}")).with_byte_opt(span)
+            })?;
+            if matches!(meeting, Meeting::Shared(_)) {
+                let (lo, hi, mid) = overlap_box(x, y);
+                collisions.push(CollisionPair {
+                    a: (*a).clone(),
+                    b: (*b).clone(),
+                    overlap_bbox_min_mm: lo,
+                    overlap_bbox_max_mm: hi,
+                    location_mm: mid,
                 });
             }
         }
     }
-    Ok(results)
+    Ok(collisions)
+}
+
+fn check_clearance(
+    a: &str,
+    b: &str,
+    min: f64,
+    span: usize,
+    placed: &BTreeMap<String, Brep>,
+    leaves: &BTreeMap<String, Brep>,
+    pose_label: Option<&str>,
+) -> Result<CheckResult> {
+    let body = |id: &str| {
+        placed
+            .get(id)
+            .or_else(|| leaves.get(id))
+            .ok_or_else(|| Error::model(format!("unknown placed component {id}")).with_byte(span))
+    };
+    let ba = body(a)?;
+    let bb = body(b)?;
+    let res = between(ba, bb)
+        .map_err(|e| Error::kernel(format!("cannot check {a} and {b}: {e}")).with_byte(span))?;
+    let (passed, measured, base_detail, location_mm) = match res {
+        Meeting::Shared(_) => {
+            let (_, _, mid) = overlap_box(&measure::bbox(ba), &measure::bbox(bb));
+            (
+                false,
+                Some(0.0),
+                format!(
+                    "clearance failed: {a} and {b} share material near [{:.3}, {:.3}, {:.3}] mm",
+                    mid[0], mid[1], mid[2]
+                ),
+                Some(mid),
+            )
+        }
+        Meeting::Touching => {
+            let ok = 0.0 >= min;
+            let msg = if ok {
+                format!("clearance({a}, {b}) is 0 mm (>= {min} mm)")
+            } else {
+                format!("clearance failed: {a} and {b} have 0 mm, need at least {min} mm")
+            };
+            (ok, Some(0.0), msg, None)
+        }
+        Meeting::Apart(d) => {
+            let ok = d >= min;
+            let msg = if ok {
+                format!("clearance({a}, {b}) is {d:.4} mm (>= {min} mm)")
+            } else {
+                format!("clearance failed: {a} and {b} have {d} mm, need at least {min} mm")
+            };
+            (ok, Some(d), msg, None)
+        }
+    };
+    let (name, detail) = match pose_label {
+        Some(p) => (
+            format!("[pose: {p}] clearance({a}, {b}) >= {min} mm"),
+            format!("pose '{p}': {base_detail}"),
+        ),
+        None => (format!("clearance({a}, {b}) >= {min} mm"), base_detail),
+    };
+    Ok(CheckResult {
+        name,
+        kind: "clearance".into(),
+        passed,
+        measured,
+        limit: Some(min),
+        unit: Some("mm".into()),
+        detail,
+        location_mm,
+        byte: Some(span),
+    })
+}
+
+fn check_no_collisions_static(
+    span: usize,
+    leaves: &BTreeMap<String, Brep>,
+    pose_label: Option<&str>,
+) -> Result<(CheckResult, Vec<CollisionPair>)> {
+    let found = detect_leaf_collisions(leaves, Some(span))?;
+    let (passed, base_detail, location_mm) = if found.is_empty() {
+        (true, "no component collisions detected".into(), None)
+    } else {
+        (
+            false,
+            format_collisions_detail("no_collisions failed", &found),
+            Some(found[0].location_mm),
+        )
+    };
+    let (name, detail) = match pose_label {
+        Some(p) => (
+            format!("[pose: {p}] no_collisions()"),
+            format!("pose '{p}': {base_detail}"),
+        ),
+        None => ("no_collisions()".into(), base_detail),
+    };
+    Ok((
+        CheckResult {
+            name,
+            kind: "no_collisions".into(),
+            passed,
+            measured: None,
+            limit: None,
+            unit: None,
+            detail,
+            location_mm,
+            byte: Some(span),
+        },
+        found,
+    ))
+}
+
+fn resolve_joint_coordinates(
+    joints: &[Joint],
+    explicit_overrides: &BTreeMap<String, f64>,
+    pose_label: Option<&str>,
+    span: Option<usize>,
+) -> Result<BTreeMap<String, (f64, f64)>> {
+    let mut coords: BTreeMap<String, f64> = BTreeMap::new();
+    let mut resolved: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+    let pose_suffix = pose_label.map_or(String::new(), |p| format!(" in pose '{p}'"));
+
+    for j in joints {
+        let turn = matches!(j.kind, "revolute" | "cylindrical");
+        let slide = j.kind == "prismatic";
+        let axial = j.kind == "cylindrical";
+
+        let mut angle = if turn {
+            explicit_overrides.get(&j.name).copied().unwrap_or(j.angle)
+        } else {
+            j.angle
+        };
+        let mut travel = if slide {
+            explicit_overrides.get(&j.name).copied().unwrap_or(j.travel)
+        } else if axial && j.pitch.is_none() {
+            let z_key = format!("{}.z", j.name);
+            explicit_overrides.get(&z_key).copied().unwrap_or(j.travel)
+        } else {
+            j.travel
+        };
+
+        if let Some(ref f) = j.follower {
+            let driver_val = *coords.get(&f.driver).ok_or_else(|| {
+                Error::model(format!(
+                    "missing driver joint '{}' for '{}'",
+                    f.driver, j.name
+                ))
+                .with_byte_opt(span.or(Some(j.span)))
+            })?;
+            let driven = match f.conversion {
+                FollowerConversion::Ratio(scale) => driver_val * scale,
+                FollowerConversion::LinearToTurn(p) => driver_val / p * 360.0,
+                FollowerConversion::TurnToLinear(p) => driver_val / 360.0 * p,
+            };
+            let (slot, tol) = if slide {
+                (&mut travel, springrep::tol::LINEAR)
+            } else {
+                (&mut angle, springrep::tol::ANGULAR.to_degrees())
+            };
+            if !driven.is_finite()
+                || (explicit_overrides.contains_key(&j.name) && (*slot - driven).abs() > tol)
+            {
+                return Err(
+                    Error::model(format!("inconsistent follower position{pose_suffix}"))
+                        .with_byte_opt(span.or(Some(j.span))),
+                );
+            }
+            *slot = driven;
+        }
+
+        if let Some(p) = j.pitch {
+            travel = angle * p / 360.0;
+            if !travel.is_finite() {
+                return Err(Error::model(format!("invalid screw travel{pose_suffix}"))
+                    .with_byte_opt(span.or(Some(j.span))));
+            }
+        }
+
+        if let Some(ref range) = j.limit
+            && turn
+            && !range.contains(&angle)
+        {
+            return Err(
+                Error::model(format!("joint '{}' outside limits{pose_suffix}", j.name))
+                    .with_byte_opt(span.or(Some(j.span))),
+            );
+        }
+        if let Some(ref range) = j.axial_limit
+            && (slide || axial)
+            && !range.contains(&travel)
+        {
+            return Err(
+                Error::model(format!("joint '{}' outside limits{pose_suffix}", j.name))
+                    .with_byte_opt(span.or(Some(j.span))),
+            );
+        }
+
+        if turn {
+            coords.insert(j.name.clone(), angle);
+        }
+        if slide {
+            coords.insert(j.name.clone(), travel);
+        } else if axial && j.pitch.is_none() {
+            coords.insert(format!("{}.z", j.name), travel);
+        }
+        resolved.insert(j.name.clone(), (angle, travel));
+    }
+
+    Ok(resolved)
+}
+
+fn bounded_driver_axes(joints: &[Joint]) -> Vec<SweepAxis> {
+    let mut axes = Vec::new();
+    for j in joints {
+        let turn = matches!(j.kind, "revolute" | "cylindrical");
+        let slide = j.kind == "prismatic";
+        let axial = j.kind == "cylindrical";
+        if turn
+            && j.follower.is_none()
+            && let Some(ref r) = j.limit
+            && r.start().is_finite()
+            && r.end().is_finite()
+        {
+            axes.push(SweepAxis {
+                axis: j.name.clone(),
+                lo: *r.start(),
+                hi: *r.end(),
+                linear: false,
+                explicit_range: false,
+            });
+        }
+        if slide
+            && j.follower.is_none()
+            && let Some(ref r) = j.axial_limit
+            && r.start().is_finite()
+            && r.end().is_finite()
+        {
+            axes.push(SweepAxis {
+                axis: j.name.clone(),
+                lo: *r.start(),
+                hi: *r.end(),
+                linear: true,
+                explicit_range: false,
+            });
+        }
+        if axial
+            && j.pitch.is_none()
+            && let Some(ref r) = j.axial_limit
+            && r.start().is_finite()
+            && r.end().is_finite()
+        {
+            axes.push(SweepAxis {
+                axis: format!("{}.z", j.name),
+                lo: *r.start(),
+                hi: *r.end(),
+                linear: true,
+                explicit_range: false,
+            });
+        }
+    }
+    axes
+}
+
+fn axis_samples(lo: f64, hi: f64, count: usize) -> Vec<f64> {
+    if (hi - lo).abs() <= 1e-12 || count <= 1 {
+        return vec![lo];
+    }
+    (0..count)
+        .map(|i| {
+            if i == 0 {
+                lo
+            } else if i + 1 == count {
+                hi
+            } else {
+                lo + (hi - lo) * (i as f64 / (count - 1) as f64)
+            }
+        })
+        .collect()
+}
+
+fn build_sweep_samples(
+    axes: &[SweepAxis],
+    base_overrides: &BTreeMap<String, f64>,
+    explicit_steps: Option<usize>,
+    span: Option<usize>,
+) -> Result<Vec<BTreeMap<String, f64>>> {
+    if axes.is_empty() {
+        return Ok(vec![base_overrides.clone()]);
+    }
+    let active_count = axes.iter().filter(|a| (a.hi - a.lo).abs() > 1e-12).count();
+    if let Some(steps) = explicit_steps {
+        if !(2..=128).contains(&steps) {
+            return Err(Error::model("sweep_steps must be between 2 and 128").with_byte_opt(span));
+        }
+        let grid_total = (steps as u128).saturating_pow(active_count.min(31) as u32);
+        if active_count <= 1
+            || (active_count <= MAX_SWEEP_AXES && grid_total <= MAX_SWEEP_POSES as u128)
+        {
+            let mut grids: Vec<BTreeMap<String, f64>> = vec![base_overrides.clone()];
+            for ax in axes {
+                let vals = axis_samples(ax.lo, ax.hi, steps);
+                let mut next = Vec::with_capacity(grids.len() * vals.len());
+                for existing in &grids {
+                    for &val in &vals {
+                        let mut m = existing.clone();
+                        m.insert(ax.axis.clone(), val);
+                        next.push(m);
+                    }
+                }
+                grids = next;
+            }
+            return Ok(grids);
+        }
+        // Independent per-axis sweep when full grid exceeds budget.
+        let mut samples = Vec::new();
+        for ax in axes {
+            for val in axis_samples(ax.lo, ax.hi, steps) {
+                if samples.len() >= MAX_EXPLICIT_SWEEP_POSES {
+                    break;
+                }
+                let mut m = base_overrides.clone();
+                m.insert(ax.axis.clone(), val);
+                samples.push(m);
+            }
+        }
+        return Ok(samples);
+    }
+
+    // Partdown 3 `check no_collisions(sweep: [...])` bounded Cartesian grid.
+    if active_count > MAX_SWEEP_AXES {
+        return Err(Error::model(format!(
+            "collision sweep exceeds maximum of {MAX_SWEEP_AXES} simultaneous axes ({MAX_SWEEP_POSES} poses)"
+        ))
+        .with_byte_opt(span));
+    }
+    let steps_per_axis = match active_count {
+        0 => 1,
+        1 => 17,
+        2 => 9,
+        3 => 5,
+        k => (MAX_SWEEP_POSES as f64)
+            .powf(1.0 / k as f64)
+            .floor()
+            .max(2.0) as usize,
+    };
+    let mut grids: Vec<BTreeMap<String, f64>> = vec![base_overrides.clone()];
+    for ax in axes {
+        let vals = axis_samples(ax.lo, ax.hi, steps_per_axis);
+        let mut next = Vec::with_capacity(grids.len() * vals.len());
+        for existing in &grids {
+            for &val in &vals {
+                let mut m = existing.clone();
+                m.insert(ax.axis.clone(), val);
+                next.push(m);
+            }
+        }
+        grids = next;
+    }
+    Ok(grids)
+}
+
+fn lookup_pose_overrides(
+    poses: &BTreeMap<String, BTreeMap<String, f64>>,
+    pose_name: Option<&str>,
+) -> Result<BTreeMap<String, f64>> {
+    let Some(name) = pose_name else {
+        return Ok(BTreeMap::new());
+    };
+    if let Some(coords) = poses.get(name) {
+        return Ok(coords.clone());
+    }
+    if poses.is_empty() {
+        Err(Error::model(format!(
+            "unknown pose '{name}' (assembly declares no poses)"
+        )))
+    } else {
+        let avail: Vec<&str> = poses.keys().map(String::as_str).collect();
+        Err(Error::model(format!(
+            "unknown pose '{name}' (declared poses: {})",
+            avail.join(", ")
+        )))
+    }
 }
 
 struct Plan {
@@ -304,6 +777,7 @@ struct Plan {
     uses: Vec<Use>,
     frames: Frames,
     joints: Vec<Joint>,
+    poses: BTreeMap<String, BTreeMap<String, f64>>,
 }
 fn endpoint(r: &mut Reader) -> Result<String> {
     let mut s = r.ident()?.to_owned();
@@ -330,7 +804,8 @@ fn joint(
     env: &Env,
     positions: &mut BTreeMap<String, f64>,
     linear: &mut BTreeSet<String>,
-    ranges: &mut BTreeMap<String, std::ops::RangeInclusive<f64>>,
+    ranges: &mut BTreeMap<String, RangeInclusive<f64>>,
+    followers: &mut BTreeSet<String>,
 ) -> Result<Joint> {
     let axial = r.take("cylindrical");
     let slide = !axial && r.take("prismatic");
@@ -417,15 +892,22 @@ fn joint(
         }
     }
     r.expect(")")?;
+    let mut follower_rule = None;
     if let Some(driver) = follows {
         let value = positions.get(&driver).ok_or_else(|| {
             r.error("expected earlier driver joint")
                 .with_kind(ErrorKind::Model)
         })?;
-        let driven = match (ratio, per_turn, linear.contains(&driver)) {
-            (Some(scale), None, is_slide) if slide == is_slide => value * scale,
-            (None, Some(p), true) if turn && p != 0. => value / p * 360.,
-            (None, Some(p), false) if slide && p != 0. => value / 360. * p,
+        let (conversion, driven) = match (ratio, per_turn, linear.contains(&driver)) {
+            (Some(scale), None, is_slide) if slide == is_slide => {
+                (FollowerConversion::Ratio(scale), value * scale)
+            }
+            (None, Some(p), true) if turn && p != 0. => {
+                (FollowerConversion::LinearToTurn(p), value / p * 360.)
+            }
+            (None, Some(p), false) if slide && p != 0. => {
+                (FollowerConversion::TurnToLinear(p), value / 360. * p)
+            }
             _ => {
                 return Err(r
                     .error("invalid follower conversion")
@@ -444,6 +926,8 @@ fn joint(
                 .with_kind(ErrorKind::Model));
         }
         *at = driven;
+        followers.insert(id.to_owned());
+        follower_rule = Some(FollowerRule { driver, conversion });
     } else if ratio.is_some() || per_turn.is_some() {
         return Err(r.error("missing driver joint").with_kind(ErrorKind::Model));
     }
@@ -466,8 +950,10 @@ fn joint(
         linear.insert(key.clone());
         ranges.insert(key, axial_limit.clone().unwrap_or_else(free));
     }
-    if axial_limit.is_some_and(|range| !range.contains(&travel))
-        || limit.is_some_and(|range| !range.contains(&angle))
+    if axial_limit
+        .as_ref()
+        .is_some_and(|range| !range.contains(&travel))
+        || limit.as_ref().is_some_and(|range| !range.contains(&angle))
     {
         return Err(r.error("joint outside limits").with_kind(ErrorKind::Model));
     }
@@ -490,6 +976,10 @@ fn joint(
         same,
         angle,
         travel,
+        limit,
+        axial_limit,
+        follower: follower_rule,
+        pitch,
         span: 0,
     })
 }
@@ -511,9 +1001,12 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
     let mut uses = vec![];
     let mut joints = vec![];
     let mut checks = vec![];
-    let mut positions = BTreeMap::new();
-    let mut ranges = BTreeMap::new();
-    let mut linear = BTreeSet::new();
+    let mut positions: BTreeMap<String, f64> = BTreeMap::new();
+    let mut ranges: BTreeMap<String, RangeInclusive<f64>> = BTreeMap::new();
+    let mut linear: BTreeSet<String> = BTreeSet::new();
+    let mut followers: BTreeSet<String> = BTreeSet::new();
+    let mut poses = BTreeMap::new();
+    let mut pose_spans = BTreeMap::new();
     let mut env = Env::default();
     let mut parameters = vec![];
     let mut relationships = Relationships::new();
@@ -528,15 +1021,91 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
             r.expect("(")?;
             checks.push(match operation {
                 "no_collisions" => {
+                    let mut sweep_axes = Vec::new();
                     if doc.version == crate::LanguageVersion::V3 && r.take("sweep") {
                         r.expect(":")?;
                         r.expect("[")?;
                         if !r.take("]") {
-                            return Err(r.error("nonempty collision sweeps are unsupported"));
+                            let mut seen = BTreeSet::new();
+                            loop {
+                                let axis = endpoint(&mut r)?;
+                                if !seen.insert(axis.clone()) {
+                                    return Err(r
+                                        .error(&format!("duplicate collision sweep axis '{axis}'"))
+                                        .with_kind(ErrorKind::Model));
+                                }
+                                let Some(joint_range) = ranges.get(&axis) else {
+                                    return Err(r
+                                        .error(&format!(
+                                            "collision sweep axis '{axis}' requires a declared movable joint"
+                                        ))
+                                        .with_kind(ErrorKind::Model));
+                                };
+                                if followers.contains(&axis) {
+                                    return Err(r
+                                        .error(&format!(
+                                            "cannot sweep follower joint '{axis}'; sweep its driver joint instead"
+                                        ))
+                                        .with_kind(ErrorKind::Model));
+                                }
+                                let is_linear = linear.contains(&axis);
+                                let (lo, hi, explicit_range) = if r.take(":") {
+                                    let ptype = if is_linear {
+                                        ParameterType::Length
+                                    } else {
+                                        ParameterType::Angle
+                                    };
+                                    let lo = env.typed(&r.expr()?, ptype)?;
+                                    r.expect("..")?;
+                                    let hi = env.typed(&r.expr()?, ptype)?;
+                                    if !lo.is_finite()
+                                        || !hi.is_finite()
+                                        || lo > hi
+                                        || !joint_range.contains(&lo)
+                                        || !joint_range.contains(&hi)
+                                    {
+                                        return Err(r
+                                            .error(&format!(
+                                                "collision sweep range for '{axis}' is outside joint limits"
+                                            ))
+                                            .with_kind(ErrorKind::Model));
+                                    }
+                                    (lo, hi, true)
+                                } else {
+                                    let lo = *joint_range.start();
+                                    let hi = *joint_range.end();
+                                    if !lo.is_finite() || !hi.is_finite() || lo > hi {
+                                        return Err(r
+                                            .error(&format!(
+                                                "collision sweep axis '{axis}' requires finite joint limits"
+                                            ))
+                                            .with_kind(ErrorKind::Model));
+                                    }
+                                    (lo, hi, false)
+                                };
+                                sweep_axes.push(SweepAxis {
+                                    axis,
+                                    lo,
+                                    hi,
+                                    linear: is_linear,
+                                    explicit_range,
+                                });
+                                if !r.take(",") {
+                                    break;
+                                }
+                            }
+                            r.expect("]")?;
                         }
                     }
                     r.expect(")")?;
-                    Check::NoCollisions(stmt_start)
+                    if sweep_axes.is_empty() {
+                        Check::NoCollisions(stmt_start)
+                    } else {
+                        Check::NoCollisionsSweep {
+                            axes: sweep_axes,
+                            span: stmt_start,
+                        }
+                    }
                 }
                 "clearance" => {
                     let a = endpoint(&mut r)?;
@@ -659,8 +1228,15 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
                     });
                 }
                 "joint" => {
-                    let mut joint =
-                        joint(&mut r, &id, &env, &mut positions, &mut linear, &mut ranges)?;
+                    let mut joint = joint(
+                        &mut r,
+                        &id,
+                        &env,
+                        &mut positions,
+                        &mut linear,
+                        &mut ranges,
+                        &mut followers,
+                    )?;
                     joint.span = stmt_start;
                     if let Some(drive) = &joint.motor {
                         let (child, _) = joint.child.split_once('.').ok_or_else(|| {
@@ -679,7 +1255,7 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
                 }
                 "pose" => {
                     r.expect("[")?;
-                    let mut axes = BTreeSet::new();
+                    let mut coords = BTreeMap::new();
                     loop {
                         let axis = endpoint(&mut r)?;
                         r.expect(":")?;
@@ -691,7 +1267,8 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
                                 ParameterType::Angle
                             },
                         )?;
-                        if !ranges.get(&axis).is_some_and(|s| s.contains(&n)) || !axes.insert(axis)
+                        if !ranges.get(&axis).is_some_and(|s| s.contains(&n))
+                            || coords.insert(axis, n).is_some()
                         {
                             return Err(r
                                 .error("invalid pose coordinate")
@@ -702,6 +1279,8 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
                         }
                     }
                     r.expect("]")?;
+                    poses.insert(id.clone(), coords);
+                    pose_spans.insert(id.clone(), stmt_start);
                 }
                 _ => return Err(r.error("unsupported assembly statement")),
             }
@@ -728,6 +1307,11 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
     {
         return Err(Error::model("unknown assembly parameter"));
     }
+    // Validate follower coupling and derived limits for every declared pose.
+    for (pose_name, coords) in &poses {
+        let span = pose_spans.get(pose_name).copied();
+        resolve_joint_coordinates(&joints, coords, Some(pose_name), span)?;
+    }
     Ok(Plan {
         relationships,
         relationship_spans,
@@ -738,6 +1322,7 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
         uses,
         frames,
         joints,
+        poses,
     })
 }
 fn v(a: [f64; 3]) -> Vec3 {
@@ -750,10 +1335,13 @@ fn arr(p: Vec3) -> [f64; 3] {
 struct Instance {
     relationships: Relationships,
     uses_facets: bool,
+    has_component_pmi: bool,
     sets: BTreeMap<String, Vec<Frame>>,
     solid: Brep,
+    /// Leaf component solids for nested assemblies (empty for a direct `.part`).
+    leaves: BTreeMap<String, Brep>,
     frames: Frames,
-    checks: Vec<crate::ir::CheckResult>,
+    checks: Vec<CheckResult>,
 }
 fn compose(base: &Frame, offset: Option<&Frame>) -> Frame {
     let Some(f) = offset else { return base.clone() };
@@ -768,7 +1356,14 @@ fn compose(base: &Frame, offset: Option<&Frame>) -> Frame {
     }
 }
 impl Instance {
-    fn place(&mut self, source: &Frame, target: &Frame, j: &Joint) -> Result<()> {
+    fn place_at(
+        &mut self,
+        source: &Frame,
+        target: &Frame,
+        j: &Joint,
+        angle: f64,
+        travel: f64,
+    ) -> Result<()> {
         let source = compose(source, j.offset_b.as_ref());
         let target = compose(target, j.offset_a.as_ref());
         let x = v(source.x);
@@ -776,12 +1371,12 @@ impl Instance {
         let y = z.cross(x);
         let tz = v(target.z);
         let tx = v(target.x);
-        let (sin, cos) = j.angle.to_radians().sin_cos();
+        let (sin, cos) = angle.to_radians().sin_cos();
         let a = tx * cos + tz.cross(tx) * sin;
         let c = if j.same { tz } else { -tz };
         let b = c.cross(a);
         let rotate = |p: Vec3| a * p.dot(x) + b * p.dot(y) + c * p.dot(z);
-        let delta = v(target.origin) + tz * j.travel - rotate(v(source.origin));
+        let delta = v(target.origin) + tz * travel - rotate(v(source.origin));
         let matrix = std::array::from_fn(|i| {
             std::array::from_fn(|k| {
                 let mut axis = [0.; 3];
@@ -792,6 +1387,10 @@ impl Instance {
         self.solid
             .transform_similar(matrix, delta)
             .map_err(|e| Error::kernel(e.to_string()))?;
+        for leaf in self.leaves.values_mut() {
+            leaf.transform_similar(matrix, delta)
+                .map_err(|e| Error::kernel(e.to_string()))?;
+        }
         for f in self
             .frames
             .values_mut()
@@ -803,7 +1402,490 @@ impl Instance {
         }
         Ok(())
     }
+
+    fn insert_leaves_into(&self, prefix: &str, out: &mut BTreeMap<String, Brep>) {
+        if self.leaves.is_empty() {
+            out.insert(prefix.to_owned(), self.solid.clone());
+        } else {
+            for (k, b) in &self.leaves {
+                out.insert(format!("{prefix}.{k}"), b.clone());
+            }
+        }
+    }
 }
+
+enum PlacementStep {
+    Single {
+        id: String,
+        joint: Option<Joint>,
+        source_key: Option<String>,
+        proto: Instance,
+    },
+    FrameSetCopies {
+        id: String,
+        joint: Joint,
+        source_key: String,
+        proto: Instance,
+    },
+}
+
+struct PlacedPose {
+    relationships: Relationships,
+    frames: Frames,
+    sets: BTreeMap<String, Vec<Frame>>,
+    placed: BTreeMap<String, Brep>,
+    leaves: BTreeMap<String, Brep>,
+    solid: Option<Brep>,
+}
+
+struct PreparedAssembly {
+    plan: Plan,
+    steps: Vec<PlacementStep>,
+    uses_facets: bool,
+    has_component_pmi: bool,
+}
+
+impl PreparedAssembly {
+    fn place_at(
+        &self,
+        resolved_joints: &BTreeMap<String, (f64, f64)>,
+        build_combined: bool,
+        need_placed_geometry: bool,
+    ) -> Result<PlacedPose> {
+        let mut relationships = Relationships::new();
+        let mut frames = self.plan.frames.clone();
+        let mut sets = BTreeMap::<String, Vec<Frame>>::new();
+        let mut placed = BTreeMap::new();
+        let mut leaves = BTreeMap::new();
+        let mut solid = build_combined.then(Brep::new);
+
+        for step in &self.steps {
+            match step {
+                PlacementStep::FrameSetCopies {
+                    id,
+                    joint,
+                    source_key,
+                    proto,
+                } => {
+                    let (angle, travel) = resolved_joints
+                        .get(&joint.name)
+                        .copied()
+                        .unwrap_or((joint.angle, joint.travel));
+                    let source = proto.frames[source_key].clone();
+                    let targets = sets[&joint.parent].clone();
+                    for (idx, target) in targets.iter().enumerate() {
+                        let mut copy = proto.clone();
+                        copy.place_at(&source, target, joint, angle, travel)
+                            .map_err(|e| e.with_byte(joint.span))?;
+                        let copy_id = format!("{id}[{idx}]");
+                        for (fk, f) in copy.frames.clone() {
+                            frames.insert(format!("{copy_id}.{fk}"), f);
+                        }
+                        inherit(&mut relationships, &copy_id, copy.relationships.clone());
+                        if let Some(ref mut combined) = solid {
+                            combined.append(&copy.solid);
+                        }
+                        if need_placed_geometry {
+                            copy.insert_leaves_into(&copy_id, &mut leaves);
+                            placed.insert(copy_id, copy.solid);
+                        }
+                    }
+                }
+                PlacementStep::Single {
+                    id,
+                    joint,
+                    source_key,
+                    proto,
+                } => {
+                    let mut instance = proto.clone();
+                    if let (Some(j), Some(skey)) = (joint, source_key) {
+                        let (angle, travel) = resolved_joints
+                            .get(&j.name)
+                            .copied()
+                            .unwrap_or((j.angle, j.travel));
+                        let source = instance.frames[skey].clone();
+                        let target = frames[&j.parent].clone();
+                        instance
+                            .place_at(&source, &target, j, angle, travel)
+                            .map_err(|e| e.with_byte(j.span))?;
+                    }
+                    for (k, f) in instance.frames.clone() {
+                        frames.insert(format!("{id}.{k}"), f);
+                    }
+                    for (k, v) in instance.sets.clone() {
+                        sets.insert(format!("{id}.{k}"), v);
+                    }
+                    inherit(&mut relationships, id, instance.relationships.clone());
+                    if let Some(ref mut combined) = solid {
+                        combined.append(&instance.solid);
+                    }
+                    if need_placed_geometry {
+                        instance.insert_leaves_into(id, &mut leaves);
+                        placed.insert(id.clone(), instance.solid);
+                    }
+                }
+            }
+        }
+
+        for (name, rel) in &self.plan.relationships {
+            relationships.insert(name.clone(), rel.clone());
+        }
+
+        Ok(PlacedPose {
+            relationships,
+            frames,
+            sets,
+            placed,
+            leaves,
+            solid,
+        })
+    }
+
+    fn verify_pin_slots(&self, pose: &PlacedPose) -> Result<()> {
+        for (name, rel) in &self.plan.relationships {
+            if let Relationship::PinSlot {
+                slot,
+                pin,
+                same_way,
+            } = rel
+            {
+                let rel_span = self.plan.relationship_spans.get(name).copied();
+                pin_slot::verify(
+                    &pose.frames,
+                    &pose.placed,
+                    &pose.leaves,
+                    slot,
+                    pin,
+                    *same_way,
+                )
+                .map_err(|e| {
+                    e.context(format!("pin_slot {name}"))
+                        .with_byte_opt(rel_span)
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_sweep_check(
+        &self,
+        axes: &[SweepAxis],
+        base_overrides: &BTreeMap<String, f64>,
+        explicit_steps: Option<usize>,
+        check_name: String,
+        check_kind: &str,
+        span: Option<usize>,
+        also_check_clearances: bool,
+    ) -> Result<(CheckResult, Vec<CollisionPair>)> {
+        let samples = build_sweep_samples(axes, base_overrides, explicit_steps, span)?;
+        let total = samples.len();
+        for sample in &samples {
+            let coord_desc = format_sweep_coords(axes, sample);
+            let resolved = match resolve_joint_coordinates(&self.plan.joints, sample, None, span) {
+                Ok(r) => r,
+                Err(e) => {
+                    return Ok((
+                        CheckResult {
+                            name: check_name,
+                            kind: check_kind.into(),
+                            passed: false,
+                            measured: None,
+                            limit: None,
+                            unit: None,
+                            detail: format!(
+                                "no_collisions(sweep) failed at {coord_desc}: {}",
+                                e.message()
+                            ),
+                            location_mm: None,
+                            byte: span,
+                        },
+                        Vec::new(),
+                    ));
+                }
+            };
+            let posed = self.place_at(&resolved, false, true)?;
+            if let Err(e) = self.verify_pin_slots(&posed) {
+                return Ok((
+                    CheckResult {
+                        name: check_name,
+                        kind: check_kind.into(),
+                        passed: false,
+                        measured: None,
+                        limit: None,
+                        unit: None,
+                        detail: format!(
+                            "no_collisions(sweep) failed at {coord_desc}: {}",
+                            e.message()
+                        ),
+                        location_mm: None,
+                        byte: span,
+                    },
+                    Vec::new(),
+                ));
+            }
+            let found = detect_leaf_collisions(&posed.leaves, span)?;
+            if !found.is_empty() {
+                let prefix = format!("no_collisions(sweep) failed at {coord_desc}");
+                let detail = format_collisions_detail(&prefix, &found);
+                let loc = Some(found[0].location_mm);
+                return Ok((
+                    CheckResult {
+                        name: check_name,
+                        kind: check_kind.into(),
+                        passed: false,
+                        measured: None,
+                        limit: None,
+                        unit: None,
+                        detail,
+                        location_mm: loc,
+                        byte: span,
+                    },
+                    found,
+                ));
+            }
+            if also_check_clearances {
+                for chk in &self.plan.checks {
+                    if let Check::Clearance(a, b, min, cspan) = chk {
+                        let c_res = check_clearance(
+                            a,
+                            b,
+                            *min,
+                            *cspan,
+                            &posed.placed,
+                            &posed.leaves,
+                            None,
+                        )?;
+                        if !c_res.passed {
+                            return Ok((
+                                CheckResult {
+                                    name: check_name,
+                                    kind: check_kind.into(),
+                                    passed: false,
+                                    measured: c_res.measured,
+                                    limit: c_res.limit,
+                                    unit: c_res.unit,
+                                    detail: format!(
+                                        "kinematic_sweep failed at {coord_desc}: {}",
+                                        c_res.detail
+                                    ),
+                                    location_mm: c_res.location_mm,
+                                    byte: span.or(Some(*cspan)),
+                                },
+                                Vec::new(),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Ok((
+            CheckResult {
+                name: check_name,
+                kind: check_kind.into(),
+                passed: true,
+                measured: Some(total as f64),
+                limit: None,
+                unit: Some("poses".into()),
+                detail: format!("no component collisions detected across {total} sweep poses"),
+                location_mm: None,
+                byte: span,
+            },
+            Vec::new(),
+        ))
+    }
+
+    fn evaluate(
+        &self,
+        options: &AssemblyOptions,
+        need_leaves_in_instance: bool,
+    ) -> Result<(Instance, Vec<CollisionPair>)> {
+        let active_overrides = lookup_pose_overrides(&self.plan.poses, options.pose.as_deref())?;
+        let active_resolved = resolve_joint_coordinates(
+            &self.plan.joints,
+            &active_overrides,
+            options.pose.as_deref(),
+            None,
+        )?;
+        let need_placed_geometry = need_leaves_in_instance
+            || !self.plan.checks.is_empty()
+            || self
+                .plan
+                .relationships
+                .values()
+                .any(|r| matches!(r, Relationship::PinSlot { .. }))
+            || options.check_all_poses
+            || options.sweep_steps.is_some();
+
+        let active_pose = self.place_at(&active_resolved, true, need_placed_geometry)?;
+        self.verify_pin_slots(&active_pose)?;
+
+        let mut checks = Vec::new();
+        let mut collisions = Vec::new();
+
+        for check in &self.plan.checks {
+            match check {
+                Check::NoCollisions(span) => {
+                    let (res, found) =
+                        check_no_collisions_static(*span, &active_pose.leaves, None)?;
+                    push_unique_collisions(&mut collisions, &found);
+                    checks.push(res);
+                }
+                Check::Clearance(a, b, min, span) => {
+                    let res = check_clearance(
+                        a,
+                        b,
+                        *min,
+                        *span,
+                        &active_pose.placed,
+                        &active_pose.leaves,
+                        None,
+                    )?;
+                    checks.push(res);
+                }
+                Check::NoCollisionsSweep { axes, span } => {
+                    let name = format!("no_collisions(sweep: [{}])", format_sweep_spec(axes));
+                    let (res, found) = self.run_sweep_check(
+                        axes,
+                        &active_overrides,
+                        None,
+                        name,
+                        "no_collisions",
+                        Some(*span),
+                        false,
+                    )?;
+                    push_unique_collisions(&mut collisions, &found);
+                    checks.push(res);
+                }
+            }
+        }
+
+        if options.check_all_poses {
+            let mut extra_poses: Vec<(String, BTreeMap<String, f64>)> = Vec::new();
+            if options.pose.is_some() {
+                extra_poses.push(("default".to_owned(), BTreeMap::new()));
+            }
+            for (pose_name, coords) in &self.plan.poses {
+                if options.pose.as_deref() != Some(pose_name.as_str()) {
+                    extra_poses.push((pose_name.clone(), coords.clone()));
+                }
+            }
+            let has_static_checks = self
+                .plan
+                .checks
+                .iter()
+                .any(|c| matches!(c, Check::NoCollisions(_) | Check::Clearance(..)));
+            for (pose_name, coords) in extra_poses {
+                let resolved =
+                    resolve_joint_coordinates(&self.plan.joints, &coords, Some(&pose_name), None)?;
+                let posed = self.place_at(&resolved, false, true)?;
+                if let Err(e) = self.verify_pin_slots(&posed) {
+                    checks.push(CheckResult {
+                        name: format!("[pose: {pose_name}] pin_slot"),
+                        kind: "pin_slot".into(),
+                        passed: false,
+                        measured: None,
+                        limit: None,
+                        unit: None,
+                        detail: format!("pose '{pose_name}': {}", e.message()),
+                        location_mm: None,
+                        byte: e.location().byte,
+                    });
+                    continue;
+                }
+                if !has_static_checks {
+                    checks.push(CheckResult {
+                        name: format!("[pose: {pose_name}] valid"),
+                        kind: "pose".into(),
+                        passed: true,
+                        measured: None,
+                        limit: None,
+                        unit: None,
+                        detail: format!("pose '{pose_name}' valid"),
+                        location_mm: None,
+                        byte: None,
+                    });
+                } else {
+                    for check in &self.plan.checks {
+                        match check {
+                            Check::NoCollisions(span) => {
+                                let (res, found) = check_no_collisions_static(
+                                    *span,
+                                    &posed.leaves,
+                                    Some(&pose_name),
+                                )?;
+                                push_unique_collisions(&mut collisions, &found);
+                                checks.push(res);
+                            }
+                            Check::Clearance(a, b, min, span) => {
+                                let res = check_clearance(
+                                    a,
+                                    b,
+                                    *min,
+                                    *span,
+                                    &posed.placed,
+                                    &posed.leaves,
+                                    Some(&pose_name),
+                                )?;
+                                checks.push(res);
+                            }
+                            Check::NoCollisionsSweep { .. } => {}
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(steps) = options.sweep_steps {
+            if !(2..=128).contains(&steps) {
+                return Err(Error::model("sweep_steps must be between 2 and 128"));
+            }
+            let axes = bounded_driver_axes(&self.plan.joints);
+            if axes.is_empty() {
+                checks.push(CheckResult {
+                    name: format!("kinematic_sweep(steps: {steps})"),
+                    kind: "kinematic_sweep".into(),
+                    passed: true,
+                    measured: Some(0.0),
+                    limit: None,
+                    unit: Some("poses".into()),
+                    detail: "no bounded non-follower joints to sweep".into(),
+                    location_mm: None,
+                    byte: None,
+                });
+            } else {
+                let (res, found) = self.run_sweep_check(
+                    &axes,
+                    &active_overrides,
+                    Some(steps),
+                    format!("kinematic_sweep(steps: {steps})"),
+                    "kinematic_sweep",
+                    None,
+                    true,
+                )?;
+                push_unique_collisions(&mut collisions, &found);
+                checks.push(res);
+            }
+        }
+
+        let inst = Instance {
+            relationships: active_pose.relationships,
+            uses_facets: self.uses_facets,
+            has_component_pmi: self.has_component_pmi,
+            solid: active_pose.solid.expect("combined solid requested"),
+            leaves: if need_leaves_in_instance {
+                active_pose.leaves
+            } else {
+                BTreeMap::new()
+            },
+            frames: active_pose.frames,
+            sets: active_pose.sets,
+            checks,
+        };
+        Ok((inst, collisions))
+    }
+}
+
 struct Loader<'a> {
     root: &'a Path,
     stack: BTreeSet<PathBuf>,
@@ -848,14 +1930,14 @@ impl Loader<'_> {
             let part = crate::parse(&text).map_err(|e| e.in_file(&u.file, &text))?;
             let compiled = compile_component(&part, &u.params, &path, self.max_import_bytes)
                 .map_err(|e| e.in_file(&u.file, &text))?;
-            if !compiled.model().pmi.is_empty() {
-                return Err(Error::model("cannot flatten component PMI").with_file(&u.file));
-            }
+            let has_component_pmi = !compiled.model().pmi.is_empty();
             let (m, solid) = compiled.into_parts();
             Instance {
                 relationships: Relationships::new(),
                 uses_facets: m.uses_facets(),
+                has_component_pmi,
                 solid,
+                leaves: BTreeMap::new(),
                 frames: m.frames,
                 sets: m.frame_sets,
                 checks: Vec::new(),
@@ -864,17 +1946,19 @@ impl Loader<'_> {
         if let Some(plane) = u.mirror {
             let n = v(plane.world([0., 0.], 1.));
             let reflect = |p: [f64; 3]| arr(v(p) - n * (2. * v(p).dot(n)));
+            let refl_matrix = [
+                reflect([1., 0., 0.]),
+                reflect([0., 1., 0.]),
+                reflect([0., 0., 1.]),
+            ];
             result
                 .solid
-                .transform_similar(
-                    [
-                        reflect([1., 0., 0.]),
-                        reflect([0., 1., 0.]),
-                        reflect([0., 0., 1.]),
-                    ],
-                    Vec3::ZERO,
-                )
+                .transform_similar(refl_matrix, Vec3::ZERO)
                 .map_err(|e| Error::kernel(e.to_string()).with_file(&u.file))?;
+            for leaf in result.leaves.values_mut() {
+                leaf.transform_similar(refl_matrix, Vec3::ZERO)
+                    .map_err(|e| Error::kernel(e.to_string()).with_file(&u.file))?;
+            }
             for f in result
                 .frames
                 .values_mut()
@@ -893,31 +1977,24 @@ impl Loader<'_> {
         self.stack.remove(&path);
         Ok(result)
     }
-    fn solve(&mut self, plan: Plan) -> Result<Instance> {
+
+    fn prepare(&mut self, plan: Plan) -> Result<PreparedAssembly> {
         let mut components = BTreeSet::new();
-        let mut relationships = Relationships::new();
-        let need_geometry = !plan.checks.is_empty()
-            || plan
-                .relationships
-                .values()
-                .any(|r| matches!(r, Relationship::PinSlot { .. }));
-        let mut placed = BTreeMap::new();
-        let mut frames = plan.frames;
-        let mut sets = BTreeMap::<String, Vec<Frame>>::new();
-        let mut solid = Brep::new();
+        let mut known_frames: BTreeSet<String> = plan.frames.keys().cloned().collect();
+        let mut known_sets: BTreeMap<String, usize> = BTreeMap::new();
         let mut joints = BTreeMap::new();
-        for j in plan.joints {
+        for j in &plan.joints {
             let j_span = j.span;
             let (id, _) = j
                 .child
                 .split_once('.')
                 .ok_or_else(|| Error::model("expected child.frame").with_byte(j_span))?;
-            if joints.insert(id.to_string(), j).is_some() {
+            if joints.insert(id.to_string(), j.clone()).is_some() {
                 return Err(Error::model("multiple joints drive a component").with_byte(j_span));
             }
         }
         let mut pending = vec![];
-        for u in plan.uses {
+        for u in &plan.uses {
             if u.copies == 0 {
                 joints.remove(&u.id);
                 continue;
@@ -933,17 +2010,21 @@ impl Loader<'_> {
                     pending.push(item);
                 }
             } else {
-                pending.push(u)
+                pending.push(u.clone());
             }
         }
         let mut grounded = false;
         let mut uses_facets = false;
+        let mut has_component_pmi = false;
+        let mut steps = Vec::with_capacity(pending.len());
         // A tree without a world joint is anchored at its first declared component.
         while !pending.is_empty() {
             let i = pending
                 .iter()
                 .position(|u| match joints.get(&u.id) {
-                    Some(j) => frames.contains_key(&j.parent) || sets.contains_key(&j.parent),
+                    Some(j) => {
+                        known_frames.contains(&j.parent) || known_sets.contains_key(&j.parent)
+                    }
                     None => !grounded && !joints.values().any(|j| !j.parent.contains('.')),
                 })
                 .ok_or_else(|| {
@@ -954,72 +2035,79 @@ impl Loader<'_> {
                         .with_byte_opt(span)
                 })?;
             let u = pending.remove(i);
-            let mut instance = self.load(&u)?;
-            uses_facets |= instance.uses_facets;
+            let proto = self.load(&u)?;
+            uses_facets |= proto.uses_facets;
+            has_component_pmi |= proto.has_component_pmi;
             if let Some(j) = joints.remove(&u.id) {
-                let key = j.child.split_once('.').unwrap().1;
-                let source = instance
-                    .frames
-                    .get(key)
-                    .ok_or_else(|| {
+                let key = j.child.split_once('.').unwrap().1.to_owned();
+                if !proto.frames.contains_key(&key) {
+                    return Err(
                         Error::model(format!("unknown frame {}", j.child)).with_byte(j.span)
-                    })?
-                    .clone();
-                if let Some(targets) = sets.get(&j.parent) {
-                    if targets.len() != u.copies {
+                    );
+                }
+                if let Some(&target_len) = known_sets.get(&j.parent) {
+                    if target_len != u.copies {
                         return Err(
                             Error::model("wrong number of copies for joint").with_byte(j.span)
                         );
                     }
-                    for (i, target) in targets.iter().enumerate() {
-                        let mut copy = instance.clone();
-                        copy.place(&source, target, &j)
-                            .map_err(|e| e.with_byte(j.span))?;
-                        for (key, f) in copy.frames {
-                            frames.insert(format!("{}[{i}].{key}", u.id), f);
+                    for idx in 0..u.copies {
+                        for fk in proto.frames.keys() {
+                            known_frames.insert(format!("{}[{idx}].{fk}", u.id));
                         }
-                        components.insert(format!("{}[{i}]", u.id));
-                        inherit(
-                            &mut relationships,
-                            &format!("{}[{i}]", u.id),
-                            copy.relationships,
-                        );
-                        solid.append(&copy.solid);
-                        if need_geometry {
-                            placed.insert(format!("{}[{i}]", u.id), copy.solid);
-                        }
+                        components.insert(format!("{}[{idx}]", u.id));
                     }
+                    steps.push(PlacementStep::FrameSetCopies {
+                        id: u.id,
+                        joint: j,
+                        source_key: key,
+                        proto,
+                    });
                     continue;
                 }
                 if u.copies != 1 {
                     return Err(Error::model("copies require a frame set").with_byte(u.span));
                 }
-                instance
-                    .place(&source, &frames[&j.parent], &j)
-                    .map_err(|e| e.with_byte(j.span))?;
-            } else if u.copies != 1 {
-                return Err(Error::model("copies require a parent joint").with_byte(u.span));
-            }
-            grounded = true;
-            for (k, f) in instance.frames {
-                frames.insert(format!("{}.{}", u.id, k), f);
-            }
-            for (k, v) in instance.sets {
-                sets.insert(format!("{}.{}", u.id, k), v);
-            }
-            components.insert(u.id.clone());
-            inherit(&mut relationships, &u.id, instance.relationships);
-            solid.append(&instance.solid);
-            if need_geometry {
-                placed.insert(u.id, instance.solid);
+                grounded = true;
+                for fk in proto.frames.keys() {
+                    known_frames.insert(format!("{}.{fk}", u.id));
+                }
+                for (sk, sv) in &proto.sets {
+                    known_sets.insert(format!("{}.{sk}", u.id), sv.len());
+                }
+                components.insert(u.id.clone());
+                steps.push(PlacementStep::Single {
+                    id: u.id,
+                    joint: Some(j),
+                    source_key: Some(key),
+                    proto,
+                });
+            } else {
+                if u.copies != 1 {
+                    return Err(Error::model("copies require a parent joint").with_byte(u.span));
+                }
+                grounded = true;
+                for fk in proto.frames.keys() {
+                    known_frames.insert(format!("{}.{fk}", u.id));
+                }
+                for (sk, sv) in &proto.sets {
+                    known_sets.insert(format!("{}.{sk}", u.id), sv.len());
+                }
+                components.insert(u.id.clone());
+                steps.push(PlacementStep::Single {
+                    id: u.id,
+                    joint: None,
+                    source_key: None,
+                    proto,
+                });
             }
         }
         if let Some((_, j)) = joints.into_iter().next() {
             return Err(Error::model("unknown joint component").with_byte(j.span));
         }
-        for (name, rel) in plan.relationships {
-            let rel_span = plan.relationship_spans.get(&name).copied();
-            match &rel {
+        for (name, rel) in &plan.relationships {
+            let rel_span = plan.relationship_spans.get(name).copied();
+            match rel {
                 Relationship::Motor { drive, driven } => {
                     if !components.contains(drive) || !components.contains(driven) {
                         return Err(Error::model(format!(
@@ -1049,26 +2137,21 @@ impl Loader<'_> {
                         .with_byte_opt(rel_span));
                     }
                 }
-                Relationship::PinSlot {
-                    slot,
-                    pin,
-                    same_way,
-                } => pin_slot::verify(&frames, &placed, slot, pin, *same_way).map_err(|e| {
-                    e.context(format!("pin_slot {name}"))
-                        .with_byte_opt(rel_span)
-                })?,
+                Relationship::PinSlot { .. } => {}
             }
-            relationships.insert(name, rel);
         }
-        let checks = verify_pose(&plan.checks, &placed)?;
-        Ok(Instance {
-            relationships,
+        Ok(PreparedAssembly {
+            plan,
+            steps,
             uses_facets,
-            solid,
-            frames,
-            sets,
-            checks,
+            has_component_pmi,
         })
+    }
+
+    fn solve(&mut self, plan: Plan) -> Result<Instance> {
+        let prepared = self.prepare(plan)?;
+        let (inst, _) = prepared.evaluate(&AssemblyOptions::default(), true)?;
+        Ok(inst)
     }
 }
 pub fn compile_assembly(source: &str, path: &Path) -> Result<Assembly> {
@@ -1088,7 +2171,22 @@ pub fn compile_assembly_with_options(
     overrides: &BTreeMap<String, f64>,
     options: crate::CompileOptions,
 ) -> Result<Assembly> {
-    compile_assembly_inner(source, path, overrides, true, options.max_import_bytes)
+    let asm_opts = AssemblyOptions {
+        max_import_bytes: options.max_import_bytes,
+        ..Default::default()
+    };
+    compile_assembly_pose(source, path, overrides, &asm_opts)
+}
+
+/// Compile an assembly in a specific pose (with optional multi-pose and sweep
+/// verification), returning an error if any declared check fails.
+pub fn compile_assembly_pose(
+    source: &str,
+    path: &Path,
+    overrides: &BTreeMap<String, f64>,
+    options: &AssemblyOptions,
+) -> Result<Assembly> {
+    compile_assembly_inner(source, path, overrides, true, options)
         .map_err(|e| e.resolve_byte(source))
 }
 
@@ -1110,7 +2208,22 @@ pub fn compile_assembly_report_with_options(
     overrides: &BTreeMap<String, f64>,
     options: crate::CompileOptions,
 ) -> Result<Assembly> {
-    compile_assembly_inner(source, path, overrides, false, options.max_import_bytes)
+    let asm_opts = AssemblyOptions {
+        max_import_bytes: options.max_import_bytes,
+        ..Default::default()
+    };
+    compile_assembly_pose_report(source, path, overrides, &asm_opts)
+}
+
+/// Compile an assembly with explicit [`AssemblyOptions`] (named pose activation,
+/// `--pose all`, or kinematic sweeps) without short-circuiting on failing checks.
+pub fn compile_assembly_pose_report(
+    source: &str,
+    path: &Path,
+    overrides: &BTreeMap<String, f64>,
+    options: &AssemblyOptions,
+) -> Result<Assembly> {
+    compile_assembly_inner(source, path, overrides, false, options)
         .map_err(|e| e.resolve_byte(source))
 }
 
@@ -1119,11 +2232,12 @@ fn compile_assembly_inner(
     path: &Path,
     overrides: &BTreeMap<String, f64>,
     enforce_checks: bool,
-    max_import_bytes: Option<u64>,
+    options: &AssemblyOptions,
 ) -> Result<Assembly> {
     let plan = parse(source, &numeric_overrides(overrides))?;
     let version = plan.version;
     let parameters = plan.parameters.clone();
+    let poses = plan.poses.clone();
     let (root, stack) = match path.canonicalize() {
         Ok(canon) if canon.is_dir() => (canon, BTreeSet::new()),
         Ok(canon) => {
@@ -1144,20 +2258,25 @@ fn compile_assembly_inner(
         Err(e) => return Err(e.into()),
     };
     let name = plan.name.clone();
-    let Instance {
-        relationships,
-        solid,
-        frames,
-        uses_facets,
-        checks,
-        ..
-    } = Loader {
+    let mut loader = Loader {
         root: &root,
         stack,
         remaining: 128,
-        max_import_bytes,
-    }
-    .solve(plan)?;
+        max_import_bytes: options.max_import_bytes,
+    };
+    let prepared = loader.prepare(plan)?;
+    let (
+        Instance {
+            relationships,
+            solid,
+            frames,
+            uses_facets,
+            has_component_pmi,
+            checks,
+            ..
+        },
+        collisions,
+    ) = prepared.evaluate(options, false)?;
     if enforce_checks && let Some(failed) = checks.iter().find(|c| !c.passed) {
         return Err(Error::model(failed.detail.clone()).with_byte_opt(failed.byte));
     }
@@ -1190,6 +2309,10 @@ fn compile_assembly_inner(
         version,
         parameters,
         uses_facets,
+        has_component_pmi,
+        poses,
+        active_pose: options.pose.clone(),
+        collisions,
         name,
         frames,
         solid,

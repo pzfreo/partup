@@ -190,9 +190,9 @@ The first direction advances by (3,0,4) and the second by (0,1,0) per unit. Thei
 [An independent check](https://github.com/pzfreo/partup/blob/main/PROVENANCE.md#partdown-3-skin-placement-2026-12-26) confirmed all 21 samples and one corner of the outer bract. PartUp uses that interpretation for the planar case above. The sample coordinates alone do not establish how to choose knots, constrain the spline at the edges or approximate a curved interior offset. The preview rejects warped grids. It does not infer a separate horizontal floor.
 
 
-## Static checks with an empty sweep
+## Collision sweeps
 
-The preview accepts `check no_collisions(sweep: [])`. An empty list checks the active assembly pose, just like `check no_collisions()`. Shared material fails the check. Nonempty sweeps remain unsupported. See [static checks](../partdown-2/reference/assemblies.md#static-assembly-checks) for clearance and contact.
+The preview accepts `check no_collisions(sweep: [])` (active pose only) as well as bounded kinematic sweeps such as `check no_collisions(sweep: [hinge])` or `check no_collisions(sweep: [hinge: 0..90 deg])`. Sweeping a named movable driver joint samples endpoints and uniform interior positions across its finite `limit` / `limit_z` (or explicit subrange within limits), recomputing dependent follower joints and helical `pitch` travel at each sample, verifying `pin_slot` closures, and reporting the first colliding coordinate with 3D overlap locations. See [static checks](../partdown-2/reference/assemblies.md#static-assembly-checks) for clearance and contact.
 
 ## Inch lengths and tapered walls
 

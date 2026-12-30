@@ -397,6 +397,7 @@ struct CycleOutcome {
     total_steps: usize,
     elapsed_ms: u64,
     stl_meta: Option<WatchStlMeta>,
+    collisions: Vec<partup::CollisionPair>,
     warnings: Vec<String>,
     errors: Vec<serde_json::Value>,
     checks: Vec<partup::CheckResult>,
@@ -430,6 +431,7 @@ fn execute_watch_cycle(
                 total_steps: 0,
                 elapsed_ms: started.elapsed().as_millis() as u64,
                 stl_meta: None,
+                collisions: Vec::new(),
                 warnings,
                 errors: err,
                 checks: Vec::new(),
@@ -447,6 +449,7 @@ fn execute_watch_cycle(
                     total_steps: 0,
                     elapsed_ms: started.elapsed().as_millis() as u64,
                     stl_meta: None,
+                    collisions: Vec::new(),
                     warnings,
                     errors,
                     checks: Vec::new(),
@@ -470,6 +473,7 @@ fn execute_watch_cycle(
                     total_steps: 0,
                     elapsed_ms: started.elapsed().as_millis() as u64,
                     stl_meta: None,
+                    collisions: Vec::new(),
                     warnings,
                     errors: diagnostic(&o.input, "E_MODEL", e),
                     checks: Vec::new(),
@@ -496,6 +500,7 @@ fn execute_watch_cycle(
                     total_steps: 0,
                     elapsed_ms: started.elapsed().as_millis() as u64,
                     stl_meta: None,
+                    collisions: Vec::new(),
                     warnings,
                     errors,
                     checks: Vec::new(),
@@ -510,6 +515,7 @@ fn execute_watch_cycle(
                 total_steps: 0,
                 elapsed_ms: started.elapsed().as_millis() as u64,
                 stl_meta: None,
+                collisions: Vec::new(),
                 warnings,
                 errors: Vec::new(),
                 checks: Vec::new(),
@@ -529,6 +535,7 @@ fn execute_watch_cycle(
                 total_steps: 0,
                 elapsed_ms: started.elapsed().as_millis() as u64,
                 stl_meta: None,
+                collisions: Vec::new(),
                 warnings,
                 errors: diagnostic(&o.input, "E_INPUT", e),
                 checks: Vec::new(),
@@ -548,6 +555,7 @@ fn execute_watch_cycle(
                 total_steps: 0,
                 elapsed_ms: started.elapsed().as_millis() as u64,
                 stl_meta: None,
+                collisions: Vec::new(),
                 warnings,
                 errors: diagnostics::syntax(&o.input, &source, &e, false),
                 checks: Vec::new(),
@@ -562,6 +570,7 @@ fn execute_watch_cycle(
     let render_err = |e: partup::Error| diagnostic(&o.input, "E_RENDER", e);
 
     let mut design_checks: Vec<partup::CheckResult> = Vec::new();
+    let mut assembly_collisions: Vec<partup::CollisionPair> = Vec::new();
     let mut verify_errors: Vec<serde_json::Value> = Vec::new();
     let mut valid_step: Option<bool> = None;
     let mut stl_meta: Option<WatchStlMeta> = None;
@@ -578,23 +587,20 @@ fn execute_watch_cycle(
             Err(diagnostic(
                 &o.input,
                 "E_EXPORT",
-                "assembly export supports the declared pose and AP214 only",
+                "assembly export supports AP214 only",
             ))
         } else {
+            let asm_opts = o.assembly_options();
             let a = if o.cmd == "check" {
-                partup::compile_assembly_report_with_options(
-                    &source,
-                    &o.input,
-                    &o.overrides,
-                    compile_opts,
-                )
+                partup::compile_assembly_pose_report(&source, &o.input, &o.overrides, &asm_opts)
             } else {
-                partup::compile_assembly_with_options(&source, &o.input, &o.overrides, compile_opts)
+                partup::compile_assembly_pose(&source, &o.input, &o.overrides, &asm_opts)
             }
             .map_err(geometry);
             match a {
                 Err(e) => Err(e),
                 Ok(a) => {
+                    assembly_collisions = a.collisions.clone();
                     if a.uses_facets {
                         warnings.push(FACETS_WARNING.to_owned());
                     }
@@ -642,9 +648,18 @@ fn execute_watch_cycle(
                                 warnings.extend(rendered.warnings);
                                 out.publish(&rendered.png)?;
                             } else if o.primary_format() == BuildFormat::Stl {
-                                warnings.push(
-                                    "exporting all solids in the declared pose without assembly hierarchy, joints or metadata".to_owned(),
-                                );
+                                if let Some(ref p) = a.active_pose {
+                                    warnings.push(format!(
+                                        "exporting all solids in pose '{p}' without assembly hierarchy, joints or metadata"
+                                    ));
+                                } else {
+                                    warnings.push(
+                                        "exporting all solids in the declared pose without assembly hierarchy, joints or metadata".to_owned(),
+                                    );
+                                }
+                                if a.has_component_pmi {
+                                    warnings.push(partup::COMPONENT_PMI_EXPORT_WARNING.to_owned());
+                                }
                                 let (stl_exp, png_data) = if render_pending.is_some()
                                     && stl_opts.mesh_tol_mm.is_none()
                                 {
@@ -688,9 +703,18 @@ fn execute_watch_cycle(
                                     watertight: stl_exp.watertight,
                                 });
                             } else {
-                                warnings.push(
+                                if let Some(ref p) = a.active_pose {
+                                    warnings.push(format!(
+                                        "exporting all solids in pose '{p}' without assembly hierarchy, joints or metadata"
+                                    ));
+                                } else {
+                                    warnings.push(
                                         "exporting all solids in the declared pose without assembly hierarchy, joints or metadata".to_owned(),
                                     );
+                                }
+                                if a.has_component_pmi {
+                                    warnings.push(partup::COMPONENT_PMI_EXPORT_WARNING.to_owned());
+                                }
                                 let step_data = a.export_step().map_err(export)?;
                                 let (stl_exp, png_data) = if stl_pending.is_some()
                                     && render_pending.is_some()
@@ -769,6 +793,12 @@ fn execute_watch_cycle(
                 }
             }
         }
+    } else if o.pose.is_some() {
+        Err(diagnostic(
+            &o.input,
+            "E_USAGE",
+            "--pose is only supported for assembly (.asm) files",
+        ))
     } else {
         let parsed =
             partup::parse(&source).map_err(|e| diagnostics::syntax(&o.input, &source, &e, true));
@@ -1065,6 +1095,7 @@ fn execute_watch_cycle(
             total_steps,
             elapsed_ms,
             stl_meta: None,
+            collisions: assembly_collisions,
             warnings,
             errors,
             checks: design_checks,
@@ -1119,6 +1150,7 @@ fn execute_watch_cycle(
                 total_steps,
                 elapsed_ms,
                 stl_meta,
+                collisions: assembly_collisions,
                 warnings,
                 errors,
                 checks: design_checks,
@@ -1163,6 +1195,30 @@ fn emit_cycle(o: &Options, cycle: usize, outcome: &CycleOutcome) {
                 "errors": outcome.errors,
             })
         };
+        if let Some(ref p) = o.pose {
+            payload
+                .as_object_mut()
+                .unwrap()
+                .insert("pose".into(), json!(p));
+        }
+        if !outcome.collisions.is_empty() {
+            payload.as_object_mut().unwrap().insert(
+                "collisions".into(),
+                json!(
+                    outcome
+                        .collisions
+                        .iter()
+                        .map(|c| json!({
+                            "a": c.a,
+                            "b": c.b,
+                            "overlap_bbox_min_mm": c.overlap_bbox_min_mm,
+                            "overlap_bbox_max_mm": c.overlap_bbox_max_mm,
+                            "location_mm": c.location_mm,
+                        }))
+                        .collect::<Vec<_>>()
+                ),
+            );
+        }
         if let Some(ref sm) = outcome.stl_meta {
             let map = payload.as_object_mut().unwrap();
             map.insert("stl_output".into(), json!(sm.path.to_string_lossy()));
@@ -1241,6 +1297,13 @@ fn emit_cycle(o: &Options, cycle: usize, outcome: &CycleOutcome) {
 /// (such as direct STEP input on `check`/`build`, or refusing to overwrite a
 /// pre-existing output file when `--force` was not passed).
 fn validate_watch_preconditions(o: &Options) -> Result<(), Failure> {
+    if o.pose.is_some() && is_step_path(&o.input) {
+        return Err(diagnostic(
+            &o.input,
+            "E_USAGE",
+            "--pose requires an assembly (.asm) input",
+        ));
+    }
     if is_step_path(&o.input) && o.cmd != "render" {
         return Err(diagnostic(
             &o.input,

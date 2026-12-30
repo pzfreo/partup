@@ -845,11 +845,13 @@ In the independent stepped plate in `tests/finish_controls.rs`, the inset ridge 
 
 The rear mount in [#49](https://github.com/pzfreo/partup/issues/49) still includes a curved support. The other reductions involve a cylindrical wall beside a miter and a chain that loses contact at a rounded foot.
 
-### Static assembly checks (#104)
+### Static assembly checks, multi-pose activation, sweeps, and component PMI (#104, #311, #312)
 
-Both language versions support [collision and clearance checks](guide/partdown-2/reference/assemblies.md#static-assembly-checks). Checks run once all joints in this assembly have been solved. Partdown 3 also accepts an explicit empty sweep list. The two declarations use SpringRep's native classification of shared material, contact and separation. Bounding boxes can rule out collision. Intersecting boxes alone never prove it. Measurement errors fail the check. The original component solids stay separate.
+Both language versions support [collision and clearance checks](guide/partdown-2/reference/assemblies.md#static-assembly-checks). Checks run once all joints in this assembly have been solved. `no_collisions()` reports all colliding leaf component pairs (including qualified leaf paths across nested `.asm` subassemblies such as `sub.arm`) together with 3D overlap AABBs and midpoints, while `clearance(a, b) >= gap` accepts either a nested assembly id or a qualified leaf path. Partdown 3 also accepts `check no_collisions(sweep: [])` (active pose) and bounded kinematic sweeps `check no_collisions(sweep: [joint])` / `check no_collisions(sweep: [joint: lo..hi, ...])` across declared movable driver joints (sampling endpoints and uniform interior positions on a bounded grid of up to 256 poses, recomputing dependent `follows:` followers and helical `pitch` travel, verifying `pin_slot` closures, and reporting the first failing coordinate).
 
-PartUp interprets touching as zero clearance, accepts equality and rejects shared material even at zero required clearance. Negative thresholds, missing or disabled components, and self-comparisons are errors. Indexed copies are separate instances. The policy applies to the active static pose only. Public syntax alone does not establish contact or motion semantics.
+Declared `pose`s are retained in the assembly model, contract, and `partup info --json`, and can be activated via `--pose NAME` (`check`, `build`, `render`, `inspect`, `--watch`, and session/MCP `pose`), verified across default + all declared poses via `check --pose all` or session/MCP `check_poses: true`, or swept across bounded driver joints via session/MCP `sweep_steps` (`2..=128`) without recompiling child parts. Component `.part` files carrying semantic PMI (`datum`, `tolerance`) are allowed inside assemblies; exporting the assembly to AP214 STEP or STL emits a non-fatal warning that component-level PMI is retained in the IR only and omitted from assembly export.
+
+PartUp interprets touching as zero clearance, accepts equality and rejects shared material even at zero required clearance. Negative thresholds, missing or disabled components, and self-comparisons are errors. Indexed copies are separate instances. Sampling densities and multi-pose activation are PartUp tooling interpretations built on the declared joint limits and follower rules.
 
 ### Foot rounds beside transverse bores (#105)
 
