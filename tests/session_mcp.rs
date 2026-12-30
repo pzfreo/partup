@@ -1386,3 +1386,458 @@ fn session_crop_image_jsonl_inline_and_output() {
     assert!(child.wait().unwrap().success());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn mcp_and_session_inspect_radius_area_sense_filters_and_validation() {
+    let mut holes = String::new();
+    for i in 0..10 {
+        let x = -45 + i * 10;
+        holes.push_str(&format!(
+            "  h_{i} = hole(plate.top, at: [{x}, -20], d: 2)\n"
+        ));
+    }
+    let src = format!(
+        r#"partdown 2
+part "FilterBlock" {{
+  sketch s on xy {{ r = rect(120, 80) }}
+  plate = extrude(s, 10)
+{holes}  bore = hole(plate.top, at: [0, 20], d: 20)
+  sketch boss_sk on plate.top {{ c = circle(d: 14, center: [35, 20]) }}
+  boss = extrude(boss_sk, 6)
+}}"#
+    );
+
+    // 1. Verify MCP tools/list exposes min_radius_mm, min_area_mm2, and sense on `inspect`,
+    //    and exercise MCP inspect calls + E_USAGE rejections.
+    let mut child = Command::new(partup_bin())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn partup mcp");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+
+    let mcp_rpc = |stdin: &mut std::process::ChildStdin,
+                   reader: &mut BufReader<std::process::ChildStdout>,
+                   req: Value|
+     -> Value {
+        writeln!(stdin, "{req}").unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).unwrap();
+        assert!(n > 0, "unexpected EOF from partup mcp");
+        serde_json::from_str(&line).expect("valid MCP JSON line")
+    };
+
+    let list_resp = mcp_rpc(
+        &mut stdin,
+        &mut reader,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
+    );
+    let tools = list_resp["result"]["tools"].as_array().unwrap();
+    let inspect_tool = tools.iter().find(|t| t["name"] == "inspect").unwrap();
+    let props = &inspect_tool["inputSchema"]["properties"];
+    assert_eq!(props["min_radius_mm"]["type"], "number");
+    assert_eq!(props["min_radius_mm"]["minimum"], 0);
+    assert_eq!(props["min_area_mm2"]["type"], "number");
+    assert_eq!(props["min_area_mm2"]["minimum"], 0);
+    assert_eq!(props["sense"]["type"], "string");
+    assert_eq!(props["sense"]["enum"], json!(["concave", "convex"]));
+
+    // Default (omitting section flags) with min_radius_mm + sense omits planes/cavities and
+    // returns only the R10 concave bore without truncation.
+    let ok_bores = mcp_rpc(
+        &mut stdin,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "inspect",
+                "arguments": {
+                    "source": src,
+                    "min_radius_mm": 5.0,
+                    "sense": "concave",
+                    "compact": true
+                }
+            }
+        }),
+    );
+    assert_eq!(ok_bores["result"]["isError"], false, "{ok_bores}");
+    let bore_payload: Value =
+        serde_json::from_str(ok_bores["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(bore_payload["ok"], true);
+    assert_eq!(bore_payload["truncated"], false);
+    assert!(bore_payload.get("planes").is_none());
+    assert!(bore_payload.get("cavity_pairings").is_none());
+    let cyls = bore_payload["cylinders"].as_array().unwrap();
+    assert_eq!(cyls.len(), 1);
+    assert!((cyls[0]["radius_mm"].as_f64().unwrap() - 10.0).abs() < 1e-4);
+    assert_eq!(cyls[0]["sense"], "concave");
+
+    // min_area_mm2 with explicit planes: true filters to top & bottom large faces.
+    let ok_planes = mcp_rpc(
+        &mut stdin,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "inspect",
+                "arguments": {
+                    "source": src,
+                    "planes": true,
+                    "min_area_mm2": 5000.0,
+                    "compact": true
+                }
+            }
+        }),
+    );
+    assert_eq!(ok_planes["result"]["isError"], false, "{ok_planes}");
+    let plane_payload: Value =
+        serde_json::from_str(ok_planes["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(plane_payload["planes"].as_array().unwrap().len(), 2);
+
+    // -0.0 normalization succeeds cleanly.
+    let ok_neg_zero = mcp_rpc(
+        &mut stdin,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "inspect",
+                "arguments": {
+                    "source": src,
+                    "cylinders": true,
+                    "min_radius_mm": -0.0,
+                    "min_area_mm2": -0.0,
+                    "compact": true
+                }
+            }
+        }),
+    );
+    assert_eq!(ok_neg_zero["result"]["isError"], false, "{ok_neg_zero}");
+    let nz_payload: Value = serde_json::from_str(
+        ok_neg_zero["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(nz_payload["cylinders_total"], 12);
+
+    // Error cases all return E_USAGE.
+    let bad_cases = [
+        json!({ "source": src, "min_radius_mm": -1.0 }),
+        json!({ "source": src, "min_area_mm2": -0.5 }),
+        json!({ "source": src, "sense": "inward" }),
+        json!({
+            "source": src,
+            "exact": true,
+            "near": [0.0, 0.0, 0.0],
+            "radius": 5.0,
+            "min_radius_mm": 2.0
+        }),
+        json!({ "source": src, "planes": true, "sense": "concave" }),
+        json!({ "source": src, "edges": true, "min_radius_mm": 5.0 }),
+        json!({ "source": src, "edges": true, "min_area_mm2": 10.0 }),
+    ];
+    for (idx, args) in bad_cases.into_iter().enumerate() {
+        let resp = mcp_rpc(
+            &mut stdin,
+            &mut reader,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 10 + idx,
+                "method": "tools/call",
+                "params": { "name": "inspect", "arguments": args }
+            }),
+        );
+        assert_eq!(resp["result"]["isError"], true, "case {idx}: {resp}");
+        let body: Value =
+            serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["errors"][0]["code"], "E_USAGE", "case {idx}: {body}");
+    }
+
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn cli_inspect_filters_near_precedence_pose_and_shell_completions() {
+    let dir = temp_dir("cli-inspect-309");
+
+    let run_json = |args: &[&str], expected_code: i32| -> Value {
+        let mut full: Vec<&str> = args.to_vec();
+        full.push("--json");
+        let out = Command::new(partup_bin())
+            .current_dir(&dir)
+            .args(&full)
+            .output()
+            .expect("run partup");
+        assert_eq!(
+            out.status.code(),
+            Some(expected_code),
+            "args={full:?}\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).expect("valid JSON")
+    };
+
+    // 1. 55 small R1 holes + 2 major bores (R12, R8) + R6 boss.
+    let mut holes = String::new();
+    for row in 0..5 {
+        for col in 0..11 {
+            let x = -50 + col * 10;
+            let y = -40 + row * 10;
+            holes.push_str(&format!(
+                "  h_{row}_{col} = hole(plate.top, at: [{x}, {y}], d: 2)\n"
+            ));
+        }
+    }
+    let many_src = format!(
+        r#"partdown 2
+part "ManyHolesCli" {{
+  sketch base on xy {{ r = rect(140, 120) }}
+  plate = extrude(base, 12)
+{holes}  bore_big = hole(plate.top, at: [-30, 35], d: 24)
+  bore_med = hole(plate.top, at: [10, 35], d: 16)
+  sketch boss_sk on plate.top {{ c = circle(d: 12, center: [45, 35]) }}
+  boss = extrude(boss_sk, 8)
+}}"#
+    );
+    fs::write(dir.join("many.part"), &many_src).unwrap();
+
+    // Default (no --cylinders) with --min-radius 5 --sense concave omits planes/cavities
+    // and never triggers false truncation.
+    let def_filtered = run_json(
+        &[
+            "inspect",
+            "many.part",
+            "--min-radius",
+            "5",
+            "--sense",
+            "concave",
+            "--compact",
+        ],
+        0,
+    );
+    assert_eq!(def_filtered["truncated"], false);
+    assert!(def_filtered.get("planes").is_none());
+    assert!(def_filtered.get("cavity_pairings").is_none());
+    let def_cyls = def_filtered["cylinders"].as_array().unwrap();
+    assert_eq!(def_cyls.len(), 2);
+    assert!((def_cyls[0]["radius_mm"].as_f64().unwrap() - 12.0).abs() < 1e-4);
+    assert!((def_cyls[1]["radius_mm"].as_f64().unwrap() - 8.0).abs() < 1e-4);
+
+    // --near ranks nearby R1 hole ahead of distant R12 bore; omitting --near ranks R12 first.
+    let near_small = run_json(
+        &[
+            "inspect",
+            "many.part",
+            "--cylinders",
+            "--near",
+            "-50,-40,6",
+            "--radius",
+            "100",
+            "--limit",
+            "3",
+            "--compact",
+        ],
+        0,
+    );
+    assert!(
+        (near_small["cylinders"][0]["radius_mm"].as_f64().unwrap() - 1.0).abs() < 1e-4,
+        "expected nearby R1 hole first when --near is set: {near_small}"
+    );
+    let no_near = run_json(
+        &[
+            "inspect",
+            "many.part",
+            "--cylinders",
+            "--limit",
+            "3",
+            "--compact",
+        ],
+        0,
+    );
+    assert!((no_near["cylinders"][0]["radius_mm"].as_f64().unwrap() - 12.0).abs() < 1e-4);
+
+    // -0.0 normalization succeeds cleanly.
+    let nz = run_json(
+        &[
+            "inspect",
+            "many.part",
+            "--cylinders",
+            "--min-radius",
+            "-0.0",
+            "--min-area",
+            "-0.0",
+            "--compact",
+        ],
+        0,
+    );
+    assert_eq!(nz["cylinders_total"], 58);
+
+    // Incompatible explicit sections return exit 2 (E_USAGE).
+    for args in [
+        vec!["inspect", "many.part", "--planes", "--sense", "concave"],
+        vec!["inspect", "many.part", "--edges", "--min-radius", "5"],
+        vec!["inspect", "many.part", "--edges", "--min-area", "10"],
+        vec!["inspect", "many.part", "--stacks", "--min-area", "10"],
+        vec!["inspect", "many.part", "--cavities", "--min-radius", "5"],
+    ] {
+        let err = run_json(&args, 2);
+        assert_eq!(err["errors"][0]["code"], "E_USAGE", "{args:?}: {err}");
+    }
+
+    // 2. Assembly (.asm) with --pose + --cylinders --min-radius --sense.
+    fs::write(
+        dir.join("block.part"),
+        r#"partdown 2
+part "SlideBlock" {
+  sketch s on xy { r = rect(40, 30) }
+  body = extrude(s, 10)
+  main_bore = hole(body.top, at: [0, 0], d: 16)
+  pin_a = hole(body.top, at: [-14, 0], d: 2)
+  pin_b = hole(body.top, at: [14, 0], d: 2)
+  frame mount = place(origin: [0, 0, 10], z: [0, 0, 1], x: [1, 0, 0])
+  frame base = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("slide.asm"),
+        r#"partdown 2
+assembly "Slide" {
+  use lower = part("block.part")
+  use upper = part("block.part")
+  joint lift = prismatic(lower.mount, upper.base, limit: 0..30, at: 0)
+  pose raised = [lift: 20]
+}
+"#,
+    )
+    .unwrap();
+    let default_pose = run_json(
+        &[
+            "inspect",
+            "slide.asm",
+            "--cylinders",
+            "--min-radius",
+            "5",
+            "--sense",
+            "concave",
+            "--compact",
+        ],
+        0,
+    );
+    let raised_pose = run_json(
+        &[
+            "inspect",
+            "slide.asm",
+            "--pose",
+            "raised",
+            "--cylinders",
+            "--min-radius",
+            "5",
+            "--sense",
+            "concave",
+            "--compact",
+        ],
+        0,
+    );
+    let def_bores = default_pose["cylinders"].as_array().unwrap();
+    let raised_bores = raised_pose["cylinders"].as_array().unwrap();
+    assert_eq!(def_bores.len(), 2);
+    assert_eq!(raised_bores.len(), 2);
+    let max_z = |list: &[Value]| -> f64 {
+        list.iter()
+            .map(|c| c["center_mm"][2].as_f64().unwrap())
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
+    assert!(
+        (max_z(raised_bores) - max_z(def_bores) - 20.0).abs() < 1e-4,
+        "expected +20 mm shift in --pose raised"
+    );
+
+    // 3. Shell completions for --sense across Bash/Zsh/Fish/PowerShell and Bash non-file guards.
+    let bash = String::from_utf8(
+        Command::new(partup_bin())
+            .args(["completions", "bash"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert!(bash.contains("--limit|--out|"));
+    assert!(bash.contains("--min-radius|--min-area|"));
+    assert!(bash.contains("--explode|"));
+    assert!(bash.contains("--sense)"));
+    assert!(bash.contains("concave convex"));
+
+    let zsh = String::from_utf8(
+        Command::new(partup_bin())
+            .args(["completions", "zsh"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert!(zsh.contains(":sense:(concave convex)"));
+
+    let fish = String::from_utf8(
+        Command::new(partup_bin())
+            .args(["completions", "fish"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert!(fish.contains("-l sense -x -a 'concave convex'"));
+
+    let ps = String::from_utf8(
+        Command::new(partup_bin())
+            .args(["completions", "powershell"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert!(ps.contains("$prev -eq '--sense'"));
+    assert!(ps.contains("'concave', 'convex'"));
+
+    if let Ok(bash_out) = Command::new("bash")
+        .current_dir(&dir)
+        .args([
+            "-c",
+            &format!(
+                "shopt -u extglob\n{bash}\n\
+                 COMP_WORDS=(partup inspect many.part --sense '')\nCOMP_CWORD=4\n_partup_completions\n\
+                 printf 'SENSE:%s\\n' \"${{COMPREPLY[*]}}\"\n\
+                 COMP_WORDS=(partup inspect many.part --min-radius '')\nCOMP_CWORD=4\n_partup_completions\n\
+                 printf 'MINR:%s\\n' \"${{COMPREPLY[*]}}\"\n\
+                 COMP_WORDS=(partup inspect many.part --min-area '')\nCOMP_CWORD=4\n_partup_completions\n\
+                 printf 'MINA:%s\\n' \"${{COMPREPLY[*]}}\"\n\
+                 COMP_WORDS=(partup render many.part --explode '')\nCOMP_CWORD=4\n_partup_completions\n\
+                 printf 'EXPLODE:%s\\n' \"${{COMPREPLY[*]}}\""
+            ),
+        ])
+        .output()
+    {
+        assert!(bash_out.status.success(), "{bash_out:?}");
+        let out = String::from_utf8(bash_out.stdout).unwrap();
+        assert!(out.contains("SENSE:concave convex"), "{out}");
+        assert!(out.contains("MINR:\n"), "{out}");
+        assert!(out.contains("MINA:\n"), "{out}");
+        assert!(out.contains("EXPLODE:\n"), "{out}");
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

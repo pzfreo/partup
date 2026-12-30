@@ -78,7 +78,7 @@ fn help(cmd: &str) -> Result<(), String> {
             partup::DEFAULT_SLICE_COUNT
         ),
         "inspect" => println!(
-            "Usage: partup inspect FILE [--pose NAME] [--planes] [--cylinders] [--cones] [--tori] [--edges] [--stacks] [--blends] [--cavities] [--contract] [--exact [--edges] [--faces]] [--near X,Y,Z --radius R] [--limit N] [--info] [--audit [--min-wall MM] [--min-fillet MM] [--max-solids N]] [--set NAME=VALUE]... [--json] [--compact]\n\nSummarize analytic B-rep surfaces, edges, and structural geometry (planes, cylinders, cones, tori, edges, coaxial stacks, blend chains, cavity pairings) for a .step, .part, or .asm file, extract an assembly's interface contract, or run an exact trimmed point-to-edge/face distance query.\n  --pose NAME          Activate a declared assembly pose (.asm only)\n  --planes             Include grouped planar faces\n  --cylinders          Include cylindrical faces with axial span and convex/concave sense\n  --cones              Include conical faces\n  --tori               Include toroidal faces\n  --edges              Include B-rep feature edges (or restrict --exact to edges)\n  --faces              With --exact, restrict exact distance query to trimmed faces\n  --exact              Exact read-only trimmed point-to-edge/face distance query (requires --near and --radius)\n  --stacks             Include coaxial stepped-bore and shaft stacks\n  --blends             Include tangent constant-radius fillet/round chains\n  --cavities           Include boss/wall over interior pocket/cavity pairings\n  --contract           Extract an assembly's published/required frames, parameters, joints, poses, and check contract without building 3D geometry\n  --near X,Y,Z         Filter and sort faces/edges/structures within --radius R of [X,Y,Z]\n  --radius R           Search radius in mm (requires --near; 0 allowed)\n  --limit N            Maximum items returned per list (0 = unlimited; default 50 with --compact without --near)\n  --info               Include full bounding box, volume, centroid, mass, and topology summary\n  --audit              Also run geometric quality audit on the loaded solid\n  --compact            With --json, emit token-lean structured output"
+            "Usage: partup inspect FILE [--pose NAME] [--planes] [--cylinders] [--cones] [--tori] [--edges] [--stacks] [--blends] [--cavities] [--contract] [--exact [--edges] [--faces]] [--near X,Y,Z --radius R] [--min-radius MM] [--min-area MM2] [--sense concave|convex] [--limit N] [--info] [--audit [--min-wall MM] [--min-fillet MM] [--max-solids N]] [--set NAME=VALUE]... [--json] [--compact]\n\nSummarize analytic B-rep surfaces, edges, and structural geometry (planes, cylinders, cones, tori, edges, coaxial stacks, blend chains, cavity pairings) for a .step, .part, or .asm file, extract an assembly's interface contract, or run an exact trimmed point-to-edge/face distance query.\n  --pose NAME          Activate a declared assembly pose (.asm only)\n  --planes             Include grouped planar faces\n  --cylinders          Include cylindrical faces (sorted largest radius first) with axial span and convex/concave sense\n  --cones              Include conical faces (sorted largest radius first)\n  --tori               Include toroidal faces (sorted largest minor radius first)\n  --edges              Include B-rep feature edges (or restrict --exact to edges)\n  --faces              With --exact, restrict exact distance query to trimmed faces\n  --exact              Exact read-only trimmed point-to-edge/face distance query (requires --near and --radius)\n  --stacks             Include coaxial stepped-bore and shaft stacks\n  --blends             Include tangent constant-radius fillet/round chains\n  --cavities           Include boss/wall over interior pocket/cavity pairings\n  --contract           Extract an assembly's published/required frames, parameters, joints, poses, and check contract without building 3D geometry\n  --near X,Y,Z         Filter and sort faces/edges/structures within --radius R of [X,Y,Z]\n  --radius R           Search radius in mm (requires --near; 0 allowed)\n  --min-radius MM      Keep only cylinders/cones/tori/stacks/blends with radius >= MM (minor radius for tori)\n  --min-area MM2       Keep only planes/cylinders/cones/tori with area >= MM2\n  --sense KIND         Keep only curved analytic faces/stacks/blends with sense 'concave' or 'convex'\n  --limit N            Maximum items returned per list (0 = unlimited; default 50 with --compact without --near)\n  --info               Include full bounding box, volume, centroid, mass, and topology summary\n  --audit              Also run geometric quality audit on the loaded solid\n  --compact            With --json, emit token-lean structured output"
         ),
         "survey" => println!(
             "Usage: partup survey FILE [--part N] [--limit N] [--set NAME=VALUE]... [--json] [--compact]\n\nRecognize holes, bosses, pockets, slots, fillets, chamfers, repeated patterns and AP242 semantic PMI in plain terms for a .step, .part, or .asm file.\n  --part N             Select 0-based part definition in a multi-part STEP file\n  --limit N            Maximum features/patterns returned (0 = unlimited; default 50 with --compact)\n  --compact            With --json, emit token-lean structured output"
@@ -636,6 +636,33 @@ fn options() -> Result<CliOutcome, String> {
                     .ok_or_else(|| format!("expected nonnegative finite radius, got '{spec}'"))?;
                 o.near_radius = Some(r);
             }
+            "--min-radius" if o.cmd == "inspect" && o.inspect.min_radius_mm.is_none() => {
+                let value = take_val("expected nonnegative radius in mm after --min-radius")?;
+                let spec = value.to_str().ok_or("invalid --min-radius value")?;
+                let r = spec
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite() && *n >= 0.0)
+                    .ok_or_else(|| format!("expected nonnegative finite radius, got '{spec}'"))?;
+                o.inspect.min_radius_mm = Some(if r == 0.0 { 0.0 } else { r });
+            }
+            "--min-area" if o.cmd == "inspect" && o.inspect.min_area_mm2.is_none() => {
+                let value = take_val("expected nonnegative area in mm^2 after --min-area")?;
+                let spec = value.to_str().ok_or("invalid --min-area value")?;
+                let a = spec
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite() && *n >= 0.0)
+                    .ok_or_else(|| format!("expected nonnegative finite area, got '{spec}'"))?;
+                o.inspect.min_area_mm2 = Some(if a == 0.0 { 0.0 } else { a });
+            }
+            "--sense" if o.cmd == "inspect" && o.inspect.sense.is_none() => {
+                let value = take_val("expected 'concave' or 'convex' after --sense")?;
+                let spec = value.to_str().ok_or("invalid --sense value")?;
+                o.inspect.sense = Some(partup::parse_surface_sense(spec)?);
+            }
             "--limit"
                 if matches!(o.cmd.as_str(), "inspect" | "survey" | "diff") && o.limit.is_none() =>
             {
@@ -1055,12 +1082,15 @@ fn options() -> Result<CliOutcome, String> {
                 || o.inspect_faces
                 || o.near_point.is_some()
                 || o.near_radius.is_some()
+                || o.inspect.min_radius_mm.is_some()
+                || o.inspect.min_area_mm2.is_some()
+                || o.inspect.sense.is_some()
                 || o.info
                 || o.audit
                 || o.limit.is_some())
         {
             return Err(
-                "--contract cannot be combined with B-rep geometry filters (--planes, --cylinders, --cones, --tori, --edges, --faces, --exact, --stacks, --blends, --cavities, --near, --radius, --limit, --info, --audit)"
+                "--contract cannot be combined with B-rep geometry filters (--planes, --cylinders, --cones, --tori, --edges, --faces, --exact, --stacks, --blends, --cavities, --near, --radius, --min-radius, --min-area, --sense, --limit, --info, --audit)"
                     .into(),
             );
         }
@@ -1072,14 +1102,44 @@ fn options() -> Result<CliOutcome, String> {
                 || o.inspect.stacks
                 || o.inspect.blends
                 || o.inspect.cavities
+                || o.inspect.min_radius_mm.is_some()
+                || o.inspect.min_area_mm2.is_some()
+                || o.inspect.sense.is_some()
                 || o.info
                 || o.audit
                 || o.limit.is_some())
         {
             return Err(
-                "--exact cannot be combined with summary filters (--planes, --cylinders, --cones, --tori, --stacks, --blends, --cavities, --limit, --info, --audit); use --edges and/or --faces"
+                "--exact cannot be combined with summary filters (--planes, --cylinders, --cones, --tori, --stacks, --blends, --cavities, --min-radius, --min-area, --sense, --limit, --info, --audit); use --edges and/or --faces"
                     .into(),
             );
+        }
+        if !o.inspect.include_all() {
+            let has_radius_or_sense_section = o.inspect.cylinders
+                || o.inspect.cones
+                || o.inspect.tori
+                || o.inspect.stacks
+                || o.inspect.blends;
+            if o.inspect.min_radius_mm.is_some() && !has_radius_or_sense_section {
+                return Err(
+                    "--min-radius requires --cylinders, --cones, --tori, --stacks, or --blends (or omit section flags)"
+                        .into(),
+                );
+            }
+            if o.inspect.sense.is_some() && !has_radius_or_sense_section {
+                return Err(
+                    "--sense requires --cylinders, --cones, --tori, --stacks, or --blends (or omit section flags)"
+                        .into(),
+                );
+            }
+            let has_area_section =
+                o.inspect.planes || o.inspect.cylinders || o.inspect.cones || o.inspect.tori;
+            if o.inspect.min_area_mm2.is_some() && !has_area_section {
+                return Err(
+                    "--min-area requires --planes, --cylinders, --cones, or --tori (or omit section flags)"
+                        .into(),
+                );
+            }
         }
         match (o.near_point, o.near_radius) {
             (Some(pt), Some(r)) => o.inspect.near = Some((pt, r)),

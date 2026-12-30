@@ -254,7 +254,7 @@ mod inspect;
 pub use inspect::{
     ConeInfo, CylinderInfo, DiffReport, EdgeInfo, InspectOptions, InspectReport, LoadedStep,
     PlaneGroup, SolidRef, SurfaceChange, SurfaceCounts, TorusInfo, diff_solids, load_step,
-    render_diff_report,
+    parse_surface_sense, render_diff_report,
 };
 mod render;
 pub use render::{

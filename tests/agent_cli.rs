@@ -1498,3 +1498,124 @@ part "Plate" {
         "E_USAGE"
     );
 }
+
+#[test]
+fn inspect_cylinders_sorted_largest_first_and_filtered() {
+    let d = Dir::new("inspect_cyl_sort");
+    // 55 small R1 holes (exceeding the default 50-item compact cap) + 2 major bores (R8, R12) + R6 boss.
+    let mut holes = String::new();
+    for row in 0..5 {
+        for col in 0..11 {
+            let x = -50 + col * 10;
+            let y = -40 + row * 10;
+            holes.push_str(&format!(
+                "  h_{row}_{col} = hole(plate.top, at: [{x}, {y}], d: 2)\n"
+            ));
+        }
+    }
+    let src = format!(
+        r#"partdown 2
+part "ManyHoles" {{
+  sketch base on xy {{ r = rect(140, 120) }}
+  plate = extrude(base, 12)
+{holes}  bore_big = hole(plate.top, at: [-30, 35], d: 24)
+  bore_med = hole(plate.top, at: [10, 35], d: 16)
+  sketch boss_sk on plate.top {{ c = circle(d: 12, center: [45, 35]) }}
+  boss = extrude(boss_sk, 8)
+}}"#
+    );
+    d.write("many.part", &src);
+
+    // Compact inspect truncates at 50, yet major R12/R8/R6 cylinders MUST appear first.
+    let compact = d.run(&["inspect", "many.part", "--cylinders", "--compact"], 0);
+    assert_eq!(compact["truncated"], true);
+    assert_eq!(compact["cylinders_returned"], 50);
+    assert_eq!(compact["cylinders_total"], 58);
+    let cyls = compact["cylinders"].as_array().unwrap();
+    let radii: Vec<f64> = cyls
+        .iter()
+        .map(|c| c["radius_mm"].as_f64().unwrap())
+        .collect();
+    assert!(radii.windows(2).all(|w| w[0] >= w[1]));
+    assert!((radii[0] - 12.0).abs() < 1e-4);
+    assert!((radii[1] - 8.0).abs() < 1e-4);
+    assert!((radii[2] - 6.0).abs() < 1e-4);
+
+    // --min-radius + --sense filters return exact functional bores without truncation.
+    let bores = d.run(
+        &[
+            "inspect",
+            "many.part",
+            "--cylinders",
+            "--min-radius",
+            "5",
+            "--sense",
+            "concave",
+            "--compact",
+        ],
+        0,
+    );
+    assert_eq!(bores["truncated"], false);
+    let bore_list = bores["cylinders"].as_array().unwrap();
+    assert_eq!(bore_list.len(), 2);
+    assert!((bore_list[0]["radius_mm"].as_f64().unwrap() - 12.0).abs() < 1e-4);
+    assert!((bore_list[1]["radius_mm"].as_f64().unwrap() - 8.0).abs() < 1e-4);
+    assert!(bore_list.iter().all(|c| c["sense"] == "concave"));
+
+    let bosses = d.run(
+        &[
+            "inspect",
+            "many.part",
+            "--cylinders",
+            "--sense",
+            "convex",
+            "--compact",
+        ],
+        0,
+    );
+    let boss_list = bosses["cylinders"].as_array().unwrap();
+    assert_eq!(boss_list.len(), 1);
+    assert!((boss_list[0]["radius_mm"].as_f64().unwrap() - 6.0).abs() < 1e-4);
+
+    // --min-area filters planes cleanly.
+    let planes = d.run(
+        &[
+            "inspect",
+            "many.part",
+            "--planes",
+            "--min-area",
+            "5000",
+            "--compact",
+        ],
+        0,
+    );
+    let plane_list = planes["planes"].as_array().unwrap();
+    assert_eq!(plane_list.len(), 2);
+
+    // Invalid filter values and combinations return E_USAGE.
+    assert_eq!(
+        d.run(&["inspect", "many.part", "--sense", "sideways"], 2)["errors"][0]["code"],
+        "E_USAGE"
+    );
+    assert_eq!(
+        d.run(&["inspect", "many.part", "--min-radius", "-1"], 2)["errors"][0]["code"],
+        "E_USAGE"
+    );
+    assert_eq!(
+        d.run(
+            &[
+                "inspect",
+                "many.part",
+                "--exact",
+                "--near",
+                "0,0,0",
+                "--radius",
+                "5",
+                "--min-radius",
+                "2"
+            ],
+            2
+        )["errors"][0]["code"],
+        "E_USAGE"
+    );
+}

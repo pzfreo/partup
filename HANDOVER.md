@@ -1,5 +1,14 @@
 # PartUp and partdown-conformance handover
 
+## Largest-first `inspect` sorting and radius/area/sense filters (#309, post-0.2.29)
+
+- **Largest-first surface ordering & frustum cone radius (`src/inspect.rs`, `#309`)**:
+  - Sorted `inspect` cylindrical, conical, and toroidal face lists largest-first (`radius_mm` then `area_mm2` for cylinders; trimmed conical frustum maximum radius across `[t0, t1]` then `area_mm2` for cones, preserving `ConeInfo.radius_mm` paired with `origin_mm` for apex-origin `CONICAL_SURFACE`s; `minor_radius_mm` then `major_radius_mm` then `area_mm2` for tori) while preserving distance-first `--near` ranking.
+- **Radius, area, and curvature-sense filters across CLI, `session`/`mcp`, and completions (`src/inspect.rs`, `src/main.rs`, `src/cli_session.rs`, `src/cli_mcp.rs`, `src/cli_completions.rs`, `README.md`, `#309`)**:
+  - Added `--min-radius MM`, `--min-area MM2`, and `--sense concave|convex` (and session/MCP `min_radius_mm`, `min_area_mm2`, `sense`), normalizing `-0.0`, excluding incompatible default sections (`planes`, `cavity_pairings`, `coaxial_stacks`, `blend_chains`) when filters are active, filtering active `coaxial_stacks` and `blend_chains` by `min_radius_mm`/`sense`, and returning `E_USAGE` when explicit section flags conflict with filters.
+  - Added `ValueKind::Sense` / `SENSES` completions across Bash, Zsh, Fish, and PowerShell and guarded `--min-radius`, `--min-area`, and `--explode` against file fallback in Bash.
+- **Verification**: Added unit and end-to-end tests in `src/inspect.rs` (clean-room apex-origin AP214 `CONICAL_SURFACE` frustum vs `R1.5` chamfer cone, default section selection, `blend_chains`/`coaxial_stacks` filtering, `parse_surface_sense` hint), `tests/agent_cli.rs` (55-hole compact cap and basic filters), and `tests/session_mcp.rs` (MCP schema & validation, default-section filtering, `--near` ranking precedence, `.asm` `--pose` + filters, incompatible-section `E_USAGE`, and Bash/Zsh/Fish/PowerShell `--sense` + empirical Bash non-file completion guards).
+
 ## Assemblies & mechanisms epic (#318: #311, #312, #313, #314, #315, #316, post-0.2.29)
 
 - **Multi-pose activation (`--pose`), follower recomputation, kinematic sweeps, component PMI & nested leaf collision diagnostics (`src/assembly.rs`, `src/assembly/coordinate.rs`, `src/assembly/pin_slot.rs`, `src/cli_audit.rs`, `src/cli_session.rs`, `src/cli_mcp.rs`, `src/cli_watch.rs`, `src/cli_completions.rs`, `src/main.rs`, `#311`, `#312`)**:
