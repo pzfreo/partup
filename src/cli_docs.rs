@@ -337,13 +337,13 @@ assembly \"Unit\" {
 //                                                    // indexed set `part.bore_f[0]` (or `copies: N`)
 //                                                    // when `bore` is a `hole(...)` feature
 //
-// 4. EXTERNAL SPUR-GEAR MESHING & EVEN-TOOTH PHASE ALIGNMENT
+// 4. EXTERNAL SPUR-GEAR MESHING & UNIVERSAL TOOTH PHASE ALIGNMENT
 //   Pitch radius: r = m * z / 2    Center distance: cd = m * (z1 + z2) / 2
-//   Undercut limit: z * sin(pressure_angle)^2 >= 2  (z >= 18 at default 20 deg; z >= 14 at 25 deg).
-//   `gear(z, module: m, backlash: b)` centers tooth 0 on +X.
-//   When driven gear `z2` is EVEN, a tooth tip points along -X toward gear 1's tooth 0 (tip clash!).
-//   Fix: rotate driven gear by half a tooth pitch (`180 deg / z2`) via `offset_b` on the follower joint:
-//     let phase_b = 180 deg / z2    // 0 deg when z2 is odd
+//   Undercut limit: z * sin(pressure_angle)^2 >= 2  (z >= 18 at default 20 deg; z >= 12 at 25 deg).
+//   `gear(z, module: m, backlash: b)` centers tooth 0 on +X and valley 0 at +180 deg / z.
+//   To place valley 0 on world -X facing gear 1's tooth 0 (+X) for BOTH even and odd `z2`,
+//   set `phase_b = 180 deg + 180 deg / z2` via `offset_b` on the follower joint:
+//     let phase_b = 180 deg + 180 deg / z2
 //     joint drive  = revolute(carrier.shaft_a, g1.hub, same_way: true, limit: 0..360 deg, at: 0 deg)
 //     joint driven = revolute(carrier.shaft_b, g2.hub, same_way: true,
 //       follows: drive, ratio: -z1 / z2,
@@ -365,7 +365,7 @@ assembly \"Unit\" {
 //     check no_collisions()
 //     check clearance(carrier, g1) >= 0.2 mm
 //     check clearance(g1, g2) >= 0.05 mm",
-        example: "partdown 2\nassembly \"GearPair\" {\n  param m: length = 2 in 1..4\n  param z1: count = 18 in 18..40\n  param z2: count = 24 in 18..60\n  param gap: length = 0.25 in 0.1..0.5\n  let cd = m * (z1 + z2) / 2\n  let phase_b = 180 deg / z2\n  use carrier = part(\"gear_carrier.part\", cd: cd)\n  use g1 = part(\"spur_gear.part\", teeth: z1, m: m)\n  use g2 = part(\"spur_gear.part\", teeth: z2, m: m)\n  joint drive = revolute(carrier.shaft_a, g1.hub, same_way: true,\n    offset_a: place(origin: [0, 0, gap], z: [0, 0, 1], x: [1, 0, 0]),\n    limit: 0..360 deg, at: 15 deg)\n  joint driven = revolute(carrier.shaft_b, g2.hub, same_way: true,\n    offset_a: place(origin: [0, 0, gap], z: [0, 0, 1], x: [1, 0, 0]),\n    offset_b: place(origin: [0, 0, 0], z: [0, 0, 1], x: [cos(phase_b), sin(phase_b), 0]),\n    follows: drive, ratio: -z1 / z2)\n  check no_collisions()\n}",
+        example: "partdown 2\nassembly \"GearPair\" {\n  param m: length = 2 in 1..4\n  param z1: count = 18 in 18..40\n  param z2: count = 24 in 18..60\n  param gap: length = 0.25 in 0.1..0.5\n  let cd = m * (z1 + z2) / 2\n  let phase_b = 180 deg + 180 deg / z2\n  use carrier = part(\"gear_carrier.part\", cd: cd)\n  use g1 = part(\"spur_gear.part\", teeth: z1, m: m)\n  use g2 = part(\"spur_gear.part\", teeth: z2, m: m)\n  joint drive = revolute(carrier.shaft_a, g1.hub, same_way: true,\n    offset_a: place(origin: [0, 0, gap], z: [0, 0, 1], x: [1, 0, 0]),\n    limit: 0..360 deg, at: 15 deg)\n  joint driven = revolute(carrier.shaft_b, g2.hub, same_way: true,\n    offset_a: place(origin: [0, 0, gap], z: [0, 0, 1], x: [1, 0, 0]),\n    offset_b: place(origin: [0, 0, 0], z: [0, 0, 1], x: [cos(phase_b), sin(phase_b), 0]),\n    follows: drive, ratio: -z1 / z2)\n  check no_collisions()\n}",
         notes: "See bundled working examples `examples/gear_stage.asm` and `examples/actuator.asm`. Use `partup new --stubs FILE.asm` to scaffold missing `.part` contracts and `partup new OUT.part --wrap COTS.step` for off-the-shelf STEP parts.",
     },
     DocTopic {

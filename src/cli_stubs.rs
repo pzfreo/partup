@@ -137,23 +137,44 @@ fn ortho_x_for_z(z: [f64; 3]) -> [f64; 3] {
     unit3(proj).unwrap_or([1.0, 0.0, 0.0])
 }
 
+fn sanitize_comment_text(raw: &str) -> String {
+    raw.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[derive(Debug, Clone)]
 struct MergedParam {
     kind: ParameterType,
     value: f64,
     explicit_type: bool,
+    has_fractional: bool,
 }
 
 impl MergedParam {
+    fn from_passed(p: &PassedParameter) -> Self {
+        Self {
+            kind: p.kind,
+            value: p.value,
+            explicit_type: p.explicit_type,
+            has_fractional: p.value.fract() != 0.0,
+        }
+    }
+
     fn merge(&mut self, incoming: &PassedParameter) {
+        self.has_fractional |= incoming.value.fract() != 0.0;
         if !self.explicit_type && incoming.explicit_type {
             self.kind = incoming.kind;
             self.value = incoming.value;
             self.explicit_type = true;
-            return;
         }
-        // Promote Count -> Ratio when another use passes a non-integer ratio.
-        if self.kind == ParameterType::Count && incoming.kind == ParameterType::Ratio {
+        // Promote Count -> Ratio when any shared use passes a fractional value or Ratio.
+        if self.kind == ParameterType::Count
+            && (self.has_fractional || incoming.kind == ParameterType::Ratio)
+        {
             self.kind = ParameterType::Ratio;
         }
     }
@@ -254,6 +275,22 @@ pub(crate) fn generate_stub_sources(
                 }
             }
         }
+        // Also inspect indexed child frame references (e.g. `lid.holes[0]`).
+        let child_base = j
+            .child_component
+            .split('[')
+            .next()
+            .unwrap_or(&j.child_component);
+        if let Some(file) = comp_file.get(child_base)
+            && let Some((fname, idx_rest)) = j.child_frame.split_once('[')
+            && let Some(idx_str) = idx_rest.strip_suffix(']')
+            && let Ok(idx) = idx_str.parse::<usize>()
+        {
+            let entry = frame_set_counts
+                .entry((file.clone(), fname.to_owned()))
+                .or_insert(0);
+            *entry = (*entry).max(idx + 1);
+        }
     }
 
     struct FileBucket {
@@ -304,11 +341,7 @@ pub(crate) fn generate_stub_sources(
                 .params
                 .entry(p.name.clone())
                 .and_modify(|existing| existing.merge(p))
-                .or_insert(MergedParam {
-                    kind: p.kind,
-                    value: p.value,
-                    explicit_type: p.explicit_type,
-                });
+                .or_insert_with(|| MergedParam::from_passed(p));
         }
     }
 
@@ -335,11 +368,11 @@ pub(crate) fn generate_stub_sources(
 
         let title = title_from_filename(&bucket.file);
         let mut src = String::new();
+        let asm_label = sanitize_comment_text(&contract.name);
         let _ = writeln!(src, "partdown {ver_num}");
         let _ = writeln!(
             src,
-            "// Contract stub for assembly \"{}\" (component(s): {})",
-            contract.name,
+            "// Contract stub for assembly \"{asm_label}\" (component(s): {})",
             bucket.components.join(", ")
         );
         let _ = writeln!(src, "part \"{title}\" {{");
@@ -462,20 +495,43 @@ fn write_stubs_to_dir(
     let mut skipped = Vec::new();
     let mut statuses = Vec::with_capacity(plan.len());
 
-    for (stub, target, exists_regular) in plan {
+    // Two-phase stage-then-commit so any staging failure cleans up all temp files
+    // without leaving a half-written directory.
+    enum PlannedAction<'a> {
+        Skip(GeneratedStub, PathBuf),
+        Write(Pending<'a>, bool, GeneratedStub, PathBuf),
+    }
+
+    // Store target paths first so `Pending<'_>` can borrow them cleanly across both phases.
+    let target_paths: Vec<PathBuf> = plan.iter().map(|(_, t, _)| t.clone()).collect();
+    let mut actions: Vec<PlannedAction<'_>> = Vec::with_capacity(plan.len());
+
+    for ((stub, target, exists_regular), target_ref) in plan.into_iter().zip(&target_paths) {
         if exists_regular && !force {
-            skipped.push(stub.file.clone());
-            statuses.push(("skipped", stub, target));
+            actions.push(PlannedAction::Skip(stub, target));
             continue;
         }
-        let pending = Pending::new_source(&target, source_asm, force)?;
-        pending.publish(stub.source.as_bytes())?;
-        if exists_regular {
-            overwritten.push(stub.file.clone());
-            statuses.push(("overwritten", stub, target));
-        } else {
-            created.push(stub.file.clone());
-            statuses.push(("created", stub, target));
+        let mut pending = Pending::new_source(target_ref, source_asm, force)?;
+        pending.stage(stub.source.as_bytes())?;
+        actions.push(PlannedAction::Write(pending, exists_regular, stub, target));
+    }
+
+    for action in actions {
+        match action {
+            PlannedAction::Skip(stub, target) => {
+                skipped.push(stub.file.clone());
+                statuses.push(("skipped", stub, target));
+            }
+            PlannedAction::Write(pending, exists_regular, stub, target) => {
+                pending.commit()?;
+                if exists_regular {
+                    overwritten.push(stub.file.clone());
+                    statuses.push(("overwritten", stub, target));
+                } else {
+                    created.push(stub.file.clone());
+                    statuses.push(("created", stub, target));
+                }
+            }
         }
     }
 
@@ -951,17 +1007,30 @@ fn merge_cylinders(raw: &[partup::CylinderInfo]) -> Vec<MergedCylinder> {
     let mut merged: Vec<MergedCylinder> = Vec::new();
     for cyl in raw {
         let axis = unit3(cyl.axis).unwrap_or([0.0, 0.0, 1.0]);
-        if let Some(existing) = merged.iter_mut().find(|m| {
-            m.sense == cyl.sense
-                && (m.radius_mm - cyl.radius_mm).abs() <= 1e-3
-                && dot3(m.axis, axis).abs() >= 1.0 - 1e-4
-                && point_to_axis_dist(m.center_mm, cyl.center_mm, m.axis) <= 1e-3
-                && cyl.axial_span_mm[0] <= m.axial_span_mm[1] + 1e-2
-                && cyl.axial_span_mm[1] >= m.axial_span_mm[0] - 1e-2
-        }) {
+        let mut matched = false;
+        for existing in &mut merged {
+            let dot = dot3(existing.axis, axis);
+            if existing.sense != cyl.sense
+                || (existing.radius_mm - cyl.radius_mm).abs() > 1e-3
+                || dot.abs() < 1.0 - 1e-4
+                || point_to_axis_dist(existing.center_mm, cyl.center_mm, existing.axis) > 1e-3
+            {
+                continue;
+            }
+            // Express incoming axial span along `existing.axis` even if `axis` is antiparallel.
+            let span = if dot < 0.0 {
+                [-cyl.axial_span_mm[1], -cyl.axial_span_mm[0]]
+            } else {
+                cyl.axial_span_mm
+            };
+            if span[0] > existing.axial_span_mm[1] + 1e-2
+                || span[1] < existing.axial_span_mm[0] - 1e-2
+            {
+                continue;
+            }
             existing.area_mm2 += cyl.area_mm2;
-            existing.axial_span_mm[0] = existing.axial_span_mm[0].min(cyl.axial_span_mm[0]);
-            existing.axial_span_mm[1] = existing.axial_span_mm[1].max(cyl.axial_span_mm[1]);
+            existing.axial_span_mm[0] = existing.axial_span_mm[0].min(span[0]);
+            existing.axial_span_mm[1] = existing.axial_span_mm[1].max(span[1]);
             // Recompute midpoint along canonical axis.
             let proj = dot3(existing.center_mm, existing.axis);
             let base = [
@@ -975,7 +1044,10 @@ fn merge_cylinders(raw: &[partup::CylinderInfo]) -> Vec<MergedCylinder> {
                 base[1] + existing.axis[1] * mid_t,
                 base[2] + existing.axis[2] * mid_t,
             ]);
-        } else {
+            matched = true;
+            break;
+        }
+        if !matched {
             merged.push(MergedCylinder {
                 center_mm: clean_vec3(cyl.center_mm),
                 axis,
@@ -1028,6 +1100,15 @@ pub(crate) fn run_new_wrap(
     compact: bool,
     max_import_bytes: Option<u64>,
 ) -> Result<(), Failure> {
+    let out_lower = out_path.to_string_lossy().to_ascii_lowercase();
+    if !(out_lower.ends_with(".part") || out_lower.ends_with(".part.txt")) {
+        return Err(diagnostic(
+            out_path,
+            "E_INPUT",
+            "output file for `partup new --wrap` must have a .part extension",
+        ));
+    }
+
     let out_dir_raw = match out_path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
@@ -1061,7 +1142,9 @@ pub(crate) fn run_new_wrap(
         .and_then(|n| n.to_str())
         .ok_or_else(|| diagnostic(step_path, "E_INPUT", "invalid UTF-8 STEP filename"))?;
 
-    if step_dir != out_dir {
+    let sibling_matches =
+        out_dir.join(step_file_name).canonicalize().ok().as_ref() == Some(&step_canon);
+    if step_dir != out_dir || !sibling_matches {
         return Err(diagnostic(
             step_path,
             "E_INPUT",
@@ -1332,4 +1415,41 @@ pub(crate) fn run_new_wrap(
         cylinders.len()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_cylinders_handles_antiparallel_split_halves() {
+        let half_a = partup::CylinderInfo {
+            face_id: 0,
+            center_mm: [10.0, 0.0, 5.0],
+            axis: [0.0, 0.0, 1.0],
+            radius_mm: 4.0,
+            axial_span_mm: [0.0, 10.0],
+            area_mm2: 125.0,
+            bbox_min_mm: [6.0, -4.0, 0.0],
+            bbox_max_mm: [14.0, 4.0, 10.0],
+            sense: "concave",
+        };
+        let half_b = partup::CylinderInfo {
+            face_id: 1,
+            center_mm: [10.0, 0.0, 7.0],
+            axis: [0.0, 0.0, -1.0],
+            radius_mm: 4.0,
+            axial_span_mm: [-12.0, -2.0], // same world z=[2, 12] along -Z
+            area_mm2: 125.0,
+            bbox_min_mm: [6.0, -4.0, 2.0],
+            bbox_max_mm: [14.0, 4.0, 12.0],
+            sense: "concave",
+        };
+        let merged = merge_cylinders(&[half_a, half_b]);
+        assert_eq!(merged.len(), 1, "antiparallel coaxial halves must merge");
+        assert!((merged[0].axial_span_mm[0] - 0.0).abs() < 1e-9);
+        assert!((merged[0].axial_span_mm[1] - 12.0).abs() < 1e-9);
+        assert!((merged[0].center_mm[2] - 6.0).abs() < 1e-9);
+        assert!((merged[0].area_mm2 - 250.0).abs() < 1e-9);
+    }
 }

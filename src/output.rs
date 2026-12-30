@@ -32,8 +32,19 @@ impl<'a> Pending<'a> {
     }
 
     /// Stage a generated `.part` source file (`partup new --stubs` / `--wrap`),
-    /// refusing symlinks, non-regular files, and overwriting `input`.
+    /// refusing `.asm`/STEP/STL paths, symlinks, non-regular files, and overwriting `input`.
     pub fn new_source(path: &'a Path, input: &Path, force: bool) -> Result<Self, Failure> {
+        let lower = path.to_string_lossy().to_ascii_lowercase();
+        if [".asm", ".asm.txt", ".step", ".stp", ".stl"]
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+        {
+            return Err(diagnostic(
+                path,
+                "E_OUTPUT",
+                "refusing to replace assembly or geometry asset with a generated .part file",
+            ));
+        }
         Self::new_inner(path, input, force)
     }
 
@@ -243,5 +254,17 @@ mod tests {
         assert_eq!(fs::read(&stub).unwrap(), b"partdown 3\n");
         let err = Pending::new_source(&input, &input, true).err().unwrap();
         assert_eq!(err[0]["code"], "E_OUTPUT");
+        for forbidden in [
+            "sys.asm",
+            "sys.asm.txt",
+            "cots.step",
+            "cots.stp",
+            "mesh.stl",
+        ] {
+            let err = Pending::new_source(&dir.0.join(forbidden), &input, true)
+                .err()
+                .unwrap();
+            assert_eq!(err[0]["code"], "E_OUTPUT", "{forbidden}");
+        }
     }
 }

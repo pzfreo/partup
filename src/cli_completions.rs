@@ -867,6 +867,10 @@ fn generate_bash(examples: &[&str], docs_topics: &[&str]) -> String {
                      COMPREPLY=( $(compgen -W \"{exs}\" -- \"$cur\") )\n\
                      return 0\n\
                      ;;\n\
+                 --wrap)\n\
+                     _partup_complete_files step \"$cur\"\n\
+                     return 0\n\
+                     ;;\n\
                  --set)\n\
                      local src\n\
                      COMPREPLY=()\n\

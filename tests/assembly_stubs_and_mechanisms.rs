@@ -223,13 +223,54 @@ assembly "Sym" {
         );
     }
 
-    // 4. Rejects conflicting CLI flags (`--stubs` with `--v3` or `--wrap`).
+    // 4. Rejects conflicting CLI flags (`--stubs` with `--v3` or `--wrap`,
+    //    and `--max-import-bytes` without `--wrap`).
     let bad = partup_bin()
         .current_dir(d.path())
         .args(["new", "--stubs", "sys_v3.asm", "--v3"])
         .output()
         .unwrap();
     assert_eq!(bad.status.code(), Some(2));
+    let bad_mib = partup_bin()
+        .current_dir(d.path())
+        .args(["new", "plain.part", "--max-import-bytes", "1024"])
+        .output()
+        .unwrap();
+    assert_eq!(bad_mib.status.code(), Some(2));
+
+    // 5. Shared `use` mixing Count + fractional bare literal promotes to Ratio in both orders,
+    //    and indexed child frames (including world-parented) emit `spin(...)` frame sets.
+    d.write(
+        "mixed.asm",
+        r#"partdown 2
+assembly "Mixed	Params" {
+  param n: count = 4
+  use a = part("shared.part", k: n, m: 1.5)
+  use b = part("shared.part", k: 1.5, m: n)
+  joint j1 = fixed(world, a.slots[1])
+  joint j2 = fixed(a.mount, b.holes[0])
+}
+"#,
+    );
+    let mixed_res = run_json(d.path(), &["new", "--stubs", "mixed.asm", "--json"], 0);
+    assert_eq!(mixed_res["ok"], true, "{mixed_res}");
+    let shared_src = fs::read_to_string(d.join("shared.part")).unwrap();
+    assert!(shared_src.contains("param k: ratio ="), "{shared_src}");
+    assert!(shared_src.contains("param m: ratio ="), "{shared_src}");
+    assert!(
+        shared_src.contains("frame slots = spin(") && shared_src.contains("count: 2"),
+        "{shared_src}"
+    );
+    assert!(
+        shared_src.contains("frame holes = spin(") && shared_src.contains("count: 1"),
+        "{shared_src}"
+    );
+    assert!(
+        !shared_src.lines().nth(1).unwrap().contains('\t'),
+        "control chars in assembly name must be sanitized: {shared_src}"
+    );
+    let mixed_chk = run_json(d.path(), &["check", "mixed.asm", "--json"], 0);
+    assert_eq!(mixed_chk["ok"], true, "{mixed_chk}");
 }
 
 #[test]
@@ -531,6 +572,51 @@ part "Synthetic Motor" {
             .unwrap()
             .contains("same directory")
     );
+
+    // Rejects cross-directory symlink pointing into out_dir (prevents non-existent sibling import).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let other = d.join("other");
+        fs::create_dir_all(&other).unwrap();
+        symlink(d.join("cots_motor.step"), other.join("alias_motor.step")).unwrap();
+        let sym_wrap = run_json(
+            d.path(),
+            &[
+                "new",
+                "alias_wrap.part",
+                "--wrap",
+                "other/alias_motor.step",
+                "--json",
+            ],
+            1,
+        );
+        assert_eq!(sym_wrap["ok"], false, "{sym_wrap}");
+        assert_eq!(sym_wrap["errors"][0]["code"], "E_INPUT");
+    }
+
+    // Refuses non-.part output paths in `--wrap` even with `--force`.
+    for bad_out in ["overwrite.step", "overwrite.asm"] {
+        d.write(bad_out, "keep-asset");
+        let err = run_json(
+            d.path(),
+            &[
+                "new",
+                bad_out,
+                "--wrap",
+                "cots_motor.step",
+                "--force",
+                "--json",
+            ],
+            1,
+        );
+        assert_eq!(err["ok"], false, "{bad_out}: {err}");
+        assert_eq!(
+            fs::read_to_string(d.join(bad_out)).unwrap(),
+            "keep-asset",
+            "{bad_out} must not be overwritten"
+        );
+    }
 }
 
 #[test]
@@ -552,7 +638,8 @@ fn docs_mechanisms_and_aliases_and_completions() {
         let syntax = payload["syntax"].as_str().unwrap();
         for needle in [
             "same_way",
-            "180 deg / z2",
+            "180 deg + 180 deg / z2",
+            "z >= 12 at 25 deg",
             "per_turn",
             "pin_slot",
             "new --stubs",
@@ -573,6 +660,17 @@ fn docs_mechanisms_and_aliases_and_completions() {
         assert!(text.contains("mechanisms"), "{shell}");
         assert!(text.contains("--stubs"), "{shell}");
         assert!(text.contains("--wrap"), "{shell}");
+        assert!(text.contains("gear_stage"), "{shell}");
+        assert!(text.contains("actuator"), "{shell}");
+        if shell == "bash" {
+            assert!(
+                text.contains("--wrap)\n            _partup_complete_files step")
+                    || text.contains("--wrap)\n                     _partup_complete_files step")
+                    || text.contains("--wrap)\n                _partup_complete_files step")
+                    || text.contains("_partup_complete_files step"),
+                "bash completion should complete STEP files after --wrap"
+            );
+        }
     }
 }
 
@@ -638,20 +736,112 @@ fn bundled_mechanism_examples_compile_check_audit_and_export() {
         assert!(fs::metadata(&stl_out).unwrap().len() > 84);
     }
 
-    // Also verify gear_stage.asm with overridden even tooth counts still passes all checks!
+    // Also verify gear_stage.asm with BOTH even (`z2=30`) and odd (`z2=25`) driven tooth counts!
     let gear_asm = repo_root.join("examples/gear_stage.asm");
-    let chk_override = run_json(
+    for (z1, z2) in [("20", "30"), ("18", "25")] {
+        let chk_override = run_json(
+            d.path(),
+            &[
+                "check",
+                gear_asm.to_str().unwrap(),
+                "--set",
+                &format!("z1={z1}"),
+                "--set",
+                &format!("z2={z2}"),
+                "--json",
+            ],
+            0,
+        );
+        assert_eq!(chk_override["ok"], true, "z1={z1}, z2={z2}: {chk_override}");
+    }
+
+    // Verify actuator leadscrew passes completely through both bearing posts (x_max > 36 mm).
+    let act_info = run_json(
         d.path(),
         &[
-            "check",
-            gear_asm.to_str().unwrap(),
-            "--set",
-            "z1=20",
-            "--set",
-            "z2=30",
+            "info",
+            repo_root.join("examples/actuator.asm").to_str().unwrap(),
             "--json",
         ],
         0,
     );
-    assert_eq!(chk_override["ok"], true, "{chk_override}");
+    assert!(
+        act_info["bbox_max_mm"][0].as_f64().unwrap() > 36.0,
+        "leadscrew should protrude past right bearing post: {act_info}"
+    );
+}
+
+#[test]
+fn example_list_and_new_from_assembly_scaffolds_siblings_and_guards_extensions() {
+    let d = TempDir::new("new-from-asm");
+
+    // 1. `partup example` exposes the bundled mechanism assemblies and components.
+    let list = partup_bin().arg("example").output().unwrap();
+    assert!(list.status.success());
+    let names: Vec<&str> = std::str::from_utf8(&list.stdout).unwrap().lines().collect();
+    for expected in [
+        "pair",
+        "link",
+        "gear_stage",
+        "gear_carrier",
+        "spur_gear",
+        "actuator",
+        "actuator_base",
+        "leadscrew",
+        "leadscrew_carriage",
+        "slotted_lever",
+    ] {
+        assert!(
+            names.contains(&expected),
+            "missing example '{expected}' in {names:?}"
+        );
+    }
+
+    // 2. `partup new my_gears.asm --from gear_stage` scaffolds sibling `.part`s so `check` works out of the box.
+    let g_dir = d.join("gears_project");
+    fs::create_dir_all(&g_dir).unwrap();
+    let created_gears = run_json(
+        &g_dir,
+        &["new", "my_gears.asm", "--from", "gear_stage", "--json"],
+        0,
+    );
+    assert_eq!(created_gears["ok"], true, "{created_gears}");
+    assert!(g_dir.join("my_gears.asm").is_file());
+    assert!(g_dir.join("gear_carrier.part").is_file());
+    assert!(g_dir.join("spur_gear.part").is_file());
+    let chk_gears = run_json(&g_dir, &["check", "my_gears.asm", "--json"], 0);
+    assert_eq!(chk_gears["ok"], true, "{chk_gears}");
+
+    // 3. `partup new my_actuator.asm --from actuator` scaffolds all 4 sibling `.part`s.
+    let a_dir = d.join("actuator_project");
+    fs::create_dir_all(&a_dir).unwrap();
+    let created_act = run_json(
+        &a_dir,
+        &["new", "my_actuator.asm", "--from", "actuator", "--json"],
+        0,
+    );
+    assert_eq!(created_act["ok"], true, "{created_act}");
+    let chk_act = run_json(&a_dir, &["check", "my_actuator.asm", "--json"], 0);
+    assert_eq!(chk_act["ok"], true, "{chk_act}");
+
+    // 4. Guards against .part/.asm mismatches.
+    let bad_part = run_json(
+        d.path(),
+        &["new", "wrong.part", "--from", "gear_stage", "--json"],
+        1,
+    );
+    assert_eq!(bad_part["ok"], false);
+    assert_eq!(bad_part["errors"][0]["code"], "E_INPUT");
+
+    let bad_asm = run_json(
+        d.path(),
+        &["new", "wrong.asm", "--from", "jig", "--json"],
+        1,
+    );
+    assert_eq!(bad_asm["ok"], false);
+    assert_eq!(bad_asm["errors"][0]["code"], "E_INPUT");
+
+    let bad_starter = run_json(d.path(), &["new", "starter.asm", "--json"], 1);
+    assert_eq!(bad_starter["ok"], false);
+    assert_eq!(bad_starter["errors"][0]["code"], "E_INPUT");
 }

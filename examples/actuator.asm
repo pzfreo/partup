@@ -13,7 +13,7 @@ assembly "Leadscrew Actuator" {
 
   let bore_d = shaft_d + 2 * gap
   let slot_w = pin_d + 2 * gap
-  let screw_len = stroke + 40
+  let screw_len = stroke + 50
 
   use base = part("actuator_base.part", stroke: stroke, bore_d: bore_d)
   use screw = part("leadscrew.part", shaft_d: shaft_d, shaft_len: screw_len)

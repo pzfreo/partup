@@ -86,7 +86,7 @@ eval "$(partup completions bash)"    # Bash (add to ~/.bashrc)
 # PowerShell: partup completions powershell | Out-String | Invoke-Expression
 ```
 
-Run `partup example` to list all 13 bundled designs, or `partup docs cheatsheet` for a compact offline Partdown 2/3 syntax card.
+Run `partup example` to list all 23 bundled designs, or `partup docs cheatsheet` for a compact offline Partdown 2/3 syntax card.
 
 ---
 
@@ -109,7 +109,7 @@ Run `partup <command> --help` for full options. All inspection and build command
 | **Agents & Automation** | `mcp` | Native zero-dependency stdio MCP server with warm incremental caches |
 | | `session` | Persistent JSONL session worker over stdio or `--socket` to a daemon |
 | | `daemon` | Local Unix-socket daemon sharing warm B-rep/STEP caches across CLI calls |
-| **Reference & Shell** | `example` | List or print the 13 bundled parametric examples |
+| **Reference & Shell** | `example` | List or print the 23 bundled parametric examples (parts & multi-part mechanisms) |
 | | `docs` | Built-in canonical Partdown 2/3 syntax reference (`cheatsheet`, `mechanisms`, or batched topics) |
 | | `completions` | Generate `bash`, `zsh`, `fish`, or `powershell` completions with dynamic `--set` param lookup |
 

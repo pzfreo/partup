@@ -23,6 +23,28 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("rail", include_str!("../examples/rail.part")),
     ("fin", include_str!("../examples/fin.part")),
     ("pin", include_str!("../examples/pin.part")),
+    ("link", include_str!("../examples/link.part")),
+    ("pair", include_str!("../examples/pair.asm")),
+    (
+        "gear_carrier",
+        include_str!("../examples/gear_carrier.part"),
+    ),
+    ("spur_gear", include_str!("../examples/spur_gear.part")),
+    ("gear_stage", include_str!("../examples/gear_stage.asm")),
+    (
+        "actuator_base",
+        include_str!("../examples/actuator_base.part"),
+    ),
+    ("leadscrew", include_str!("../examples/leadscrew.part")),
+    (
+        "leadscrew_carriage",
+        include_str!("../examples/leadscrew_carriage.part"),
+    ),
+    (
+        "slotted_lever",
+        include_str!("../examples/slotted_lever.part"),
+    ),
+    ("actuator", include_str!("../examples/actuator.asm")),
 ];
 
 fn help(cmd: &str) -> Result<(), String> {
@@ -844,6 +866,9 @@ fn options() -> Result<CliOutcome, String> {
         }
         if o.new_wrap.is_some() && o.new_from.is_some() {
             return Err("--wrap cannot be combined with --from".into());
+        }
+        if o.max_import_bytes.is_some() && o.new_wrap.is_none() {
+            return Err("--max-import-bytes on `new` requires --wrap".into());
         }
         if o.new_v3 && o.new_from.is_some() {
             return Err("--v3 cannot be combined with --from".into());
