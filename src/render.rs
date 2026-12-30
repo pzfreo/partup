@@ -583,6 +583,18 @@ impl Preview {
         })
     }
 
+    /// Encode this prepared mesh directly to binary or ASCII STL without
+    /// re-tessellating the B-rep.
+    pub fn export_stl(&self, name: &str, ascii: bool) -> Result<crate::StlExport> {
+        crate::stl::encode_stl(
+            &self.positions,
+            &self.triangles,
+            name,
+            ascii,
+            &self.warnings,
+        )
+    }
+
     /// Extract a GPU-ready triangle mesh with smooth per-face vertex normals
     /// and crisp B-rep feature-edge line segments.
     pub fn mesh(&self) -> PreviewMesh {
@@ -822,19 +834,20 @@ fn extract_feature_edges(body: &Brep, span: f64) -> Vec<[Vec3; 2]> {
     segments
 }
 
-pub(crate) fn tessellate_body_with_fallback(body: &Brep) -> Result<Preview> {
-    let span = springrep::measure::bbox(body).diagonal();
-    if !(span.is_finite() && span > 0.) {
-        return Err(Error::render("empty solid"));
-    }
-    let edge_segments = extract_feature_edges(body, span);
+struct TessellatedMesh {
+    positions: Vec<Vec3>,
+    triangles: Vec<[u32; 3]>,
+    face_ranges: Vec<std::ops::Range<usize>>,
+    warnings: Vec<String>,
+}
+
+fn tessellate_raw_with_fallback(body: &Brep, span: f64) -> Result<TessellatedMesh> {
     let fine_err = match mesh::tessellate(body, &mesh::MeshOptions::new(span / 3000., 0.12)) {
         Ok(m) => {
-            return Ok(Preview {
+            return Ok(TessellatedMesh {
                 positions: m.positions,
                 triangles: m.triangles,
                 face_ranges: m.faces.into_iter().map(|(_, r)| r).collect(),
-                edge_segments,
                 warnings: Vec::new(),
             });
         }
@@ -844,11 +857,10 @@ pub(crate) fn tessellate_body_with_fallback(body: &Brep) -> Result<Preview> {
         if let Ok(m) = mesh::tessellate(body, &mesh::MeshOptions::new(span / div, ang))
             && !m.triangles.is_empty()
         {
-            return Ok(Preview {
+            return Ok(TessellatedMesh {
                 positions: m.positions,
                 triangles: m.triangles,
                 face_ranges: m.faces.into_iter().map(|(_, r)| r).collect(),
-                edge_segments,
                 warnings: vec![format!(
                     "preview fallback: used coarser tessellation after fine tessellation failed ({fine_err})"
                 )],
@@ -873,12 +885,78 @@ pub(crate) fn tessellate_body_with_fallback(body: &Brep) -> Result<Preview> {
             preview_ids.join(", ")
         )
     };
-    Ok(Preview {
+    Ok(TessellatedMesh {
         positions,
         triangles,
         face_ranges,
-        edge_segments,
         warnings: vec![warning],
+    })
+}
+
+pub(crate) struct RawStlMesh {
+    pub(crate) positions: Vec<Vec3>,
+    pub(crate) triangles: Vec<[u32; 3]>,
+    pub(crate) warnings: Vec<String>,
+}
+
+pub(crate) fn tessellate_mesh_default(body: &Brep) -> Result<RawStlMesh> {
+    let span = springrep::measure::bbox(body).diagonal();
+    if !(span.is_finite() && span > 0.) {
+        return Err(Error::export("cannot export STL: empty solid"));
+    }
+    let m = tessellate_raw_with_fallback(body, span).map_err(|e| Error::export(e.message()))?;
+    Ok(RawStlMesh {
+        positions: m.positions,
+        triangles: m.triangles,
+        warnings: m.warnings,
+    })
+}
+
+pub(crate) fn tessellate_mesh_with_tol(body: &Brep, tol_mm: f64) -> Result<RawStlMesh> {
+    if !(tol_mm.is_finite() && tol_mm > 0.0) {
+        return Err(Error::export(
+            "mesh tolerance must be a finite positive length in mm",
+        ));
+    }
+    let span = springrep::measure::bbox(body).diagonal();
+    if !(span.is_finite() && span > 0.) {
+        return Err(Error::export("cannot export STL: empty solid"));
+    }
+    match mesh::tessellate(body, &mesh::MeshOptions::within(tol_mm)) {
+        Ok(m) if !m.triangles.is_empty() => Ok(RawStlMesh {
+            positions: m.positions,
+            triangles: m.triangles,
+            warnings: Vec::new(),
+        }),
+        Ok(_) => Err(Error::export(format!(
+            "tessellation at mesh tolerance {tol_mm} mm produced no triangles"
+        ))),
+        Err(first_err) => match mesh::tessellate(body, &mesh::MeshOptions::new(tol_mm, 0.25)) {
+            Ok(m) if !m.triangles.is_empty() => Ok(RawStlMesh {
+                positions: m.positions,
+                triangles: m.triangles,
+                warnings: Vec::new(),
+            }),
+            _ => Err(Error::export(format!(
+                "tessellation at mesh tolerance {tol_mm} mm failed: {first_err}"
+            ))),
+        },
+    }
+}
+
+pub(crate) fn tessellate_body_with_fallback(body: &Brep) -> Result<Preview> {
+    let span = springrep::measure::bbox(body).diagonal();
+    if !(span.is_finite() && span > 0.) {
+        return Err(Error::render("empty solid"));
+    }
+    let edge_segments = extract_feature_edges(body, span);
+    let m = tessellate_raw_with_fallback(body, span)?;
+    Ok(Preview {
+        positions: m.positions,
+        triangles: m.triangles,
+        face_ranges: m.face_ranges,
+        edge_segments,
+        warnings: m.warnings,
     })
 }
 

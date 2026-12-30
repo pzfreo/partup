@@ -23,6 +23,7 @@ mod eval;
 mod heal;
 mod parser;
 mod step;
+mod stl;
 pub use assembly::{
     Assembly, AssemblyBaseline, AssemblyContract, AssemblyIntegrationReport, CheckContract,
     CollisionPair, ComponentCache, ComponentContract, ComponentOverride, ContractParameter,
@@ -51,6 +52,7 @@ pub use heal::{
 };
 pub use parser::{DocumentHeader, DocumentKind, LanguageVersion, document_header, parse};
 pub use step::{UuidPolicy, export_ap242, export_ap242_with_uuids, export_step};
+pub use stl::{StlExport, StlOptions};
 #[cfg(feature = "ap242")]
 mod ap242;
 
@@ -134,6 +136,16 @@ impl Compiled {
     /// Export AP242 STEP with an explicit UUID policy from the cached B-rep.
     pub fn export_ap242_with_uuids(&self, policy: &UuidPolicy) -> Result<String> {
         step::export_ap242_from(&self.model, &self.solid, policy)
+    }
+
+    /// Export binary STL at default watertight tessellation quality from the cached B-rep.
+    pub fn export_stl(&self) -> Result<StlExport> {
+        stl::export_brep_stl(&self.solid, &self.model.name, &StlOptions::default())
+    }
+
+    /// Export binary or ASCII STL with custom tessellation options from the cached B-rep.
+    pub fn export_stl_with(&self, options: &StlOptions) -> Result<StlExport> {
+        stl::export_brep_stl(&self.solid, &self.model.name, options)
     }
 
     /// Tessellate once for repeated views of this solid. The returned

@@ -1,7 +1,7 @@
 //! `partup new` project scaffolding and `--watch` incremental live-rebuild mode.
 
 use crate::{
-    MassInfo, Options, audit_options_from, cli_audit,
+    BuildFormat, MassInfo, Options, audit_options_from, cli_audit,
     cli_style::{Style, did_you_mean_suffix},
     diagnostics::{self, Failure, diagnostic},
     is_step_path, mass_from_model, output, read_step_file, verify_exported_step,
@@ -382,6 +382,13 @@ fn utc_hms() -> String {
     format!("{h:02}:{m:02}:{s:02}")
 }
 
+struct WatchStlMeta {
+    path: PathBuf,
+    bytes: usize,
+    triangles: usize,
+    watertight: bool,
+}
+
 struct CycleOutcome {
     ok: bool,
     summary: String,
@@ -389,6 +396,7 @@ struct CycleOutcome {
     reused_steps: usize,
     total_steps: usize,
     elapsed_ms: u64,
+    stl_meta: Option<WatchStlMeta>,
     warnings: Vec<String>,
     errors: Vec<serde_json::Value>,
     checks: Vec<partup::CheckResult>,
@@ -421,6 +429,7 @@ fn execute_watch_cycle(
                 reused_steps: 0,
                 total_steps: 0,
                 elapsed_ms: started.elapsed().as_millis() as u64,
+                stl_meta: None,
                 warnings,
                 errors: err,
                 checks: Vec::new(),
@@ -437,6 +446,7 @@ fn execute_watch_cycle(
                     reused_steps: 0,
                     total_steps: 0,
                     elapsed_ms: started.elapsed().as_millis() as u64,
+                    stl_meta: None,
                     warnings,
                     errors,
                     checks: Vec::new(),
@@ -459,6 +469,7 @@ fn execute_watch_cycle(
                     reused_steps: 0,
                     total_steps: 0,
                     elapsed_ms: started.elapsed().as_millis() as u64,
+                    stl_meta: None,
                     warnings,
                     errors: diagnostic(&o.input, "E_MODEL", e),
                     checks: Vec::new(),
@@ -484,6 +495,7 @@ fn execute_watch_cycle(
                     reused_steps: 0,
                     total_steps: 0,
                     elapsed_ms: started.elapsed().as_millis() as u64,
+                    stl_meta: None,
                     warnings,
                     errors,
                     checks: Vec::new(),
@@ -497,6 +509,7 @@ fn execute_watch_cycle(
                 reused_steps: 0,
                 total_steps: 0,
                 elapsed_ms: started.elapsed().as_millis() as u64,
+                stl_meta: None,
                 warnings,
                 errors: Vec::new(),
                 checks: Vec::new(),
@@ -515,6 +528,7 @@ fn execute_watch_cycle(
                 reused_steps: 0,
                 total_steps: 0,
                 elapsed_ms: started.elapsed().as_millis() as u64,
+                stl_meta: None,
                 warnings,
                 errors: diagnostic(&o.input, "E_INPUT", e),
                 checks: Vec::new(),
@@ -533,6 +547,7 @@ fn execute_watch_cycle(
                 reused_steps: 0,
                 total_steps: 0,
                 elapsed_ms: started.elapsed().as_millis() as u64,
+                stl_meta: None,
                 warnings,
                 errors: diagnostics::syntax(&o.input, &source, &e, false),
                 checks: Vec::new(),
@@ -549,6 +564,8 @@ fn execute_watch_cycle(
     let mut design_checks: Vec<partup::CheckResult> = Vec::new();
     let mut verify_errors: Vec<serde_json::Value> = Vec::new();
     let mut valid_step: Option<bool> = None;
+    let mut stl_meta: Option<WatchStlMeta> = None;
+    let stl_opts = o.stl_options();
     let mut reused_steps = 0usize;
     let mut total_steps = 0usize;
     let mut cache_note = None;
@@ -610,6 +627,11 @@ fn execute_watch_cycle(
                     if let Some(out_path) = &o.output {
                         io_res = (|| -> Result<(), Failure> {
                             let mut out = output::Pending::new(out_path, &o.input, force_output)?;
+                            let mut stl_pending = o
+                                .stl_output
+                                .as_ref()
+                                .map(|p| output::Pending::new(p, &o.input, force_output))
+                                .transpose()?;
                             let mut render_pending = o
                                 .render_output
                                 .as_ref()
@@ -619,19 +641,95 @@ fn execute_watch_cycle(
                                 let rendered = a.render_png_report(&ro).map_err(render_err)?;
                                 warnings.extend(rendered.warnings);
                                 out.publish(&rendered.png)?;
+                            } else if o.primary_format() == BuildFormat::Stl {
+                                warnings.push(
+                                    "exporting all solids in the declared pose without assembly hierarchy, joints or metadata".to_owned(),
+                                );
+                                let (stl_exp, png_data) = if render_pending.is_some()
+                                    && stl_opts.mesh_tol_mm.is_none()
+                                {
+                                    let preview = a.prepare_preview().map_err(render_err)?;
+                                    let stl_exp = preview
+                                        .export_stl(&a.name, stl_opts.ascii)
+                                        .map_err(export)?;
+                                    let png = preview.render_png_with(&ro).map_err(render_err)?;
+                                    warnings.extend(stl_exp.warnings.iter().cloned());
+                                    (stl_exp, Some(png))
+                                } else {
+                                    let stl_exp = a.export_stl_with(&stl_opts).map_err(export)?;
+                                    warnings.extend(stl_exp.warnings.iter().cloned());
+                                    let png = if render_pending.is_some() {
+                                        let rendered =
+                                            a.render_png_report(&ro).map_err(render_err)?;
+                                        warnings.extend(rendered.warnings);
+                                        Some(rendered.png)
+                                    } else {
+                                        None
+                                    };
+                                    (stl_exp, png)
+                                };
+                                if !stl_exp.watertight {
+                                    warnings.push("exported STL mesh is not watertight".to_owned());
+                                }
+                                out.stage(&stl_exp.bytes)?;
+                                if let (Some(rp), Some(png)) =
+                                    (render_pending.as_mut(), png_data.as_deref())
+                                {
+                                    rp.stage(png)?;
+                                }
+                                out.commit()?;
+                                if let Some(rp) = render_pending {
+                                    rp.commit()?;
+                                }
+                                stl_meta = Some(WatchStlMeta {
+                                    path: out_path.clone(),
+                                    bytes: stl_exp.bytes.len(),
+                                    triangles: stl_exp.triangles,
+                                    watertight: stl_exp.watertight,
+                                });
                             } else {
                                 warnings.push(
                                         "exporting all solids in the declared pose without assembly hierarchy, joints or metadata".to_owned(),
                                     );
                                 let step_data = a.export_step().map_err(export)?;
-                                let png_data = if render_pending.is_some() {
-                                    let rendered = a.render_png_report(&ro).map_err(render_err)?;
-                                    warnings.extend(rendered.warnings);
-                                    Some(rendered.png)
+                                let (stl_exp, png_data) = if stl_pending.is_some()
+                                    && render_pending.is_some()
+                                    && stl_opts.mesh_tol_mm.is_none()
+                                {
+                                    let preview = a.prepare_preview().map_err(render_err)?;
+                                    let stl_exp = preview
+                                        .export_stl(&a.name, stl_opts.ascii)
+                                        .map_err(export)?;
+                                    let png = preview.render_png_with(&ro).map_err(render_err)?;
+                                    warnings.extend(stl_exp.warnings.iter().cloned());
+                                    (Some(stl_exp), Some(png))
                                 } else {
-                                    None
+                                    let stl_exp = if stl_pending.is_some() {
+                                        let s = a.export_stl_with(&stl_opts).map_err(export)?;
+                                        warnings.extend(s.warnings.iter().cloned());
+                                        Some(s)
+                                    } else {
+                                        None
+                                    };
+                                    let png = if render_pending.is_some() {
+                                        let rendered =
+                                            a.render_png_report(&ro).map_err(render_err)?;
+                                        warnings.extend(rendered.warnings);
+                                        Some(rendered.png)
+                                    } else {
+                                        None
+                                    };
+                                    (stl_exp, png)
                                 };
+                                if let Some(ref s) = stl_exp
+                                    && !s.watertight
+                                {
+                                    warnings.push("exported STL mesh is not watertight".to_owned());
+                                }
                                 out.stage(step_data.as_bytes())?;
+                                if let (Some(sp), Some(s)) = (stl_pending.as_mut(), &stl_exp) {
+                                    sp.stage(&s.bytes)?;
+                                }
                                 if let (Some(rp), Some(png)) =
                                     (render_pending.as_mut(), png_data.as_deref())
                                 {
@@ -648,8 +746,19 @@ fn execute_watch_cycle(
                                 }
                                 if valid_step.unwrap_or(true) {
                                     out.commit()?;
+                                    if let Some(sp) = stl_pending {
+                                        sp.commit()?;
+                                    }
                                     if let Some(rp) = render_pending {
                                         rp.commit()?;
+                                    }
+                                    if let Some(s) = stl_exp {
+                                        stl_meta = Some(WatchStlMeta {
+                                            path: o.stl_output.clone().unwrap(),
+                                            bytes: s.bytes.len(),
+                                            triangles: s.triangles,
+                                            watertight: s.watertight,
+                                        });
                                     }
                                 }
                             }
@@ -746,6 +855,13 @@ fn execute_watch_cycle(
                                                 &o.input,
                                                 force_output,
                                             )?;
+                                            let mut stl_pending = o
+                                                .stl_output
+                                                .as_ref()
+                                                .map(|p| {
+                                                    output::Pending::new(p, &o.input, force_output)
+                                                })
+                                                .transpose()?;
                                             let mut render_pending = o
                                                 .render_output
                                                 .as_ref()
@@ -759,6 +875,70 @@ fn execute_watch_cycle(
                                                     .map_err(render_err)?;
                                                 warnings.extend(rendered.warnings);
                                                 out.publish(&rendered.png)?;
+                                            } else if o.primary_format() == BuildFormat::Stl {
+                                                if model.metadata != Default::default()
+                                                    || !model.frames.is_empty()
+                                                    || !model.frame_sets.is_empty()
+                                                {
+                                                    warnings.push(
+                                                        "manufacturing metadata, colour and named frames are retained in the IR only and omitted from STL".to_owned(),
+                                                    );
+                                                }
+                                                let (stl_exp, png_data) = if render_pending
+                                                    .is_some()
+                                                    && stl_opts.mesh_tol_mm.is_none()
+                                                {
+                                                    let preview = compiled
+                                                        .prepare_preview()
+                                                        .map_err(render_err)?;
+                                                    let stl_exp = preview
+                                                        .export_stl(&model.name, stl_opts.ascii)
+                                                        .map_err(export)?;
+                                                    let png = preview
+                                                        .render_png_with(&ro)
+                                                        .map_err(render_err)?;
+                                                    warnings
+                                                        .extend(stl_exp.warnings.iter().cloned());
+                                                    (stl_exp, Some(png))
+                                                } else {
+                                                    let stl_exp = compiled
+                                                        .export_stl_with(&stl_opts)
+                                                        .map_err(export)?;
+                                                    warnings
+                                                        .extend(stl_exp.warnings.iter().cloned());
+                                                    let png = if render_pending.is_some() {
+                                                        let rendered = compiled
+                                                            .render_png_report(&ro)
+                                                            .map_err(render_err)?;
+                                                        warnings.extend(rendered.warnings);
+                                                        Some(rendered.png)
+                                                    } else {
+                                                        None
+                                                    };
+                                                    (stl_exp, png)
+                                                };
+                                                if !stl_exp.watertight {
+                                                    warnings.push(
+                                                        "exported STL mesh is not watertight"
+                                                            .to_owned(),
+                                                    );
+                                                }
+                                                out.stage(&stl_exp.bytes)?;
+                                                if let (Some(rp), Some(png)) =
+                                                    (render_pending.as_mut(), png_data.as_deref())
+                                                {
+                                                    rp.stage(png)?;
+                                                }
+                                                out.commit()?;
+                                                if let Some(rp) = render_pending {
+                                                    rp.commit()?;
+                                                }
+                                                stl_meta = Some(WatchStlMeta {
+                                                    path: out_path.clone(),
+                                                    bytes: stl_exp.bytes.len(),
+                                                    triangles: stl_exp.triangles,
+                                                    watertight: stl_exp.watertight,
+                                                });
                                             } else {
                                                 if model.metadata != Default::default()
                                                     || !model.frames.is_empty()
@@ -774,16 +954,57 @@ fn execute_watch_cycle(
                                                     compiled.export_step()
                                                 }
                                                 .map_err(export)?;
-                                                let png_data = if render_pending.is_some() {
-                                                    let rendered = compiled
-                                                        .render_png_report(&ro)
+                                                let (stl_exp, png_data) = if stl_pending.is_some()
+                                                    && render_pending.is_some()
+                                                    && stl_opts.mesh_tol_mm.is_none()
+                                                {
+                                                    let preview = compiled
+                                                        .prepare_preview()
                                                         .map_err(render_err)?;
-                                                    warnings.extend(rendered.warnings);
-                                                    Some(rendered.png)
+                                                    let stl_exp = preview
+                                                        .export_stl(&model.name, stl_opts.ascii)
+                                                        .map_err(export)?;
+                                                    let png = preview
+                                                        .render_png_with(&ro)
+                                                        .map_err(render_err)?;
+                                                    warnings
+                                                        .extend(stl_exp.warnings.iter().cloned());
+                                                    (Some(stl_exp), Some(png))
                                                 } else {
-                                                    None
+                                                    let stl_exp = if stl_pending.is_some() {
+                                                        let s = compiled
+                                                            .export_stl_with(&stl_opts)
+                                                            .map_err(export)?;
+                                                        warnings.extend(s.warnings.iter().cloned());
+                                                        Some(s)
+                                                    } else {
+                                                        None
+                                                    };
+                                                    let png = if render_pending.is_some() {
+                                                        let rendered = compiled
+                                                            .render_png_report(&ro)
+                                                            .map_err(render_err)?;
+                                                        warnings.extend(rendered.warnings);
+                                                        Some(rendered.png)
+                                                    } else {
+                                                        None
+                                                    };
+                                                    (stl_exp, png)
                                                 };
+                                                if let Some(ref s) = stl_exp
+                                                    && !s.watertight
+                                                {
+                                                    warnings.push(
+                                                        "exported STL mesh is not watertight"
+                                                            .to_owned(),
+                                                    );
+                                                }
                                                 out.stage(data.as_bytes())?;
+                                                if let (Some(sp), Some(s)) =
+                                                    (stl_pending.as_mut(), &stl_exp)
+                                                {
+                                                    sp.stage(&s.bytes)?;
+                                                }
                                                 if let (Some(rp), Some(png)) =
                                                     (render_pending.as_mut(), png_data.as_deref())
                                                 {
@@ -800,8 +1021,19 @@ fn execute_watch_cycle(
                                                 }
                                                 if valid_step.unwrap_or(true) {
                                                     out.commit()?;
+                                                    if let Some(sp) = stl_pending {
+                                                        sp.commit()?;
+                                                    }
                                                     if let Some(rp) = render_pending {
                                                         rp.commit()?;
+                                                    }
+                                                    if let Some(s) = stl_exp {
+                                                        stl_meta = Some(WatchStlMeta {
+                                                            path: o.stl_output.clone().unwrap(),
+                                                            bytes: s.bytes.len(),
+                                                            triangles: s.triangles,
+                                                            watertight: s.watertight,
+                                                        });
                                                     }
                                                 }
                                             }
@@ -831,6 +1063,7 @@ fn execute_watch_cycle(
             reused_steps,
             total_steps,
             elapsed_ms,
+            stl_meta: None,
             warnings,
             errors,
             checks: design_checks,
@@ -849,17 +1082,28 @@ fn execute_watch_cycle(
             let summary = if valid_step == Some(false) {
                 "STEP verification failed (output not written)".to_owned()
             } else {
-                match (&o.output, &o.render_output) {
-                    (Some(out_p), Some(rp)) => format!(
+                match (&o.output, &o.stl_output, &o.render_output) {
+                    (Some(out_p), Some(stl_p), Some(rp)) => format!(
+                        "Wrote {}, {}, and {} ({w:.2} × {d:.2} × {h:.2} mm{mass_str})",
+                        out_p.display(),
+                        stl_p.display(),
+                        rp.display()
+                    ),
+                    (Some(out_p), Some(stl_p), None) => format!(
+                        "Wrote {} and {} ({w:.2} × {d:.2} × {h:.2} mm{mass_str})",
+                        out_p.display(),
+                        stl_p.display()
+                    ),
+                    (Some(out_p), None, Some(rp)) => format!(
                         "Wrote {} and {} ({w:.2} × {d:.2} × {h:.2} mm{mass_str})",
                         out_p.display(),
                         rp.display()
                     ),
-                    (Some(out_p), None) => format!(
+                    (Some(out_p), None, None) => format!(
                         "Wrote {} ({w:.2} × {d:.2} × {h:.2} mm{mass_str})",
                         out_p.display()
                     ),
-                    (None, _) => format!(
+                    (None, _, _) => format!(
                         "{name}: {w} x {d} x {h} mm ({} solid{}, {faces} faces{mass_str})",
                         g.solids,
                         if g.solids == 1 { "" } else { "s" }
@@ -873,6 +1117,7 @@ fn execute_watch_cycle(
                 reused_steps,
                 total_steps,
                 elapsed_ms,
+                stl_meta,
                 warnings,
                 errors,
                 checks: design_checks,
@@ -917,6 +1162,13 @@ fn emit_cycle(o: &Options, cycle: usize, outcome: &CycleOutcome) {
                 "errors": outcome.errors,
             })
         };
+        if let Some(ref sm) = outcome.stl_meta {
+            let map = payload.as_object_mut().unwrap();
+            map.insert("stl_output".into(), json!(sm.path.to_string_lossy()));
+            map.insert("stl_bytes".into(), json!(sm.bytes));
+            map.insert("triangles".into(), json!(sm.triangles));
+            map.insert("watertight".into(), json!(sm.watertight));
+        }
         if !outcome.checks.is_empty() {
             let checks_val = if o.compact {
                 json!(
@@ -999,6 +1251,9 @@ fn validate_watch_preconditions(o: &Options) -> Result<(), Failure> {
         // Creating and dropping Pending checks source-extension protection,
         // non-regular files, and E_EXISTS (when !o.force) before entering the loop.
         let _ = output::Pending::new(out_path, &o.input, o.force)?;
+    }
+    if let Some(stl_path) = &o.stl_output {
+        let _ = output::Pending::new(stl_path, &o.input, o.force)?;
     }
     if let Some(render_path) = &o.render_output {
         let _ = output::Pending::new(render_path, &o.input, o.force)?;
