@@ -1,5 +1,11 @@
 # PartUp releases
 
+## 0.2.27
+
+- Fixed the `v0.2.26` tolerant STEP import and zero-edit round-trip regression by updating `springrep` to `pzfreo/springrep@29df2e29`: restored multi-round tolerant micro-edge collapse, vertex/pole snapping, degenerate strip collapse (with face name and `turned` bound remapping via `Tolerated::face_origin`), planar tangent cusp repair, crossed face-tip zipping, and single-loop inverted `same_sense` repair alongside upstream `#1109`/`#1110`/`#1115`, preserved midpoint-aligned shifted pcurves on tolerant periodic NURBS `face_form::kept` fallbacks, unified variant/remapped `pcurve_gaps` filtering against edge tolerance `t`, and recognized tolerant closed B-spline rings in `no_length` ([#302](https://github.com/pzfreo/partup/issues/302), [#303](https://github.com/pzfreo/partup/pull/303)).
+
+The default CLI includes AP242 and `survey` (`quiddity` `0.7.4`) and keeps experimental features off.
+
 ## 0.2.26
 
 - Added uniform `--compact` across all `--json`-capable subcommands, uniform `--flag=value` (and `-o=PATH`) parsing, `edit` docs topic and topic aliases (`delete`/`move`/`offset`, `mirror`, `sweeps`, etc.), bounded compact JSON output with `--limit N` and AABB-aware `--near` sorting on `inspect`/`survey`/`diff` (plus session/MCP `inspect` & `diff`), single-pass multi-view `--out VIEW:PATH` (including `lineart`) and `--info`/`--audit` on `render`/`build`/`inspect`, and synced `springrep` to `pzfreo/springrep@b4a774c1` atop upstream `springcraft-ai/springrep@main` ([#293](https://github.com/pzfreo/partup/issues/293), [#295](https://github.com/pzfreo/partup/issues/295), [#297](https://github.com/pzfreo/partup/issues/297), [#299](https://github.com/pzfreo/partup/pull/299)).

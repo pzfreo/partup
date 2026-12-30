@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.27
+
+Patch release from main through 3472d2f. See CHANGELOG.md for the `v0.2.26` tolerant STEP import & round-trip regression fix (`pzfreo/springrep@29df2e29`, `#302`, PR `#303`). The 0.3.0 milestone remains separate.
+
 ## STEP tolerant import & round-trip regression fix (#302, post-0.2.26)
 
 - **Restored tolerant STEP healing passes and fixed tolerant periodic/ring round-trips (`pzfreo/springrep@29df2e29`, `#302`)**:
