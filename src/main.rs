@@ -388,10 +388,10 @@ fn options() -> Result<CliOutcome, String> {
                     .trim()
                     .parse::<f64>()
                     .ok()
-                    .filter(|n| n.is_finite() && *n > 0.0)
+                    .filter(|n| n.is_finite() && (1e-5..=1e6).contains(n))
                     .ok_or_else(|| {
                         format!(
-                            "expected positive finite length in mm after --mesh-tol, got '{spec}'"
+                            "expected positive finite --mesh-tol in 1e-5..=1e6 mm, got '{spec}'"
                         )
                     })?;
                 o.mesh_tol = Some(v);
@@ -3841,11 +3841,12 @@ fn run(o: &Options) -> Result<bool, Failure> {
         } else if let Some(mut out) = primary_output.take() {
             if o.primary_format() == BuildFormat::Stl {
                 if model.metadata != Default::default()
+                    || !model.pmi.is_empty()
                     || !model.frames.is_empty()
                     || !model.frame_sets.is_empty()
                 {
                     warn(
-                        "manufacturing metadata, colour and named frames are retained in the IR only and omitted from STL",
+                        "manufacturing metadata, PMI, colour and named frames are retained in the IR only and omitted from STL",
                     );
                 }
                 let stl_exp = if !render_targets.is_empty() && stl_opts.mesh_tol_mm.is_none() {

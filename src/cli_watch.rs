@@ -877,11 +877,12 @@ fn execute_watch_cycle(
                                                 out.publish(&rendered.png)?;
                                             } else if o.primary_format() == BuildFormat::Stl {
                                                 if model.metadata != Default::default()
+                                                    || !model.pmi.is_empty()
                                                     || !model.frames.is_empty()
                                                     || !model.frame_sets.is_empty()
                                                 {
                                                     warnings.push(
-                                                        "manufacturing metadata, colour and named frames are retained in the IR only and omitted from STL".to_owned(),
+                                                        "manufacturing metadata, PMI, colour and named frames are retained in the IR only and omitted from STL".to_owned(),
                                                     );
                                                 }
                                                 let (stl_exp, png_data) = if render_pending

@@ -517,11 +517,46 @@ part "Plate" {
     assert_eq!(mj["ok"], true);
     assert_eq!(mj["stl_output"], multi_stl.to_string_lossy().as_ref());
     assert_eq!(mj["watertight"], true);
+    assert!(mj.get("info").is_some());
     assert!(mj.get("audit").is_some());
-    assert_eq!(mj["outputs"].as_array().unwrap().len(), 2);
+    assert_eq!(mj["render_outputs"].as_array().unwrap().len(), 2);
     assert!(multi_stl.is_file());
     assert!(multi_iso.is_file());
     assert!(multi_la.is_file());
+
+    // 5c. STL-only build on a part declaring semantic PMI (with no metadata/frames) warns about omitted PMI
+    let pmi_part = dir.path().join("pmi_only.part");
+    fs::write(
+        &pmi_part,
+        r#"partdown 2
+part "PmiOnly" {
+    sketch s on xy { outline = rect(20, 12) }
+    body = extrude(s, 8)
+    datum A = face(body.bottom)
+}
+"#,
+    )
+    .unwrap();
+    let pmi_stl = dir.path().join("pmi_only.stl");
+    let pmi_out = Command::new(partup_bin())
+        .args([
+            "build",
+            pmi_part.to_str().unwrap(),
+            "-o",
+            pmi_stl.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(pmi_out.status.success());
+    let pmij: Value = serde_json::from_slice(&pmi_out.stdout).unwrap();
+    let pmi_warns = pmij["warnings"].as_array().unwrap();
+    assert!(
+        pmi_warns
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("omitted from STL")),
+        "expected STL PMI omission warning, got {pmi_warns:?}"
+    );
 
     // --stl=PATH and --mesh-tol=VALUE inline syntax
     let eq_step = dir.path().join("eq.step");
@@ -544,6 +579,8 @@ part "Plate" {
     // 6. Strict usage validation (no silent drops)
     let bad_cases: &[(&[&str], &str)] = &[
         (&["-o", "a.step", "--ascii"], "--ascii requires STL"),
+        (&["-o", "a.stl", "--mesh-tol", "1e-9"], "1e-5..=1e6"),
+        (&["-o", "a.stl", "--mesh-tol", "1e9"], "1e-5..=1e6"),
         (&["-o", "a.stl", "--ascii=true"], "does not take a value"),
         (
             &["-o", "a.step", "--mesh-tol", "0.1"],
@@ -859,4 +896,45 @@ assembly "Pair" {
     let (svol, _, swt) = check_stl_invariants(&sfacets);
     assert!(swt);
     assert!((svol - 1000.0).abs() < 0.5);
+
+    // Watch-mode STL build (--watch --json -o *.stl)
+    let watch_stl = dir.path().join("watch_base.stl");
+    let mut watcher = Command::new(partup_bin())
+        .args([
+            "build",
+            base_path.to_str().unwrap(),
+            "-o",
+            watch_stl.to_str().unwrap(),
+            "--watch",
+            "--json",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let w_stdout = watcher.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let reader = BufReader::new(w_stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let first_line = rx
+        .recv_timeout(std::time::Duration::from_secs(15))
+        .expect("timed out waiting for --watch STL build event");
+    let _ = watcher.kill();
+    let _ = watcher.wait();
+    let wj: Value = serde_json::from_str(&first_line)
+        .unwrap_or_else(|e| panic!("invalid watch JSON: {e}\n{first_line}"));
+    assert_eq!(wj["event"], "rebuild");
+    assert_eq!(wj["ok"], true);
+    assert_eq!(wj["watertight"], true);
+    assert_eq!(wj["stl_output"], watch_stl.to_string_lossy().as_ref());
+    let (_, wfacets) = parse_binary_stl(&fs::read(&watch_stl).unwrap());
+    let (wvol, _, wwt) = check_stl_invariants(&wfacets);
+    assert!(wwt);
+    assert!((wvol - 1000.0).abs() < 0.5);
 }

@@ -648,6 +648,12 @@ impl SessionEngine {
             Err(e) => return usage_error("build_verify_render", e),
         };
         let mesh_tol_mm = match parse_opt_pos_f64(obj, "mesh_tol_mm") {
+            Ok(Some(v)) if !(1e-5..=1e6).contains(&v) => {
+                return usage_error(
+                    "build_verify_render",
+                    "'mesh_tol_mm' must be between 1e-5 and 1e6 mm",
+                );
+            }
             Ok(v) => v,
             Err(e) => return usage_error("build_verify_render", e),
         };

@@ -303,5 +303,58 @@ mod tests {
         let collapsed = encode_stl(&verts_micro, &collapsed_tris, "Micro", false, &[]).unwrap();
         assert!(collapsed.watertight);
         assert_eq!(collapsed.triangles, 4);
+
+        // Signed-zero / negative subnormal vertices (-0.0, -1e-50) canonicalize to +0.0f32:
+        let neg_zero_verts = vec![
+            Vec3::new(-0.0, -1e-50, 0.0),
+            Vec3::new(10.0, -0.0, 0.0),
+            Vec3::new(0.0, 10.0, -0.0),
+            Vec3::new(-1e-50, 0.0, 10.0),
+            Vec3::new(0.0, 0.0, 0.0), // distinct index with +0.0 matching vertex 0 after f32
+        ];
+        let neg_zero_tris = vec![[0, 2, 1], [4, 1, 3], [1, 2, 3], [2, 4, 3]];
+        let neg_zero = encode_stl(&neg_zero_verts, &neg_zero_tris, "NegZero", false, &[]).unwrap();
+        assert!(neg_zero.watertight);
+        assert_eq!(neg_zero.triangles, 4);
+
+        // Non-manifold pinch edge shared by two closed tetrahedra (edge (0, 1) used 2x each way):
+        let pinch_verts = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(10.0, 0.0, 0.0),
+            Vec3::new(0.0, 10.0, 0.0),
+            Vec3::new(0.0, 0.0, 10.0),
+            Vec3::new(0.0, -10.0, 0.0),
+            Vec3::new(0.0, 0.0, -10.0),
+        ];
+        let pinch_tris = vec![
+            [0, 2, 1],
+            [0, 1, 3],
+            [1, 2, 3],
+            [2, 0, 3],
+            [0, 4, 1],
+            [0, 1, 5],
+            [1, 4, 5],
+            [4, 0, 5],
+        ];
+        let pinch = encode_stl(&pinch_verts, &pinch_tris, "Pinch", false, &[]).unwrap();
+        assert!(!pinch.watertight);
+        assert_eq!(pinch.triangles, 8);
+
+        // Binary header must never start with "solid " even if the solid's name starts with it:
+        let solid_named = encode_stl(&verts, &closed_tris, "solid tricky", false, &[]).unwrap();
+        assert!(solid_named.bytes.starts_with(b"PartUp binary STL (mm)"));
+        assert!(!solid_named.bytes.starts_with(b"solid "));
+
+        // ASCII solid name sanitization strips newlines/whitespace and falls back to "part":
+        let ascii_tricky =
+            encode_stl(&verts, &closed_tris, "My Part\nendsolid x", true, &[]).unwrap();
+        let ascii_text = std::str::from_utf8(&ascii_tricky.bytes).unwrap();
+        assert!(ascii_text.starts_with("solid My_Part_endsolid_x\n"));
+        assert!(ascii_text.ends_with("endsolid My_Part_endsolid_x\n"));
+
+        let ascii_blank = encode_stl(&verts, &closed_tris, "   \t\n ", true, &[]).unwrap();
+        let blank_text = std::str::from_utf8(&ascii_blank.bytes).unwrap();
+        assert!(blank_text.starts_with("solid part\n"));
+        assert!(blank_text.ends_with("endsolid part\n"));
     }
 }

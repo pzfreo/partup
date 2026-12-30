@@ -913,9 +913,9 @@ pub(crate) fn tessellate_mesh_default(body: &Brep) -> Result<RawStlMesh> {
 }
 
 pub(crate) fn tessellate_mesh_with_tol(body: &Brep, tol_mm: f64) -> Result<RawStlMesh> {
-    if !(tol_mm.is_finite() && tol_mm > 0.0) {
+    if !(tol_mm.is_finite() && (1e-5..=1e6).contains(&tol_mm)) {
         return Err(Error::export(
-            "mesh tolerance must be a finite positive length in mm",
+            "mesh tolerance must be between 1e-5 and 1e6 mm",
         ));
     }
     let span = springrep::measure::bbox(body).diagonal();
