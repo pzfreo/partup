@@ -551,20 +551,18 @@ impl LoadedStl {
 
     /// Audit the loaded STL B-rep solid for validity, thin walls, slivers, and mesh gaps.
     pub fn audit(&self, options: &AuditOptions) -> AuditReport {
-        let mut rep = crate::audit::audit_brep_with_lazy_step(
-            &self.solid,
-            None,
-            None,
-            || None,
-            false,
-            options,
-        );
         if !self.raw_defects.is_empty() {
-            rep.warnings.extend(self.raw_defects.iter().cloned());
-            rep.solid_valid = false;
-            rep.passed = false;
+            return AuditReport {
+                passed: false,
+                solid_valid: false,
+                solids: 0,
+                faces: self.triangles,
+                topology: TopologySummary::default(),
+                min_wall: None,
+                warnings: self.raw_defects.clone(),
+            };
         }
-        rep
+        crate::audit::audit_brep_with_lazy_step(&self.solid, None, None, || None, false, options)
     }
 
     pub(crate) fn solid(&self) -> &Brep {

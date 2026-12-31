@@ -1172,4 +1172,86 @@ fn open_stl_axis_symmetric_rejection_and_truthful_audit() {
         }),
         "expected non-manifold or solid_invalid warning: {pj}"
     );
+
+    // Overlapping two-box STL ([0..10]^3 + [5..15]^3): must fail `audit --max-solids 2 --strict`
+    // (not false-pass as 2 disjoint solids) and reconstruct true union volume (< 1950 mm³, not
+    // double-counted 2000 mm³) on `load_stl`.
+    let mut overlap_tris = box_tris([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
+    overlap_tris.extend(box_tris([5.0, 5.0, 5.0], [15.0, 15.0, 15.0]));
+    let overlap_bytes = encode_raw_binary_stl(&overlap_tris);
+    let overlap_path = dir.path().join("overlap.stl");
+    fs::write(&overlap_path, &overlap_bytes).unwrap();
+
+    let overlap_audit = partup_bin()
+        .args([
+            "audit",
+            overlap_path.to_str().unwrap(),
+            "--max-solids",
+            "2",
+            "--strict",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        overlap_audit.status.code(),
+        Some(1),
+        "overlapping two-box STL must fail audit --max-solids 2 --strict: {}",
+        String::from_utf8_lossy(&overlap_audit.stdout)
+    );
+    let oj: Value = serde_json::from_slice(&overlap_audit.stdout).unwrap();
+    assert_eq!(oj["solid_valid"], false);
+    assert_eq!(oj["passed"], false);
+
+    let overlap_loaded = partup::load_stl(&overlap_bytes, "overlap").unwrap();
+    // True union volume = 1000 + 1000 - 125 = 1875 mm³ (never double-counted 2000 mm³).
+    assert!(
+        overlap_loaded.measurements().volume < 1950.0
+            && overlap_loaded.measurements().volume > 1750.0,
+        "expected reconstructed union volume ~1875 mm³, got {}",
+        overlap_loaded.measurements().volume
+    );
+    let overlap_loaded_audit = overlap_loaded.audit(&partup::AuditOptions {
+        max_solids: Some(2),
+        ..Default::default()
+    });
+    assert!(!overlap_loaded_audit.solid_valid);
+    assert!(!overlap_loaded_audit.passed);
+
+    // Vertex-pinched two-box STL ([0..10]^3 + [10..20]^3 sharing only vertex (10,10,10)):
+    // must fail `audit --max-solids 2 --strict` with `non_manifold_mesh_vertices`.
+    let mut vpinch_tris = box_tris([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
+    vpinch_tris.extend(box_tris([10.0, 10.0, 10.0], [20.0, 20.0, 20.0]));
+    let vpinch_bytes = encode_raw_binary_stl(&vpinch_tris);
+    let vpinch_path = dir.path().join("vpinch.stl");
+    fs::write(&vpinch_path, &vpinch_bytes).unwrap();
+
+    let vpinch_audit = partup_bin()
+        .args([
+            "audit",
+            vpinch_path.to_str().unwrap(),
+            "--max-solids",
+            "2",
+            "--strict",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        vpinch_audit.status.code(),
+        Some(1),
+        "vertex-pinched two-box STL must fail audit --max-solids 2 --strict: {}",
+        String::from_utf8_lossy(&vpinch_audit.stdout)
+    );
+    let vj: Value = serde_json::from_slice(&vpinch_audit.stdout).unwrap();
+    assert_eq!(vj["solid_valid"], false);
+    assert_eq!(vj["passed"], false);
+    assert!(
+        vj["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["code"] == "non_manifold_mesh_vertices"),
+        "expected non_manifold_mesh_vertices warning: {vj}"
+    );
 }

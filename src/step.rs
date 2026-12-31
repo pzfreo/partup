@@ -2694,6 +2694,56 @@ fn mesh_solid_direct_outcome(facets: &[[[f64; 3]; 3]]) -> DirectMeshOutcome {
         ));
     }
 
+    // Verify each welded vertex has a single connected 1-ring triangle fan so
+    // vertex-pinched shells (sharing a vertex but zero edges) are not silently split
+    // into separate solids that hide `non_manifold_mesh_vertices`.
+    let mut vert_deg = vec![0usize; welded_pos.len()];
+    let mut seed_tri = vec![usize::MAX; welded_pos.len()];
+    for (ti, &[a, b, c]) in clean_tris.iter().enumerate() {
+        for v in [a, b, c] {
+            vert_deg[v] += 1;
+            if seed_tri[v] == usize::MAX {
+                seed_tri[v] = ti;
+            }
+        }
+    }
+    let mut non_manifold_verts = 0usize;
+    for (v, &deg) in vert_deg.iter().enumerate() {
+        if deg == 0 {
+            continue;
+        }
+        let seed = seed_tri[v];
+        let mut cur = seed;
+        let mut steps = 0usize;
+        while steps < deg {
+            let [a, b, c] = clean_tris[cur];
+            let next_v = if a == v {
+                b
+            } else if b == v {
+                c
+            } else {
+                a
+            };
+            let key = if v < next_v { (v, next_v) } else { (next_v, v) };
+            let Some(slot) = edge_map.get(&key) else {
+                break;
+            };
+            cur = if slot.t0 == cur { slot.t1 } else { slot.t0 };
+            steps += 1;
+            if cur == seed {
+                break;
+            }
+        }
+        if cur != seed || steps != deg {
+            non_manifold_verts += 1;
+        }
+    }
+    if non_manifold_verts > 0 {
+        return DirectMeshOutcome::NeedsFallback(format!(
+            "STL mesh has {non_manifold_verts} non-manifold vertex/vertices with >1 disconnected triangle fan"
+        ));
+    }
+
     // Partition triangles into connected 2-manifold components across 2-use opposite-direction edges.
     let mut comp_of = vec![usize::MAX; clean_tris.len()];
     let mut components: Vec<Vec<usize>> = Vec::new();
@@ -2870,20 +2920,17 @@ fn mesh_solid_direct_outcome(facets: &[[[f64; 3]; 3]]) -> DirectMeshOutcome {
         }
     }
 
-    for outer in &built_outers {
-        let issues = springrep::check::check(&outer.brep);
-        if !issues.is_empty() {
-            return DirectMeshOutcome::NeedsFallback(format!(
-                "STL solid component failed B-rep validation: {}",
-                issues[0]
-            ));
-        }
-    }
-
     let mut iter = built_outers.into_iter();
     let mut combined = iter.next().unwrap().brep;
     for outer in iter {
         combined.append(&outer.brep);
+    }
+    let issues = springrep::check::check(&combined);
+    if !issues.is_empty() {
+        return DirectMeshOutcome::NeedsFallback(format!(
+            "STL solid failed B-rep validation: {}",
+            issues[0]
+        ));
     }
     DirectMeshOutcome::Built(Box::new(combined))
 }
