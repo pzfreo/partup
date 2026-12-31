@@ -350,7 +350,7 @@ dependencies = [
 
 [[package]]
 name = "partup"
-version = "0.2.31"
+version = "0.2.32"
 dependencies = [
  "base64",
  "crc32fast",
@@ -366,7 +366,7 @@ dependencies = [
 
 [[package]]
 name = "partup-ir"
-version = "0.2.31"
+version = "0.2.32"
 
 [[package]]
 name = "png"

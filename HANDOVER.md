@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.32
+
+Patch release from main through 8cc150c. See CHANGELOG.md for December 31, 2026 Partdown 2 & 3 syntax, solid `thread(...)`/`wrap:`, `check capacity(...)`, AP242 `flatness`/asymmetric `size`, kinematic loop-closure/planar/pin-slot/sub-assembly pose/`physics` assemblies, shifted/bevel `gear(...)`, and rounded/stroked nonlinear splines (`#326`–`#331`, PR `#338`), plus direct binary/ASCII `.stl` input and configurable `5,000,000`-triangle limits (`#300`, PR `#325`). The 0.3.0 milestone remains separate.
+
 ## December 31, 2026 public-repository Partdown syntax & diagnostics coverage (Epic #331: #326, #327, #328, #329, #330, post-0.2.31)
 
 ### Track A — Pilots, metadata, `font: sans`, `hole(place(...))`, `edges(..., .wall)`, volume/capacity, and AP242 PMI (#326)
