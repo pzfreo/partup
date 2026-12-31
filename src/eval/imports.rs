@@ -427,7 +427,10 @@ pub(super) fn stl(
     max_stl_triangles: Option<usize>,
 ) -> Result<Vec<[[f64; 3]; 3]>> {
     use base64::Engine;
-    if !validate_sibling_name(file, &[".stl", ".STL"]) {
+    if file.contains(['/', '\\', ':'])
+        || file.len() < 4
+        || !file.as_bytes()[file.len() - 4..].eq_ignore_ascii_case(b".stl")
+    {
         return Err(Error::io("expected sibling STL file"));
     }
     let (path, encoded) =

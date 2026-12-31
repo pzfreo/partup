@@ -1229,7 +1229,9 @@ pub fn parse(source: &str) -> Result<Part> {
                                 }
                             }
                             PartRef::File(path)
-                                if path.ends_with(".stl") || path.ends_with(".STL") =>
+                                if path.len() >= 4
+                                    && path.as_bytes()[path.len() - 4..]
+                                        .eq_ignore_ascii_case(b".stl") =>
                             {
                                 if thick.is_some() {
                                     return Err(r.error("mesh import does not support thick"));

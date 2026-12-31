@@ -363,7 +363,7 @@ fn stl_over_200k_triangles_and_limit_overrides() {
         "expected count & limit via --max-triangles: {flag_err}"
     );
 
-    // Invalid PARTUP_MAX_STL_TRIANGLES value fails cleanly.
+    // Invalid PARTUP_MAX_STL_TRIANGLES value fails cleanly and preserves E_USAGE on JSON commands.
     let bad_env = partup_bin()
         .args(["info", big_path.to_str().unwrap()])
         .env("PARTUP_MAX_STL_TRIANGLES", "0")
@@ -373,6 +373,46 @@ fn stl_over_200k_triangles_and_limit_overrides() {
     assert!(
         String::from_utf8_lossy(&bad_env.stderr).contains("PARTUP_MAX_STL_TRIANGLES"),
         "expected clear env var error"
+    );
+
+    let bad_env_json = partup_bin()
+        .args(["audit", big_path.to_str().unwrap(), "--json"])
+        .env("PARTUP_MAX_STL_TRIANGLES", "0")
+        .output()
+        .unwrap();
+    assert_eq!(bad_env_json.status.code(), Some(1));
+    let bej: Value = serde_json::from_slice(&bad_env_json.stdout).unwrap();
+    assert_eq!(bej["ok"], false);
+    assert_eq!(bej["errors"][0]["code"], "E_USAGE");
+
+    // Simultaneous --max-triangles beats PARTUP_MAX_STL_TRIANGLES in both directions.
+    let flag_beats_low_env = partup_bin()
+        .args([
+            "info",
+            big_path.to_str().unwrap(),
+            "--max-triangles",
+            "300000",
+            "--json",
+        ])
+        .env("PARTUP_MAX_STL_TRIANGLES", "10")
+        .output()
+        .unwrap();
+    assert!(
+        flag_beats_low_env.status.success(),
+        "--max-triangles 300000 should override PARTUP_MAX_STL_TRIANGLES=10: {}",
+        String::from_utf8_lossy(&flag_beats_low_env.stderr)
+    );
+
+    let flag_beats_high_env = partup_bin()
+        .args(["info", big_path.to_str().unwrap(), "--max-triangles", "10"])
+        .env("PARTUP_MAX_STL_TRIANGLES", "300000")
+        .output()
+        .unwrap();
+    assert_eq!(flag_beats_high_env.status.code(), Some(1));
+    let fbhe = String::from_utf8_lossy(&flag_beats_high_env.stderr);
+    assert!(
+        fbhe.contains("202800") && fbhe.contains("limit of 10"),
+        "--max-triangles 10 should override PARTUP_MAX_STL_TRIANGLES=300000: {fbhe}"
     );
 
     // 5. Truncated binary STL and <4 triangles STL report explicit errors via CLI.
@@ -872,4 +912,264 @@ fn session_mcp_and_completions_support_stl() {
             assert!(script.contains("*.(part|asm|part.txt|asm.txt|step|stp)\""));
         }
     }
+}
+
+/// Encode raw triangle facets `[[[f32; 3]; 3]]` as a binary STL payload.
+fn encode_raw_binary_stl(tris: &[[[f32; 3]; 3]]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(84 + 50 * tris.len());
+    let mut hdr = [0u8; 80];
+    hdr[..16].copy_from_slice(b"test binary mesh");
+    bytes.extend_from_slice(&hdr);
+    bytes.extend_from_slice(&(tris.len() as u32).to_le_bytes());
+    for &[a, b, c] in tris {
+        bytes.extend_from_slice(&[0u8; 12]);
+        for v in [a, b, c] {
+            for coord in v {
+                bytes.extend_from_slice(&coord.to_le_bytes());
+            }
+        }
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+    }
+    bytes
+}
+
+/// Outward-oriented 12-triangle box `[x0..x1] x [y0..y1] x [z0..z1]`.
+fn box_tris(lo: [f32; 3], hi: [f32; 3]) -> Vec<[[f32; 3]; 3]> {
+    let [x0, y0, z0] = lo;
+    let [x1, y1, z1] = hi;
+    vec![
+        // +Z (indices 0, 1)
+        [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1]],
+        [[x0, y0, z1], [x1, y1, z1], [x0, y1, z1]],
+        // -Z (indices 2, 3)
+        [[x0, y0, z0], [x1, y1, z0], [x1, y0, z0]],
+        [[x0, y0, z0], [x0, y1, z0], [x1, y1, z0]],
+        // +Y (indices 4, 5)
+        [[x0, y1, z0], [x1, y1, z1], [x1, y1, z0]],
+        [[x0, y1, z0], [x0, y1, z1], [x1, y1, z1]],
+        // -Y (indices 6, 7)
+        [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1]],
+        [[x0, y0, z0], [x1, y0, z1], [x0, y0, z1]],
+        // +X (indices 8, 9)
+        [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1]],
+        [[x1, y0, z0], [x1, y1, z1], [x1, y0, z1]],
+        // -X (indices 10, 11)
+        [[x0, y0, z0], [x0, y1, z1], [x0, y1, z0]],
+        [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1]],
+    ]
+}
+
+fn invert_tris(tris: &[[[f32; 3]; 3]]) -> Vec<[[f32; 3]; 3]> {
+    tris.iter().map(|&[a, b, c]| [a, c, b]).collect()
+}
+
+#[test]
+fn multi_component_hollow_void_inside_out_and_mixed_case_stl() {
+    let dir = TempDir::new("stl_multi_void");
+
+    // (a) Two disjoint bodies: a solid box + a drilled block (genus 0 + genus 1 = 1, 2 solids, 0 voids).
+    let two_body_src = r#"partdown 2
+part "TwoBodies" {
+    sketch s1 on xy { a = rect(10, 10, center: [-15, 0]) }
+    b1 = extrude(s1, 10)
+    sketch s2 on xy { b = rect(14, 14, center: [15, 0]) }
+    b2 = extrude(s2, 10)
+    h = hole(b2.top, at: [15, 0], d: 6)
+}
+"#;
+    let two_compiled =
+        partup::compile(&partup::parse(two_body_src).unwrap(), &Default::default()).unwrap();
+    let two_stl_exp = two_compiled.export_stl().unwrap();
+    assert!(two_stl_exp.watertight);
+    let two_stl = dir.path().join("TwoBodies.Stl");
+    fs::write(&two_stl, &two_stl_exp.bytes).unwrap();
+    // Mixed-case `.Stl` in `.part` import also exercises Fix 5.
+    let wrap_two = dir.write(
+        "wrap_two.part",
+        "partdown 2\npart \"WrapTwo\" {\n  s = import(\"TwoBodies.Stl\")\n}\n",
+    );
+
+    let direct_two = partup_bin()
+        .args(["info", two_stl.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        direct_two.status.success(),
+        "direct two-body info failed: {}",
+        String::from_utf8_lossy(&direct_two.stderr)
+    );
+    let wrap_two_out = partup_bin()
+        .args(["info", wrap_two.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        wrap_two_out.status.success(),
+        "wrapper two-body info failed: {}",
+        String::from_utf8_lossy(&wrap_two_out.stderr)
+    );
+    let dtj: Value = serde_json::from_slice(&direct_two.stdout).unwrap();
+    let wtj: Value = serde_json::from_slice(&wrap_two_out.stdout).unwrap();
+    assert_eq!(dtj["solids"], 2);
+    assert_eq!(dtj["topology"]["solids"], 2);
+    assert_eq!(dtj["topology"]["shells"], 2);
+    assert_eq!(dtj["topology"]["voids"], 0);
+    assert_eq!(dtj["topology"]["genus"], 1);
+    assert_eq!(dtj["topology"], wtj["topology"]);
+    assert!(
+        (dtj["volume_mm3"].as_f64().unwrap() - wtj["volume_mm3"].as_f64().unwrap()).abs() < 1e-4
+    );
+
+    // (b) Hollow shelled box (enclosed void cavity): solids == 1, voids == 1, shells == 2.
+    let mut hollow_tris = box_tris([0.0, 0.0, 0.0], [20.0, 20.0, 20.0]);
+    hollow_tris.extend(invert_tris(&box_tris([2.0, 2.0, 2.0], [18.0, 18.0, 18.0])));
+    let hollow_bytes = encode_raw_binary_stl(&hollow_tris);
+    let hollow_stl = dir.path().join("hollow.stl");
+    fs::write(&hollow_stl, &hollow_bytes).unwrap();
+    let wrap_hollow = dir.write(
+        "wrap_hollow.part",
+        "partdown 2\npart \"WrapHollow\" {\n  s = import(\"hollow.stl\")\n}\n",
+    );
+
+    let dh = partup_bin()
+        .args(["info", hollow_stl.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        dh.status.success(),
+        "direct hollow info failed: {}",
+        String::from_utf8_lossy(&dh.stderr)
+    );
+    let wh = partup_bin()
+        .args(["info", wrap_hollow.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        wh.status.success(),
+        "wrapper hollow info failed: {}",
+        String::from_utf8_lossy(&wh.stderr)
+    );
+    let dhj: Value = serde_json::from_slice(&dh.stdout).unwrap();
+    let whj: Value = serde_json::from_slice(&wh.stdout).unwrap();
+    assert_eq!(dhj["solids"], 1);
+    assert_eq!(dhj["topology"]["solids"], 1);
+    assert_eq!(dhj["topology"]["voids"], 1);
+    assert_eq!(dhj["topology"]["shells"], 2);
+    assert_eq!(dhj["topology"], whj["topology"]);
+    let expected_hollow_vol = 20.0_f64.powi(3) - 16.0_f64.powi(3);
+    assert!((dhj["volume_mm3"].as_f64().unwrap() - expected_hollow_vol).abs() < 1e-3);
+    assert!((whj["volume_mm3"].as_f64().unwrap() - expected_hollow_vol).abs() < 1e-3);
+
+    // (c) Unenclosed inside-out box (single AND paired with a larger positive box) is rejected.
+    let inv_single =
+        encode_raw_binary_stl(&invert_tris(&box_tris([0.0, 0.0, 0.0], [10.0, 10.0, 10.0])));
+    let inv_err = partup::load_stl(&inv_single, "inv_single")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        inv_err.contains("inside out"),
+        "expected inside-out rejection for single box: {inv_err}"
+    );
+
+    let mut mixed_inv = box_tris([0.0, 0.0, 0.0], [20.0, 20.0, 20.0]);
+    mixed_inv.extend(invert_tris(&box_tris([40.0, 0.0, 0.0], [45.0, 5.0, 5.0])));
+    let mixed_inv_bytes = encode_raw_binary_stl(&mixed_inv);
+    let mixed_err = partup::load_stl(&mixed_inv_bytes, "mixed_inv")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        mixed_err.contains("inside out"),
+        "expected inside-out rejection for unenclosed disjoint inverted box: {mixed_err}"
+    );
+}
+
+#[test]
+fn open_stl_axis_symmetric_rejection_and_truthful_audit() {
+    let dir = TempDir::new("stl_open_audit");
+    let full = box_tris([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
+
+    // Missing one triangle on +Z (idx 0), +Y (idx 4), and +X (idx 8) must ALL be rejected
+    // symmetrically by load_stl (no silent voxel fabrication on missing ±X or ±Z walls!),
+    // AND `partup audit` must return a structured AuditReport with `open_mesh_edges`.
+    for (axis_label, drop_idx) in [("plus_z", 0usize), ("plus_y", 4usize), ("plus_x", 8usize)] {
+        let open_tris: Vec<_> = full
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != drop_idx)
+            .map(|(_, &t)| t)
+            .collect();
+        let bytes = encode_raw_binary_stl(&open_tris);
+
+        // load_stl must fail on every axis!
+        assert!(
+            partup::load_stl(&bytes, axis_label).is_err(),
+            "open STL missing {axis_label} triangle must fail load_stl"
+        );
+
+        let path = dir.path().join(format!("open_{axis_label}.stl"));
+        fs::write(&path, &bytes).unwrap();
+
+        // `partup audit` without --strict exits 0 with passed: false, solid_valid: false, open_mesh_edges.
+        let aud = partup_bin()
+            .args(["audit", path.to_str().unwrap(), "--json"])
+            .output()
+            .unwrap();
+        assert!(
+            aud.status.success(),
+            "audit {axis_label} without --strict should exit 0: {}",
+            String::from_utf8_lossy(&aud.stderr)
+        );
+        let aj: Value = serde_json::from_slice(&aud.stdout).unwrap();
+        assert_eq!(aj["ok"], true);
+        assert_eq!(aj["passed"], false, "{axis_label}: {aj}");
+        assert_eq!(aj["solid_valid"], false, "{axis_label}: {aj}");
+        assert!(
+            aj["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w["code"] == "open_mesh_edges"),
+            "expected open_mesh_edges warning for {axis_label}: {aj}"
+        );
+
+        // `partup audit --strict` exits 1 with E_AUDIT.
+        let strict = partup_bin()
+            .args(["audit", path.to_str().unwrap(), "--strict", "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(strict.status.code(), Some(1), "{axis_label} --strict");
+        let sj: Value = serde_json::from_slice(&strict.stdout).unwrap();
+        assert_eq!(sj["ok"], false);
+        assert_eq!(sj["errors"][0]["code"], "E_AUDIT");
+    }
+
+    // Closed non-manifold pinch edge (two cubes sharing edge x=10,y=10,z=0..10):
+    // even if voxel reconstruction succeeds, `partup audit --strict` MUST NOT falsely pass.
+    let mut pinch_tris = box_tris([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
+    pinch_tris.extend(box_tris([10.0, 10.0, 0.0], [20.0, 20.0, 10.0]));
+    let pinch_bytes = encode_raw_binary_stl(&pinch_tris);
+    let pinch_path = dir.path().join("pinch.stl");
+    fs::write(&pinch_path, &pinch_bytes).unwrap();
+
+    let pinch_audit = partup_bin()
+        .args(["audit", pinch_path.to_str().unwrap(), "--strict", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        pinch_audit.status.code(),
+        Some(1),
+        "non-manifold pinch STL must fail audit --strict: {}",
+        String::from_utf8_lossy(&pinch_audit.stdout)
+    );
+    let pj: Value = serde_json::from_slice(&pinch_audit.stdout).unwrap();
+    assert_eq!(pj["solid_valid"], false);
+    assert_eq!(pj["passed"], false);
+    assert!(
+        pj["warnings"].as_array().unwrap().iter().any(|w| {
+            matches!(
+                w["code"].as_str(),
+                Some("non_manifold_mesh_edges" | "non_manifold_mesh_vertices" | "solid_invalid")
+            )
+        }),
+        "expected non-manifold or solid_invalid warning: {pj}"
+    );
 }

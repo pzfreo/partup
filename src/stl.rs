@@ -61,36 +61,53 @@ pub(crate) fn resolve_max_stl_triangles(explicit: Option<usize>) -> Result<usize
     }
 }
 
-fn is_ascii_stl_candidate(bytes: &[u8]) -> bool {
-    if bytes.contains(&0) {
-        return false;
-    }
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return false;
+fn as_ascii_stl(bytes: &[u8], exact_binary: bool) -> Option<&str> {
+    // 1. O(1) prefix check: skip optional UTF-8 BOM and ASCII whitespace, then require
+    //    case-insensitive "solid" followed by EOF or ASCII whitespace.
+    let mut start = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        3
+    } else {
+        0
     };
-    let trimmed = text.trim_start_matches('\u{feff}').trim_start();
-    let Some(rest) = trimmed
-        .get(..5)
-        .filter(|prefix| prefix.eq_ignore_ascii_case("solid"))
-        .map(|_| &trimmed[5..])
-    else {
-        return false;
-    };
-    if !rest.is_empty() && !rest.starts_with(|c: char| c.is_ascii_whitespace()) {
-        return false;
+    while start < bytes.len() && bytes[start].is_ascii_whitespace() {
+        start += 1;
     }
-    // Verify the first non-empty line after the `solid` header starts with an ASCII STL
-    // keyword (`facet` or `endsolid`) so truncated binary STLs whose 80-byte header
-    // happens to begin with `"solid "` are still classified as binary.
-    for line in rest.split(['\n', '\r']).skip(1) {
-        let t = line.trim();
-        if t.is_empty() {
-            continue;
+    let after = bytes.get(start..)?;
+    if after.len() < 5 || !after[..5].eq_ignore_ascii_case(b"solid") {
+        return None;
+    }
+    if after.len() > 5 && !after[5].is_ascii_whitespace() {
+        return None;
+    }
+
+    // 2. Reject any NUL or non-whitespace C0/DEL control byte, or invalid UTF-8.
+    if bytes
+        .iter()
+        .any(|&b| (b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r')) || b == 0x7F)
+    {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+
+    // 3. Disambiguate against binary STLs that happen to start with "solid ".
+    if exact_binary {
+        let rest = &text[start + 5..];
+        for line in rest.split(['\n', '\r']).skip(1) {
+            let t = line.trim();
+            if t.is_empty() {
+                continue;
+            }
+            let kw = t.split_ascii_whitespace().next().unwrap_or("");
+            return (kw.eq_ignore_ascii_case("facet") || kw.eq_ignore_ascii_case("endsolid"))
+                .then_some(text);
         }
-        let kw = t.split_ascii_whitespace().next().unwrap_or("");
-        return kw.eq_ignore_ascii_case("facet") || kw.eq_ignore_ascii_case("endsolid");
+        return None;
     }
-    false
+    if bytes.len() < 80 || text.contains(['\n', '\r']) {
+        Some(text)
+    } else {
+        None
+    }
 }
 
 fn check_triangle_count(count: usize, max_triangles: usize) -> Result<()> {
@@ -346,12 +363,7 @@ pub(crate) fn parse_stl_facets(bytes: &[u8], max_triangles: usize) -> Result<Vec
     } else {
         false
     };
-    if exact_binary && !is_ascii_stl_candidate(bytes) {
-        return parse_binary_stl(bytes, max_triangles);
-    }
-    if is_ascii_stl_candidate(bytes) {
-        let text =
-            std::str::from_utf8(bytes).map_err(|_| Error::io("ASCII STL is not valid UTF-8"))?;
+    if let Some(text) = as_ascii_stl(bytes, exact_binary) {
         return parse_ascii_stl(text, max_triangles);
     }
     parse_binary_stl(bytes, max_triangles)
@@ -366,6 +378,7 @@ pub struct LoadedStl {
     faces: usize,
     triangles: usize,
     warnings: Vec<String>,
+    raw_defects: Vec<crate::AuditWarning>,
     solid: Brep,
 }
 
@@ -396,7 +409,7 @@ pub fn load_stl_with_options(
 ) -> Result<LoadedStl> {
     let facets = parse_stl_facets(bytes, options.max_triangles)?;
     let triangles = facets.len();
-    let (solid, warnings) = crate::step::mesh_brep_from_facets(&facets)?;
+    let (solid, warnings, raw_defects) = crate::step::mesh_brep_from_facets(&facets)?;
     let measurements = crate::inspect::brep_measurements(&solid)?;
     let faces = solid.face_count();
     Ok(LoadedStl {
@@ -405,8 +418,48 @@ pub fn load_stl_with_options(
         faces,
         triangles,
         warnings,
+        raw_defects,
         solid,
     })
+}
+
+/// Audit a binary or ASCII STL payload directly, returning a structured [`AuditReport`]
+/// even when the mesh is open, non-manifold, or inside-out and cannot form a closed solid.
+pub fn audit_stl(bytes: &[u8], options: &AuditOptions) -> Result<AuditReport> {
+    let max_triangles = resolve_max_stl_triangles(None)?;
+    audit_stl_with_options(bytes, &StlLoadOptions { max_triangles }, options)
+}
+
+/// Audit a binary or ASCII STL payload directly with explicit [`StlLoadOptions`]
+/// and [`AuditOptions`].
+pub fn audit_stl_with_options(
+    bytes: &[u8],
+    load_options: &StlLoadOptions,
+    audit_options: &AuditOptions,
+) -> Result<AuditReport> {
+    let facets = parse_stl_facets(bytes, load_options.max_triangles)?;
+    match crate::step::mesh_brep_direct_only(&facets) {
+        Ok(solid) => Ok(crate::audit::audit_brep_with_lazy_step(
+            &solid,
+            None,
+            None,
+            || None,
+            false,
+            audit_options,
+        )),
+        Err(direct_err) => {
+            let warnings = crate::audit::analyze_raw_facets_warnings(&facets, Some(&direct_err));
+            Ok(AuditReport {
+                passed: false,
+                solid_valid: false,
+                solids: 0,
+                faces: facets.len(),
+                topology: TopologySummary::default(),
+                min_wall: None,
+                warnings,
+            })
+        }
+    }
 }
 
 impl LoadedStl {
@@ -428,6 +481,17 @@ impl LoadedStl {
 
     pub fn warnings(&self) -> &[String] {
         &self.warnings
+    }
+
+    /// Approximate in-memory heap footprint of the loaded B-rep solid in bytes.
+    pub fn approx_heap_bytes(&self) -> usize {
+        let faces = self.solid.face_ids().count();
+        let edges = self.solid.edge_ids().count();
+        let verts = self.solid.vertex_ids().count();
+        faces
+            .saturating_mul(1024)
+            .saturating_add(edges.saturating_mul(256))
+            .saturating_add(verts.saturating_mul(128))
     }
 
     /// Tessellate once for repeated views of this solid.
@@ -487,7 +551,20 @@ impl LoadedStl {
 
     /// Audit the loaded STL B-rep solid for validity, thin walls, slivers, and mesh gaps.
     pub fn audit(&self, options: &AuditOptions) -> AuditReport {
-        crate::audit::audit_brep_with_lazy_step(&self.solid, None, None, || None, false, options)
+        let mut rep = crate::audit::audit_brep_with_lazy_step(
+            &self.solid,
+            None,
+            None,
+            || None,
+            false,
+            options,
+        );
+        if !self.raw_defects.is_empty() {
+            rep.warnings.extend(self.raw_defects.iter().cloned());
+            rep.solid_valid = false;
+            rep.passed = false;
+        }
+        rep
     }
 
     pub(crate) fn solid(&self) -> &Brep {
@@ -1039,6 +1116,36 @@ mod tests {
         assert!(
             bad_asc_err.contains("expected 3 vertices"),
             "unexpected bad ascii error: {bad_asc_err}"
+        );
+
+        // Truncated/malformed ASCII STL hits ASCII parser diagnostics rather than binary byte-length error.
+        let unclosed_asc = b"solid foo\n";
+        let unclosed_err = parse_stl_facets(unclosed_asc, DEFAULT_MAX_STL_TRIANGLES)
+            .unwrap_err()
+            .message()
+            .to_owned();
+        assert!(
+            unclosed_err.contains("ASCII STL"),
+            "expected ASCII STL error for 'solid foo\\n', got: {unclosed_err}"
+        );
+
+        let bogus_line_asc = b"solid foo\n  bogus_keyword 1 2 3\nendsolid foo\n";
+        let bogus_err = parse_stl_facets(bogus_line_asc, DEFAULT_MAX_STL_TRIANGLES)
+            .unwrap_err()
+            .message()
+            .to_owned();
+        assert!(
+            bogus_err.contains("ASCII STL at line 2"),
+            "expected ASCII line-2 error, got: {bogus_err}"
+        );
+
+        // approx_heap_bytes scales with B-rep topology rather than raw binary bytes.
+        let loaded = load_stl(&bin, "tet").unwrap();
+        assert!(
+            loaded.approx_heap_bytes() >= loaded.faces() * 1024,
+            "approx_heap_bytes {} too small for {} faces",
+            loaded.approx_heap_bytes(),
+            loaded.faces()
         );
     }
 }

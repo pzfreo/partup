@@ -609,7 +609,7 @@ fn execute_watch_cycle(
             let rendered = if is_stl_path(&o.input) {
                 let bytes = read_stl_file(&o.input, o.max_import_bytes)?;
                 let loaded = crate::load_stl_cli(&bytes, name, o.max_triangles)
-                    .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?;
+                    .map_err(|e| diagnostic(&o.input, crate::stl_error_code(&e), e))?;
                 warnings.extend(loaded.warnings().iter().cloned());
                 loaded
                     .render_png_report(&ro)

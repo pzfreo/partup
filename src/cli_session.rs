@@ -14,7 +14,7 @@ use crate::{
     DiffView, LoadedInput, MassInfo, canonical_target, cli_audit, cli_docs, diagnostics,
     diff_payload_json, insert_mass_json, inspect_payload_json, is_step_path, is_stl_path,
     load_stl_cli, mass_from_assembly, mass_from_model, output, read_step_file, read_stl_file,
-    verify_exported_step,
+    stl_error_code, verify_exported_step,
 };
 use base64::Engine as _;
 use partup::ir::Measurements;
@@ -517,12 +517,12 @@ impl SessionEngine {
         let name = canon.file_stem().and_then(|s| s.to_str()).unwrap_or("stl");
         let loaded = Arc::new(
             load_stl_cli(&bytes, name, self.max_stl_triangles)
-                .map_err(|e| diagnostics::diagnostic(path, "E_MODEL", e))?,
+                .map_err(|e| diagnostics::diagnostic(path, stl_error_code(&e), e))?,
         );
         for w in loaded.warnings() {
             warnings.push(w.clone());
         }
-        let approx_bytes = bytes.len().saturating_mul(2).max(4096);
+        let approx_bytes = loaded.approx_heap_bytes().max(bytes.len()).max(4096);
         self.insert_cached_asset(
             canon,
             len,

@@ -55,8 +55,8 @@ pub use heal::{
 pub use parser::{DocumentHeader, DocumentKind, LanguageVersion, document_header, parse};
 pub use step::{UuidPolicy, export_ap242, export_ap242_with_uuids, export_step};
 pub use stl::{
-    DEFAULT_MAX_STL_TRIANGLES, LoadedStl, StlExport, StlLoadOptions, StlOptions, load_stl,
-    load_stl_with_options,
+    DEFAULT_MAX_STL_TRIANGLES, LoadedStl, StlExport, StlLoadOptions, StlOptions, audit_stl,
+    audit_stl_with_options, load_stl, load_stl_with_options,
 };
 #[cfg(feature = "ap242")]
 mod ap242;

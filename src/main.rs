@@ -3077,6 +3077,13 @@ pub(crate) fn read_stl_file(
     read_cad_file(path, "STL", max_import_bytes)
 }
 
+pub(crate) fn stl_error_code(e: &partup::Error) -> &'static str {
+    match e.kind() {
+        partup::ErrorKind::Usage => "E_USAGE",
+        _ => "E_MODEL",
+    }
+}
+
 pub(crate) fn load_stl_cli(
     bytes: &[u8],
     name: &str,
@@ -3091,6 +3098,23 @@ pub(crate) fn load_stl_cli(
             },
         ),
         None => partup::load_stl(bytes, name),
+    }
+}
+
+fn audit_stl_cli(
+    bytes: &[u8],
+    max_triangles: Option<usize>,
+    audit_options: &partup::AuditOptions,
+) -> partup::Result<partup::AuditReport> {
+    match max_triangles {
+        Some(limit) => partup::audit_stl_with_options(
+            bytes,
+            &partup::StlLoadOptions {
+                max_triangles: limit,
+            },
+            audit_options,
+        ),
+        None => partup::audit_stl(bytes, audit_options),
     }
 }
 
@@ -3135,7 +3159,7 @@ fn load_any(
         let bytes = read_stl_file(path, compile_opts.max_import_bytes)?;
         let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("stl");
         let loaded = load_stl_cli(&bytes, name, compile_opts.max_stl_triangles)
-            .map_err(|e| diagnostic(path, "E_MODEL", e))?;
+            .map_err(|e| diagnostic(path, stl_error_code(&e), e))?;
         for w in loaded.warnings() {
             emit_warn(w);
         }
@@ -3287,7 +3311,29 @@ fn run(o: &Options) -> Result<bool, Failure> {
     }
     if o.cmd == "audit" {
         let mut load_warnings = Vec::new();
-        if is_step_path(&o.input) || is_stl_path(&o.input) {
+        if is_stl_path(&o.input) {
+            let ao = audit_options_from(o, false);
+            let bytes = read_stl_file(&o.input, o.max_import_bytes)?;
+            let name = o
+                .input
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("stl");
+            let report = audit_stl_cli(&bytes, o.max_triangles, &ao)
+                .map_err(|e| diagnostic(&o.input, stl_error_code(&e), e))?;
+            return Ok(cli_audit::print_audit(&cli_audit::AuditView {
+                file: &o.input,
+                name,
+                report: &report,
+                checks: &[],
+                source: None,
+                load_warnings: &load_warnings,
+                strict: o.strict,
+                as_json: o.json,
+                compact: o.compact,
+            }));
+        }
+        if is_step_path(&o.input) {
             let ao = audit_options_from(o, false);
             let loaded = load_any(
                 &o.input,
@@ -3818,7 +3864,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 .and_then(|s| s.to_str())
                 .unwrap_or("stl");
             let loaded = load_stl_cli(&bytes, stl_name, o.max_triangles)
-                .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?;
+                .map_err(|e| diagnostic(&o.input, stl_error_code(&e), e))?;
             for w in loaded.warnings() {
                 warn(w);
             }
