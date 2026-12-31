@@ -93,7 +93,7 @@ pub struct WallMeasurement {
 pub struct SolidTopology {
     /// Topological genus (handle / through-tunnel count across closed shells of this solid).
     pub genus: usize,
-    /// Number of internal cavity shells (`shells.len().saturating_sub(1)`).
+    /// Number of internal cavity shells belonging to this solid.
     pub voids: usize,
     /// Number of faces belonging to this solid.
     pub faces: usize,
@@ -404,6 +404,43 @@ fn shell_genus_mesh(brep: &Brep, shell_id: ShellId, cached_mesh: Option<&mesh::M
     }
 }
 
+/// Count exterior solid bodies in `brep`.
+///
+/// In `springrep`, each `topo::Solid` stores its `solid.outer` exterior boundary
+/// shells first and any interior cavity (void) shells after them (`solid.shells[solid.outer..]`).
+/// When two pieces touch along a shared edge or vertex, `springrep` stores both exterior
+/// shells in a single `Solid` with `solid.outer == 2` and zero voids; summing
+/// `solid.outer.min(solid.shells.len())` across all solids counts the true exterior bodies
+/// without misclassifying exterior shells as voids.
+pub(crate) fn outer_solid_count(brep: &Brep) -> usize {
+    brep.solid_ids()
+        .map(|sid| {
+            let solid = brep.solid(sid);
+            solid.outer.min(solid.shells.len())
+        })
+        .sum()
+}
+
+fn shell_bbox_pair(brep: &Brep, shell_id: ShellId) -> Option<[[f64; 3]; 2]> {
+    let mut bb = None;
+    for &fid in &brep.shell(shell_id).faces {
+        merge_bbox(&mut bb, &measure::face_bbox(brep, fid));
+    }
+    bb
+}
+
+fn bbox_contains_pair(outer: [[f64; 3]; 2], inner: [[f64; 3]; 2]) -> bool {
+    const EPS: f64 = 1e-5;
+    (0..3).all(|i| outer[0][i] <= inner[0][i] + EPS && outer[1][i] + EPS >= inner[1][i])
+}
+
+fn bbox_volume_pair(bb: [[f64; 3]; 2]) -> f64 {
+    let dx = (bb[1][0] - bb[0][0]).max(0.0);
+    let dy = (bb[1][1] - bb[0][1]).max(0.0);
+    let dz = (bb[1][2] - bb[0][2]).max(0.0);
+    dx * dy * dz
+}
+
 /// Compute exact Euler-Poincaré topology (`genus`, `voids`, `shells`, `per_solid`) for a B-rep.
 pub fn topology_of(brep: &Brep) -> TopologySummary {
     topology_of_with_mesh(brep, None)
@@ -414,27 +451,82 @@ fn topology_of_with_mesh(brep: &Brep, cached_mesh: Option<&mesh::Mesh>) -> Topol
     let mut total_genus = 0usize;
     let mut total_voids = 0usize;
     let mut total_shells = 0usize;
+    let mut has_solids = false;
     for sid in brep.solid_ids() {
+        has_solids = true;
         let solid = brep.solid(sid);
-        let voids = solid.shells.len().saturating_sub(1);
+        let n_outer = solid.outer.min(solid.shells.len());
+        let (outer_shells, void_shells) = solid.shells.split_at(n_outer);
         total_shells += solid.shells.len();
-        let mut solid_faces = 0usize;
-        let mut solid_genus = 0usize;
-        for &sh_id in &solid.shells {
-            solid_faces += brep.shell(sh_id).faces.len();
-            let g = shell_genus_brep(brep, sh_id)
-                .unwrap_or_else(|| shell_genus_mesh(brep, sh_id, cached_mesh));
-            solid_genus += g;
+        total_voids += void_shells.len();
+
+        let shell_genus = |sh_id: ShellId| {
+            shell_genus_brep(brep, sh_id)
+                .unwrap_or_else(|| shell_genus_mesh(brep, sh_id, cached_mesh))
+        };
+
+        if n_outer == 1 {
+            let mut solid_faces = 0usize;
+            let mut solid_genus = 0usize;
+            for &sh_id in &solid.shells {
+                solid_faces += brep.shell(sh_id).faces.len();
+                solid_genus += shell_genus(sh_id);
+            }
+            total_genus += solid_genus;
+            per_solid.push(SolidTopology {
+                genus: solid_genus,
+                voids: void_shells.len(),
+                faces: solid_faces,
+            });
+        } else if n_outer > 1 {
+            let mut entries: Vec<SolidTopology> = outer_shells
+                .iter()
+                .map(|&sh_id| {
+                    let g = shell_genus(sh_id);
+                    total_genus += g;
+                    SolidTopology {
+                        genus: g,
+                        voids: 0,
+                        faces: brep.shell(sh_id).faces.len(),
+                    }
+                })
+                .collect();
+            if !void_shells.is_empty() {
+                let outer_bbs: Vec<Option<[[f64; 3]; 2]>> = outer_shells
+                    .iter()
+                    .map(|&sh_id| shell_bbox_pair(brep, sh_id))
+                    .collect();
+                for &v_sh in void_shells {
+                    let v_bb = shell_bbox_pair(brep, v_sh);
+                    let host = v_bb
+                        .and_then(|vbb| {
+                            outer_bbs
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(k, obb)| {
+                                    let obb = (*obb)?;
+                                    bbox_contains_pair(obb, vbb)
+                                        .then_some((k, bbox_volume_pair(obb)))
+                                })
+                                .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
+                                .map(|(k, _)| k)
+                        })
+                        .unwrap_or(0);
+                    let g = shell_genus(v_sh);
+                    total_genus += g;
+                    entries[host].genus += g;
+                    entries[host].voids += 1;
+                    entries[host].faces += brep.shell(v_sh).faces.len();
+                }
+            }
+            per_solid.extend(entries);
+        } else {
+            for &v_sh in void_shells {
+                total_genus += shell_genus(v_sh);
+            }
         }
-        total_genus += solid_genus;
-        total_voids += voids;
-        per_solid.push(SolidTopology {
-            genus: solid_genus,
-            voids,
-            faces: solid_faces,
-        });
     }
-    if per_solid.is_empty() {
+    if !has_solids {
         total_shells = brep.shell_ids().count();
     }
     TopologySummary {
@@ -2272,7 +2364,8 @@ where
     F: FnOnce() -> Option<Vec<u8>>,
 {
     let mut warnings = Vec::new();
-    let solids = brep.solid_ids().count();
+    let raw_solids = brep.solid_ids().count();
+    let solids = outer_solid_count(brep);
     let face_ids: Vec<FaceId> = brep.face_ids().collect();
     let faces = face_ids.len();
     let face_index: BTreeMap<FaceId, usize> = face_ids
@@ -2305,7 +2398,7 @@ where
         depth: f64,
     }
     let (located_issues, crossing_records): (Vec<LocatedCheckIssue>, Vec<CrossingRecord>) =
-        if solids <= 1 {
+        if raw_solids <= 1 {
             let issues: Vec<LocatedCheckIssue> = check::check(brep)
                 .into_iter()
                 .map(|issue| {
@@ -2330,9 +2423,9 @@ where
             // crossing and boundary-meeting scan with no inter-shell touching exemption
             // (`b.face(a).shell == b.face(b).shell`), so `self_crossings` is guaranteed
             // empty. Still run `self_crossings` when `issues` is non-empty (structure
-            // errors short-circuit `check`'s crossing pass), when `solids == 0`, or when
-            // the solid has void shells (`shell_ids().count() != 1`).
-            let recs = if solids == 1 && issues.is_empty() && brep.shell_ids().count() == 1 {
+            // errors short-circuit `check`'s crossing pass), when `raw_solids == 0`, or when
+            // the solid has extra shells (`shell_ids().count() != 1`).
+            let recs = if raw_solids == 1 && issues.is_empty() && brep.shell_ids().count() == 1 {
                 Vec::new()
             } else {
                 check::self_crossings(brep)
@@ -2357,7 +2450,7 @@ where
                     .collect()
             };
             (issues, recs)
-        } else if brep.shell_ids().count() == solids
+        } else if brep.shell_ids().count() == raw_solids
             && brep
                 .solid_ids()
                 .all(|sid| brep.solid(sid).shells.len() == 1)
@@ -3379,5 +3472,53 @@ mod tests {
         );
         #[cfg(not(any(feature = "ap242", feature = "survey")))]
         let _ = rep_gap;
+    }
+
+    #[test]
+    fn topology_distinguishes_outer_shells_voids_and_empty_brep() {
+        // 1. Empty B-rep: 0 solids, 0 voids, 0 shells.
+        let empty = Brep::default();
+        assert_eq!(outer_solid_count(&empty), 0);
+        let t_empty = topology_of(&empty);
+        assert_eq!(t_empty.solids, 0);
+        assert_eq!(t_empty.voids, 0);
+        assert_eq!(t_empty.shells, 0);
+        assert!(t_empty.per_solid.is_empty());
+
+        // 2. Edge-touching boxes: springrep packs both outer shells into one Solid (`outer == 2`),
+        //    which must count as 2 exterior solids and 0 voids (never 1 solid, 1 void).
+        let touch = compile(
+            &parse(
+                r#"partdown 2 part "EdgeTouch" {
+                    sketch a on xy { r = rect(10, 10) }
+                    one = extrude(a, 10)
+                    sketch b on xy { r = move(rect(10, 10), by: [10, 10]) }
+                    two = extrude(b, 10)
+                }"#,
+            )
+            .unwrap(),
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(outer_solid_count(touch.solid()), 2);
+        let t_touch = touch.topology();
+        assert_eq!(t_touch.solids, 2);
+        assert_eq!(t_touch.voids, 0);
+        assert_eq!(t_touch.shells, 2);
+        assert_eq!(
+            t_touch.per_solid,
+            vec![
+                SolidTopology {
+                    genus: 0,
+                    voids: 0,
+                    faces: 6,
+                },
+                SolidTopology {
+                    genus: 0,
+                    voids: 0,
+                    faces: 6,
+                },
+            ]
+        );
     }
 }

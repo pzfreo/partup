@@ -3,8 +3,6 @@ on:
   push:
     branches: [main]
     tags: ['v*']
-  release:
-    types: [published]
   pull_request:
     paths:
       - 'src/**'
@@ -16,6 +14,7 @@ on:
       - 'pyproject.toml'
       - 'LICENSE'
       - 'tools/test_wheel.py'
+      - 'tools/extract_changelog.py'
       - '.github/workflows/wheels.yml'
   workflow_dispatch:
     inputs:
@@ -38,7 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON((github.event_name == 'workflow_dispatch' || github.event_name == 'release' || startsWith(github.ref, 'refs/tags/')) && '[{"os":"ubuntu-latest","target":"x86_64","manylinux":"2_28","test":true},{"os":"ubuntu-24.04-arm","target":"aarch64","manylinux":"2_28","test":true},{"os":"macos-latest","target":"aarch64-apple-darwin","manylinux":"off","test":true},{"os":"macos-latest","target":"x86_64-apple-darwin","manylinux":"off","test":false},{"os":"windows-latest","target":"x64","manylinux":"off","test":true}]' || '[{"os":"ubuntu-latest","target":"x86_64","manylinux":"2_28","test":true}]') }}
+        include: ${{ fromJSON((github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')) && '[{"os":"ubuntu-latest","target":"x86_64","manylinux":"2_28","test":true},{"os":"ubuntu-24.04-arm","target":"aarch64","manylinux":"2_28","test":true},{"os":"macos-latest","target":"aarch64-apple-darwin","manylinux":"off","test":true},{"os":"macos-latest","target":"x86_64-apple-darwin","manylinux":"off","test":false},{"os":"windows-latest","target":"x64","manylinux":"off","test":true}]' || '[{"os":"ubuntu-latest","target":"x86_64","manylinux":"2_28","test":true}]') }}
     runs-on: ${{ matrix.os }}
     env:
       CARGO_BUILD_JOBS: 2
@@ -52,7 +51,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Verify release tag matches Cargo.toml version
-        if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: python
         run: |
           import os, tomllib
@@ -62,6 +61,16 @@ jobs:
               actual = tomllib.load(f)["package"]["version"]
           assert actual == expected, f"tag {tag!r} does not match Cargo.toml version {actual!r}"
           print(f"Verified tag {tag} == Cargo.toml {actual}")
+      - name: Verify CHANGELOG.md section exists for release tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: python
+        run: |
+          import os, subprocess, sys
+          subprocess.run(
+              [sys.executable, "tools/extract_changelog.py", os.environ["GITHUB_REF_NAME"]],
+              check=True,
+              stdout=subprocess.DEVNULL,
+          )
       - name: Build wheel with maturin
         uses: PyO3/maturin-action@v1
         with:
@@ -92,6 +101,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Verify CHANGELOG.md section exists for release tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: python
+        run: |
+          import os, subprocess, sys
+          subprocess.run(
+              [sys.executable, "tools/extract_changelog.py", os.environ["GITHUB_REF_NAME"]],
+              check=True,
+              stdout=subprocess.DEVNULL,
+          )
       - name: Build sdist with maturin
         uses: PyO3/maturin-action@v1
         with:
@@ -111,7 +130,6 @@ jobs:
     name: Publish to PyPI
     needs: [wheel, sdist]
     if: >-
-      github.event_name == 'release' ||
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
       (github.event_name == 'workflow_dispatch' && inputs.publish == 'pypi')
     runs-on: ubuntu-latest
@@ -154,3 +172,51 @@ jobs:
         with:
           repository-url: https://test.pypi.org/legacy/
           skip-existing: true
+
+  github-release:
+    name: GitHub Release
+    needs: [wheel, sdist]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Extract release notes from CHANGELOG.md
+        shell: bash
+        run: python3 tools/extract_changelog.py "$GITHUB_REF_NAME" > release_notes.md
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: partup-*
+          merge-multiple: true
+          path: dist
+      - name: Verify release distributions exist
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -lh dist
+          compgen -G "dist/*.whl" > /dev/null
+          compgen -G "dist/*.tar.gz" > /dev/null
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" \
+              --title "PartUp $GITHUB_REF_NAME" \
+              --notes-file release_notes.md \
+              --draft=false
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* \
+              --title "PartUp $GITHUB_REF_NAME" \
+              --notes-file release_notes.md \
+              --verify-tag
+          fi

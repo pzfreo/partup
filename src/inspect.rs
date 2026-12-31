@@ -51,7 +51,7 @@ fn brep_measurements(solid: &Brep) -> Result<crate::ir::Measurements> {
     if !bmin.iter().all(|v| v.is_finite()) || !bmax.iter().all(|v| v.is_finite()) {
         return Err(Error::model("invalid or non-closed B-rep geometry"));
     }
-    let solids = solid.solid_ids().count();
+    let solids = crate::audit::outer_solid_count(solid);
     let mass = measure::mass_properties(solid);
     let raw_centroid = arr(mass.centre);
     let (volume, centroid) =

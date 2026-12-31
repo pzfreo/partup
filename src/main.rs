@@ -3124,10 +3124,9 @@ pub(crate) fn audit_options_from(o: &Options, is_assembly: bool) -> partup::Audi
 
 pub(crate) fn verify_exported_step(
     path: &Path,
-    step_bytes: &[u8],
-    name: &str,
+    result: partup::Result<(bool, partup::AuditReport, Option<partup::HealMetrics>)>,
 ) -> (bool, Option<partup::AuditReport>, Vec<serde_json::Value>) {
-    let (clean, report, _) = match partup::verify_step_roundtrip(step_bytes, name) {
+    let (clean, report, _) = match result {
         Ok(res) => res,
         Err(e) => {
             return (
@@ -4088,8 +4087,10 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 }
                 if o.verify {
                     let target_path = o.output.as_deref().unwrap_or(&o.input);
-                    let (ok, rep, errs) =
-                        verify_exported_step(target_path, step_data.as_bytes(), &a.name);
+                    let (ok, rep, errs) = verify_exported_step(
+                        target_path,
+                        a.verify_step_roundtrip(step_data.as_bytes()),
+                    );
                     valid_step = Some(ok);
                     verify_errors = errs;
                     audit_report = if o.audit {
@@ -4334,8 +4335,10 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 }
                 if o.verify {
                     let target_path = o.output.as_deref().unwrap_or(&o.input);
-                    let (ok, rep, errs) =
-                        verify_exported_step(target_path, data.as_bytes(), &model.name);
+                    let (ok, rep, errs) = verify_exported_step(
+                        target_path,
+                        compiled.verify_step_roundtrip(data.as_bytes()),
+                    );
                     valid_step = Some(ok);
                     verify_errors = errs;
                     audit_report = if o.audit {

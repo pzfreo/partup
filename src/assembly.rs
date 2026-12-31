@@ -573,6 +573,12 @@ impl Assembly {
         }
         report
     }
+    pub fn verify_step_roundtrip(
+        &self,
+        bytes: &[u8],
+    ) -> Result<(bool, crate::AuditReport, Option<crate::HealMetrics>)> {
+        crate::heal::verify_brep_step_roundtrip(&self.solid, bytes, &self.name)
+    }
     pub(crate) fn solid(&self) -> &Brep {
         &self.solid
     }
@@ -2942,7 +2948,7 @@ fn compile_assembly_inner(
         bbox_max: arr(bb.max),
         volume: mass.volume,
         centroid: arr(mass.centre),
-        solids: solid.solid_ids().count(),
+        solids: crate::audit::outer_solid_count(&solid),
         diameters: vec![],
     };
     if !mass.volume.is_finite() || mass.volume <= 0. {
