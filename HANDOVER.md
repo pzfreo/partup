@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.31
+
+Patch release from main through 5840db7. See CHANGELOG.md for `springrep` sync onto `upstream/main@14a5cd5` (`pzfreo/springrep@05910738`), B-spline `PCURVE` refitting and `step_roundtrip_volume_drift` verification (`#310`, PR `#324`), built-solid manifold & topology-parity checks in `--verify` plus outer-shell vs void counting (`#307`, PR `#323`), and automated GitHub Releases on `v*` tags (`#308`, PR `#323`). The 0.3.0 milestone remains separate.
+
 ## Upstream `springrep` sync (`14a5cd5`), PR `#1153`, and `#310` B-spline boss STEP round-trip hardening (post-0.2.30)
 
 - **Upstream `springrep` Bucket A PR (`springcraft-ai/springrep#1153` @ `5908ccc` on `upstream/main@14a5cd5`)**:
