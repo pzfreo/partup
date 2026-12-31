@@ -94,13 +94,19 @@ fn attach(p: &mut PartPmi, index: usize) -> FeatureId {
     attach_many(p, &[index])
 }
 fn attach_many(p: &mut PartPmi, indices: &[usize]) -> FeatureId {
+    let items: Vec<Anchor> = indices
+        .iter()
+        .map(|&i| Anchor::Face(FaceIndex(i)))
+        .collect();
+    if let Some(pos) = p
+        .features
+        .iter()
+        .position(|f| matches!(f, Feature::Items(existing) if *existing == items))
+    {
+        return FeatureId(pos);
+    }
     let id = FeatureId(p.features.len());
-    p.features.push(Feature::Items(
-        indices
-            .iter()
-            .map(|&i| Anchor::Face(FaceIndex(i)))
-            .collect(),
-    ));
+    p.features.push(Feature::Items(items));
     id
 }
 fn parse_iso286_class(class: &str) -> Result<Iso286Class> {
@@ -158,6 +164,31 @@ fn author(m: &Model, part: &Part, doc: &Document) -> Result<PartPmi> {
         size.nominal = Some(mm(fit.diameter)?);
         p.dimensions.push(size);
     }
+    for dev in &m.pmi.size_deviations {
+        let indices = if m.hole.as_ref().is_some_and(|h| h.name == dev.feature) && dev.internal {
+            vec![named(part, doc, &format!("{}.side", dev.feature))?]
+        } else {
+            named_cylinder_faces(part, doc, &dev.feature, dev.diameter, dev.internal)?
+        };
+        let fid = attach_many(&mut p, &indices);
+        if dev.internal {
+            bore_features.entry(dev.feature.clone()).or_insert(fid);
+        }
+        let upper = if dev.plus == 0.0 { 0.0 } else { dev.plus };
+        let lower = if dev.minus == 0.0 { 0.0 } else { -dev.minus };
+        let bounds = Bounds::new(mm(upper)?, mm(lower)?)?;
+        let mut size = Dimension::new(
+            DimensionKind::Size {
+                feature: fid,
+                kind: SizeKind::Diameter,
+                path: None,
+                angle: None,
+            },
+            DimTolerance::Deviations(bounds),
+        );
+        size.nominal = Some(mm(dev.diameter)?);
+        p.dimensions.push(size);
+    }
     if m.pmi.fits.is_empty() && m.pmi.h7.is_some() {
         let name = m
             .hole
@@ -213,6 +244,17 @@ fn author(m: &Model, part: &Part, doc: &Document) -> Result<PartPmi> {
         pos.datums = Some(DatumSystem::new(vec![reference])?);
         p.tolerances.push(pos);
     }
+    for flat in &m.pmi.flatness {
+        let key = match flat.cap {
+            crate::ir::Cap::Top | crate::ir::Cap::End => format!("{}.end", flat.feature),
+            crate::ir::Cap::Bottom | crate::ir::Cap::Start => format!("{}.start", flat.feature),
+        };
+        let fid = attach(&mut p, named(part, doc, &key)?);
+        let mut tol =
+            GeometricTolerance::new(ToleranceKind::Flatness, ToleranceTarget::Feature(fid));
+        tol.magnitude = Some(mm(flat.within)?);
+        p.tolerances.push(tol);
+    }
     Ok(p)
 }
 
@@ -254,7 +296,10 @@ fn label_faces(
         Ok(())
     };
     let mut labels = std::collections::BTreeMap::<usize, Vec<String>>::new();
-    for sweep in m.sweeps().filter(|f| f.motion == crate::ir::Motion::Linear) {
+    for sweep in m
+        .sweeps()
+        .filter(|f| f.op == crate::ir::Boolean::Add && f.motion == crate::ir::Motion::Linear)
+    {
         let cap_roles = if sweep.plane == crate::ir::Plane::Xy {
             [("start", "bottom", 0.), ("end", "top", sweep.height)]
         } else {
@@ -297,7 +342,7 @@ fn label_faces(
     for fit in &m.pmi.fits {
         if m.hole
             .as_ref()
-            .is_some_and(|h| h.name == fit.feature && fit.role == "wall")
+            .is_some_and(|h| h.name == fit.feature && matches!(fit.role.as_str(), "wall" | "walls"))
         {
             continue;
         }
@@ -318,6 +363,30 @@ fn label_faces(
             }
         }
     }
+    for dev in &m.pmi.size_deviations {
+        if m.hole
+            .as_ref()
+            .is_some_and(|h| h.name == dev.feature && matches!(dev.role.as_str(), "wall" | "walls"))
+        {
+            continue;
+        }
+        let indices =
+            named_cylinder_faces(original, source, &dev.feature, dev.diameter, dev.internal)?;
+        let key = format!("{}.{}", dev.feature, dev.role);
+        for i in indices {
+            let face = &part.faces[i];
+            let Surface::Cylinder { radius, .. } = &face.surface else {
+                return Err("expected cylindrical size tolerance face".into());
+            };
+            if face.reversed != dev.internal || (2. * radius - dev.diameter).abs() > 1e-6 {
+                return Err("size tolerance face geometry mismatch".into());
+            }
+            let entry = labels.entry(i).or_default();
+            if !entry.contains(&key) {
+                entry.push(key.clone());
+            }
+        }
+    }
     if let Some(zone) = &m.pmi.position
         && !zone.feature.is_empty()
         && !m.hole.as_ref().is_some_and(|h| h.name == zone.feature)
@@ -325,7 +394,12 @@ fn label_faces(
             .pmi
             .fits
             .iter()
-            .any(|f| f.feature == zone.feature && f.role == "wall")
+            .any(|f| f.feature == zone.feature && matches!(f.role.as_str(), "wall" | "walls"))
+        && !m
+            .pmi
+            .size_deviations
+            .iter()
+            .any(|d| d.feature == zone.feature && matches!(d.role.as_str(), "wall" | "walls"))
     {
         let indices =
             named_cylinder_faces(original, source, &zone.feature, zone.bore_diameter, true)?;

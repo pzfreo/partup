@@ -323,8 +323,11 @@ part "BadSide" {
 "#;
     assert!(build_v3(degenerate).is_err());
 
-    // Plus/minus size tolerance parses cleanly in either argument order and emits an explicit unsupported PMI diagnostic.
-    for order in ["plus: 0.02 mm, minus: 0", "minus: 0.01 mm, plus: 0.02 mm"] {
+    // Plus/minus size tolerance compiles in either argument order (#326) and rejects zero-width bands.
+    for (order, exp_plus, exp_minus) in [
+        ("plus: 0.02 mm, minus: 0", 0.02, 0.0),
+        ("minus: 0.01 mm, plus: 0.02 mm", 0.02, 0.01),
+    ] {
         let plus_minus = format!(
             r#"
   sketch s on xy {{ p = rect(20 mm, 20 mm) }}
@@ -333,10 +336,21 @@ part "BadSide" {
   tolerance bore = size(h.wall, {order})
 "#
         );
-        let err = build_v3(&plus_minus).unwrap_err();
-        assert_eq!(err.kind(), partup::ErrorKind::Model);
-        assert!(err.to_string().contains("plus/minus size tolerance"));
+        let c = build_v3(&plus_minus).unwrap();
+        assert_eq!(c.model().pmi.size_deviations.len(), 1);
+        let dev = &c.model().pmi.size_deviations[0];
+        assert!((dev.plus - exp_plus).abs() < 1e-9);
+        assert!((dev.minus - exp_minus).abs() < 1e-9);
     }
+    let zero_band = r#"
+  sketch s on xy { p = rect(20 mm, 20 mm) }
+  b = extrude(s, 10 mm)
+  h = hole(b.top, at: [0 mm, 0 mm], d: 6 mm)
+  tolerance bore = size(h.wall, plus: 0, minus: 0)
+"#;
+    let err = build_v3(zero_band).unwrap_err();
+    assert_eq!(err.kind(), partup::ErrorKind::Model);
+    assert!(err.to_string().contains("plus/minus size tolerance"));
 
     // Cutting a sketch literally named `skin` must still work (no lookahead conflict with `cut(skin: ...)`).
     let cut_named_skin = build_v3(

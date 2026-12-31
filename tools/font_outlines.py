@@ -45,7 +45,11 @@ def main(argv=None):
         raise SystemExit("usage: font_outlines.py <dejavu-ttf-dir>")
     font_dir = Path(args[0])
     out_dir = Path(__file__).resolve().parents[1] / "fonts"
-    for key, source in [("bold", "DejaVuSans-Bold"), ("serif", "DejaVuSerif")]:
+    for key, source in [
+        ("bold", "DejaVuSans-Bold"),
+        ("sans", "DejaVuSans"),
+        ("serif", "DejaVuSerif"),
+    ]:
         font = TTFont(font_dir / (source + ".ttf"))
         glyphs = font.getGlyphSet()
         cap = font["glyf"]["H"].yMax

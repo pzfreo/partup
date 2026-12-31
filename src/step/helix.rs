@@ -411,3 +411,135 @@ pub(super) fn try_circle_helix(
 
     sew_valid_solid(&pieces, feature, "invalid compact helical sweep").ok()
 }
+
+/// Build a compact C⁶ degree-(7, 1) polynomial NURBS helical solid by sweeping a
+/// simple meridian-plane polygon `(r, z)` (with all `r > 0`) along a helix around
+/// `(origin, axis_u)` with radial start direction `u_dir` (perpendicular to `axis_u`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_polygon_helix(
+    origin: Vec3,
+    axis_u: Vec3,
+    u_dir: Vec3,
+    poly_rz: &[(f64, f64)],
+    rise: f64,
+    sign: f64,
+    turns: f64,
+    feature: &str,
+) -> super::StepResult<Brep> {
+    if poly_rz.len() < 3
+        || !turns.is_finite()
+        || turns <= 0.0
+        || !rise.is_finite()
+        || rise <= LINEAR
+    {
+        return Err(format!("{feature}: invalid helical thread cutter parameters").into());
+    }
+    let v_dir = axis_u.cross(u_dir);
+
+    // Ensure CCW orientation in `(r, z)` first, then flip for left-handed helices (`sign < 0`)
+    // so `∂u × ∂v` always points strictly outward from the cutter interior.
+    let mut signed_area2 = 0.0;
+    let mut r_max = 0.0_f64;
+    let mut rc = 0.0;
+    let mut zc = 0.0;
+    for i in 0..poly_rz.len() {
+        let (r0, z0) = poly_rz[i];
+        let (r1, z1) = poly_rz[(i + 1) % poly_rz.len()];
+        if !r0.is_finite() || !z0.is_finite() || r0 <= LINEAR {
+            return Err(format!("{feature}: thread cutter crosses cylinder axis").into());
+        }
+        signed_area2 += r0 * z1 - r1 * z0;
+        r_max = r_max.max(r0);
+        rc += r0;
+        zc += z0;
+    }
+    if signed_area2.abs() <= LINEAR * LINEAR {
+        return Err(format!("{feature}: degenerate thread groove cross-section").into());
+    }
+    rc /= poly_rz.len() as f64;
+    zc /= poly_rz.len() as f64;
+
+    let mut verts: Vec<(f64, f64)> = poly_rz.to_vec();
+    let want_ccw = sign >= 0.0;
+    if (signed_area2 > 0.0) != want_ccw {
+        verts.reverse();
+    }
+
+    let fit = fit_helical_trig(turns, sign, r_max)
+        .ok_or_else(|| format!("{feature}: failed to fit helical thread trajectory"))?;
+    let n_u = fit.cos_poles.len();
+    let v_knots = vec![0.0, 0.0, 1.0, 1.0];
+
+    let p_centroid = origin + u_dir * rc + axis_u * zc;
+    let mut pieces = Vec::with_capacity(verts.len() + 2);
+    let mut start_spans = Vec::with_capacity(verts.len());
+    let mut end_spans = Vec::with_capacity(verts.len());
+
+    for idx in 0..verts.len() {
+        let (ra, za) = verts[idx];
+        let (rb, zb) = verts[(idx + 1) % verts.len()];
+        let r0_a = u_dir * ra;
+        let q0_a = v_dir * ra;
+        let r0_b = u_dir * rb;
+        let q0_b = v_dir * rb;
+
+        let mut net = Vec::with_capacity(n_u * 2);
+        for i in 0..n_u {
+            let ci = fit.cos_poles[i];
+            let si = fit.sin_poles[i];
+            let shift = rise * fit.theta_poles[i];
+            net.push(origin + axis_u * (za + shift) + r0_a * ci + q0_a * si);
+            net.push(origin + axis_u * (zb + shift) + r0_b * ci + q0_b * si);
+        }
+
+        let surf = NurbsSurface::new(
+            (DEG, 1),
+            (fit.knots.clone(), v_knots.clone()),
+            (n_u, 2),
+            net,
+            None,
+        )?;
+
+        let p_mid = origin + u_dir * (0.5 * (ra + rb)) + axis_u * (0.5 * (za + zb));
+        let surf_wrap = Surface::Nurbs(Box::new(surf.clone()));
+        if surf_wrap.normal(0.0, 0.5).dot(p_mid - p_centroid) <= 0.0 {
+            return Err(format!("{feature}: inverted helical thread cutter surface").into());
+        }
+
+        let piece = Piece::whole(surf, "thread")?;
+        let [_, s1, _, s3] = piece.loops()[0].as_slice() else {
+            return Err(format!("{feature}: unexpected helical patch loop count").into());
+        };
+        start_spans.push(reverse_span(s3));
+        end_spans.push(reverse_span(s1));
+        pieces.push(piece);
+    }
+    end_spans.reverse();
+
+    let rot = |v: Vec3, phi: f64| -> Vec3 {
+        let (s, c) = phi.sin_cos();
+        let a = axis_u * v.dot(axis_u);
+        let r = v - a;
+        a + r * c + axis_u.cross(r) * s
+    };
+    let total_angle = turns * TAU;
+    let phi_total = sign * total_angle;
+    let start_n = -v_dir * sign;
+    let end_n = rot(v_dir * sign, phi_total);
+    let end_centroid = origin + axis_u * (zc + rise * total_angle) + rot(u_dir * rc, phi_total);
+    let start_frame = Frame::new(p_centroid, start_n, u_dir)?;
+    let end_frame = Frame::new(end_centroid, end_n, rot(u_dir, phi_total))?;
+
+    pieces.push(Piece::bounded(
+        Surface::Plane(Plane { frame: start_frame }),
+        vec![start_spans],
+        "start",
+    ));
+    pieces.push(Piece::bounded(
+        Surface::Plane(Plane { frame: end_frame }),
+        vec![end_spans],
+        "end",
+    ));
+
+    sew_valid_solid(&pieces, feature, "invalid helical thread cutter")
+}

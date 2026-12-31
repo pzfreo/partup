@@ -667,6 +667,10 @@ pub struct Preview {
 }
 
 impl Preview {
+    pub(crate) fn into_raw_mesh(self) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+        (self.positions, self.triangles)
+    }
+
     /// Render a view from this mesh. Clipping and visual explosion never
     /// mutate this preview or affect later views or STL exports.
     pub fn render_png_with(&self, options: &RenderOptions) -> Result<Vec<u8>> {

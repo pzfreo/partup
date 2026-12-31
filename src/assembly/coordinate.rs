@@ -2,12 +2,13 @@
 //! in-memory revision overrides, and selective spatial/interface validation (#256).
 
 use super::{
-    Assembly, AssemblyOptions, Check, Frame, Frames, Instance, LeafPart, Loader, PlacementStep,
-    Plan, PreparedAssembly, PrototypeKey, Relationship, Relationships, Use, arr,
-    bounded_driver_axes, canonical_overrides_key, check_clearance, collect_placed_leaves,
-    finalize_prototypes_and_instances, format_collisions_detail, format_sweep_spec, inherit,
-    lookup_pose_overrides, mech_audit, mirror_instance_leaves, overlap_box, parse,
-    push_unique_collisions, resolve_clearance_leaves, resolve_joint_coordinates, v,
+    Assembly, AssemblyOptions, Check, Frame, Frames, Instance, LeafPart, Loader,
+    NestedAssemblyProto, PhysicsMap, PlacementStep, Plan, PreparedAssembly, PrototypeKey,
+    Relationship, Relationships, Use, apply_mirror_and_sets, arr, bounded_driver_axes,
+    canonical_overrides_key, check_clearance, closure, endpoint_component,
+    finalize_prototypes_and_instances, format_collisions_detail, format_sweep_spec,
+    lookup_pose_overrides, mech_audit, overlap_box, parse, pick_next_placement,
+    push_unique_collisions, resolve_clearance_leaves, split_overrides, v,
 };
 use crate::ast::{BindingKind, Part, PartRef, Profile, Statement};
 use crate::eval::{
@@ -17,7 +18,7 @@ use crate::ir::{CheckResult, Measurements, Parameter, ParameterType, Plane};
 use crate::{CompileOptions, Compiled, Error, Result};
 use springrep::{
     geom::Surface,
-    math::{Aabb, Transform, Vec3},
+    math::{Aabb, Transform},
     measure,
     overlap::{Meeting, between},
     topo::Brep,
@@ -612,8 +613,13 @@ fn collect_required_frames_per_component(plan: &Plan) -> BTreeMap<String, BTreeS
         }
     }
     for rel in plan.relationships.values() {
-        if let Relationship::PinSlot { slot, pin, .. } = rel {
-            for ep in [slot, pin] {
+        let eps = match rel {
+            Relationship::PinSlot { slot, pin, .. } => Some([slot, pin]),
+            Relationship::Revolute { a, b, .. } => Some([a, b]),
+            _ => None,
+        };
+        if let Some(eps) = eps {
+            for ep in eps {
                 if let Some((comp, frame)) = ep.split_once('.') {
                     req.entry(base_component_id(comp).to_owned())
                         .or_default()
@@ -912,7 +918,9 @@ pub fn inspect_assembly_contract(
 
 struct LoadedComponentMeta {
     instance: Instance,
+    nested: Option<NestedAssemblyProto>,
     local_frames: Frames,
+    file: String,
     source_hash: String,
     params_key: String,
     mirror: Option<u8>,
@@ -996,7 +1004,7 @@ impl CachedLoader<'_> {
             mirror,
         };
 
-        let (instance, reused_from_cache, has_external_deps) = if u.nested {
+        let (instance, nested_proto, reused_from_cache, has_external_deps) = if u.nested {
             let sub = parse(&text, &u.params).map_err(|e| e.in_file(&u.file, &text))?;
             let prev_top = self.top_level;
             self.top_level = false;
@@ -1004,7 +1012,7 @@ impl CachedLoader<'_> {
                 .solve_nested(sub)
                 .map_err(|e| e.in_file(&u.file, &text));
             self.top_level = prev_top;
-            let inst = solved?;
+            let (sub_prepared, inst) = solved?;
             if let Some(failed) = inst.checks.iter().find(|c| !c.passed) {
                 if !overridden {
                     self.stack.remove(&virtual_path);
@@ -1013,7 +1021,17 @@ impl CachedLoader<'_> {
                     .with_byte_opt(failed.byte)
                     .in_file(&u.file, &text));
             }
-            (apply_mirror_and_sets(inst, u.mirror, &u.file)?, false, true)
+            (
+                apply_mirror_and_sets(inst, u.mirror, &u.file)?,
+                Some(NestedAssemblyProto {
+                    prepared: sub_prepared,
+                    file: u.file.clone(),
+                    source: text.clone(),
+                    mirror: u.mirror,
+                }),
+                false,
+                true,
+            )
         } else if let Some(ov) = &precompiled
             && let Some(compiled) = &ov.compiled
             && u.params.is_empty()
@@ -1044,6 +1062,7 @@ impl CachedLoader<'_> {
             let entry = mech_audit::component_mass_from_part(m, &solid);
             let inst = Instance {
                 relationships: Relationships::new(),
+                physics: PhysicsMap::new(),
                 uses_facets: m.uses_facets(),
                 has_component_pmi: !m.pmi.is_empty(),
                 solid,
@@ -1055,9 +1074,14 @@ impl CachedLoader<'_> {
                 mass_entries: vec![entry],
                 mech: mech_audit::MechAuditData::default(),
             };
-            (apply_mirror_and_sets(inst, u.mirror, &u.file)?, true, false)
+            (
+                apply_mirror_and_sets(inst, u.mirror, &u.file)?,
+                None,
+                true,
+                false,
+            )
         } else if let Some(cached) = self.cache.get(&cache_key) {
-            (cached, true, false)
+            (cached, None, true, false)
         } else {
             let part = crate::parse(&text).map_err(|e| {
                 if !overridden {
@@ -1101,6 +1125,7 @@ impl CachedLoader<'_> {
             let entry = mech_audit::component_mass_from_part(&m, &solid);
             let inst = Instance {
                 relationships: Relationships::new(),
+                physics: PhysicsMap::new(),
                 uses_facets: m.uses_facets(),
                 has_component_pmi,
                 solid,
@@ -1116,7 +1141,7 @@ impl CachedLoader<'_> {
             if !has_deps {
                 self.cache.insert(cache_key, inst.clone());
             }
-            (inst, false, has_deps)
+            (inst, None, false, has_deps)
         };
 
         if !overridden {
@@ -1126,7 +1151,9 @@ impl CachedLoader<'_> {
         let local_frames = instance.frames.clone();
         Ok(LoadedComponentMeta {
             instance,
+            nested: nested_proto,
             local_frames,
+            file: u.file.clone(),
             source_hash,
             params_key: effective_params_key,
             mirror,
@@ -1137,7 +1164,7 @@ impl CachedLoader<'_> {
         })
     }
 
-    fn solve_nested(&mut self, plan: Plan) -> Result<Instance> {
+    fn solve_nested(&mut self, plan: Plan) -> Result<(Arc<PreparedAssembly>, Instance)> {
         let mut inner = Loader {
             root: self.root,
             stack: self.stack.clone(),
@@ -1145,52 +1172,10 @@ impl CachedLoader<'_> {
             max_import_bytes: self.max_import_bytes,
             max_stl_triangles: self.max_stl_triangles,
         };
-        let inst = inner.solve(plan)?;
+        let res = inner.prepare_nested(plan)?;
         self.remaining = inner.remaining;
-        Ok(inst)
+        Ok(res)
     }
-}
-
-fn apply_mirror_and_sets(
-    mut result: Instance,
-    mirror: Option<Plane>,
-    file: &str,
-) -> Result<Instance> {
-    if let Some(plane) = mirror {
-        let n = v(plane.world([0., 0.], 1.));
-        let reflect = |p: [f64; 3]| arr(v(p) - n * (2. * v(p).dot(n)));
-        let refl_matrix = [
-            reflect([1., 0., 0.]),
-            reflect([0., 1., 0.]),
-            reflect([0., 0., 1.]),
-        ];
-        result
-            .solid
-            .transform_similar(refl_matrix, Vec3::ZERO)
-            .map_err(|e| Error::kernel(e.to_string()).with_file(file))?;
-        for leaf in result.leaves.values_mut() {
-            leaf.transform_similar(refl_matrix, Vec3::ZERO)
-                .map_err(|e| Error::kernel(e.to_string()).with_file(file))?;
-        }
-        for f in result
-            .frames
-            .values_mut()
-            .chain(result.sets.values_mut().flatten())
-        {
-            f.origin = reflect(f.origin);
-            f.x = reflect(f.x);
-            f.z = reflect(f.z);
-        }
-        mirror_instance_leaves(&mut result, plane, file)?;
-        mech_audit::transform_mass_entries(&mut result.mass_entries, reflect);
-        result.mech.mirror(refl_matrix, reflect, file)?;
-    }
-    for (key, group) in &result.sets {
-        for (i, f) in group.iter().enumerate() {
-            result.frames.insert(format!("{key}[{i}]"), f.clone());
-        }
-    }
-    Ok(result)
 }
 
 fn boxes_overlap_with_margin(a: &Aabb, b: &Aabb, margin: f64) -> bool {
@@ -1311,12 +1296,6 @@ fn integrate_assembly_inner(
 ) -> Result<AssemblyIntegrationReport> {
     let plan = parse(source, &numeric_overrides(overrides))?;
     let active_overrides = lookup_pose_overrides(&plan.poses, asm_options.pose.as_deref())?;
-    let active_resolved = resolve_joint_coordinates(
-        &plan.joints,
-        &active_overrides,
-        asm_options.pose.as_deref(),
-        None,
-    )?;
     let version = plan.version;
     let parameters = plan.parameters.clone();
     let poses = plan.poses.clone();
@@ -1339,13 +1318,6 @@ fn integrate_assembly_inner(
         })
         .collect();
 
-    let need_repose = asm_options.check_all_poses
-        || asm_options.sweep_steps.is_some()
-        || plan
-            .checks
-            .iter()
-            .any(|c| matches!(c, Check::NoCollisionsSweep { .. }));
-
     let (root, stack) = resolve_root_and_stack(path)?;
     let mut loader = CachedLoader {
         root: &root,
@@ -1360,41 +1332,45 @@ fn integrate_assembly_inner(
     };
 
     let mut components = BTreeSet::new();
-    let mut relationships = Relationships::new();
-    let mut placed: BTreeMap<String, Brep> = BTreeMap::new();
-    let mut placed_boxes: BTreeMap<String, Aabb> = BTreeMap::new();
-    let mut leaves: BTreeMap<String, Brep> = BTreeMap::new();
-    let mut leaf_boxes: BTreeMap<String, Aabb> = BTreeMap::new();
-    let mut placed_info: BTreeMap<String, PlacedComponentInfo> = BTreeMap::new();
-    let mut mass_entries = Vec::new();
-    let mut mech = mech_audit::MechAuditData::default();
-    let mut frames = plan.frames.clone();
-    let mut sets = BTreeMap::<String, Vec<Frame>>::new();
-    let mut solid = Brep::new();
-    let mut placed_parts = Vec::new();
-    let mut joints = BTreeMap::new();
+    let mut comp_step_idx: BTreeMap<String, usize> = BTreeMap::new();
+    let mut known_frames: BTreeSet<String> = plan.frames.keys().cloned().collect();
+    let mut known_sets: BTreeMap<String, usize> = BTreeMap::new();
+    let mut remaining_joints = Vec::with_capacity(plan.joints.len());
     for j in &plan.joints {
         let j_span = j.span;
-        let (id, _) = j
+        let (child_id, _) = j
             .child
             .split_once('.')
             .ok_or_else(|| Error::model("expected child.frame").with_byte(j_span))?;
-        if joints.insert(id.to_string(), j.clone()).is_some() {
-            return Err(Error::model("multiple joints drive a component").with_byte(j_span));
+        if endpoint_component(&j.parent) == Some(child_id) {
+            return Err(
+                Error::model("unresolved frame, disconnected component or cyclic joint")
+                    .with_byte(j_span),
+            );
         }
+        remaining_joints.push(j.clone());
     }
     let mut pending = vec![];
     for u in &plan.uses {
         if u.copies == 0 {
-            joints.remove(&u.id);
+            remaining_joints.retain(|j| {
+                endpoint_component(&j.child) != Some(u.id.as_str())
+                    && endpoint_component(&j.parent) != Some(u.id.as_str())
+            });
             continue;
         }
-        if (0..u.copies).any(|i| joints.contains_key(&format!("{}[{i}]", u.id))) {
+        let touches = |cid: &str| {
+            remaining_joints.iter().any(|j| {
+                endpoint_component(&j.child) == Some(cid)
+                    || endpoint_component(&j.parent) == Some(cid)
+            })
+        };
+        if (0..u.copies).any(|i| touches(&format!("{}[{i}]", u.id))) {
             for i in 0..u.copies {
                 let mut item = u.clone();
                 item.id = format!("{}[{i}]", u.id);
                 item.copies = 1;
-                if !joints.contains_key(&item.id) {
+                if !touches(&item.id) {
                     return Err(Error::model("missing indexed joint").with_byte(u.span));
                 }
                 pending.push(item);
@@ -1404,181 +1380,138 @@ fn integrate_assembly_inner(
         }
     }
 
+    let has_world_anchor = remaining_joints
+        .iter()
+        .any(|j| endpoint_component(&j.parent).is_none());
     let mut grounded = false;
     let mut uses_facets = false;
     let mut has_component_pmi = false;
-    let mut proto_steps: Vec<PlacementStep> = Vec::new();
+    let mut steps: Vec<PlacementStep> = Vec::with_capacity(pending.len());
+    let mut step_meta: Vec<LoadedComponentMeta> = Vec::with_capacity(pending.len());
+
     while !pending.is_empty() {
-        let i = pending
-            .iter()
-            .position(|u| match joints.get(&u.id) {
-                Some(j) => frames.contains_key(&j.parent) || sets.contains_key(&j.parent),
-                None => !grounded && !joints.values().any(|j| !j.parent.contains('.')),
-            })
-            .ok_or_else(|| {
-                let span = pending
-                    .first()
-                    .and_then(|u| joints.get(&u.id).map(|j| j.span).or(Some(u.span)));
-                Error::model("unresolved frame, disconnected component or cyclic joint")
-                    .with_byte_opt(span)
-            })?;
-        let u = pending.remove(i);
-        let mut loaded = loader.load(&u)?;
+        let (ui, picked_joint) = pick_next_placement(
+            &pending,
+            &remaining_joints,
+            &known_frames,
+            &known_sets,
+            grounded,
+            has_world_anchor,
+        )
+        .ok_or_else(|| {
+            let span = pending.first().and_then(|u| {
+                remaining_joints
+                    .iter()
+                    .find(|j| {
+                        endpoint_component(&j.child) == Some(u.id.as_str())
+                            || endpoint_component(&j.parent) == Some(u.id.as_str())
+                    })
+                    .map(|j| j.span)
+                    .or(Some(u.span))
+            });
+            Error::model("unresolved frame, disconnected component or cyclic joint")
+                .with_byte_opt(span)
+        })?;
+        let u = pending.remove(ui);
+        let picked = picked_joint.map(|(ji, rev)| (remaining_joints.remove(ji), rev));
+        let loaded = loader.load(&u)?;
         uses_facets |= loaded.instance.uses_facets;
         has_component_pmi |= loaded.instance.has_component_pmi;
-        let saved_proto = need_repose.then(|| loaded.instance.clone());
-        if let Some(j) = joints.remove(&u.id) {
-            let (angle, travel) = active_resolved
-                .get(&j.name)
-                .copied()
-                .unwrap_or((j.angle, j.travel));
-            let key = j.child.split_once('.').unwrap().1.to_owned();
-            let source_frame = loaded
-                .instance
-                .frames
-                .get(&key)
-                .ok_or_else(|| {
-                    Error::model(format!("unknown frame {}", j.child)).with_byte(j.span)
-                })?
-                .clone();
-            if let Some(targets) = sets.get(&j.parent) {
-                if targets.len() != u.copies {
+        let cur_step_idx = steps.len();
+        if let Some((j, reversed)) = picked {
+            let (source_ep, target_ep) = if reversed {
+                (&j.parent, &j.child)
+            } else {
+                (&j.child, &j.parent)
+            };
+            let key = source_ep.split_once('.').unwrap().1.to_owned();
+            if !loaded.instance.frames.contains_key(&key) {
+                return Err(Error::model(format!("unknown frame {source_ep}")).with_byte(j.span));
+            }
+            let parent_step = endpoint_component(target_ep).and_then(|pc| {
+                comp_step_idx
+                    .get(pc)
+                    .or_else(|| comp_step_idx.get(pc.split('[').next().unwrap_or(pc)))
+                    .copied()
+            });
+            if !reversed && let Some(&target_len) = known_sets.get(&j.parent) {
+                if target_len != u.copies {
                     return Err(Error::model("wrong number of copies for joint").with_byte(j.span));
                 }
-                if let Some(proto) = saved_proto {
-                    proto_steps.push(PlacementStep::FrameSetCopies {
-                        id: u.id.clone(),
-                        joint: j.clone(),
-                        source_key: key.clone(),
-                        proto,
-                    });
-                }
-                for (idx, target) in targets.iter().enumerate() {
-                    let mut copy = loaded.instance.clone();
-                    copy.place_at(&source_frame, target, &j, angle, travel)
-                        .map_err(|e| e.with_byte(j.span))?;
-                    let copy_id = format!("{}[{idx}]", u.id);
-                    let bb = measure::bbox(&copy.solid);
-                    let world_frames = copy.frames.clone();
-                    for (fk, f) in copy.frames.clone() {
-                        frames.insert(format!("{copy_id}.{fk}"), f);
+                for idx in 0..u.copies {
+                    for fk in loaded.instance.frames.keys() {
+                        known_frames.insert(format!("{}[{idx}].{fk}", u.id));
                     }
-                    components.insert(copy_id.clone());
-                    copy.insert_leaves_into(&copy_id, &mut leaves);
-                    inherit(&mut relationships, &copy_id, copy.relationships);
-                    mass_entries
-                        .extend(mech_audit::prefix_mass_entries(copy.mass_entries, &copy_id));
-                    mech.record_joint(&j, target, &copy_id, format!("{}[{idx}]", j.name), travel);
-                    mech.insert_component(&copy_id, &copy.solid, copy.mech);
-                    solid.append(&copy.solid);
-                    collect_placed_leaves(
-                        &mut placed_parts,
-                        &copy_id,
-                        copy.placed_parts,
-                        &copy.solid,
-                    );
-                    placed_boxes.insert(copy_id.clone(), bb);
-                    placed.insert(copy_id.clone(), copy.solid);
-                    placed_info.insert(
-                        copy_id.clone(),
-                        PlacedComponentInfo {
-                            id: copy_id,
-                            file: u.file.clone(),
-                            bbox_min_mm: arr(bb.min),
-                            bbox_max_mm: arr(bb.max),
-                            world_frames,
-                            local_frames: loaded.local_frames.clone(),
-                            source_hash: loaded.source_hash.clone(),
-                            params_key: loaded.params_key.clone(),
-                            mirror: loaded.mirror,
-                            has_external_deps: loaded.has_external_deps,
-                            result_id: loaded.result_id.clone(),
-                            reused_from_cache: loaded.reused_from_cache,
-                            overridden: loaded.overridden,
-                        },
-                    );
+                    let cid = format!("{}[{idx}]", u.id);
+                    components.insert(cid.clone());
+                    comp_step_idx.insert(cid, cur_step_idx);
                 }
+                comp_step_idx.insert(u.id.clone(), cur_step_idx);
+                let proto = loaded.instance.clone();
+                let nested = loaded.nested.clone();
+                steps.push(PlacementStep::FrameSetCopies {
+                    id: u.id,
+                    copies: u.copies,
+                    joint: j,
+                    source_key: key,
+                    parent_step,
+                    proto,
+                    nested,
+                });
+                step_meta.push(loaded);
                 grounded = true;
                 continue;
             }
             if u.copies != 1 {
                 return Err(Error::model("copies require a frame set").with_byte(u.span));
             }
-            if let Some(proto) = saved_proto {
-                proto_steps.push(PlacementStep::Single {
-                    id: u.id.clone(),
-                    joint: Some(j.clone()),
-                    source_key: Some(key.clone()),
-                    proto,
-                });
+            grounded = true;
+            for fk in loaded.instance.frames.keys() {
+                known_frames.insert(format!("{}.{fk}", u.id));
             }
-            let parent_frame = frames[&j.parent].clone();
-            loaded
-                .instance
-                .place_at(&source_frame, &parent_frame, &j, angle, travel)
-                .map_err(|e| e.with_byte(j.span))?;
-            mech.record_joint(&j, &parent_frame, &u.id, j.name.clone(), travel);
+            for (sk, sv) in &loaded.instance.sets {
+                known_sets.insert(format!("{}.{sk}", u.id), sv.len());
+            }
+            components.insert(u.id.clone());
+            comp_step_idx.insert(u.id.clone(), cur_step_idx);
+            let proto = loaded.instance.clone();
+            let nested = loaded.nested.clone();
+            steps.push(PlacementStep::Single {
+                id: u.id,
+                joint: Some(j),
+                source_key: Some(key),
+                reversed,
+                parent_step,
+                proto,
+                nested,
+            });
+            step_meta.push(loaded);
         } else {
             if u.copies != 1 {
                 return Err(Error::model("copies require a parent joint").with_byte(u.span));
             }
-            if let Some(proto) = saved_proto {
-                proto_steps.push(PlacementStep::Single {
-                    id: u.id.clone(),
-                    joint: None,
-                    source_key: None,
-                    proto,
-                });
+            grounded = true;
+            for fk in loaded.instance.frames.keys() {
+                known_frames.insert(format!("{}.{fk}", u.id));
             }
-        }
-        grounded = true;
-        let bb = measure::bbox(&loaded.instance.solid);
-        let world_frames = loaded.instance.frames.clone();
-        for (k, f) in loaded.instance.frames.clone() {
-            frames.insert(format!("{}.{}", u.id, k), f);
-        }
-        for (k, v) in loaded.instance.sets.clone() {
-            sets.insert(format!("{}.{}", u.id, k), v);
-        }
-        components.insert(u.id.clone());
-        loaded.instance.insert_leaves_into(&u.id, &mut leaves);
-        inherit(&mut relationships, &u.id, loaded.instance.relationships);
-        mass_entries.extend(mech_audit::prefix_mass_entries(
-            loaded.instance.mass_entries,
-            &u.id,
-        ));
-        mech.insert_component(&u.id, &loaded.instance.solid, loaded.instance.mech);
-        solid.append(&loaded.instance.solid);
-        collect_placed_leaves(
-            &mut placed_parts,
-            &u.id,
-            loaded.instance.placed_parts,
-            &loaded.instance.solid,
-        );
-        placed_boxes.insert(u.id.clone(), bb);
-        placed.insert(u.id.clone(), loaded.instance.solid);
-        placed_info.insert(
-            u.id.clone(),
-            PlacedComponentInfo {
+            for (sk, sv) in &loaded.instance.sets {
+                known_sets.insert(format!("{}.{sk}", u.id), sv.len());
+            }
+            components.insert(u.id.clone());
+            comp_step_idx.insert(u.id.clone(), cur_step_idx);
+            let proto = loaded.instance.clone();
+            let nested = loaded.nested.clone();
+            steps.push(PlacementStep::Single {
                 id: u.id,
-                file: u.file,
-                bbox_min_mm: arr(bb.min),
-                bbox_max_mm: arr(bb.max),
-                world_frames,
-                local_frames: loaded.local_frames,
-                source_hash: loaded.source_hash,
-                params_key: loaded.params_key,
-                mirror: loaded.mirror,
-                has_external_deps: loaded.has_external_deps,
-                result_id: loaded.result_id,
-                reused_from_cache: loaded.reused_from_cache,
-                overridden: loaded.overridden,
-            },
-        );
-    }
-
-    for (lid, lbody) in &leaves {
-        leaf_boxes.insert(lid.clone(), measure::bbox(lbody));
+                joint: None,
+                source_key: None,
+                reversed: false,
+                parent_step: None,
+                proto,
+                nested,
+            });
+            step_meta.push(loaded);
+        }
     }
 
     for key in component_overrides.keys() {
@@ -1587,40 +1520,106 @@ fn integrate_assembly_inner(
         }
     }
 
-    if let Some((_, j)) = joints.into_iter().next() {
+    if let Some(j) = remaining_joints.into_iter().next() {
+        let child_known = endpoint_component(&j.child).is_some_and(|c| components.contains(c));
+        let parent_known = endpoint_component(&j.parent).is_none_or(|c| components.contains(c));
+        if child_known && parent_known {
+            return Err(Error::model("multiple joints drive a component").with_byte(j.span));
+        }
         return Err(Error::model("unknown joint component").with_byte(j.span));
     }
 
     for (rel_name, rel) in &plan.relationships {
         let rel_span = plan.relationship_spans.get(rel_name).copied();
-        match rel {
-            Relationship::Motor { drive, driven } => {
-                if !components.contains(drive) || !components.contains(driven) {
-                    return Err(Error::model(format!(
-                        "motor {rel_name} requires two placed components"
-                    ))
-                    .with_byte_opt(rel_span));
-                }
-            }
-            Relationship::Threaded {
-                fastener,
-                recipient,
-            } => {
-                mech_audit::verify_threaded(rel_name, fastener, recipient, &components, &placed)
-                    .map_err(|e| e.with_byte_opt(rel_span))?;
-            }
-            Relationship::PinSlot {
-                slot,
-                pin,
-                same_way,
-            } => super::pin_slot::verify(&frames, &placed, &leaves, slot, pin, *same_way).map_err(
-                |e| {
-                    e.context(format!("pin_slot {rel_name}"))
-                        .with_byte_opt(rel_span)
-                },
-            )?,
+        if let Relationship::Motor { drive, driven } = rel
+            && (!components.contains(drive) || !components.contains(driven))
+        {
+            return Err(
+                Error::model(format!("motor {rel_name} requires two placed components"))
+                    .with_byte_opt(rel_span),
+            );
         }
-        relationships.insert(rel_name.clone(), rel.clone());
+    }
+
+    let mut prepared = PreparedAssembly {
+        plan,
+        steps,
+        uses_facets,
+        has_component_pmi,
+    };
+    prepared.validate_nested_poses_and_physics()?;
+
+    let (top_ov, sub_ov) = split_overrides(&prepared.plan, &active_overrides);
+    let (reposed, step_local_frames) =
+        prepared.evaluate_nested_overrides(&sub_ov, asm_options.pose.as_deref(), None)?;
+    let (active_resolved, _) = closure::solve_loop_closures(
+        &prepared.plan,
+        &prepared.steps,
+        &step_local_frames,
+        &top_ov,
+        None,
+        asm_options.pose.as_deref(),
+        None,
+    )?;
+    let active_pose = prepared.place_at(&active_resolved, &reposed, true, true)?;
+    prepared.verify_closures(&active_pose)?;
+    prepared.verify_fits(&active_pose)?;
+
+    let relationships = active_pose.relationships;
+    let physics = active_pose.physics;
+    let frames = active_pose.frames;
+    let placed = active_pose.placed;
+    let leaves = active_pose.leaves;
+    let placed_parts = active_pose.placed_parts;
+    let mass_entries = active_pose.mass_entries;
+    let mech = active_pose.mech;
+    let solid = active_pose.solid.expect("combined solid requested");
+
+    let mut placed_boxes: BTreeMap<String, Aabb> = BTreeMap::new();
+    let mut leaf_boxes: BTreeMap<String, Aabb> = BTreeMap::new();
+    let mut placed_info: BTreeMap<String, PlacedComponentInfo> = BTreeMap::new();
+
+    for (id, body) in &placed {
+        let bb = measure::bbox(body);
+        placed_boxes.insert(id.clone(), bb);
+        let meta_idx = comp_step_idx
+            .get(id)
+            .or_else(|| comp_step_idx.get(base_component_id(id)))
+            .copied()
+            .expect("placed component metadata");
+        let meta = &step_meta[meta_idx];
+        let prefix = format!("{id}.");
+        let world_frames: BTreeMap<String, Frame> = frames
+            .iter()
+            .filter_map(|(k, f)| k.strip_prefix(&prefix).map(|fk| (fk.to_owned(), f.clone())))
+            .collect();
+        let local_frames = reposed
+            .get(id)
+            .or_else(|| reposed.get(base_component_id(id)))
+            .map(|inst| inst.frames.clone())
+            .unwrap_or_else(|| meta.local_frames.clone());
+        placed_info.insert(
+            id.clone(),
+            PlacedComponentInfo {
+                id: id.clone(),
+                file: meta.file.clone(),
+                bbox_min_mm: arr(bb.min),
+                bbox_max_mm: arr(bb.max),
+                world_frames,
+                local_frames,
+                source_hash: meta.source_hash.clone(),
+                params_key: meta.params_key.clone(),
+                mirror: meta.mirror,
+                has_external_deps: meta.has_external_deps,
+                result_id: meta.result_id.clone(),
+                reused_from_cache: meta.reused_from_cache,
+                overridden: meta.overridden,
+            },
+        );
+    }
+
+    for (lid, lbody) in &leaves {
+        leaf_boxes.insert(lid.clone(), measure::bbox(lbody));
     }
 
     // Classify changed, moved, and reused components relative to baseline.
@@ -1719,7 +1718,7 @@ fn integrate_assembly_inner(
             }
         }
     }
-    for check in &plan.checks {
+    for check in &prepared.plan.checks {
         if let Check::Clearance(a, b, min, _) = check {
             let la = resolve_clearance_leaves(a, &leaves);
             let lb = resolve_clearance_leaves(b, &leaves);
@@ -1740,7 +1739,7 @@ fn integrate_assembly_inner(
     }
 
     // Selective pairwise check execution.
-    let mut checks = Vec::with_capacity(plan.checks.len());
+    let mut checks = Vec::with_capacity(prepared.plan.checks.len());
     let mut collisions: Vec<CollisionPair> = Vec::new();
     let mut clean_collision_pairs = BTreeSet::new();
     let mut clearance_results = BTreeMap::new();
@@ -1748,25 +1747,8 @@ fn integrate_assembly_inner(
     let mut reused_clean_pairs = 0usize;
 
     let leaf_ids: Vec<&String> = leaf_boxes.keys().collect();
-    let prepared_for_repose = need_repose.then(|| PreparedAssembly {
-        plan: Plan {
-            relationships: plan.relationships.clone(),
-            relationship_spans: plan.relationship_spans.clone(),
-            checks: plan.checks.clone(),
-            version: plan.version,
-            parameters: plan.parameters.clone(),
-            name: plan.name.clone(),
-            uses: Vec::new(),
-            frames: plan.frames.clone(),
-            joints: plan.joints.clone(),
-            poses: plan.poses.clone(),
-        },
-        steps: proto_steps,
-        uses_facets,
-        has_component_pmi,
-    });
 
-    for check in &plan.checks {
+    for check in &prepared.plan.checks {
         match check {
             Check::NoCollisions(span) => {
                 let mut check_collisions = Vec::new();
@@ -1774,6 +1756,15 @@ fn integrate_assembly_inner(
                     let ba = &leaf_boxes[*a];
                     let root_a = root_of_leaf(a);
                     for b in &leaf_ids[i + 1..] {
+                        if mech_audit::is_fit_exempt_pair(
+                            a,
+                            &leaves[*a],
+                            b,
+                            &leaves[*b],
+                            &relationships,
+                        ) {
+                            continue;
+                        }
                         let bb = &leaf_boxes[*b];
                         let root_b = root_of_leaf(b);
                         let pair = ordered_pair(a, b);
@@ -1830,13 +1821,17 @@ fn integrate_assembly_inner(
                     byte: Some(*span),
                 });
             }
-            Check::NoCollisionsSweep { axes, span } => {
-                let prepared = prepared_for_repose.as_ref().expect("repose prepared");
+            Check::NoCollisionsSweep {
+                axes,
+                span,
+                auto_all,
+            } => {
                 let cname = format!("no_collisions(sweep: [{}])", format_sweep_spec(axes));
                 let (res, found) = prepared.run_sweep_check(
                     axes,
                     &active_overrides,
                     None,
+                    *auto_all,
                     cname,
                     "no_collisions",
                     Some(*span),
@@ -1874,44 +1869,39 @@ fn integrate_assembly_inner(
         }
     }
 
-    if let Some(ref prepared) = prepared_for_repose {
-        if asm_options.check_all_poses {
-            prepared.verify_extra_poses(
-                asm_options.pose.as_deref(),
-                &mut checks,
-                &mut collisions,
-            )?;
+    if asm_options.check_all_poses {
+        prepared.verify_extra_poses(asm_options.pose.as_deref(), &mut checks, &mut collisions)?;
+    }
+    if let Some(steps) = asm_options.sweep_steps {
+        if !(2..=128).contains(&steps) {
+            return Err(Error::model("sweep_steps must be between 2 and 128"));
         }
-        if let Some(steps) = asm_options.sweep_steps {
-            if !(2..=128).contains(&steps) {
-                return Err(Error::model("sweep_steps must be between 2 and 128"));
-            }
-            let axes = bounded_driver_axes(&plan.joints);
-            if axes.is_empty() {
-                checks.push(CheckResult {
-                    name: format!("kinematic_sweep(steps: {steps})"),
-                    kind: "kinematic_sweep".into(),
-                    passed: true,
-                    measured: Some(0.0),
-                    limit: None,
-                    unit: Some("poses".into()),
-                    detail: "no bounded non-follower joints to sweep".into(),
-                    location_mm: None,
-                    byte: None,
-                });
-            } else {
-                let (res, found) = prepared.run_sweep_check(
-                    &axes,
-                    &active_overrides,
-                    Some(steps),
-                    format!("kinematic_sweep(steps: {steps})"),
-                    "kinematic_sweep",
-                    None,
-                    true,
-                )?;
-                push_unique_collisions(&mut collisions, &found);
-                checks.push(res);
-            }
+        let axes = bounded_driver_axes(&prepared.plan, &prepared.steps);
+        if axes.is_empty() {
+            checks.push(CheckResult {
+                name: format!("kinematic_sweep(steps: {steps})"),
+                kind: "kinematic_sweep".into(),
+                passed: true,
+                measured: Some(0.0),
+                limit: None,
+                unit: Some("poses".into()),
+                detail: "no bounded non-follower joints to sweep".into(),
+                location_mm: None,
+                byte: None,
+            });
+        } else {
+            let (res, found) = prepared.run_sweep_check(
+                &axes,
+                &active_overrides,
+                Some(steps),
+                false,
+                format!("kinematic_sweep(steps: {steps})"),
+                "kinematic_sweep",
+                None,
+                true,
+            )?;
+            push_unique_collisions(&mut collisions, &found);
+            checks.push(res);
         }
     }
 
@@ -1928,7 +1918,7 @@ fn integrate_assembly_inner(
         affected.insert(root_of_leaf(&c.a).to_owned());
         affected.insert(root_of_leaf(&c.b).to_owned());
     }
-    for (idx, chk) in plan.checks.iter().enumerate() {
+    for (idx, chk) in prepared.plan.checks.iter().enumerate() {
         if let Check::Clearance(a, b, _, _) = chk
             && idx < checks.len()
             && !checks[idx].passed
@@ -2033,6 +2023,7 @@ fn integrate_assembly_inner(
     let mass_summary = mech_audit::compute_assembly_mass(mass_entries);
     let assembly = Assembly {
         relationships,
+        physics,
         version,
         parameters,
         uses_facets,

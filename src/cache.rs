@@ -632,6 +632,34 @@ fn hash_motion(h: &mut Fnv64, motion: &Motion) {
             hash_model_ir(h, sub);
             let _ = write!(h, ";{origin:?};{scale:?};");
         }
+        Motion::Wrap { target, placement } => {
+            h.write_bytes(b"Wrap:");
+            match target {
+                crate::ir::WrapTarget::Named { feature, role } => {
+                    let _ = write!(h, "Named:{feature:?}:{role:?};");
+                }
+                crate::ir::WrapTarget::Labels { feature, labels } => {
+                    let _ = write!(h, "Labels:{feature:?}:{labels:?};");
+                }
+                crate::ir::WrapTarget::Near { feature, point } => {
+                    let _ = write!(h, "Near:{feature:?}:");
+                    for v in point {
+                        h.write_bytes(&v.to_bits().to_le_bytes());
+                    }
+                    h.write_bytes(b";");
+                }
+                _ => {
+                    let _ = write!(h, "{target:?};");
+                }
+            }
+            if let Some(f) = placement {
+                h.write_bytes(b"Frame:");
+                for v in f.origin.iter().chain(&f.x).chain(&f.z) {
+                    h.write_bytes(&v.to_bits().to_le_bytes());
+                }
+            }
+            h.write_bytes(b";");
+        }
         _ => {
             let _ = write!(h, "m={motion:?};");
         }

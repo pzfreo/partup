@@ -392,7 +392,11 @@ fn solve_cyclic_tridiagonal(
 /// Periodic centripetal (`α = 0.5`) C² cubic spline through cyclic 2D stations,
 /// split into two smooth clamped cubic B-spline edges so the closed profile has
 /// clean two-edge topology without a single-edge seam singularity.
-pub(super) fn periodic_centripetal(points: &[[f64; 2]]) -> StepResult<[BSpline; 2]> {
+pub(crate) fn periodic_centripetal(points: &[[f64; 2]]) -> crate::Result<[BSpline; 2]> {
+    periodic_centripetal_inner(points).map_err(|e| e.into_error())
+}
+
+fn periodic_centripetal_inner(points: &[[f64; 2]]) -> StepResult<[BSpline; 2]> {
     let n = points.len();
     if n < 3 {
         return Err("periodic spline requires at least three stations".into());

@@ -2,7 +2,7 @@
 //! (moving-joint shaft/bore clearance, coupled gear-mesh engagement & phase clash),
 //! plus density-weighted mass and center-of-mass roll-up (#315).
 
-use super::{FollowerConversion, Frame, Joint, arr, compose, v};
+use super::{FollowerConversion, Frame, Joint, Relationship, Relationships, arr, compose, v};
 use crate::audit::{AuditSeverity, AuditWarning};
 use crate::{Error, Result};
 use springrep::{
@@ -29,6 +29,11 @@ const ZERO_CLEARANCE_TOL_MM: f64 = 1e-5;
 /// Compatible radius-ratio band (`r_shaft / r_bore`) for `fit = threaded(...)`.
 const THREADED_RATIO_MIN: f64 = 0.5;
 const THREADED_RATIO_MAX: f64 = 1.5;
+/// Maximum line-to-line radial slack (mm) accepted by `fit = pressed(...)`.
+const PRESS_LINE_TOL_MM: f64 = 0.02;
+/// Maximum radial interference ratio (`r_shaft / r_bore`) accepted by `fit = pressed(...)`
+/// when `by:` is omitted.
+const PRESS_RATIO_MAX: f64 = 1.15;
 
 /// Per-component physical mass contribution recorded during assembly placement.
 #[derive(Debug, Clone, PartialEq)]
@@ -281,19 +286,25 @@ impl MechAuditData {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn record_joint(
         &mut self,
         j: &Joint,
-        target: &Frame,
+        world_parent_frame: &Frame,
+        placed_partner_ep: &str,
         child_id: &str,
         joint_name: String,
         travel: f64,
+        reversed: bool,
     ) {
-        let resolved_target = compose(target, j.offset_a.as_ref());
+        let resolved_target = compose(world_parent_frame, j.offset_a.as_ref());
         let tz = v(resolved_target.z);
-        let axis_dir_v = tz.unit().unwrap_or(Vec3::Z);
+        let mut axis_dir_v = tz.unit().unwrap_or(Vec3::Z);
+        if reversed {
+            axis_dir_v = -axis_dir_v;
+        }
         let axis_origin = arr(v(resolved_target.origin) + tz * travel);
-        let parent_component = resolve_parent_component(&j.parent, &self.solids);
+        let parent_component = resolve_parent_component(placed_partner_ep, &self.solids);
         let (follows, ratio) = match &j.follower {
             Some(f) => (
                 Some(f.driver.clone()),
@@ -454,20 +465,28 @@ fn resolve_component_group(id: &str, components: &BTreeSet<String>) -> Result<Ve
     Ok(group)
 }
 
-/// Verify `fit <name> = threaded(fastener, recipient)` geometrically.
+/// Verify `fit <name> = threaded(fastener, recipient [, pitch: <len>])` geometrically.
 ///
 /// Supports `copies: N` component groups (verifying every placed fastener copy against
 /// the recipient). Preserves symbolic/non-cylindrical placeholder assemblies when neither
 /// side contains any cylindrical faces, while enforcing coaxial alignment, axial span
-/// overlap, opposing shaft/bore sense, and compatible radii (`0.5..=1.5`) whenever
-/// cylindrical geometry is present.
+/// overlap, opposing shaft/bore sense, compatible radii (`0.5..=1.5`), and plausible
+/// thread pitch whenever cylindrical geometry is present.
 pub(super) fn verify_threaded(
     name: &str,
     fastener: &str,
     recipient: &str,
+    pitch: Option<f64>,
     components: &BTreeSet<String>,
     placed: &BTreeMap<String, Brep>,
 ) -> Result<()> {
+    if let Some(p) = pitch
+        && (!p.is_finite() || p <= 0.0)
+    {
+        return Err(Error::model(format!(
+            "fit {name}: threaded pitch must be a positive finite length"
+        )));
+    }
     let fastener_ids = resolve_component_group(fastener, components)?;
     let recipient_ids = resolve_component_group(recipient, components)?;
     if base_component_id(fastener) == base_component_id(recipient) {
@@ -503,105 +522,392 @@ pub(super) fn verify_threaded(
         return Ok(());
     }
 
-    for (f_id, f_cyls) in &fastener_cyls {
-        if f_cyls.is_empty() {
-            return Err(Error::model(format!(
-                "fit {name}: fastener '{f_id}' has no cylindrical shank/thread feature to engage '{recipient}'"
-            )));
-        }
-        if !any_recipient_cyl {
-            return Err(Error::model(format!(
-                "fit {name}: recipient '{recipient}' has no cylindrical bore/pilot hole matching fastener '{f_id}'"
-            )));
-        }
+    let check_side = |primary: &[(&str, Vec<CylFace>)],
+                      partner: &[(&str, Vec<CylFace>)],
+                      partner_label: &str,
+                      any_partner: bool,
+                      primary_is_fastener: bool|
+     -> Result<()> {
+        for (p_id, p_cyls) in primary {
+            if p_cyls.is_empty() {
+                let msg = if primary_is_fastener {
+                    format!(
+                        "fit {name}: fastener '{p_id}' has no cylindrical shank/thread feature to engage '{partner_label}'"
+                    )
+                } else {
+                    format!(
+                        "fit {name}: recipient '{p_id}' has no cylindrical bore/pilot hole matching fastener '{partner_label}'"
+                    )
+                };
+                return Err(Error::model(msg));
+            }
+            if !any_partner {
+                let msg = if primary_is_fastener {
+                    format!(
+                        "fit {name}: recipient '{partner_label}' has no cylindrical bore/pilot hole matching fastener '{p_id}'"
+                    )
+                } else {
+                    format!(
+                        "fit {name}: fastener '{partner_label}' has no cylindrical shank/thread feature to engage '{p_id}'"
+                    )
+                };
+                return Err(Error::model(msg));
+            }
 
-        let mut matched = false;
-        let mut best_ratio_mismatch: Option<(f64, f64, f64)> = None;
-        let mut best_axial_gap: Option<f64> = None;
-        let mut best_perp_dist: Option<f64> = None;
-        let mut saw_opposite_sense = false;
+            let mut matched = false;
+            let mut best_ratio_mismatch: Option<(f64, f64, f64)> = None;
+            let mut best_pitch_mismatch: Option<(f64, f64)> = None;
+            let mut best_axial_gap: Option<f64> = None;
+            let mut best_perp_dist: Option<f64> = None;
+            let mut saw_opposite_sense = false;
 
-        'search: for (_, r_cyls) in &recipient_cyls {
-            for fc in f_cyls {
-                for rc in r_cyls {
-                    if fc.convex == rc.convex {
-                        continue;
-                    }
-                    saw_opposite_sense = true;
-                    if fc.axis.cross(rc.axis).norm() > AXIS_PARALLEL_RAD {
-                        continue;
-                    }
-                    let perp = point_to_line_dist(rc.origin, fc.origin, fc.axis);
-                    if best_perp_dist.is_none_or(|d| perp < d) {
-                        best_perp_dist = Some(perp);
-                    }
-                    let Some((_, overlap, _)) = coaxial_metrics(fc, rc) else {
-                        continue;
-                    };
-                    if overlap <= MIN_AXIAL_OVERLAP_MM {
-                        let gap = (-overlap).max(0.0);
-                        if best_axial_gap.is_none_or(|g| gap < g) {
-                            best_axial_gap = Some(gap);
+            'search: for (_, q_cyls) in partner {
+                for fc in p_cyls {
+                    for rc in q_cyls {
+                        if fc.convex == rc.convex {
+                            continue;
                         }
-                        continue;
-                    }
-                    let (r_shaft, r_bore) = if fc.convex {
-                        (fc.radius, rc.radius)
-                    } else {
-                        (rc.radius, fc.radius)
-                    };
-                    let ratio = r_shaft / r_bore;
-                    if (THREADED_RATIO_MIN..=THREADED_RATIO_MAX).contains(&ratio) {
-                        matched = true;
-                        break 'search;
-                    }
-                    let err = (ratio - 1.0).abs();
-                    if best_ratio_mismatch.is_none_or(|(sr, br, _)| err < (sr / br - 1.0).abs()) {
-                        best_ratio_mismatch = Some((r_shaft, r_bore, ratio));
+                        saw_opposite_sense = true;
+                        if fc.axis.cross(rc.axis).norm() > AXIS_PARALLEL_RAD {
+                            continue;
+                        }
+                        let perp = point_to_line_dist(rc.origin, fc.origin, fc.axis);
+                        if best_perp_dist.is_none_or(|d| perp < d) {
+                            best_perp_dist = Some(perp);
+                        }
+                        let Some((_, overlap, _)) = coaxial_metrics(fc, rc) else {
+                            continue;
+                        };
+                        if overlap <= MIN_AXIAL_OVERLAP_MM {
+                            let gap = (-overlap).max(0.0);
+                            if best_axial_gap.is_none_or(|g| gap < g) {
+                                best_axial_gap = Some(gap);
+                            }
+                            continue;
+                        }
+                        let (r_shaft, r_bore) = if fc.convex {
+                            (fc.radius, rc.radius)
+                        } else {
+                            (rc.radius, fc.radius)
+                        };
+                        let ratio = r_shaft / r_bore;
+                        if (THREADED_RATIO_MIN..=THREADED_RATIO_MAX).contains(&ratio) {
+                            if let Some(p) = pitch {
+                                let max_dia = 2.0 * r_shaft.max(r_bore);
+                                if p > max_dia + 1e-3 {
+                                    if best_pitch_mismatch.is_none_or(|(_, d)| max_dia > d) {
+                                        best_pitch_mismatch = Some((p, max_dia));
+                                    }
+                                    continue;
+                                }
+                            }
+                            matched = true;
+                            break 'search;
+                        }
+                        let err = (ratio - 1.0).abs();
+                        if best_ratio_mismatch.is_none_or(|(sr, br, _)| err < (sr / br - 1.0).abs())
+                        {
+                            best_ratio_mismatch = Some((r_shaft, r_bore, ratio));
+                        }
                     }
                 }
             }
-        }
 
-        if !matched {
-            let reason = if let Some((r_shaft, r_bore, ratio)) = best_ratio_mismatch {
-                format!(
-                    "coaxial cylinders have incompatible diameters (shaft Ø{:.2} mm vs bore Ø{:.2} mm, ratio {:.2}, expected {:.1}..={:.1})",
-                    2.0 * r_shaft,
-                    2.0 * r_bore,
-                    ratio,
-                    THREADED_RATIO_MIN,
-                    THREADED_RATIO_MAX
-                )
-            } else if let Some(gap) = best_axial_gap {
-                format!(
-                    "coaxial cylinders have no axial overlap (axial gap {:.3} mm)",
-                    gap
-                )
-            } else if let Some(perp) = best_perp_dist {
-                format!(
-                    "no coaxial cylindrical bore/shank pair (closest parallel axis offset {:.3} mm > {:.2} mm)",
-                    perp, COAXIAL_DIST_MM
-                )
-            } else if !saw_opposite_sense {
-                "no mating convex shaft and concave bore cylinders found".to_owned()
-            } else {
-                "no parallel coaxial cylindrical pair found".to_owned()
-            };
-            return Err(Error::model(format!(
-                "fit {name}: threaded engagement between '{f_id}' and '{recipient}' failed: {reason}"
-            )));
+            if !matched {
+                let reason = if let Some((p, max_dia)) = best_pitch_mismatch {
+                    format!(
+                        "declared pitch ({p:.3} mm) exceeds mating thread diameter (Ø{max_dia:.2} mm)"
+                    )
+                } else if let Some((r_shaft, r_bore, ratio)) = best_ratio_mismatch {
+                    format!(
+                        "coaxial cylinders have incompatible diameters (shaft Ø{:.2} mm vs bore Ø{:.2} mm, ratio {:.2}, expected {:.1}..={:.1})",
+                        2.0 * r_shaft,
+                        2.0 * r_bore,
+                        ratio,
+                        THREADED_RATIO_MIN,
+                        THREADED_RATIO_MAX
+                    )
+                } else if let Some(gap) = best_axial_gap {
+                    format!(
+                        "coaxial cylinders have no axial overlap (axial gap {:.3} mm)",
+                        gap
+                    )
+                } else if let Some(perp) = best_perp_dist {
+                    format!(
+                        "no coaxial cylindrical bore/shank pair (closest parallel axis offset {:.3} mm > {:.2} mm)",
+                        perp, COAXIAL_DIST_MM
+                    )
+                } else if !saw_opposite_sense {
+                    "no mating convex shaft and concave bore cylinders found".to_owned()
+                } else {
+                    "no parallel coaxial cylindrical pair found".to_owned()
+                };
+                return Err(Error::model(format!(
+                    "fit {name}: threaded engagement between '{p_id}' and '{partner_label}' failed: {reason}"
+                )));
+            }
         }
+        Ok(())
+    };
+
+    check_side(
+        &fastener_cyls,
+        &recipient_cyls,
+        recipient,
+        any_recipient_cyl,
+        true,
+    )?;
+    if recipient_cyls.len() > 1 {
+        check_side(
+            &recipient_cyls,
+            &fastener_cyls,
+            fastener,
+            any_fastener_cyl,
+            false,
+        )?;
     }
 
     Ok(())
 }
 
+/// Verify `fit <name> = pressed(a, b [, by: <len>])` geometrically.
+///
+/// Supports `copies: N` component groups on either side. Enforces coaxial shaft/bore
+/// alignment, positive axial overlap, and line-to-line or interference radial engagement
+/// (rejecting loose clearance gaps and grossly oversized interferences).
+pub(super) fn verify_pressed(
+    name: &str,
+    a: &str,
+    b: &str,
+    by: Option<f64>,
+    components: &BTreeSet<String>,
+    placed: &BTreeMap<String, Brep>,
+) -> Result<()> {
+    if let Some(delta) = by
+        && (!delta.is_finite() || delta <= 0.0)
+    {
+        return Err(Error::model(format!(
+            "fit {name}: pressed interference 'by' must be a positive finite length"
+        )));
+    }
+    let a_ids = resolve_component_group(a, components)?;
+    let b_ids = resolve_component_group(b, components)?;
+    if base_component_id(a) == base_component_id(b) {
+        return Err(Error::model(format!(
+            "fit {name} requires distinct components"
+        )));
+    }
+
+    let a_cyls: Vec<(&str, Vec<CylFace>)> = a_ids
+        .iter()
+        .map(|id| {
+            let cyls = placed
+                .get(id.as_str())
+                .map(extract_cylinders)
+                .unwrap_or_default();
+            (id.as_str(), cyls)
+        })
+        .collect();
+    let b_cyls: Vec<(&str, Vec<CylFace>)> = b_ids
+        .iter()
+        .map(|id| {
+            let cyls = placed
+                .get(id.as_str())
+                .map(extract_cylinders)
+                .unwrap_or_default();
+            (id.as_str(), cyls)
+        })
+        .collect();
+
+    let any_a_cyl = a_cyls.iter().any(|(_, c)| !c.is_empty());
+    let any_b_cyl = b_cyls.iter().any(|(_, c)| !c.is_empty());
+    if !any_a_cyl && !any_b_cyl {
+        return Ok(());
+    }
+
+    let check_side = |primary_cyls: &[(&str, Vec<CylFace>)],
+                      partner_cyls: &[(&str, Vec<CylFace>)],
+                      partner_label: &str,
+                      any_partner_cyl: bool|
+     -> Result<()> {
+        for (p_id, p_cyls) in primary_cyls {
+            if p_cyls.is_empty() {
+                return Err(Error::model(format!(
+                    "fit {name}: component '{p_id}' has no cylindrical shaft or bore feature to press-fit with '{partner_label}'"
+                )));
+            }
+            if !any_partner_cyl {
+                return Err(Error::model(format!(
+                    "fit {name}: component '{partner_label}' has no cylindrical shaft or bore feature matching '{p_id}'"
+                )));
+            }
+
+            let mut matched = false;
+            let mut best_radial_mismatch: Option<(f64, f64)> = None;
+            let mut best_by_exceeded: Option<(f64, f64)> = None;
+            let mut best_axial_gap: Option<f64> = None;
+            let mut best_perp_dist: Option<f64> = None;
+            let mut saw_opposite_sense = false;
+
+            'search: for (_, q_cyls) in partner_cyls {
+                for pc in p_cyls {
+                    for qc in q_cyls {
+                        if pc.convex == qc.convex {
+                            continue;
+                        }
+                        saw_opposite_sense = true;
+                        if pc.axis.cross(qc.axis).norm() > AXIS_PARALLEL_RAD {
+                            continue;
+                        }
+                        let perp = point_to_line_dist(qc.origin, pc.origin, pc.axis);
+                        if best_perp_dist.is_none_or(|d| perp < d) {
+                            best_perp_dist = Some(perp);
+                        }
+                        let Some((_, overlap, _)) = coaxial_metrics(pc, qc) else {
+                            continue;
+                        };
+                        if overlap <= MIN_AXIAL_OVERLAP_MM {
+                            let gap = (-overlap).max(0.0);
+                            if best_axial_gap.is_none_or(|g| gap < g) {
+                                best_axial_gap = Some(gap);
+                            }
+                            continue;
+                        }
+                        let (r_shaft, r_bore) = if pc.convex {
+                            (pc.radius, qc.radius)
+                        } else {
+                            (qc.radius, pc.radius)
+                        };
+                        if let Some(delta) = by
+                            && delta >= r_bore
+                        {
+                            best_by_exceeded = Some((delta, r_bore));
+                            continue;
+                        }
+                        let r_min = r_bore - PRESS_LINE_TOL_MM;
+                        let r_max = match by {
+                            Some(delta) => r_bore + delta + PRESS_LINE_TOL_MM,
+                            None => r_bore * PRESS_RATIO_MAX + PRESS_LINE_TOL_MM,
+                        };
+                        if r_shaft >= r_min && r_shaft <= r_max {
+                            matched = true;
+                            break 'search;
+                        }
+                        let err = (r_shaft - r_bore).abs();
+                        if best_radial_mismatch.is_none_or(|(sr, br)| err < (sr - br).abs()) {
+                            best_radial_mismatch = Some((r_shaft, r_bore));
+                        }
+                    }
+                }
+            }
+
+            if !matched {
+                let reason = if let Some((delta, r_bore)) = best_by_exceeded {
+                    format!(
+                        "declared press interference ({delta:.3} mm) exceeds bore radius ({r_bore:.3} mm)"
+                    )
+                } else if let Some((r_shaft, r_bore)) = best_radial_mismatch {
+                    if r_shaft < r_bore - PRESS_LINE_TOL_MM {
+                        format!(
+                            "coaxial cylinders have a loose clearance gap instead of a press fit (shaft Ø{:.2} mm vs bore Ø{:.2} mm)",
+                            2.0 * r_shaft,
+                            2.0 * r_bore
+                        )
+                    } else {
+                        format!(
+                            "coaxial cylinders have excessive radial interference (shaft Ø{:.2} mm vs bore Ø{:.2} mm)",
+                            2.0 * r_shaft,
+                            2.0 * r_bore
+                        )
+                    }
+                } else if let Some(gap) = best_axial_gap {
+                    format!(
+                        "coaxial cylinders have no axial overlap (axial gap {:.3} mm)",
+                        gap
+                    )
+                } else if let Some(perp) = best_perp_dist {
+                    format!(
+                        "no coaxial cylindrical shaft/bore pair (closest parallel axis offset {:.3} mm > {:.2} mm)",
+                        perp, COAXIAL_DIST_MM
+                    )
+                } else if !saw_opposite_sense {
+                    "no mating convex shaft and concave bore cylinders found".to_owned()
+                } else {
+                    "no parallel coaxial cylindrical pair found".to_owned()
+                };
+                return Err(Error::model(format!(
+                    "fit {name}: pressed engagement between '{p_id}' and '{partner_label}' failed: {reason}"
+                )));
+            }
+        }
+        Ok(())
+    };
+
+    check_side(&a_cyls, &b_cyls, b, any_b_cyl)?;
+    if b_cyls.len() > 1 {
+        check_side(&b_cyls, &a_cyls, a, any_a_cyl)?;
+    }
+
+    Ok(())
+}
+
+fn component_matches_leaf(comp: &str, leaf: &str) -> bool {
+    leaf == comp
+        || leaf
+            .strip_prefix(comp)
+            .is_some_and(|rest| rest.starts_with('[') || rest.starts_with('.'))
+}
+
+/// Returns `true` when two placed leaf instances `(leaf_a, leaf_b)` are paired by a
+/// declared, verified `fit = threaded(...)` or `fit = pressed(...)` relationship AND
+/// actually engage coaxially with opposing cylindrical shaft/bore geometry (preventing
+/// unrelated copies or non-mating sub-assembly leaves from skipping collision checks).
+pub(super) fn is_fit_exempt_pair(
+    leaf_a: &str,
+    body_a: &Brep,
+    leaf_b: &str,
+    body_b: &Brep,
+    relationships: &Relationships,
+) -> bool {
+    let declared = relationships.values().any(|rel| match rel {
+        Relationship::Threaded {
+            fastener: a,
+            recipient: b,
+        }
+        | Relationship::Pressed { a, b } => {
+            (component_matches_leaf(a, leaf_a) && component_matches_leaf(b, leaf_b))
+                || (component_matches_leaf(a, leaf_b) && component_matches_leaf(b, leaf_a))
+        }
+        _ => false,
+    });
+    if !declared {
+        return false;
+    }
+    let cyls_a = extract_cylinders(body_a);
+    let cyls_b = extract_cylinders(body_b);
+    if cyls_a.is_empty() && cyls_b.is_empty() {
+        return true;
+    }
+    for ca in &cyls_a {
+        for cb in &cyls_b {
+            if ca.convex != cb.convex
+                && coaxial_metrics(ca, cb).is_some_and(|(_, ov, _)| ov > MIN_AXIAL_OVERLAP_MM)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Run mechanical assembly audit checks (moving-joint radial clearance and coupled
 /// gear-mesh engagement/phase clash) and return structured [`AuditWarning`] findings.
-pub(super) fn audit_assembly_mechanics(mech: &MechAuditData) -> Vec<AuditWarning> {
+pub(super) fn audit_assembly_mechanics(
+    mech: &MechAuditData,
+    relationships: &Relationships,
+) -> Vec<AuditWarning> {
     let mut warnings = Vec::new();
-    audit_moving_joint_clearances(mech, &mut warnings);
+    audit_moving_joint_clearances(mech, relationships, &mut warnings);
     audit_coupled_gear_meshes(mech, &mut warnings);
     warnings
 }
@@ -621,7 +927,11 @@ fn collect_component_solids<'a>(
         .collect()
 }
 
-fn audit_moving_joint_clearances(mech: &MechAuditData, warnings: &mut Vec<AuditWarning>) {
+fn audit_moving_joint_clearances(
+    mech: &MechAuditData,
+    relationships: &Relationships,
+    warnings: &mut Vec<AuditWarning>,
+) {
     let mut cyl_cache: BTreeMap<&str, Vec<CylFace>> = BTreeMap::new();
     let mut seen_axes: BTreeSet<(String, String, i64, i64, i64)> = BTreeSet::new();
 
@@ -664,7 +974,15 @@ fn audit_moving_joint_clearances(mech: &MechAuditData, warnings: &mut Vec<AuditW
                 continue;
             }
             for &(parent_id, parent_brep) in &partner_solids {
-                if parent_id == child_id {
+                if parent_id == child_id
+                    || is_fit_exempt_pair(
+                        child_id,
+                        child_brep,
+                        parent_id,
+                        parent_brep,
+                        relationships,
+                    )
+                {
                     continue;
                 }
                 let parent_cyls = cyl_cache

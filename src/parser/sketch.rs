@@ -434,6 +434,7 @@ impl Reader<'_> {
                 self.arg("module")?;
                 let module = self.expr()?;
                 let (mut backlash, mut turn, mut pressure) = (None, None, None);
+                let (mut shift, mut cone) = (None, None);
                 let (mut arcs, mut inside) = (None, None);
                 let mut first_unsupported = None;
                 while self.take(",") {
@@ -445,6 +446,8 @@ impl Reader<'_> {
                         "pressure_angle" if pressure.is_none() => pressure = Some(self.expr()?),
                         "backlash" if backlash.is_none() => backlash = Some(self.expr()?),
                         "turn" if turn.is_none() => turn = Some(self.expr()?),
+                        "shift" if shift.is_none() => shift = Some(self.expr()?),
+                        "cone" if cone.is_none() => cone = Some(self.expr()?),
                         "arcs" if arcs.is_none() => {
                             let val = self.take("true");
                             if !val {
@@ -480,13 +483,15 @@ impl Reader<'_> {
                     };
                     return Err(self.error(msg));
                 }
-                Profile::Gear {
+                Profile::Gear(Box::new(GearSpec {
                     teeth,
                     module,
                     backlash,
                     pressure,
                     turn,
-                }
+                    shift,
+                    cone,
+                }))
             }
             "import" => {
                 let file = self.string()?;

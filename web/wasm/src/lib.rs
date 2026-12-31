@@ -323,6 +323,14 @@ impl PartUpCompiler {
                 "diameter_mm": f.diameter,
                 "internal": f.internal,
             })).collect::<Vec<_>>(),
+            "size_deviations": model.pmi.size_deviations.iter().map(|d| json!({
+                "name": d.name,
+                "feature": d.feature,
+                "diameter_mm": d.diameter,
+                "plus_mm": d.plus,
+                "minus_mm": d.minus,
+                "internal": d.internal,
+            })).collect::<Vec<_>>(),
             "position": model.pmi.position.as_ref().map(|p| json!({
                 "name": p.name,
                 "feature": p.feature,
@@ -330,6 +338,12 @@ impl PartUpCompiler {
                 "bore_diameter_mm": p.bore_diameter,
                 "datum": model.pmi.datums.get(p.datum).map(|d| d.name.as_str()),
             })),
+            "flatness": model.pmi.flatness.iter().map(|f| json!({
+                "name": f.name,
+                "feature": f.feature,
+                "cap": format!("{:?}", f.cap).to_lowercase(),
+                "within_mm": f.within,
+            })).collect::<Vec<_>>(),
         });
 
         let report = json!({

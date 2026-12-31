@@ -53,6 +53,10 @@ pub struct Part {
     pub size_limit_spans: Vec<usize>,
     /// Declared `check min_wall >= <expr>` rules paired with their byte offsets.
     pub min_wall_limits: Vec<(Expr, usize)>,
+    /// Declared `check capacity(<face>) >= <expr>` rules paired with their byte offsets.
+    pub capacity_limits: Vec<(FaceTargetExpr, Expr, usize)>,
+    /// Zero-based UTF-8 byte offset of each part-level `warning "..."` entry in `metadata.warnings`.
+    pub warning_spans: Vec<usize>,
 }
 #[derive(Debug, PartialEq)]
 pub struct Binding {
@@ -138,13 +142,7 @@ pub enum Profile {
         range: Box<[Expr; 3]>,
         point: Box<[Expr; 3]>,
     },
-    Gear {
-        teeth: Expr,
-        module: Expr,
-        backlash: Option<Expr>,
-        pressure: Option<Expr>,
-        turn: Option<Expr>,
-    },
+    Gear(Box<GearSpec>),
     Import {
         file: String,
         width: Option<Expr>,
@@ -169,6 +167,16 @@ pub enum Profile {
     Slot(Coord, Coord, Expr, Option<Expr>),
     Combine(Box<Profile>, Op, Box<Profile>),
     Transform(Box<Profile>, Box<Transform>),
+}
+#[derive(Debug, PartialEq)]
+pub struct GearSpec {
+    pub teeth: Expr,
+    pub module: Expr,
+    pub backlash: Option<Expr>,
+    pub pressure: Option<Expr>,
+    pub turn: Option<Expr>,
+    pub shift: Option<Expr>,
+    pub cone: Option<Expr>,
 }
 #[derive(Debug, PartialEq, Default)]
 pub struct Options {
@@ -262,6 +270,19 @@ pub enum FaceTargetExpr {
     },
 }
 #[derive(Debug, PartialEq)]
+pub enum WrapTargetExpr {
+    Named(FaceRef),
+    Near {
+        feature: String,
+        point: Box<[Expr; 3]>,
+    },
+    Side {
+        feature: String,
+        profile: Option<String>,
+        member: String,
+    },
+}
+#[derive(Debug, PartialEq)]
 pub enum EdgeTerm {
     Set(crate::ir::EdgeSet<Box<[Expr; 3]>>),
     Alias(String),
@@ -301,6 +322,18 @@ pub enum Statement {
     DeleteFaces {
         name: String,
         faces: Vec<FaceTargetExpr>,
+    },
+    Thread {
+        name: String,
+        target: FaceTargetExpr,
+        from: Option<FaceTargetExpr>,
+        pitch: Expr,
+        left: bool,
+        depth: Option<Expr>,
+        angle: Option<Expr>,
+        root: Option<Expr>,
+        turns: Option<Expr>,
+        starts: Option<Expr>,
     },
     VariableFillet {
         name: String,
@@ -415,6 +448,7 @@ pub enum Statement {
     Drill {
         witness: Option<Box<[Expr; 3]>>,
         station: Option<Expr>,
+        placement: Option<Box<Placement>>,
         name: String,
         support: FaceRef,
         at: Box<Transform>,
@@ -490,7 +524,7 @@ pub enum Axis {
 #[derive(Debug, PartialEq)]
 pub struct SweepDecl {
     pub draft: Option<Expr>,
-    pub wrap: Option<String>,
+    pub wrap: Option<WrapTargetExpr>,
     pub helix: Option<(Expr, Expr, String, bool)>,
     pub name: String,
     pub sketch: String,
@@ -560,6 +594,7 @@ pub enum RequirementKind {
     Fit(String),
     PlusMinus { plus: Expr, minus: Expr },
     Position { within: Expr, datum: String },
+    Flatness { within: Expr },
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -568,10 +603,20 @@ pub enum Unit {
     Cm,
     Metre,
     Inch,
+    Mm3,
+    Cm3,
+    Ml,
+    Litre,
     Degree,
     Radian,
     Gram,
     Kilogram,
+    Newton,
+    NewtonMetre,
+    NewtonPerMm,
+    NewtonPerMetre,
+    NewtonMetrePerDeg,
+    NewtonMetrePerRad,
 }
 #[derive(Debug, PartialEq)]
 pub struct FrameDecl {

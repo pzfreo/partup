@@ -206,7 +206,7 @@ assembly \"Unit\" {
         summary: "Drilled, counterbored, or countersunk hole patterns on a planar face",
         syntax: "<name> = hole(<face>, at: [x, y] | [[x, y], ...] | row(...) | grid(...) | ring(...), d: <diam>[, depth: <len>][, counterbore_d: D, counterbore_depth: H][, countersink_d: D[, countersink_angle: A]])",
         example: "partdown 2\npart \"Flange\" {\n  sketch s on xy { disk = circle(d: 60) }\n  body = extrude(s, 10)\n  bolts = hole(body.top, at: ring(center: [0, 0], d: 40, count: 6), d: 5, counterbore_d: 9, counterbore_depth: 4)\n}",
-        notes: "Omit `depth:` for a through-hole. Coordinates in `at:` are in the support face's 2D sketch frame. Use `thread: \"M3\"|\"M4\"|\"M5\"|\"M6\"|\"M8\"|\"M10\"|\"M12\"` in place of `d:` for standard ISO metric coarse tapping-drill pilots.",
+        notes: "Omit `depth:` for a through-hole. Coordinates in `at:` are in the support face's 2D sketch frame. Use `thread: \"M2\"|\"M2.5\"|\"M3\"|\"M4\"|\"M5\"|\"M6\"|\"M8\"|\"M10\"|\"M12\"` in place of `d:` for standard ISO metric coarse tapping-drill pilots.",
     },
     DocTopic {
         topic: "shell",

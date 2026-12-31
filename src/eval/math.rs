@@ -2,11 +2,16 @@
 use crate::{Error, Result, ast::*, ir::ParameterType};
 use std::collections::BTreeMap;
 
-type Dimension = [i32; 3];
-const LENGTH: Dimension = [1, 0, 0];
-const ANGLE: Dimension = [0, 1, 0];
-const MASS: Dimension = [0, 0, 1];
-const SCALAR: Dimension = [0, 0, 0];
+type Dimension = [i32; 4];
+const LENGTH: Dimension = [1, 0, 0, 0];
+const VOLUME: Dimension = [3, 0, 0, 0];
+const ANGLE: Dimension = [0, 1, 0, 0];
+const MASS: Dimension = [0, 0, 1, 0];
+const FORCE: Dimension = [0, 0, 0, 1];
+const TORQUE: Dimension = [1, 0, 0, 1];
+const LINEAR_STIFFNESS: Dimension = [-1, 0, 0, 1];
+const ANGULAR_STIFFNESS: Dimension = [1, -1, 0, 1];
+const SCALAR: Dimension = [0, 0, 0, 0];
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Value {
     n: f64,
@@ -43,7 +48,11 @@ impl Value {
         format!("{n:?}|{:?}|{:?}|{}", self.dim, self.alternate, self.pitch)
     }
 
-    pub(super) fn for_kind(self, kind: ParameterType) -> Result<f64> {
+    pub(crate) fn as_f64(self) -> f64 {
+        self.n
+    }
+
+    pub(crate) fn for_kind(self, kind: ParameterType) -> Result<f64> {
         let expected = parameter(self.n, kind)?;
         if kind == ParameterType::Count && self.pitch {
             return Ok(self.n);
@@ -54,12 +63,61 @@ impl Value {
         Ok(self.n)
     }
 
+    pub(crate) fn for_force_n(self) -> Result<f64> {
+        if self.dim != Some(FORCE) {
+            return Err(Error::model("expected force in N"));
+        }
+        if !self.n.is_finite() || self.n < 0.0 {
+            return Err(Error::model("expected finite nonnegative force in N"));
+        }
+        Ok(self.n)
+    }
+
+    pub(crate) fn for_torque_nm(self) -> Result<f64> {
+        if self.dim != Some(TORQUE) {
+            return Err(Error::model("expected torque in Nm"));
+        }
+        let nm = self.n / 1000.0;
+        if !nm.is_finite() || nm < 0.0 {
+            return Err(Error::model("expected finite nonnegative torque in Nm"));
+        }
+        Ok(nm)
+    }
+
+    pub(crate) fn for_linear_stiffness_n_per_mm(self) -> Result<f64> {
+        if self.dim != Some(LINEAR_STIFFNESS) {
+            return Err(Error::model("expected linear stiffness in N/mm or N/m"));
+        }
+        if !self.n.is_finite() || self.n < 0.0 {
+            return Err(Error::model(
+                "expected finite nonnegative linear stiffness in N/mm or N/m",
+            ));
+        }
+        Ok(self.n)
+    }
+
+    pub(crate) fn for_angular_stiffness_nm_per_deg(self) -> Result<f64> {
+        if self.dim != Some(ANGULAR_STIFFNESS) {
+            return Err(Error::model(
+                "expected angular stiffness in Nm/deg or Nm/rad",
+            ));
+        }
+        let nm_per_deg = self.n / 1000.0;
+        if !nm_per_deg.is_finite() || nm_per_deg < 0.0 {
+            return Err(Error::model(
+                "expected finite nonnegative angular stiffness in Nm/deg or Nm/rad",
+            ));
+        }
+        Ok(nm_per_deg)
+    }
+
     /// Infer the most specific [`ParameterType`] and numeric value for stub
     /// scaffolding, along with whether the expression carried an explicit
     /// physical or scalar dimension.
     pub(crate) fn inferred_parameter(self) -> (ParameterType, f64, bool) {
         match self.dim {
             Some(LENGTH) => (ParameterType::Length, self.n, true),
+            Some(VOLUME) => (ParameterType::Volume, self.n, true),
             Some(ANGLE) => (ParameterType::Angle, self.n, true),
             Some(MASS) => (ParameterType::Mass, self.n, true),
             Some(SCALAR) => {
@@ -148,7 +206,7 @@ fn compatible(x: Value, y: Value) -> Result<Option<Dimension>> {
 }
 fn combine(a: Dimension, b: Dimension, divide: bool) -> Result<Dimension> {
     let mut d = SCALAR;
-    for i in 0..3 {
+    for i in 0..4 {
         d[i] = if divide {
             a[i].checked_sub(b[i])
         } else {
@@ -347,10 +405,21 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value> {
                 Unit::Cm => (n * 10., LENGTH),
                 Unit::Metre => (n * 1000., LENGTH),
                 Unit::Inch => (n * 25.4, LENGTH),
+                Unit::Mm3 => (*n, VOLUME),
+                Unit::Cm3 | Unit::Ml => (n * 1000., VOLUME),
+                Unit::Litre => (n * 1_000_000., VOLUME),
                 Unit::Degree => (*n, ANGLE),
                 Unit::Radian => (n.to_degrees(), ANGLE),
                 Unit::Gram => (*n, MASS),
                 Unit::Kilogram => (n * 1000., MASS),
+                Unit::Newton => (*n, FORCE),
+                Unit::NewtonMetre => (n * 1000., TORQUE),
+                Unit::NewtonPerMm => (*n, LINEAR_STIFFNESS),
+                Unit::NewtonPerMetre => (n * 0.001, LINEAR_STIFFNESS),
+                Unit::NewtonMetrePerDeg => (n * 1000., ANGULAR_STIFFNESS),
+                Unit::NewtonMetrePerRad => {
+                    (n * 1000. * std::f64::consts::PI / 180., ANGULAR_STIFFNESS)
+                }
             };
             Value {
                 n,
@@ -436,6 +505,7 @@ pub(super) fn parameter(n: f64, kind: ParameterType) -> Result<Value> {
     }
     let d = match kind {
         ParameterType::Length => LENGTH,
+        ParameterType::Volume => VOLUME,
         ParameterType::Angle => ANGLE,
         ParameterType::Mass => MASS,
         _ => SCALAR,
@@ -574,6 +644,41 @@ mod tests {
         let err = eval(&point_with_bad_arg, &env).unwrap_err();
         assert_eq!(err.byte_offset(), Some(50));
         assert_eq!(err.to_string(), "byte 50: unknown binding missing");
+    }
+
+    #[test]
+    fn physics_units_and_dimensional_conversions() {
+        let env = Env::new();
+        let force = eval(&expr(ExprKind::Quantity(5.0, Unit::Newton)), &env).unwrap();
+        assert!((force.for_force_n().unwrap() - 5.0).abs() < 1e-12);
+        assert!(force.for_torque_nm().is_err());
+
+        let torque = eval(&expr(ExprKind::Quantity(0.15, Unit::NewtonMetre)), &env).unwrap();
+        assert!((torque.for_torque_nm().unwrap() - 0.15).abs() < 1e-12);
+        assert!(torque.for_force_n().is_err());
+
+        // 5 N * 30 mm = 0.15 Nm
+        let lever = expr(ExprKind::Binary(
+            Box::new(expr(ExprKind::Quantity(5.0, Unit::Newton))),
+            Op::Multiply,
+            Box::new(expr(ExprKind::Quantity(30.0, Unit::Mm))),
+        ));
+        assert!((eval(&lever, &env).unwrap().for_torque_nm().unwrap() - 0.15).abs() < 1e-12);
+
+        // 500 N/m == 0.5 N/mm
+        let k_m = eval(&expr(ExprKind::Quantity(500.0, Unit::NewtonPerMetre)), &env).unwrap();
+        assert!((k_m.for_linear_stiffness_n_per_mm().unwrap() - 0.5).abs() < 1e-12);
+        assert!(k_m.for_angular_stiffness_nm_per_deg().is_err());
+
+        // 1.8 Nm/rad == 1.8 * pi / 180 Nm/deg
+        let k_rad = eval(
+            &expr(ExprKind::Quantity(1.8, Unit::NewtonMetrePerRad)),
+            &env,
+        )
+        .unwrap();
+        let expected = 1.8 * std::f64::consts::PI / 180.0;
+        assert!((k_rad.for_angular_stiffness_nm_per_deg().unwrap() - expected).abs() < 1e-12);
+        assert!(k_rad.for_linear_stiffness_n_per_mm().is_err());
     }
 
     #[test]
