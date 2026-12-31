@@ -821,7 +821,11 @@ pub(crate) fn verify_brep_step_roundtrip(
 ) -> Result<(bool, AuditReport, Option<HealMetrics>)> {
     let (rt_clean, mut report, metrics) = verify_step_roundtrip(bytes, name)?;
     let v_opts = validity_audit_options();
-    let built_report = audit_brep_with_lazy_step(built, None, Some(bytes), || None, false, &v_opts);
+    // Pass `None` for raw STEP bytes because `verify_step_roundtrip` above already ran
+    // haecceity on `(reread_brep, bytes)`; reusing `bytes` here would duplicate gap
+    // checks on tolerant solids and mismatch solid indices on multi-outer or hierarchical
+    // assembly exports.
+    let built_report = audit_brep_with_lazy_step(built, None, None, || None, false, &v_opts);
 
     if !built_report.solid_valid {
         report.solid_valid = false;

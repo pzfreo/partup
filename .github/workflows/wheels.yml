@@ -61,6 +61,9 @@ jobs:
               actual = tomllib.load(f)["package"]["version"]
           assert actual == expected, f"tag {tag!r} does not match Cargo.toml version {actual!r}"
           print(f"Verified tag {tag} == Cargo.toml {actual}")
+      - name: Verify CHANGELOG.md section exists for release tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: python3 tools/extract_changelog.py "$GITHUB_REF_NAME" > /dev/null
       - name: Build wheel with maturin
         uses: PyO3/maturin-action@v1
         with:
@@ -91,6 +94,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Verify CHANGELOG.md section exists for release tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: python3 tools/extract_changelog.py "$GITHUB_REF_NAME" > /dev/null
       - name: Build sdist with maturin
         uses: PyO3/maturin-action@v1
         with:
@@ -190,7 +196,8 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release edit "$GITHUB_REF_NAME" \
               --title "PartUp $GITHUB_REF_NAME" \
-              --notes-file release_notes.md
+              --notes-file release_notes.md \
+              --draft=false
             gh release upload "$GITHUB_REF_NAME" dist/* --clobber
           else
             gh release create "$GITHUB_REF_NAME" dist/* \

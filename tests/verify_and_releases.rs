@@ -417,6 +417,16 @@ fn issue308_extract_changelog_script_and_workflow() {
     assert!(workflow.contains("contents: write"));
     assert!(workflow.contains("tools/extract_changelog.py"));
     assert!(workflow.contains("gh release create"));
+    assert!(workflow.contains("--draft=false"));
+    // Fail-fast CHANGELOG.md check must run in build jobs before `publish-pypi` can upload.
+    let publish_idx = workflow
+        .find("\n  publish-pypi:\n")
+        .expect("publish-pypi job in wheels.yml");
+    let before_publish = &workflow[..publish_idx];
+    assert!(
+        before_publish.matches("tools/extract_changelog.py").count() >= 2,
+        "wheel and sdist must both validate CHANGELOG.md before publish-pypi"
+    );
 
     // Run python3 extractor tests; skip gracefully only if python3 is not installed.
     let run_py = |args: &[&str]| -> Option<std::process::Output> {
@@ -488,5 +498,136 @@ fn issue308_extract_changelog_script_and_workflow() {
         String::from_utf8_lossy(&out_empty.stderr).contains("empty"),
         "expected empty section error"
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn issue307_assembly_verify_passes_flush_prototypes_and_rejects_non_manifold_component() {
+    let dir = temp_dir("asm-verify");
+
+    // 1. Hierarchical AP214 assembly with flush-mated deduplicated prototype (`copies: 2`)
+    //    must pass `build --verify` cleanly with matching solid/void counts (3 solids, 0 voids).
+    fs::write(
+        dir.join("base.part"),
+        r#"partdown 2
+part "Base" {
+  sketch s on xy { r = rect(40, 20) }
+  body = extrude(s, 6)
+  bores = hole(body.top, at: [[-10, 0], [10, 0]], d: 4)
+  frame mounts = axis(bores, at: body.top)
+  frame anchor = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("peg.part"),
+        r#"partdown 2
+part "Peg" {
+  sketch s on xy { r = rect(8, 8) }
+  body = extrude(s, 10)
+  frame bottom = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}
+"#,
+    )
+    .unwrap();
+    let good_asm = dir.join("flush_mate.asm");
+    let good_step = dir.join("flush_mate.step");
+    fs::write(
+        &good_asm,
+        r#"partdown 2
+assembly "FlushMate" {
+  use base = part("base.part")
+  use pegs = part("peg.part", copies: 2)
+
+  joint g0 = fixed(world, base.anchor, same_way: true)
+  joint j_pegs = fixed(base.mounts, pegs.bottom, same_way: true)
+}
+"#,
+    )
+    .unwrap();
+
+    let good_out = Command::new(partup_bin())
+        .args([
+            "build",
+            good_asm.to_str().unwrap(),
+            "-o",
+            good_step.to_str().unwrap(),
+            "--verify",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        good_out.status.success(),
+        "flush-mated hierarchical .asm must pass build --verify: {}",
+        String::from_utf8_lossy(&good_out.stdout)
+    );
+    assert!(
+        good_step.is_file(),
+        "verified assembly STEP must be written"
+    );
+    let good_step_text = fs::read_to_string(&good_step).unwrap();
+    assert!(
+        good_step_text.contains("NEXT_ASSEMBLY_USAGE_OCCURRENCE("),
+        "expected hierarchical AP214 STEP assembly output"
+    );
+    let good_json: Value = serde_json::from_slice(&good_out.stdout).unwrap();
+    assert_eq!(good_json["ok"], true);
+    assert_eq!(good_json["valid_step"], true);
+    assert_eq!(good_json["solids"], 3);
+    assert_eq!(good_json["topology"]["solids"], 3);
+    assert_eq!(good_json["topology"]["voids"], 0);
+
+    // 2. An assembly containing a non-manifold EdgeTouch component must fail `build --verify`
+    //    and roll back its output file.
+    fs::write(dir.join("touch.part"), EDGE_TOUCH_PART).unwrap();
+    let bad_asm = dir.join("bad_mate.asm");
+    let bad_step = dir.join("bad_mate.step");
+    fs::write(
+        &bad_asm,
+        r#"partdown 2
+assembly "BadMate" {
+  use bad = part("touch.part")
+}
+"#,
+    )
+    .unwrap();
+    let bad_out = Command::new(partup_bin())
+        .args([
+            "build",
+            bad_asm.to_str().unwrap(),
+            "-o",
+            bad_step.to_str().unwrap(),
+            "--verify",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !bad_out.status.success(),
+        "assembly containing non-manifold EdgeTouch must fail build --verify: {}",
+        String::from_utf8_lossy(&bad_out.stdout)
+    );
+    assert!(
+        !bad_step.exists(),
+        "failed assembly build --verify must roll back output file"
+    );
+    let bad_json: Value = serde_json::from_slice(&bad_out.stdout).unwrap();
+    assert_eq!(bad_json["ok"], false);
+    assert_eq!(bad_json["valid_step"], false);
+    assert_eq!(bad_json["solids"], 2);
+    assert_eq!(bad_json["topology"]["voids"], 0);
+    let errs = bad_json["errors"].as_array().unwrap();
+    assert!(
+        errs.iter().any(|e| {
+            e["code"] == "E_VERIFY"
+                && e["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("non_manifold_mesh_edges"))
+        }),
+        "expected E_VERIFY non_manifold_mesh_edges error in assembly verify: {errs:?}"
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }
