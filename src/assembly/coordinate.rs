@@ -1040,11 +1040,7 @@ impl CachedLoader<'_> {
             effective_params_key = canonical_numeric_params_key(&ov.compiled_overrides);
             let m = compiled.model();
             let solid = compiled.solid().clone();
-            let color = m
-                .metadata
-                .color
-                .as_deref()
-                .and_then(crate::render::parse_color_rgb);
+            let resolved_colors = crate::render::resolve_model_colors(m, &solid);
             let leaf = LeafPart {
                 rel_id: String::new(),
                 proto_key: PrototypeKey {
@@ -1054,7 +1050,9 @@ impl CachedLoader<'_> {
                 },
                 proto_name: m.name.clone(),
                 proto_solid: Arc::new(solid.clone()),
-                color,
+                color: resolved_colors.base_color,
+                solid_colors: resolved_colors.solid_colors,
+                face_colors: resolved_colors.face_colors,
                 transform: Transform::IDENTITY,
                 placed_solid: None,
                 joint_axis: None,
@@ -1103,11 +1101,7 @@ impl CachedLoader<'_> {
                 })?;
             let has_component_pmi = !compiled.model().pmi.is_empty();
             let (m, solid) = compiled.into_parts();
-            let color = m
-                .metadata
-                .color
-                .as_deref()
-                .and_then(crate::render::parse_color_rgb);
+            let resolved_colors = crate::render::resolve_model_colors(&m, &solid);
             let leaf = LeafPart {
                 rel_id: String::new(),
                 proto_key: PrototypeKey {
@@ -1117,7 +1111,9 @@ impl CachedLoader<'_> {
                 },
                 proto_name: m.name.clone(),
                 proto_solid: Arc::new(solid.clone()),
-                color,
+                color: resolved_colors.base_color,
+                solid_colors: resolved_colors.solid_colors,
+                face_colors: resolved_colors.face_colors,
                 transform: Transform::IDENTITY,
                 placed_solid: None,
                 joint_axis: None,

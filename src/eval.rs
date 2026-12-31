@@ -1176,6 +1176,7 @@ fn history<'a, 'c>(
                         plane: *plane,
                         base: mid - width / 2.,
                         height: width,
+                        sweep_dir: 0,
                         motion: Motion::Linear,
                         op: Boolean::Add,
                         support: None,
@@ -1749,6 +1750,7 @@ fn history<'a, 'c>(
                             plane: Plane::Xy,
                             base: 0.,
                             height: 0.,
+                            sweep_dir: 0,
                             motion: Motion::PlacedBore(frame),
                             op: Boolean::Cut,
                             support: None,
@@ -1762,6 +1764,7 @@ fn history<'a, 'c>(
                             plane: Plane::Xy,
                             base: 0.,
                             height: 0.,
+                            sweep_dir: 0,
                             motion: Motion::CurvedSurfaceCut {
                                 rows: points.clone(),
                                 toward: dir,
@@ -1804,6 +1807,7 @@ fn history<'a, 'c>(
                                 -height / 2.
                             },
                             height,
+                            sweep_dir: 0,
                             motion: Motion::Placed(frame),
                             op: if *cut { Boolean::Cut } else { Boolean::Add },
                             support: None,
@@ -1823,6 +1827,7 @@ fn history<'a, 'c>(
                             plane: Plane::Xy,
                             base: 0.,
                             height,
+                            sweep_dir: 0,
                             motion: Motion::CurvedSkin {
                                 rows: points.clone(),
                                 thick_front,
@@ -1872,6 +1877,7 @@ fn history<'a, 'c>(
                         plane: Plane::Xy,
                         base: origin[2] - height * 0.5,
                         height,
+                        sweep_dir: 0,
                         motion: Motion::Sculpt {
                             origin,
                             radius,
@@ -2060,6 +2066,7 @@ fn history<'a, 'c>(
                         plane,
                         base: -height / 2.,
                         height,
+                        sweep_dir: 0,
                         motion: Motion::Limbs(out, detail, round),
                         op: Boolean::Add,
                         support: None,
@@ -2087,6 +2094,7 @@ fn history<'a, 'c>(
                         plane: Plane::Xy,
                         base: 0.,
                         height: 0.,
+                        sweep_dir: 0,
                         motion: Motion::StepFile(data, *sew),
                         op: Boolean::Add,
                         support: None,
@@ -2156,6 +2164,7 @@ fn history<'a, 'c>(
                         plane: Plane::Xy,
                         base: 0.,
                         height: 0.,
+                        sweep_dir: 0,
                         motion,
                         op: Boolean::Add,
                         support: None,
@@ -2208,6 +2217,7 @@ fn history<'a, 'c>(
                         plane: Plane::Xy,
                         base: 0.,
                         height: 0.,
+                        sweep_dir: 0,
                         motion: Motion::Mesh(facets),
                         op: Boolean::Add,
                         support: None,
@@ -2280,6 +2290,7 @@ fn history<'a, 'c>(
                         plane,
                         base: 0.,
                         height: 0.,
+                        sweep_dir: 0,
                         motion,
                         op: Boolean::Add,
                         support: None,
@@ -2530,6 +2541,7 @@ fn history<'a, 'c>(
                                     plane: Plane::Xy,
                                     base: -h,
                                     height: h,
+                                    sweep_dir: 0,
                                     motion: Motion::PlacedBore(f),
                                     op: Boolean::Cut,
                                     support: None,
@@ -2755,6 +2767,7 @@ fn history<'a, 'c>(
                         plane: *plane,
                         base: *base,
                         height: 0.,
+                        sweep_dir: 0,
                         motion: Motion::Path {
                             frame,
                             points,
@@ -2814,6 +2827,7 @@ fn history<'a, 'c>(
                             plane: *plane,
                             base: *base,
                             height: 0.,
+                            sweep_dir: 0,
                             motion: Motion::LoftToPoint { frame, apex },
                             op: *op,
                             support: None,
@@ -2931,6 +2945,7 @@ fn history<'a, 'c>(
                         plane: *plane,
                         base: *base,
                         height: 0.,
+                        sweep_dir: 0,
                         motion,
                         op: *op,
                         support: None,
@@ -3012,6 +3027,7 @@ fn history<'a, 'c>(
                         plane: *plane,
                         base: *base,
                         height: 1.,
+                        sweep_dir: 0,
                         motion: Motion::Linear,
                         op: Boolean::Intersect,
                         support: None,
@@ -3261,6 +3277,7 @@ fn history<'a, 'c>(
                         plane: Plane::Xy,
                         base: 0.,
                         height: 0.,
+                        sweep_dir: 0,
                         motion: if let Some(c) = coil {
                             if bend.is_some() || bore.is_some() {
                                 return Err(Error::model("unsupported coil option"));
@@ -3296,6 +3313,7 @@ fn history<'a, 'c>(
                         plane: Plane::Xy,
                         base: 0.,
                         height: 0.,
+                        sweep_dir: 0,
                         motion: Motion::Precision(data.clone()),
                         op: Boolean::Add,
                         support: None,
@@ -3512,7 +3530,7 @@ fn history<'a, 'c>(
                             "placed sketches require finite linear motion, revolution or helix",
                         ));
                     }
-                    let (base, height, motion) = if let Some(wrap_expr) = &decl.wrap {
+                    let (base, height, sweep_dir, motion) = if let Some(wrap_expr) = &decl.wrap {
                         if first.is_none() {
                             return Err(Error::model("wrap requires an existing solid"));
                         }
@@ -3609,6 +3627,7 @@ fn history<'a, 'c>(
                         (
                             *offset,
                             h,
+                            0,
                             Motion::Wrap {
                                 target,
                                 placement: placement.cloned().map(Box::new),
@@ -3653,6 +3672,7 @@ fn history<'a, 'c>(
                         (
                             *offset,
                             0.,
+                            0,
                             Motion::Helix {
                                 placement: placement.cloned().map(Box::new),
                                 axis,
@@ -3712,6 +3732,7 @@ fn history<'a, 'c>(
                         (
                             *offset,
                             0.,
+                            0,
                             Motion::Revolve {
                                 placement: placement.cloned().map(Box::new),
                                 origin,
@@ -3740,22 +3761,23 @@ fn history<'a, 'c>(
                         {
                             reversed.insert(decl.name.clone());
                         }
-                        let base = match decl.sweep {
-                            Sweep::Both => start - h / 2.,
-                            Sweep::Down if dir > 0. => start - h,
-                            Sweep::Up if dir < 0. => start - h,
-                            _ => start,
+                        let (base, sweep_dir) = match decl.sweep {
+                            Sweep::Both => (start - h / 2., 0_i8),
+                            Sweep::Down if dir > 0. => (start - h, -1_i8),
+                            Sweep::Up if dir < 0. => (start - h, -1_i8),
+                            _ => (start, 1_i8),
                         };
                         if let Some(frame) = placement {
-                            (base, h, Motion::Placed(frame.clone()))
+                            (base, h, sweep_dir, Motion::Placed(frame.clone()))
                         } else {
                             features.insert(decl.name.clone(), (*plane, base, h));
-                            (base, h, Motion::Linear)
+                            (base, h, sweep_dir, Motion::Linear)
                         }
                     } else {
                         (
                             *offset,
                             0.,
+                            0_i8,
                             placement
                                 .cloned()
                                 .map_or(Motion::Through, Motion::PlacedThrough),
@@ -3794,6 +3816,7 @@ fn history<'a, 'c>(
                         plane: *plane,
                         base,
                         height,
+                        sweep_dir,
                         motion,
                         op: decl.op,
                         support: support.clone(),
@@ -4155,6 +4178,7 @@ fn resolve(
                         plane: f.plane,
                         base: f.base + if top { f.height } else { 0. },
                         height: 0.,
+                        sweep_dir: 0,
                         motion: Motion::Through,
                         op: Boolean::Cut,
                         support: Some(key),

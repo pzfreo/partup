@@ -355,6 +355,9 @@ pub struct SweepFeature {
     pub base: f64,
     /// Positive for finite linear sweeps only.
     pub height: f64,
+    /// Signed sweep direction relative to the sketch normal (`-1` = `-normal` from `base + height`
+    /// toward `base`, `+1` = `+normal` from `base` toward `base + height`, `0` = symmetric/through/other).
+    pub sweep_dir: i8,
     pub motion: Motion,
     pub op: Boolean,
     pub support: Option<String>,
@@ -1009,6 +1012,7 @@ mod tests {
                 plane,
                 base,
                 height,
+                sweep_dir: 0,
                 motion: Motion::Linear,
                 op: Boolean::Add,
                 support: None,
@@ -1207,6 +1211,7 @@ mod tests {
             plane: Plane::Xy,
             base: 0.,
             height: 1.,
+            sweep_dir: 0,
             motion: Motion::Mesh(vec![]),
             op: Boolean::Add,
             support: None,

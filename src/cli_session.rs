@@ -719,6 +719,10 @@ impl SessionEngine {
             Ok(v) => v,
             Err(e) => return usage_error("build_verify_render", e),
         };
+        let assembly_mode = match parse_opt_bool(obj, "assembly") {
+            Ok(v) => v.unwrap_or(false),
+            Err(e) => return usage_error("build_verify_render", e),
+        };
         if !run_audit && min_fillet.is_some() {
             return usage_error("build_verify_render", "'min_fillet' requires 'audit: true'");
         }
@@ -748,13 +752,31 @@ impl SessionEngine {
             Ok(v) => v,
             Err(e) => return usage_error("build_verify_render", e),
         };
-        let render_specs =
-            match parse_render_specs(obj.get("renders"), force, top_explode.unwrap_or(0.0)) {
-                Ok(v) => v,
-                Err(e) => return usage_error("build_verify_render", e),
-            };
+        let top_cutouts = match parse_opt_cutouts(obj, "cutouts") {
+            Ok(v) => v,
+            Err(e) => return usage_error("build_verify_render", e),
+        };
+        let top_color_by_solid = match parse_opt_bool(obj, "color_by_solid") {
+            Ok(v) => v,
+            Err(e) => return usage_error("build_verify_render", e),
+        };
+        let defaults = RenderDefaults {
+            explode: top_explode.unwrap_or(0.0),
+            cutouts: top_cutouts.clone().unwrap_or_default(),
+            color_by_solid: top_color_by_solid.unwrap_or(false),
+        };
+        let render_specs = match parse_render_specs(obj.get("renders"), force, &defaults) {
+            Ok(v) => v,
+            Err(e) => return usage_error("build_verify_render", e),
+        };
         if top_explode.is_some_and(|e| e > 0.0) && render_specs.is_empty() {
             return usage_error("build_verify_render", "'explode' requires 'renders'");
+        }
+        if top_cutouts.as_ref().is_some_and(|c| !c.is_empty()) && render_specs.is_empty() {
+            return usage_error("build_verify_render", "'cutouts' requires 'renders'");
+        }
+        if top_color_by_solid == Some(true) && render_specs.is_empty() {
+            return usage_error("build_verify_render", "'color_by_solid' requires 'renders'");
         }
         let diff_against = match parse_opt_str(obj, "diff_against") {
             Ok(v) => v.map(PathBuf::from),
@@ -772,10 +794,12 @@ impl SessionEngine {
         }
         let diff_render_spec = match obj.get("diff_render") {
             None | Some(Value::Null) => None,
-            Some(v) => match parse_single_render_spec(v, force, false, 0.0) {
-                Ok(s) => Some(s),
-                Err(e) => return usage_error("build_verify_render", e),
-            },
+            Some(v) => {
+                match parse_single_render_spec(v, force, false, &RenderDefaults::default()) {
+                    Ok(s) => Some(s),
+                    Err(e) => return usage_error("build_verify_render", e),
+                }
+            }
         };
         if diff_render_spec.is_some() && diff_against.is_none() && diff_against_result.is_none() {
             return usage_error(
@@ -1095,7 +1119,11 @@ impl SessionEngine {
             ascii: stl_ascii,
         };
 
-        let mut part_audit_opts = partup::AuditOptions::default();
+        let mut part_audit_opts = if assembly_mode {
+            partup::AuditOptions::for_assembly()
+        } else {
+            partup::AuditOptions::default()
+        };
         if let Some(w) = min_wall {
             part_audit_opts.min_wall_mm = w;
         }
@@ -2759,10 +2787,12 @@ impl SessionEngine {
         }
         let render_spec = match obj.get("render") {
             None | Some(Value::Null) => None,
-            Some(v) => match parse_single_render_spec(v, force, false, 0.0) {
-                Ok(s) => Some(s),
-                Err(e) => return usage_error("diff", e),
-            },
+            Some(v) => {
+                match parse_single_render_spec(v, force, false, &RenderDefaults::default()) {
+                    Ok(s) => Some(s),
+                    Err(e) => return usage_error("diff", e),
+                }
+            }
         };
         let mut protected_inputs: Vec<&Path> = Vec::new();
         if let Some(ref pa) = a_path_opt {
@@ -3296,13 +3326,31 @@ impl SessionEngine {
             Ok(v) => v,
             Err(e) => return usage_error("assembly_integrate", e),
         };
-        let render_specs =
-            match parse_render_specs(obj.get("renders"), force, top_explode.unwrap_or(0.0)) {
-                Ok(v) => v,
-                Err(e) => return usage_error("assembly_integrate", e),
-            };
+        let top_cutouts = match parse_opt_cutouts(obj, "cutouts") {
+            Ok(v) => v,
+            Err(e) => return usage_error("assembly_integrate", e),
+        };
+        let top_color_by_solid = match parse_opt_bool(obj, "color_by_solid") {
+            Ok(v) => v,
+            Err(e) => return usage_error("assembly_integrate", e),
+        };
+        let defaults = RenderDefaults {
+            explode: top_explode.unwrap_or(0.0),
+            cutouts: top_cutouts.clone().unwrap_or_default(),
+            color_by_solid: top_color_by_solid.unwrap_or(false),
+        };
+        let render_specs = match parse_render_specs(obj.get("renders"), force, &defaults) {
+            Ok(v) => v,
+            Err(e) => return usage_error("assembly_integrate", e),
+        };
         if top_explode.is_some_and(|e| e > 0.0) && render_specs.is_empty() {
             return usage_error("assembly_integrate", "'explode' requires 'renders'");
+        }
+        if top_cutouts.as_ref().is_some_and(|c| !c.is_empty()) && render_specs.is_empty() {
+            return usage_error("assembly_integrate", "'cutouts' requires 'renders'");
+        }
+        if top_color_by_solid == Some(true) && render_specs.is_empty() {
+            return usage_error("assembly_integrate", "'color_by_solid' requires 'renders'");
         }
 
         let mut prior_last_good_id = self
@@ -4582,11 +4630,26 @@ fn render_from_preview<'a>(
             ),
         );
     }
+    if !spec.options.cutouts.is_empty() {
+        item.insert(
+            "cutouts".into(),
+            json!(
+                spec.options
+                    .cutouts
+                    .iter()
+                    .map(|c| c.to_spec())
+                    .collect::<Vec<_>>()
+            ),
+        );
+    }
     if let Some(mpp) = spec.options.mm_per_px {
         item.insert("mm_per_px".into(), json!(mpp));
     }
     if spec.options.explode > 0.0 {
         item.insert("explode".into(), json!(spec.options.explode));
+    }
+    if spec.options.color_by_solid {
+        item.insert("color_by_solid".into(), json!(true));
     }
     if let Some(ref out_path) = spec.output {
         let mut pending = output::Pending::new(out_path, source_path, spec.force)?;
@@ -4740,10 +4803,40 @@ fn parse_opt_explode(map: &Map<String, Value>, key: &str) -> Result<Option<f64>,
     Ok(Some(if n == 0.0 { 0.0 } else { n }))
 }
 
+#[derive(Default)]
+struct RenderDefaults {
+    explode: f64,
+    cutouts: Vec<partup::Cutout>,
+    color_by_solid: bool,
+}
+
+fn parse_opt_cutouts(
+    map: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<Vec<partup::Cutout>>, String> {
+    let Some(cv) = map.get(key).filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let Some(arr) = cv.as_array() else {
+        return Err(format!("'{key}' must be an array of strings"));
+    };
+    let mut cutouts = Vec::new();
+    for item in arr {
+        let Some(s) = item.as_str() else {
+            return Err("each cutout entry must be a string".into());
+        };
+        let cutout = partup::Cutout::parse(s).map_err(|e| e.to_string())?;
+        if !cutouts.contains(&cutout) {
+            cutouts.push(cutout);
+        }
+    }
+    Ok(Some(cutouts))
+}
+
 fn parse_render_specs(
     val: Option<&Value>,
     default_force: bool,
-    default_explode: f64,
+    defaults: &RenderDefaults,
 ) -> Result<Vec<RenderSpec>, String> {
     let Some(v) = val.filter(|v| !v.is_null()) else {
         return Ok(Vec::new());
@@ -4762,7 +4855,7 @@ fn parse_render_specs(
             item,
             default_force,
             true,
-            default_explode,
+            defaults,
         )?);
     }
     Ok(out)
@@ -4772,7 +4865,7 @@ fn parse_single_render_spec(
     val: &Value,
     default_force: bool,
     allow_line_art: bool,
-    default_explode: f64,
+    defaults: &RenderDefaults,
 ) -> Result<RenderSpec, String> {
     let Some(map) = val.as_object() else {
         return Err("render spec must be a JSON object".into());
@@ -4796,6 +4889,7 @@ fn parse_single_render_spec(
             }
         }
     }
+    let cutouts = parse_opt_cutouts(map, "cutouts")?.unwrap_or_else(|| defaults.cutouts.clone());
     let focus_val = map.get("focus").filter(|v| !v.is_null());
     let radius_val = map.get("radius").filter(|v| !v.is_null());
     let box_val = map.get("box").filter(|v| !v.is_null());
@@ -4862,7 +4956,12 @@ fn parse_single_render_spec(
     if explode_opt.is_some() && !allow_line_art {
         return Err("'explode' is not supported on visual diff renders".into());
     }
-    let explode = explode_opt.unwrap_or(default_explode);
+    let explode = explode_opt.unwrap_or(defaults.explode);
+    let color_by_solid_opt = parse_opt_bool(map, "color_by_solid")?;
+    if color_by_solid_opt == Some(true) && !allow_line_art {
+        return Err("'color_by_solid' is not supported on visual diff renders".into());
+    }
+    let color_by_solid = color_by_solid_opt.unwrap_or(defaults.color_by_solid);
     let output = parse_opt_str(map, "output")?.map(PathBuf::from);
     let inline_base64 = parse_opt_bool(map, "inline_base64")?.unwrap_or(output.is_none());
     let force = parse_opt_bool(map, "force")?.unwrap_or(default_force);
@@ -4871,6 +4970,7 @@ fn parse_single_render_spec(
         options: partup::RenderOptions {
             view,
             clips,
+            cutouts,
             focus,
             edges,
             hidden_lines,
@@ -4878,6 +4978,7 @@ fn parse_single_render_spec(
             grid,
             mm_per_px,
             explode,
+            color_by_solid,
         },
         output,
         inline_base64,

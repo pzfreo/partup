@@ -157,22 +157,22 @@ impl Compiled {
     /// Tessellate once for repeated views of this solid. The returned
     /// preview owns its mesh and remains a snapshot if the design changes.
     pub fn prepare_preview(&self) -> Result<crate::Preview> {
-        crate::render::tessellate_body_with_fallback(&self.solid)
+        crate::render::tessellate_model_with_fallback(&self.model, &self.solid)
     }
 
     /// Render a deterministic orthographic PNG preview from the cached B-rep.
     pub fn render_png(&self) -> Result<Vec<u8>> {
-        render::render(&self.solid)
+        render::render_model_with(&self.model, &self.solid, &RenderOptions::default())
     }
 
     /// Render a deterministic orthographic PNG preview with view/clip options from the cached B-rep.
     pub fn render_png_with(&self, options: &RenderOptions) -> Result<Vec<u8>> {
-        render::render_with(&self.solid, options)
+        render::render_model_with(&self.model, &self.solid, options)
     }
 
     /// Render a deterministic orthographic PNG preview with view/clip options, returning fallback warnings.
     pub fn render_png_report(&self, options: &RenderOptions) -> Result<RenderOutput> {
-        render::render_report(&self.solid, options)
+        render::render_model_report(&self.model, &self.solid, options)
     }
 
     /// Compute cross-section areas and 2D extents along a principal axis from the cached B-rep.
@@ -272,8 +272,9 @@ pub use inspect::{
 };
 mod render;
 pub use render::{
-    ClipAxis, ClipPlane, CrossSection, DEFAULT_SLICE_COUNT, Preview, PreviewMesh, RenderFocus,
-    RenderOptions, RenderOutput, RenderView, parse_slice_spec, render_png, render_png_with,
+    ClipAxis, ClipPlane, CrossSection, Cutout, DEFAULT_SLICE_COUNT, Preview, PreviewMesh,
+    RenderFocus, RenderOptions, RenderOutput, RenderView, parse_slice_spec, render_png,
+    render_png_with,
 };
 #[cfg(feature = "survey")]
 mod survey;

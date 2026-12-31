@@ -154,6 +154,7 @@ fn tool_definitions() -> Value {
         "properties": {
             "view": { "type": "string", "description": "iso, iso-back, iso-bottom, front, back, right, left, top, bottom, or sheet." },
             "clips": { "type": "array", "items": { "type": "string" }, "description": "Half-space section clips e.g. ['z=5', '-x=0']." },
+            "cutouts": { "type": "array", "items": { "type": "string" }, "description": "Subtractive 3/4 quadrant or 7/8 octant cutaway wedges e.g. ['+x,-y'] or ['+x,-y,+z=30']." },
             "focus": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
             "radius": { "type": "number" },
             "box": { "type": "array", "items": { "type": "number" }, "minItems": 6, "maxItems": 6 },
@@ -163,6 +164,7 @@ fn tool_definitions() -> Value {
             "grid": { "type": "boolean" },
             "mm_per_px": { "type": "number" },
             "explode": { "type": "number", "minimum": 0.0, "maximum": 10.0, "description": "Visual exploded-view separation factor for assemblies (0.0..=10.0; affects rendered PNGs only)." },
+            "color_by_solid": { "type": "boolean", "description": "Colour uncolored disconnected outer solids distinctly when rendering multi-solid models." },
             "output": { "type": "string", "description": "Optional path to save the rendered PNG." },
             "inline_base64": { "type": "boolean", "description": "Return PNG as an inline MCP image content block (defaults true when output is omitted)." },
             "force": { "type": "boolean" }
@@ -186,6 +188,7 @@ fn tool_definitions() -> Value {
                 "check_poses": { "type": "boolean", "default": false, "description": "For an assembly (.asm), also verify declared checks and pin_slot closures across the default pose and every declared pose." },
                 "sweep_steps": { "type": "integer", "minimum": 2, "maximum": 128, "description": "For an assembly (.asm), sweep bounded non-follower driver joints across their declared finite limits (2..=128 steps per axis)." },
                 "audit": { "type": "boolean", "default": true, "description": "Run B-rep/mesh/wall/fillet/sliver quality audit." },
+                "assembly": { "type": "boolean", "default": false, "description": "Treat input as a multi-solid assembly during audit (disable single-solid limit and check inter-solid interpenetration)." },
                 "min_wall": { "type": "number", "description": "Minimum wall thickness check/audit threshold in mm." },
                 "min_fillet": { "type": "number", "description": "Minimum fillet radius audit threshold in mm." },
                 "max_solids": { "type": "integer", "description": "Maximum allowed disconnected solid count." },
@@ -197,6 +200,8 @@ fn tool_definitions() -> Value {
                 "verify_step": { "type": "boolean", "default": false, "description": "Run strict STEP round-trip readback verification after export." },
                 "force": { "type": "boolean", "default": false, "description": "Allow replacing existing regular output files." },
                 "explode": { "type": "number", "minimum": 0.0, "maximum": 10.0, "default": 0.0, "description": "Optional default visual exploded-view separation factor for assembly renders (0.0..=10.0; never mutates STEP/STL)." },
+                "cutouts": { "type": "array", "items": { "type": "string" }, "description": "Optional default subtractive cutaway wedges for renders[] e.g. ['+x,-y'] or ['+x,-y,+z=30']." },
+                "color_by_solid": { "type": "boolean", "default": false, "description": "Optional default flag colouring uncolored disconnected outer solids distinctly across renders[]." },
                 "renders": {
                     "type": "array",
                     "description": "Zero or more diagnostic PNG views rendered from one shared tessellation.",
@@ -259,7 +264,7 @@ fn tool_definitions() -> Value {
                 "b": { "type": "string", "description": "Candidate .step, .stl, .part, or .asm path." },
                 "b_result_id": { "type": "string", "description": "Candidate immutable revision ID (e.g. 'rev-2' or 'last_good')." },
                 "overrides": { "type": "object", "additionalProperties": { "type": "number" } },
-                "render": { "type": "object", "description": "Optional visual diff render spec (view, output, inline_base64, clips, focus/radius/box, edges, hidden_lines, grid, mm_per_px, force)." },
+                "render": { "type": "object", "description": "Optional visual diff render spec (view, output, inline_base64, clips, cutouts, focus/radius/box, edges, hidden_lines, grid, mm_per_px, force)." },
                 "force": { "type": "boolean", "default": false },
                 "limit": { "type": "integer", "minimum": 0, "description": "Maximum surface and ranked differences returned (0 = unlimited; default 10 with compact: true)." },
                 "compact": { "type": "boolean", "default": true }
@@ -367,6 +372,8 @@ fn tool_definitions() -> Value {
                 "baseline_result_id": { "type": "string", "description": "Optional previous integrated assembly result_id (or 'last_good') for selective validation and interface drift diffing." },
                 "output_step": { "type": "string", "description": "Optional path to write the integrated AP214 assembly STEP." },
                 "explode": { "type": "number", "minimum": 0.0, "maximum": 10.0, "default": 0.0, "description": "Optional default visual exploded-view separation factor for assembly renders (0.0..=10.0; never mutates STEP)." },
+                "cutouts": { "type": "array", "items": { "type": "string" }, "description": "Optional default subtractive cutaway wedges for renders[] e.g. ['+x,-y'] or ['+x,-y,+z=30']." },
+                "color_by_solid": { "type": "boolean", "default": false, "description": "Optional default flag colouring uncolored disconnected outer solids distinctly across renders[]." },
                 "renders": {
                     "type": "array",
                     "description": "Optional diagnostic PNG views rendered from the integrated assembly.",

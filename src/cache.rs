@@ -670,8 +670,17 @@ fn hash_sweep(h: &mut Fnv64, f: &SweepFeature) {
     use std::fmt::Write;
     let _ = write!(
         h,
-        "sweep={:?};{:?};{:?};{:?};{:?};{:?};{:?};{:?};{:?};",
-        f.feature, f.sketch, f.profile, f.section, f.plane, f.base, f.height, f.op, f.support
+        "sweep={:?};{:?};{:?};{:?};{:?};{:?};{:?};{};{:?};{:?};",
+        f.feature,
+        f.sketch,
+        f.profile,
+        f.section,
+        f.plane,
+        f.base,
+        f.height,
+        f.sweep_dir,
+        f.op,
+        f.support
     );
     hash_motion(h, &f.motion);
 }
@@ -871,6 +880,7 @@ mod tests {
                 plane: Plane::Xy,
                 base: 0.,
                 height: 6.,
+                sweep_dir: 0,
                 motion: Motion::Linear,
                 op: Boolean::Add,
                 support: None,

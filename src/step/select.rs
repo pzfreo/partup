@@ -120,6 +120,13 @@ fn matching_named_faces<'a>(
     })
 }
 
+pub(crate) fn resolve_face_set_for_render(
+    b: &Brep,
+    target: &FaceTarget,
+) -> crate::Result<Vec<FaceId>> {
+    resolve_face_set(b, "color", target, "").map_err(|e| e.0)
+}
+
 /// Resolve a `FaceTarget` into one or more matching faces (for example, seam-split
 /// coaxial cylindrical fragments of one named wall or a `near(...)` pick on a split
 /// cylindrical surface).
