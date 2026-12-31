@@ -1885,11 +1885,11 @@ END-ISO-10303-21;
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Clean-room regression for #290: a stored 2-D `B_SPLINE_CURVE_WITH_KNOTS` `PCURVE` whose knot
-/// domain `[a, b]` stops short of the 3-D edge's parameter range `[t0, t1]` (accepted on tolerant
-/// import because `BSpline::eval` extrapolates outside `[a, b]`) must NOT be emitted as an
-/// invalid under-covering `PCURVE` on STEP export, while a sibling full-domain `PCurve::Spline`
-/// on the same face is preserved.
+/// Clean-room regression for #290 / springrep#1137: a stored 2-D `B_SPLINE_CURVE_WITH_KNOTS`
+/// `PCURVE` whose knot domain `[a, b]` stops short of the 3-D edge's parameter range `[t0, t1]` by
+/// more than `edge_tolerance` must NOT be emitted with an under-covering knot domain on STEP
+/// export — instead it is refitted over the full edge range so every `B_SPLINE_SURFACE` edge keeps
+/// a valid full-domain `PCURVE` while a sibling full-domain `PCurve::Spline` is preserved verbatim.
 #[test]
 fn regression_290_under_covering_pcurve_is_omitted_on_step_write() {
     let dir = temp_dir("reg290_under_pcurve");
@@ -2085,6 +2085,10 @@ END-ISO-10303-21;
         !out_step.contains("0.0001"),
         "under-covering 2D PCURVE knot domain (0.0001, 1.0) must not be emitted:\n{out_step}"
     );
+    // With springrep#1137, the under-covering spline pcurve is refitted over the full edge range
+    // rather than omitted, so every edge of the B_SPLINE_SURFACE top face carries a PCURVE.
+    let bspline_faces = assert_all_bspline_faces_have_pcurves(&out_step);
+    assert_eq!(bspline_faces, 1, "expected 1 B_SPLINE_SURFACE face");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -2262,6 +2266,351 @@ part "EditedSphere" {
             .collect::<Vec<_>>()
             .join("\n")
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Parse ISO 10303-21 STEP entities and assert that every non-degenerate boundary edge on every
+/// `B_SPLINE_SURFACE` face carries a `SURFACE_CURVE` or `SEAM_CURVE` with a `PCURVE` referencing
+/// that face's exact surface entity ID. Returns the number of checked `B_SPLINE_SURFACE` faces.
+fn assert_all_bspline_faces_have_pcurves(step_text: &str) -> usize {
+    let mut ents: BTreeMap<usize, String> = BTreeMap::new();
+    for stmt in step_text.split(';') {
+        let s = stmt.trim();
+        if let Some(rest) = s.strip_prefix('#')
+            && let Some((id_s, body)) = rest.split_once('=')
+            && let Ok(id) = id_s.trim().parse::<usize>()
+        {
+            ents.insert(id, body.trim().to_string());
+        }
+    }
+    let parse_refs = |s: &str| -> Vec<usize> {
+        let mut out = Vec::new();
+        let bytes = s.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'#' {
+                let start = i + 1;
+                i = start;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                if i > start {
+                    out.push(s[start..i].parse().unwrap());
+                }
+            } else {
+                i += 1;
+            }
+        }
+        out
+    };
+
+    let mut bspline_faces = 0usize;
+    let mut missing: Vec<String> = Vec::new();
+    for (&face_id, body) in &ents {
+        if !body.starts_with("ADVANCED_FACE(") {
+            continue;
+        }
+        let refs = parse_refs(body);
+        let Some(&surf_id) = refs.last() else {
+            continue;
+        };
+        let Some(surf_body) = ents.get(&surf_id) else {
+            continue;
+        };
+        if !surf_body.contains("B_SPLINE_SURFACE") {
+            continue;
+        }
+        bspline_faces += 1;
+        for &bound_id in &refs[..refs.len() - 1] {
+            let bound = ents.get(&bound_id).expect("bound entity");
+            let loop_id = parse_refs(bound)[0];
+            let loop_body = ents.get(&loop_id).expect("loop entity");
+            if !loop_body.starts_with("EDGE_LOOP(") {
+                continue;
+            }
+            for oe_id in parse_refs(loop_body) {
+                let oe = ents.get(&oe_id).expect("ORIENTED_EDGE");
+                let ec_id = parse_refs(oe)[0];
+                let ec = ents.get(&ec_id).expect("EDGE_CURVE");
+                let ec_refs = parse_refs(ec);
+                let geom_id = *ec_refs.last().expect("EDGE_CURVE geometry");
+                let geom = ents.get(&geom_id).expect("edge geometry entity");
+                let has_face_pcurve = if geom.starts_with("SURFACE_CURVE(")
+                    || geom.starts_with("SEAM_CURVE(")
+                    || geom.starts_with("INTERSECTION_CURVE(")
+                {
+                    let grefs = parse_refs(geom);
+                    grefs.iter().skip(1).any(|&pc_id| {
+                        ents.get(&pc_id).is_some_and(|pc| {
+                            pc.starts_with("PCURVE(") && parse_refs(pc).first() == Some(&surf_id)
+                        })
+                    })
+                } else {
+                    false
+                };
+                if !has_face_pcurve {
+                    missing.push(format!(
+                        "face #{face_id} (surf #{surf_id}) edge #{ec_id} geom #{geom_id}: {geom}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "found {} edge(s) on B_SPLINE_SURFACE face(s) without a matching PCURVE:\n{}",
+        missing.len(),
+        missing.join("\n")
+    );
+    bspline_faces
+}
+
+/// Clean-room regression for #310: importing a B-spline-surfaced boss with an internal bore and
+/// floor fillet, plugging the bore, extruding a 1 deg drafted rounded-rectangle extension with an
+/// R0.5 end fillet, re-cutting a d=5 depth=15 bore, and applying an R0.2 bore floor fillet must:
+/// - emit a matching PCURVE for every edge on every B_SPLINE_SURFACE face,
+/// - pass `verify_step_roundtrip`,
+/// - re-import cleanly via both `partup::load_step` (springrep) and `haecceity::step::read_step`
+///   with 0 open mesh edges, 0 skipped/empty-mesh faces, matching face count, and < 0.01% volume
+///   difference vs `Compiled`.
+#[test]
+fn issue310_bspline_boss_plug_drafted_ext_and_bore_fillet_roundtrips_watertight() {
+    let dir = temp_dir("issue310_bspline_boss");
+
+    // 1. Build an original B-spline-surfaced tapered boss (3-section smooth loft -> all side walls
+    //    are B_SPLINE_SURFACE_WITH_KNOTS) with an internal blind bore (d=5, depth=12) and R0.4
+    //    internal floor fillet, exported as an external AP214 STEP file.
+    let stock_src = r#"partdown 2
+part "BsplineBossStock" {
+  sketch s0 on place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0]) {
+    p = rect(18, 20, corner: 4)
+  }
+  sketch s1 on place(origin: [0, 0, 10], z: [0, 0, 1], x: [1, 0, 0]) {
+    p = rect(14, 15.8, corner: 3.2)
+  }
+  sketch s2 on place(origin: [0, 0, 20], z: [0, 0, 1], x: [1, 0, 0]) {
+    p = rect(10.5, 12.2, corner: 2.6)
+  }
+  body = loft([s0, s1, s2])
+
+  sketch b0 on place(origin: [0, 0, 20], z: [0, 0, 1], x: [1, 0, 0]) {
+    c = circle(d: 5)
+  }
+  old_bore = cut(b0, depth: 12)
+  old_floor_r = fillet(edges(old_bore.floor), 0.4)
+}
+"#;
+    let stock_compiled = compile_src(stock_src).expect("compile B-spline boss stock");
+    let exact_stock_step = stock_compiled
+        .export_step()
+        .expect("export stock STEP")
+        .replace("'springrep'", "'external-cad'");
+    assert!(
+        exact_stock_step.contains("B_SPLINE_SURFACE"),
+        "stock fixture must contain B_SPLINE_SURFACE faces"
+    );
+
+    // Also test a tolerant imported variant (realistic external-CAD 1e-4 mm uncertainty + tiny
+    // vertex perturbation on a bottom corner) so both exact and tolerant B-spline import paths are
+    // verified end-to-end.
+    let tolerant_stock_step = {
+        let mut out = exact_stock_step.replace("1.E-7,", "1.E-4,");
+        let mut perturbed = false;
+        let lines: Vec<String> = out
+            .lines()
+            .map(|line| {
+                if !perturbed && line.contains("CARTESIAN_POINT('',(") && line.ends_with(",0.0));")
+                {
+                    perturbed = true;
+                    line.replacen(",0.0));", ",0.00003));", 1)
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect();
+        assert!(perturbed, "expected a z=0 CARTESIAN_POINT to perturb");
+        out = lines.join("\n") + "\n";
+        out
+    };
+
+    // Also test a flush-profile B-spline boss whose top cross-section at z = 20 matches `ext_s`
+    // (`rect(9.0, 10.54, corner: 2.0)`) so the 1 deg drafted extension joins tangentially/flush
+    // onto the curved B_SPLINE_SURFACE loft walls (exercising grazing/thin-lens Boolean joins and
+    // NURBS pcurve completeness on the edited walls).
+    let flush_stock_src = r#"partdown 2
+part "FlushBsplineBossStock" {
+  sketch s0 on place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0]) {
+    p = rect(10.0, 11.54, corner: 2.5)
+  }
+  sketch s1 on place(origin: [0, 0, 10], z: [0, 0, 1], x: [1, 0, 0]) {
+    p = rect(9.45, 10.99, corner: 2.22)
+  }
+  sketch s2 on place(origin: [0, 0, 20], z: [0, 0, 1], x: [1, 0, 0]) {
+    p = rect(9.0, 10.54, corner: 2.0)
+  }
+  body = loft([s0, s1, s2])
+
+  sketch b0 on place(origin: [0, 0, 20], z: [0, 0, 1], x: [1, 0, 0]) {
+    c = circle(d: 5)
+  }
+  old_bore = cut(b0, depth: 12)
+  old_floor_r = fillet(edges(old_bore.floor), 0.4)
+}
+"#;
+    let flush_stock_compiled = compile_src(flush_stock_src).expect("compile flush B-spline stock");
+    let flush_stock_step = flush_stock_compiled
+        .export_step()
+        .expect("export flush stock STEP")
+        .replace("'springrep'", "'external-cad'");
+
+    for (tag, stock_step) in [
+        ("exact", exact_stock_step),
+        ("tolerant", tolerant_stock_step),
+        ("flush_grazing", flush_stock_step),
+    ] {
+        let stock_file = format!("boss_stock_{tag}.step");
+        fs::write(dir.join(&stock_file), &stock_step).unwrap();
+
+        let edit_src = format!(
+            r#"partdown 2
+part "EditedBsplineBoss_{tag}" {{
+  stock = import("{stock_file}")
+
+  // 1. Plug existing bore + internal floor fillet (d = bore_d + 1 = 6, height 16).
+  sketch plug_s on place(origin: [0, 0, 4], z: [0, 0, 1], x: [1, 0, 0]) {{
+    c = circle(d: 6)
+  }}
+  plug = extrude(plug_s, 16)
+
+  // 2. 1 deg drafted rounded-rect boss extension (start_r = 2.0) + R0.5 end fillet.
+  sketch ext_s on place(origin: [0, 0, 20], z: [0, 0, 1], x: [1, 0, 0]) {{
+    p = rect(9.0, 10.54, corner: 2.0)
+  }}
+  ext = extrude(ext_s, 11, draft: 1 deg)
+  top_fillet = fillet(edges(ext.end), 0.5)
+
+  // 3. Re-cut coaxial bore (d = 5, depth = 15) + R0.2 bore floor fillet.
+  sketch bore_s on ext.end {{
+    c = circle(d: 5)
+  }}
+  bore = cut(bore_s, depth: 15)
+  bore_fillet = fillet(edges(bore.floor), 0.2)
+}}
+"#
+        );
+
+        let compiled = compile_src_at(&edit_src, &dir)
+            .unwrap_or_else(|e| panic!("[{tag}] compile edited B-spline boss failed: {e}"));
+        let audit_compiled = compiled.audit(&partup::AuditOptions::default());
+        assert!(
+            audit_compiled.solid_valid && !audit_compiled.has_errors(),
+            "[{tag}] compiled audit failed: {:?}",
+            audit_compiled.warnings
+        );
+        let compiled_vol = compiled.model().measurements().volume;
+        let compiled_faces = audit_compiled.faces;
+        assert!(compiled_vol > 0.0, "[{tag}] expected positive volume");
+
+        let out_step = compiled
+            .export_step()
+            .unwrap_or_else(|e| panic!("[{tag}] export STEP failed: {e}"));
+
+        // 1. Every edge on every B_SPLINE_SURFACE face must carry a matching PCURVE.
+        let bspline_faces = assert_all_bspline_faces_have_pcurves(&out_step);
+        assert!(
+            bspline_faces >= 4,
+            "[{tag}] expected >= 4 B_SPLINE_SURFACE faces in exported STEP, got {bspline_faces}"
+        );
+
+        // 2. Both raw `verify_step_roundtrip` and built-solid `compiled.verify_step_roundtrip`
+        //    must pass cleanly with zero errors, matching face count, and < 0.01% volume drift.
+        let (clean_built, built_rt_report, _) = compiled
+            .verify_step_roundtrip(out_step.as_bytes())
+            .unwrap_or_else(|e| panic!("[{tag}] compiled.verify_step_roundtrip errored: {e}"));
+        assert!(
+            clean_built && !built_rt_report.has_errors(),
+            "[{tag}] compiled.verify_step_roundtrip failed: {:?}",
+            built_rt_report.warnings
+        );
+        let (clean, rt_report, rt_metrics) =
+            partup::verify_step_roundtrip(out_step.as_bytes(), tag)
+                .unwrap_or_else(|e| panic!("[{tag}] verify_step_roundtrip errored: {e}"));
+        assert!(
+            clean && !rt_report.has_errors(),
+            "[{tag}] verify_step_roundtrip failed: {:?}",
+            rt_report.warnings
+        );
+        let rt_metrics = rt_metrics.expect("round-trip metrics");
+        assert_eq!(
+            rt_metrics.faces, compiled_faces,
+            "[{tag}] springrep round-trip face count mismatch"
+        );
+        let rel_vol_sr = (rt_metrics.volume_mm3 - compiled_vol).abs() / compiled_vol;
+        assert!(
+            rel_vol_sr < 1e-4,
+            "[{tag}] springrep round-trip volume drift {:.6}% ({} vs {})",
+            rel_vol_sr * 100.0,
+            rt_metrics.volume_mm3,
+            compiled_vol
+        );
+
+        // 3. Re-import via `partup::load_step` (springrep) and verify audit + volume + faces.
+        let loaded = partup::load_step(out_step.as_bytes(), tag)
+            .unwrap_or_else(|e| panic!("[{tag}] partup::load_step failed: {e}"));
+        let loaded_audit = loaded.audit(&partup::AuditOptions::default());
+        assert!(
+            loaded_audit.solid_valid && !loaded_audit.has_errors(),
+            "[{tag}] loaded_step audit failed: {:?}",
+            loaded_audit.warnings
+        );
+        assert_eq!(loaded_audit.faces, compiled_faces);
+        let open_sr = loaded_audit
+            .warnings
+            .iter()
+            .filter(|w| w.code == "open_mesh_edges" || w.code == "untriangulated_faces")
+            .count();
+        assert_eq!(open_sr, 0, "[{tag}] springrep open/untriangulated faces");
+
+        // 4. Re-import via independent STEP reader `haecceity::step::read_step` and verify
+        //    0 open mesh edges, 0 skipped/empty face meshes, matching face count, and < 0.01%
+        //    volume difference vs Compiled.
+        #[cfg(feature = "ap242")]
+        {
+            let hpart = haecceity::step::read_step(out_step.as_bytes())
+                .unwrap_or_else(|e| panic!("[{tag}] haecceity::step::read_step failed: {e:?}"));
+            assert_eq!(
+                hpart.faces.len(),
+                compiled_faces,
+                "[{tag}] haecceity face count mismatch ({} vs {compiled_faces})",
+                hpart.faces.len()
+            );
+            let hmeshes = hpart.mesh(0.2, 0.35);
+            assert_eq!(hmeshes.len(), compiled_faces);
+            for (fi, fm) in hmeshes.iter().enumerate() {
+                let fm = fm.as_ref().unwrap_or_else(|e| {
+                    panic!("[{tag}] haecceity face #{fi} triangulation failed: {e:?}")
+                });
+                assert!(
+                    !fm.triangles.is_empty(),
+                    "[{tag}] haecceity face #{fi} produced 0 triangles"
+                );
+            }
+            let hopen: usize = haecceity::mesh::open_edges(&hmeshes).into_iter().sum();
+            assert_eq!(
+                hopen, 0,
+                "[{tag}] haecceity mesh has {hopen} open boundary edges"
+            );
+            let (hvol, _) = hpart.solid_mass(0).expect("haecceity solid_mass");
+            let hvol = hvol.abs();
+            let rel_vol_h = (hvol - compiled_vol).abs() / compiled_vol;
+            assert!(
+                rel_vol_h < 1e-4,
+                "[{tag}] haecceity volume drift {:.6}% ({hvol} vs {compiled_vol})",
+                rel_vol_h * 100.0
+            );
+        }
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }
