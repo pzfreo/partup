@@ -462,6 +462,15 @@ impl ClipPlane {
         }
     }
 
+    /// Flip the half-space orientation across the same plane.
+    fn flipped(self) -> Self {
+        Self {
+            axis: self.axis,
+            offset: self.offset,
+            keep_negative: !self.keep_negative,
+        }
+    }
+
     /// Orthonormal 2D basis `(e1, e2)` on the plane such that `e1 × e2 = normal`.
     fn plane_basis(self) -> (Vec3, Vec3) {
         let n = self.normal();
@@ -475,6 +484,99 @@ impl ClipPlane {
         } else {
             (e2, e1)
         }
+    }
+}
+
+/// Subtractive 2-plane (3/4 quadrant) or 3-plane (7/8 octant) cutaway wedge.
+///
+/// Removes the intersection of the planes' discarded half-spaces
+/// (`∀ plane ∈ planes: plane.signed_distance(p) > 0`), keeping the remaining
+/// 270° (3/4) or 7/8 of the solid intact with perpendicular section caps.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cutout {
+    pub planes: Vec<ClipPlane>,
+}
+
+impl Cutout {
+    /// Parse a comma-separated list of 2 or 3 perpendicular plane specs
+    /// (for example `"+x,-y"`, `"+x=0,-y=0"`, or `"+x,-y,+z=30"`).
+    pub fn parse(spec: &str) -> Result<Self> {
+        let s = spec.trim();
+        if s.is_empty() {
+            return Err(Error::usage(
+                "invalid cutout spec '' (expected 2 or 3 comma-separated planes on distinct axes, e.g. '+x,-y')",
+            ));
+        }
+        let mut planes = Vec::new();
+        for part in s.split(',') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                return Err(Error::usage(format!(
+                    "invalid cutout spec '{spec}' (empty plane entry; expected e.g. '+x,-y')"
+                )));
+            }
+            planes.push(ClipPlane::parse(trimmed)?);
+        }
+        let cutout = Self { planes };
+        cutout.validate_with_spec(Some(spec))?;
+        Ok(cutout)
+    }
+
+    pub fn to_spec(&self) -> String {
+        self.planes
+            .iter()
+            .map(|p| p.to_spec())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    fn validate_with_spec(&self, spec: Option<&str>) -> Result<()> {
+        let ctx = spec.map(|s| format!(" '{s}'")).unwrap_or_default();
+        if !(2..=3).contains(&self.planes.len()) {
+            return Err(Error::usage(format!(
+                "invalid cutout spec{ctx}: expected 2 or 3 comma-separated planes on distinct axes (got {})",
+                self.planes.len()
+            )));
+        }
+        let mut seen = [false; 3];
+        for &pl in &self.planes {
+            if !pl.offset.is_finite() {
+                return Err(Error::usage(format!(
+                    "invalid cutout spec{ctx}: non-finite plane offset"
+                )));
+            }
+            let idx = match pl.axis {
+                ClipAxis::X => 0,
+                ClipAxis::Y => 1,
+                ClipAxis::Z => 2,
+            };
+            if seen[idx] {
+                return Err(Error::usage(format!(
+                    "invalid cutout spec{ctx}: duplicate axis '{}' (cutout planes must lie on distinct perpendicular axes)",
+                    pl.axis.as_str()
+                )));
+            }
+            seen[idx] = true;
+        }
+        Ok(())
+    }
+
+    fn normalized(&self) -> Self {
+        Self {
+            planes: self
+                .planes
+                .iter()
+                .map(|&p| ClipPlane {
+                    offset: if p.offset == 0.0 { 0.0 } else { p.offset },
+                    ..p
+                })
+                .collect(),
+        }
+    }
+
+    /// True iff `p` lies strictly inside the removed wedge intersection.
+    fn removes(&self, p: Vec3) -> bool {
+        self.planes.iter().all(|pl| pl.signed_distance(p) > 1e-9)
     }
 }
 
@@ -571,6 +673,8 @@ impl RenderFocus {
 pub struct RenderOptions {
     pub view: RenderView,
     pub clips: Vec<ClipPlane>,
+    /// Optional subtractive 2-plane (3/4 quadrant) or 3-plane (7/8 octant) cutaway wedges.
+    pub cutouts: Vec<Cutout>,
     /// Optional close-up camera focus region (with ~15% framing padding).
     pub focus: Option<RenderFocus>,
     /// Optional B-rep feature-edge overlay override.
@@ -592,6 +696,9 @@ pub struct RenderOptions {
     /// Applies to multi-component assembly previews during rendering only;
     /// never mutates exported STEP or STL geometry.
     pub explode: f64,
+    /// Assign deterministic distinct CAD palette colours to uncolored disconnected
+    /// outer solids when rendering a multi-solid `.part`, `.step`, or `.stl` model.
+    pub color_by_solid: bool,
 }
 
 /// Result of rendering a preview image, including any non-fatal fallback warnings.
@@ -602,13 +709,16 @@ pub struct RenderOutput {
 }
 
 pub fn render_png(model: &crate::Model) -> Result<Vec<u8>> {
-    render(&crate::step::build(model)?)
+    let solid = crate::step::build(model)?;
+    render_model_with(model, &solid, &RenderOptions::default())
 }
 
 pub fn render_png_with(model: &crate::Model, options: &RenderOptions) -> Result<Vec<u8>> {
-    render_with(&crate::step::build(model)?, options)
+    let solid = crate::step::build(model)?;
+    render_model_with(model, &solid, options)
 }
 
+#[allow(dead_code)]
 pub(crate) fn render(body: &Brep) -> Result<Vec<u8>> {
     render_with(body, &RenderOptions::default())
 }
@@ -650,17 +760,25 @@ pub(crate) struct AssemblyPreviewPart<'a> {
     pub(crate) body: &'a Brep,
     /// Optional base surface colour in `0.0..=255.0` RGB.
     pub(crate) color_rgb: Option<[f64; 3]>,
+    /// Optional per-outer-solid colours in `0.0..=255.0` RGB (for multi-body imported STEP components).
+    pub(crate) solid_colors: Vec<Option<[f64; 3]>>,
+    /// Optional per-face overriding colours in `0.0..=255.0` RGB (from `targeted_colors` or STEP `face_colours`).
+    pub(crate) face_colors: Vec<(springrep::topo::FaceId, [f64; 3])>,
     /// Translation vector in mm applied at `explode = 1.0`.
     pub(crate) explode_vec: Vec3,
 }
 
-/// An immutable preview of one solid at the current tessellation settings.
+struct ResolvedRenderColors {
+    tri_colors: Option<Vec<Option<[f64; 3]>>>,
+    group_colors: Vec<Option<[f64; 3]>>,
+}
 /// Reuse it across views and clips. Preparing a new solid requires a new
 /// preview. Dropping the preview releases its mesh.
 pub struct Preview {
     positions: Vec<Vec3>,
     triangles: Vec<[u32; 3]>,
     face_ranges: Vec<std::ops::Range<usize>>,
+    face_colors: Vec<(std::ops::Range<usize>, [f64; 3])>,
     edge_segments: Vec<[Vec3; 2]>,
     groups: Vec<PreviewGroup>,
     warnings: Vec<String>,
@@ -698,30 +816,58 @@ impl Preview {
             } else {
                 (&self.positions, &self.edge_segments)
             };
-        let tri_colors_storage = self.triangle_colors();
+        let resolved = self.resolve_colors(options.color_by_solid);
         render_mesh(
             positions,
             &self.triangles,
-            tri_colors_storage.as_deref(),
+            resolved.tri_colors.as_deref(),
             &self.groups,
+            &resolved.group_colors,
             edge_segments,
             options,
         )
     }
 
-    fn triangle_colors(&self) -> Option<Vec<Option<[f64; 3]>>> {
-        if !self.groups.iter().any(|g| g.color_rgb.is_some()) {
-            return None;
+    fn resolve_colors(&self, color_by_solid: bool) -> ResolvedRenderColors {
+        let use_solid_palette = color_by_solid && self.groups.len() >= 2;
+        let eff_group_colors: Vec<Option<[f64; 3]>> = self
+            .groups
+            .iter()
+            .enumerate()
+            .map(|(idx, g)| {
+                g.color_rgb.or_else(|| {
+                    use_solid_palette.then_some(ASSEMBLY_PALETTE[idx % ASSEMBLY_PALETTE.len()])
+                })
+            })
+            .collect();
+        if eff_group_colors.iter().all(Option::is_none) && self.face_colors.is_empty() {
+            return ResolvedRenderColors {
+                tri_colors: None,
+                group_colors: eff_group_colors,
+            };
         }
         let mut colors = vec![None; self.triangles.len()];
-        for g in &self.groups {
+        for (g, &col) in self.groups.iter().zip(&eff_group_colors) {
+            if col.is_none() {
+                continue;
+            }
             let start = g.tri_range.start.min(colors.len());
             let end = g.tri_range.end.min(colors.len());
             for slot in &mut colors[start..end] {
-                *slot = g.color_rgb;
+                *slot = col;
             }
         }
-        Some(colors)
+        for (range, rgb) in &self.face_colors {
+            let start = range.start.min(colors.len());
+            let end = range.end.min(colors.len());
+            for slot in &mut colors[start..end] {
+                *slot = Some(*rgb);
+            }
+        }
+        ResolvedRenderColors {
+            tri_colors: Some(colors),
+            group_colors: eff_group_colors,
+        }
     }
 
     /// Return a new [`Preview`] with component meshes visually separated by
@@ -754,6 +900,7 @@ impl Preview {
             positions,
             triangles: self.triangles.clone(),
             face_ranges: self.face_ranges.clone(),
+            face_colors: self.face_colors.clone(),
             edge_segments,
             groups,
             warnings: self.warnings.clone(),
@@ -1039,7 +1186,7 @@ fn extract_feature_edges(body: &Brep, span: f64) -> Vec<[Vec3; 2]> {
 struct TessellatedMesh {
     positions: Vec<Vec3>,
     triangles: Vec<[u32; 3]>,
-    face_ranges: Vec<std::ops::Range<usize>>,
+    face_ranges: Vec<(springrep::topo::FaceId, std::ops::Range<usize>)>,
     warnings: Vec<String>,
 }
 
@@ -1049,7 +1196,7 @@ fn tessellate_raw_with_fallback(body: &Brep, span: f64) -> Result<TessellatedMes
             return Ok(TessellatedMesh {
                 positions: m.positions,
                 triangles: m.triangles,
-                face_ranges: m.faces.into_iter().map(|(_, r)| r).collect(),
+                face_ranges: m.faces,
                 warnings: Vec::new(),
             });
         }
@@ -1062,7 +1209,7 @@ fn tessellate_raw_with_fallback(body: &Brep, span: f64) -> Result<TessellatedMes
             return Ok(TessellatedMesh {
                 positions: m.positions,
                 triangles: m.triangles,
-                face_ranges: m.faces.into_iter().map(|(_, r)| r).collect(),
+                face_ranges: m.faces,
                 warnings: vec![format!(
                     "preview fallback: used coarser tessellation after fine tessellation failed ({fine_err})"
                 )],
@@ -1146,29 +1293,611 @@ pub(crate) fn tessellate_mesh_with_tol(body: &Brep, tol_mm: f64) -> Result<RawSt
     }
 }
 
-pub(crate) fn tessellate_body_with_fallback(body: &Brep) -> Result<Preview> {
+pub(crate) fn rgb01_to_255(c: [f64; 3]) -> [f64; 3] {
+    [
+        (c[0] * 255.0).clamp(0.0, 255.0),
+        (c[1] * 255.0).clamp(0.0, 255.0),
+        (c[2] * 255.0).clamp(0.0, 255.0),
+    ]
+}
+
+fn shell_bbox_min_max(body: &Brep, shell_id: springrep::topo::ShellId) -> Option<(Vec3, Vec3)> {
+    let mut lo = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let mut hi = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let mut any = false;
+    for &fid in &body.shell(shell_id).faces {
+        let bb = springrep::measure::face_bbox(body, fid);
+        if bb.min.x.is_finite()
+            && bb.min.y.is_finite()
+            && bb.min.z.is_finite()
+            && bb.max.x.is_finite()
+            && bb.max.y.is_finite()
+            && bb.max.z.is_finite()
+        {
+            lo = Vec3::new(lo.x.min(bb.min.x), lo.y.min(bb.min.y), lo.z.min(bb.min.z));
+            hi = Vec3::new(hi.x.max(bb.max.x), hi.y.max(bb.max.y), hi.z.max(bb.max.z));
+            any = true;
+        }
+    }
+    any.then_some((lo, hi))
+}
+
+fn bbox_encloses(outer: (Vec3, Vec3), inner: (Vec3, Vec3)) -> bool {
+    const EPS: f64 = 1e-5;
+    outer.0.x <= inner.0.x + EPS
+        && outer.0.y <= inner.0.y + EPS
+        && outer.0.z <= inner.0.z + EPS
+        && outer.1.x + EPS >= inner.1.x
+        && outer.1.y + EPS >= inner.1.y
+        && outer.1.z + EPS >= inner.1.z
+}
+
+fn bbox_vol((lo, hi): (Vec3, Vec3)) -> f64 {
+    (hi.x - lo.x).max(0.0) * (hi.y - lo.y).max(0.0) * (hi.z - lo.z).max(0.0)
+}
+
+/// Partition a B-rep's faces by disconnected outer solid (assigning any void
+/// shells to their tightest enclosing outer shell, matching `audit::topology_of`).
+fn partition_outer_solids(
+    body: &Brep,
+) -> Vec<(
+    Option<springrep::topo::SolidId>,
+    Vec<springrep::topo::FaceId>,
+)> {
+    use std::collections::HashSet;
+    let mut out: Vec<(
+        Option<springrep::topo::SolidId>,
+        Vec<springrep::topo::FaceId>,
+    )> = Vec::new();
+    let mut covered: HashSet<springrep::topo::FaceId> = HashSet::new();
+
+    for sid in body.solid_ids() {
+        let solid = body.solid(sid);
+        let n_outer = solid.outer.min(solid.shells.len());
+        let (outer_shells, void_shells) = solid.shells.split_at(n_outer);
+        if n_outer == 1 {
+            let mut faces = Vec::new();
+            for &sh_id in &solid.shells {
+                for &fid in &body.shell(sh_id).faces {
+                    covered.insert(fid);
+                    faces.push(fid);
+                }
+            }
+            out.push((Some(sid), faces));
+        } else if n_outer > 1 {
+            let base = out.len();
+            let outer_bbs: Vec<Option<(Vec3, Vec3)>> = outer_shells
+                .iter()
+                .map(|&sh_id| shell_bbox_min_max(body, sh_id))
+                .collect();
+            for &sh_id in outer_shells {
+                let faces = body.shell(sh_id).faces.clone();
+                for &fid in &faces {
+                    covered.insert(fid);
+                }
+                out.push((Some(sid), faces));
+            }
+            for &v_sh in void_shells {
+                let v_bb = shell_bbox_min_max(body, v_sh);
+                let host = v_bb
+                    .and_then(|vbb| {
+                        outer_bbs
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(k, obb)| {
+                                let obb = (*obb)?;
+                                bbox_encloses(obb, vbb).then_some((k, bbox_vol(obb)))
+                            })
+                            .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
+                            .map(|(k, _)| k)
+                    })
+                    .unwrap_or(0);
+                for &fid in &body.shell(v_sh).faces {
+                    covered.insert(fid);
+                    out[base + host].1.push(fid);
+                }
+            }
+        } else if !void_shells.is_empty() {
+            let mut faces = Vec::new();
+            for &sh_id in void_shells {
+                for &fid in &body.shell(sh_id).faces {
+                    covered.insert(fid);
+                    faces.push(fid);
+                }
+            }
+            out.push((Some(sid), faces));
+        }
+    }
+
+    let leftover: Vec<springrep::topo::FaceId> = body
+        .face_ids()
+        .filter(|fid| !covered.contains(fid))
+        .collect();
+    if !leftover.is_empty() {
+        out.push((None, leftover));
+    }
+    out
+}
+
+/// Resolved display colours for a compiled Partdown `.part` model (linear `0.0..=1.0` RGB).
+pub(crate) struct ResolvedModelColors {
+    pub(crate) base_color: Option<[f64; 3]>,
+    pub(crate) solid_colors: Vec<Option<[f64; 3]>>,
+    pub(crate) face_colors: Vec<(springrep::topo::FaceId, [f64; 3])>,
+}
+
+fn nearest_face_of_feature(
+    body: &Brep,
+    feature: &str,
+    point: [f64; 3],
+) -> Option<springrep::topo::FaceId> {
+    let p = Vec3::new(point[0], point[1], point[2]);
+    let matching: Vec<springrep::topo::FaceId> = body
+        .face_ids()
+        .filter(|&fid| body.face(fid).names.iter().any(|n| n.feature == feature))
+        .collect();
+    let candidates = if matching.is_empty() {
+        body.face_ids().collect::<Vec<_>>()
+    } else {
+        matching
+    };
+    let mut best: Option<(springrep::topo::FaceId, f64)> = None;
+    for fid in candidates {
+        let face = body.face(fid);
+        let mut d_min = f64::INFINITY;
+        for &(sample, _) in &springrep::measure::face_samples(body, fid, 4) {
+            let d = sample.dist(p);
+            if d.is_finite() {
+                d_min = d_min.min(d);
+            }
+        }
+        let uv = face.surface.project(p);
+        let proj = face.surface.eval(uv.x, uv.y);
+        if proj.x.is_finite() && proj.y.is_finite() && proj.z.is_finite() {
+            let bb = springrep::measure::face_bbox(body, fid);
+            const PAD: f64 = 1e-2;
+            if proj.x >= bb.min.x - PAD
+                && proj.x <= bb.max.x + PAD
+                && proj.y >= bb.min.y - PAD
+                && proj.y <= bb.max.y + PAD
+                && proj.z >= bb.min.z - PAD
+                && proj.z <= bb.max.z + PAD
+            {
+                let dp = proj.dist(p);
+                if dp.is_finite() {
+                    d_min = d_min.min(dp);
+                }
+            }
+        }
+        if d_min.is_finite() && best.is_none_or(|(_, bd)| d_min < bd) {
+            best = Some((fid, d_min));
+        }
+    }
+    best.map(|(fid, _)| fid)
+}
+
+/// Resolve part-level, imported STEP stock, and face-level `targeted_colors`
+/// declarations on a compiled Partdown model against its B-rep faces.
+pub(crate) fn resolve_model_colors(model: &crate::Model, body: &Brep) -> ResolvedModelColors {
+    use std::collections::HashMap;
+
+    let mut base_color = model
+        .metadata
+        .color
+        .as_deref()
+        .or_else(|| {
+            model
+                .metadata
+                .routes
+                .first()
+                .and_then(|r| r.color.as_deref())
+        })
+        .and_then(parse_color_rgb);
+    let mut solid_colors: Vec<Option<[f64; 3]>> = Vec::new();
+    let mut face_map: HashMap<springrep::topo::FaceId, [f64; 3]> = HashMap::new();
+
+    // Inherit STEP body & face colours when wrapping an imported STEP stock without
+    // an overriding part-level `color` declaration.
+    if base_color.is_none() {
+        let embedded_step: Option<&[u8]> = match &model.first.motion {
+            crate::ir::Motion::StepStock(data, _)
+            | crate::ir::Motion::StepStockScaled { data, .. } => Some(data.as_ref()),
+            #[cfg(feature = "experimental")]
+            crate::ir::Motion::StepFile(data, None) => Some(data.as_ref()),
+            _ => None,
+        };
+        if let Some(bytes) = embedded_step
+            && let Ok(import) = springrep::step::read(bytes, &model.first.feature)
+        {
+            let imp_solid_cols: HashMap<springrep::topo::SolidId, [f64; 3]> = import
+                .bodies
+                .iter()
+                .filter_map(|b| b.colour.map(|c| (b.solid, c)))
+                .collect();
+            if model.following.is_empty() && model.hole.is_none() {
+                let imp_outers = partition_outer_solids(&import.brep);
+                let body_outers = partition_outer_solids(body);
+
+                // Build a unique `(feature, face)` name bridge from `import.brep` to `body`
+                // because `step::read_part` (`union_all_in`) can permute apart-grouped solids
+                // relative to `step::read` when >= 3 disjoint solids have partial AABB overlap.
+                let unique_face_names =
+                    |b: &Brep| -> HashMap<(String, String), Option<springrep::topo::FaceId>> {
+                        let mut m: HashMap<(String, String), Option<springrep::topo::FaceId>> =
+                            HashMap::new();
+                        for fid in b.face_ids() {
+                            for n in &b.face(fid).names {
+                                let key = (n.feature.clone(), n.face.clone());
+                                match m.get_mut(&key) {
+                                    None => {
+                                        m.insert(key, Some(fid));
+                                    }
+                                    Some(slot) if *slot != Some(fid) => {
+                                        *slot = None;
+                                    }
+                                    Some(_) => {}
+                                }
+                            }
+                        }
+                        m
+                    };
+                let imp_by_name = unique_face_names(&import.brep);
+                let body_by_name = unique_face_names(body);
+                let mut imp_to_body: HashMap<springrep::topo::FaceId, springrep::topo::FaceId> =
+                    HashMap::new();
+                let mut body_to_imp: HashMap<springrep::topo::FaceId, springrep::topo::FaceId> =
+                    HashMap::new();
+                for (key, imp_slot) in &imp_by_name {
+                    if let (Some(imp_fid), Some(Some(body_fid))) = (imp_slot, body_by_name.get(key))
+                    {
+                        imp_to_body.insert(*imp_fid, *body_fid);
+                        body_to_imp.insert(*body_fid, *imp_fid);
+                    }
+                }
+                let mut imp_face_solid: HashMap<springrep::topo::FaceId, springrep::topo::SolidId> =
+                    HashMap::new();
+                for &(sid_opt, ref fids) in &imp_outers {
+                    if let Some(sid) = sid_opt {
+                        for &fid in fids {
+                            imp_face_solid.insert(fid, sid);
+                        }
+                    }
+                }
+
+                if imp_outers.len() == body_outers.len() && !body_outers.is_empty() {
+                    solid_colors = body_outers
+                        .iter()
+                        .enumerate()
+                        .map(|(k, (_, body_fids))| {
+                            let matched_sid = body_fids
+                                .iter()
+                                .find_map(|bfid| body_to_imp.get(bfid))
+                                .and_then(|ifid| imp_face_solid.get(ifid).copied())
+                                .or_else(|| imp_outers.get(k).and_then(|(sid, _)| *sid));
+                            matched_sid.and_then(|id| imp_solid_cols.get(&id).copied())
+                        })
+                        .collect();
+                    if solid_colors.len() == 1 {
+                        base_color = solid_colors[0];
+                    }
+                } else if let Some(first_col) = import.bodies.iter().find_map(|b| b.colour) {
+                    base_color = Some(first_col);
+                }
+                let imp_faces: Vec<springrep::topo::FaceId> = import.brep.face_ids().collect();
+                let body_faces: Vec<springrep::topo::FaceId> = body.face_ids().collect();
+                if !import.face_colours.is_empty() {
+                    let imp_index: HashMap<springrep::topo::FaceId, usize> = imp_faces
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &fid)| (fid, i))
+                        .collect();
+                    for &(imp_fid, col) in &import.face_colours {
+                        if let Some(&body_fid) = imp_to_body.get(&imp_fid) {
+                            face_map.insert(body_fid, col);
+                        } else if imp_faces.len() == body_faces.len()
+                            && let Some(&idx) = imp_index.get(&imp_fid)
+                        {
+                            face_map.insert(body_faces[idx], col);
+                        }
+                    }
+                }
+            } else if let Some(first_col) = import.bodies.iter().find_map(|b| b.colour) {
+                base_color = Some(first_col);
+            }
+        }
+    }
+
+    // Apply face-level `targeted_colors` in declaration order (later declarations win).
+    for (decl_idx, (targets, color_spec)) in model.metadata.targeted_colors.iter().enumerate() {
+        let Some(rgb) = parse_color_rgb(color_spec) else {
+            continue;
+        };
+        for (target_idx, key) in targets.iter().enumerate() {
+            if let Some((feature, role)) = key.split_once('.') {
+                if role == "near" {
+                    if let Some(&point) =
+                        model.metadata.color_points_mm.get(&(decl_idx, target_idx))
+                    {
+                        let target = crate::ir::FaceTarget::Near {
+                            feature: feature.to_owned(),
+                            point,
+                        };
+                        match crate::step::select::resolve_face_set_for_render(body, &target) {
+                            Ok(fids) if !fids.is_empty() => {
+                                for fid in fids {
+                                    face_map.insert(fid, rgb);
+                                }
+                            }
+                            _ => {
+                                if let Some(fid) = nearest_face_of_feature(body, feature, point) {
+                                    face_map.insert(fid, rgb);
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    for mapped_role in resolve_color_face_roles(model, feature, role) {
+                        let target = crate::ir::FaceTarget::Named {
+                            feature: feature.to_owned(),
+                            role: mapped_role.to_owned(),
+                        };
+                        if let Ok(fids) =
+                            crate::step::select::resolve_face_set_for_render(body, &target)
+                        {
+                            for fid in fids {
+                                face_map.insert(fid, rgb);
+                            }
+                        }
+                    }
+                }
+            } else {
+                for fid in body.face_ids() {
+                    if body.face(fid).names.iter().any(|n| n.feature == *key) {
+                        face_map.insert(fid, rgb);
+                    }
+                }
+            }
+        }
+    }
+
+    let face_colors: Vec<(springrep::topo::FaceId, [f64; 3])> = body
+        .face_ids()
+        .filter_map(|fid| face_map.get(&fid).map(|&c| (fid, c)))
+        .collect();
+
+    ResolvedModelColors {
+        base_color,
+        solid_colors,
+        face_colors,
+    }
+}
+
+/// Map a Partdown face role (`floor`, `start`, `end`, etc.) to the internal B-rep face role(s)
+/// accounting for subtractive cut sense (`sweep_dir`) and blind drill floors, matching `eval.rs`.
+fn resolve_color_face_roles<'a>(
+    model: &'a crate::Model,
+    feature: &str,
+    role: &'a str,
+) -> Vec<&'a str> {
+    let sweep = if model.first.feature == feature {
+        Some(&model.first)
+    } else {
+        model.following.iter().find_map(|op| match op {
+            crate::ir::Operation::Sweep(sf) if sf.feature == feature => Some(sf.as_ref()),
+            _ => None,
+        })
+    };
+    if let Some(sf) = sweep {
+        return match role {
+            "floor" => {
+                if sf.op != crate::ir::Boolean::Cut {
+                    vec!["floor"]
+                } else if sf.sweep_dir < 0 || matches!(sf.motion, crate::ir::Motion::PlacedBore(_))
+                {
+                    vec!["start", "floor"]
+                } else if sf.sweep_dir > 0 {
+                    vec!["end", "floor"]
+                } else {
+                    vec!["floor"]
+                }
+            }
+            "start" if sf.sweep_dir < 0 => vec!["end"],
+            "end" if sf.sweep_dir < 0 => vec!["start"],
+            _ => vec![role],
+        };
+    }
+    let is_blind_drill = model.following.iter().any(|op| {
+        matches!(
+            op,
+            crate::ir::Operation::Drill(dp) if dp.name == feature && dp.depth.is_some()
+        )
+    });
+    if is_blind_drill && role == "floor" {
+        return vec!["end", "floor"];
+    }
+    vec![role]
+}
+
+fn tessellate_body_colored(
+    body: &Brep,
+    default_color_255: Option<[f64; 3]>,
+    per_outer_colors_255: &[Option<[f64; 3]>],
+    face_colors_255: &[(springrep::topo::FaceId, [f64; 3])],
+) -> Result<Preview> {
+    use std::collections::HashMap;
     let span = springrep::measure::bbox(body).diagonal();
     if !(span.is_finite() && span > 0.) {
         return Err(Error::render("empty solid"));
     }
     let edge_segments = extract_feature_edges(body, span);
     let m = tessellate_raw_with_fallback(body, span)?;
+    let face_color_map: HashMap<springrep::topo::FaceId, [f64; 3]> =
+        face_colors_255.iter().copied().collect();
+    let outer_solids = partition_outer_solids(body);
+
+    if outer_solids.len() <= 1 {
+        let solid_col = per_outer_colors_255
+            .first()
+            .copied()
+            .flatten()
+            .or(default_color_255);
+        let mut face_ranges = Vec::with_capacity(m.face_ranges.len());
+        let mut face_colors = Vec::new();
+        for (fid, range) in m.face_ranges {
+            if let Some(&rgb) = face_color_map.get(&fid)
+                && !range.is_empty()
+            {
+                face_colors.push((range.clone(), rgb));
+            }
+            face_ranges.push(range);
+        }
+        let groups = vec![PreviewGroup {
+            vertex_range: 0..m.positions.len(),
+            tri_range: 0..m.triangles.len(),
+            edge_range: 0..edge_segments.len(),
+            color_rgb: solid_col,
+            explode_vec: Vec3::ZERO,
+        }];
+        return Ok(Preview {
+            positions: m.positions,
+            triangles: m.triangles,
+            face_ranges,
+            face_colors,
+            edge_segments,
+            groups,
+            warnings: m.warnings,
+        });
+    }
+
+    // Multi-solid B-rep: group triangles contiguously per outer solid so
+    // `--color-by-solid`, per-body STEP colours, and per-solid section caps work
+    // cleanly across `.part`, `.step`, and `.stl`.
+    let mut face_to_group: HashMap<springrep::topo::FaceId, usize> = HashMap::new();
+    for (g_idx, (_, faces)) in outer_solids.iter().enumerate() {
+        for &fid in faces {
+            face_to_group.insert(fid, g_idx);
+        }
+    }
+    let mut bucket_faces: Vec<Vec<(springrep::topo::FaceId, std::ops::Range<usize>)>> =
+        vec![Vec::new(); outer_solids.len()];
+    let mut covered = vec![false; m.triangles.len()];
+    for (fid, range) in m.face_ranges {
+        let start = range.start.min(m.triangles.len());
+        let end = range.end.min(m.triangles.len());
+        if start < end {
+            for flag in &mut covered[start..end] {
+                *flag = true;
+            }
+            let g_idx = face_to_group.get(&fid).copied().unwrap_or(0);
+            bucket_faces[g_idx].push((fid, start..end));
+        }
+    }
+    let mut triangles = Vec::with_capacity(m.triangles.len());
+    let mut face_ranges = Vec::new();
+    let mut face_colors = Vec::new();
+    let mut groups = Vec::with_capacity(outer_solids.len());
+    for (g_idx, entries) in bucket_faces.into_iter().enumerate() {
+        let g_start = triangles.len();
+        for (fid, old_range) in entries {
+            let f_start = triangles.len();
+            triangles.extend_from_slice(&m.triangles[old_range]);
+            let f_end = triangles.len();
+            if f_start < f_end {
+                face_ranges.push(f_start..f_end);
+                if let Some(&rgb) = face_color_map.get(&fid) {
+                    face_colors.push((f_start..f_end, rgb));
+                }
+            }
+        }
+        if g_idx == 0 {
+            let leftover_start = triangles.len();
+            for (idx, &tri) in m.triangles.iter().enumerate() {
+                if !covered[idx] {
+                    triangles.push(tri);
+                }
+            }
+            if triangles.len() > leftover_start {
+                face_ranges.push(leftover_start..triangles.len());
+            }
+        }
+        let g_end = triangles.len();
+        if g_start < g_end {
+            let solid_col = per_outer_colors_255
+                .get(g_idx)
+                .copied()
+                .flatten()
+                .or(default_color_255);
+            groups.push(PreviewGroup {
+                vertex_range: 0..0,
+                tri_range: g_start..g_end,
+                edge_range: 0..0,
+                color_rgb: solid_col,
+                explode_vec: Vec3::ZERO,
+            });
+        }
+    }
+
     Ok(Preview {
         positions: m.positions,
-        triangles: m.triangles,
-        face_ranges: m.face_ranges,
+        triangles,
+        face_ranges,
+        face_colors,
         edge_segments,
-        groups: Vec::new(),
+        groups,
         warnings: m.warnings,
     })
+}
+
+pub(crate) fn tessellate_body_with_fallback(body: &Brep) -> Result<Preview> {
+    tessellate_body_colored(body, None, &[], &[])
+}
+
+pub(crate) fn tessellate_model_with_fallback(model: &crate::Model, body: &Brep) -> Result<Preview> {
+    let resolved = resolve_model_colors(model, body);
+    let default_col = resolved.base_color.map(rgb01_to_255);
+    let solid_cols: Vec<Option<[f64; 3]>> = resolved
+        .solid_colors
+        .into_iter()
+        .map(|c| c.map(rgb01_to_255))
+        .collect();
+    let face_cols: Vec<(springrep::topo::FaceId, [f64; 3])> = resolved
+        .face_colors
+        .into_iter()
+        .map(|(fid, c)| (fid, rgb01_to_255(c)))
+        .collect();
+    tessellate_body_colored(body, default_col, &solid_cols, &face_cols)
+}
+
+pub(crate) fn tessellate_step_with_fallback(
+    body: &Brep,
+    bodies: &[springrep::step::Body],
+    face_colours: &[(springrep::topo::FaceId, [f64; 3])],
+) -> Result<Preview> {
+    use std::collections::HashMap;
+    let solid_color_map: HashMap<springrep::topo::SolidId, [f64; 3]> = bodies
+        .iter()
+        .filter_map(|b| b.colour.map(|c| (b.solid, rgb01_to_255(c))))
+        .collect();
+    let outer_solids = partition_outer_solids(body);
+    let per_outer_cols: Vec<Option<[f64; 3]>> = outer_solids
+        .iter()
+        .map(|(sid, _)| sid.and_then(|id| solid_color_map.get(&id).copied()))
+        .collect();
+    let face_cols: Vec<(springrep::topo::FaceId, [f64; 3])> = face_colours
+        .iter()
+        .map(|&(fid, c)| (fid, rgb01_to_255(c)))
+        .collect();
+    tessellate_body_colored(body, None, &per_outer_cols, &face_cols)
 }
 
 pub(crate) fn tessellate_assembly_with_fallback(
     parts: &[AssemblyPreviewPart<'_>],
 ) -> Result<Preview> {
+    use std::collections::HashMap;
     let mut positions = Vec::new();
     let mut triangles = Vec::new();
     let mut face_ranges = Vec::new();
+    let mut face_colors = Vec::new();
     let mut edge_segments = Vec::new();
     let mut groups = Vec::with_capacity(parts.len());
     let mut warnings = Vec::new();
@@ -1190,26 +1919,114 @@ pub(crate) fn tessellate_assembly_with_fallback(
             .map_err(|_| Error::render("assembly preview vertex count overflow"))?;
         let v_base = v_start as u32;
         positions.extend(m.positions);
-        triangles.extend(
-            m.triangles
-                .into_iter()
-                .map(|[a, b, c]| [a + v_base, b + v_base, c + v_base]),
-        );
-        face_ranges.extend(
-            m.face_ranges
-                .into_iter()
-                .map(|r| (r.start + t_start)..(r.end + t_start)),
-        );
         edge_segments.extend(part_edges);
+        let e_end = edge_segments.len();
         for w in m.warnings {
             if !warnings.contains(&w) {
                 warnings.push(w);
             }
         }
+        let face_color_map: HashMap<springrep::topo::FaceId, [f64; 3]> =
+            part.face_colors.iter().copied().collect();
+
+        let multi_solid_colored =
+            part.solid_colors.len() >= 2 && part.solid_colors.iter().any(Option::is_some);
+        if multi_solid_colored {
+            let outer_solids = partition_outer_solids(part.body);
+            if outer_solids.len() >= 2 {
+                let mut face_to_group: HashMap<springrep::topo::FaceId, usize> = HashMap::new();
+                for (g_idx, (_, faces)) in outer_solids.iter().enumerate() {
+                    for &fid in faces {
+                        face_to_group.insert(fid, g_idx);
+                    }
+                }
+                let mut bucket_faces: Vec<Vec<(springrep::topo::FaceId, std::ops::Range<usize>)>> =
+                    vec![Vec::new(); outer_solids.len()];
+                let mut covered = vec![false; m.triangles.len()];
+                for (fid, range) in m.face_ranges {
+                    let s = range.start.min(m.triangles.len());
+                    let e = range.end.min(m.triangles.len());
+                    if s < e {
+                        for flag in &mut covered[s..e] {
+                            *flag = true;
+                        }
+                        let g_idx = face_to_group.get(&fid).copied().unwrap_or(0);
+                        bucket_faces[g_idx].push((fid, s..e));
+                    }
+                }
+                let mut first_sub = true;
+                for (g_idx, entries) in bucket_faces.into_iter().enumerate() {
+                    let g_start = triangles.len();
+                    for (fid, old_range) in entries {
+                        let f_start = triangles.len();
+                        triangles.extend(
+                            m.triangles[old_range]
+                                .iter()
+                                .map(|&[a, b, c]| [a + v_base, b + v_base, c + v_base]),
+                        );
+                        let f_end = triangles.len();
+                        if f_start < f_end {
+                            face_ranges.push(f_start..f_end);
+                            if let Some(&rgb) = face_color_map.get(&fid) {
+                                face_colors.push((f_start..f_end, rgb));
+                            }
+                        }
+                    }
+                    if g_idx == 0 {
+                        let leftover_start = triangles.len();
+                        for (idx, &[a, b, c]) in m.triangles.iter().enumerate() {
+                            if !covered[idx] {
+                                triangles.push([a + v_base, b + v_base, c + v_base]);
+                            }
+                        }
+                        if triangles.len() > leftover_start {
+                            face_ranges.push(leftover_start..triangles.len());
+                        }
+                    }
+                    let g_end = triangles.len();
+                    if g_start < g_end {
+                        let col = part
+                            .solid_colors
+                            .get(g_idx)
+                            .copied()
+                            .flatten()
+                            .or(part.color_rgb);
+                        groups.push(PreviewGroup {
+                            vertex_range: if first_sub { v_start..v_end } else { 0..0 },
+                            tri_range: g_start..g_end,
+                            edge_range: if first_sub { e_start..e_end } else { 0..0 },
+                            color_rgb: col,
+                            explode_vec: if first_sub {
+                                part.explode_vec
+                            } else {
+                                Vec3::ZERO
+                            },
+                        });
+                        first_sub = false;
+                    }
+                }
+                continue;
+            }
+        }
+
+        triangles.extend(
+            m.triangles
+                .into_iter()
+                .map(|[a, b, c]| [a + v_base, b + v_base, c + v_base]),
+        );
+        for (fid, r) in m.face_ranges {
+            let shifted = (r.start + t_start)..(r.end + t_start);
+            if let Some(&rgb) = face_color_map.get(&fid)
+                && !shifted.is_empty()
+            {
+                face_colors.push((shifted.clone(), rgb));
+            }
+            face_ranges.push(shifted);
+        }
         groups.push(PreviewGroup {
-            vertex_range: v_start..positions.len(),
+            vertex_range: v_start..v_end,
             tri_range: t_start..triangles.len(),
-            edge_range: e_start..edge_segments.len(),
+            edge_range: e_start..e_end,
             color_rgb: part.color_rgb,
             explode_vec: part.explode_vec,
         });
@@ -1223,6 +2040,7 @@ pub(crate) fn tessellate_assembly_with_fallback(
         positions,
         triangles,
         face_ranges,
+        face_colors,
         edge_segments,
         groups,
         warnings,
@@ -1235,6 +2053,50 @@ pub(crate) fn render_with(body: &Brep, options: &RenderOptions) -> Result<Vec<u8
 
 pub(crate) fn render_report(body: &Brep, options: &RenderOptions) -> Result<RenderOutput> {
     let mesh = tessellate_body_with_fallback(body)?;
+    let png = mesh.render_png_with(options)?;
+    Ok(RenderOutput {
+        png,
+        warnings: mesh.warnings,
+    })
+}
+
+pub(crate) fn render_model_with(
+    model: &crate::Model,
+    body: &Brep,
+    options: &RenderOptions,
+) -> Result<Vec<u8>> {
+    Ok(render_model_report(model, body, options)?.png)
+}
+
+pub(crate) fn render_model_report(
+    model: &crate::Model,
+    body: &Brep,
+    options: &RenderOptions,
+) -> Result<RenderOutput> {
+    let mesh = tessellate_model_with_fallback(model, body)?;
+    let png = mesh.render_png_with(options)?;
+    Ok(RenderOutput {
+        png,
+        warnings: mesh.warnings,
+    })
+}
+
+pub(crate) fn render_step_with(
+    body: &Brep,
+    bodies: &[springrep::step::Body],
+    face_colours: &[(springrep::topo::FaceId, [f64; 3])],
+    options: &RenderOptions,
+) -> Result<Vec<u8>> {
+    Ok(render_step_report(body, bodies, face_colours, options)?.png)
+}
+
+pub(crate) fn render_step_report(
+    body: &Brep,
+    bodies: &[springrep::step::Body],
+    face_colours: &[(springrep::topo::FaceId, [f64; 3])],
+    options: &RenderOptions,
+) -> Result<RenderOutput> {
+    let mesh = tessellate_step_with_fallback(body, bodies, face_colours)?;
     let png = mesh.render_png_with(options)?;
     Ok(RenderOutput {
         png,
@@ -1530,7 +2392,7 @@ fn interp_periodic_ring_v(ring: &[[f64; 2]], u: f64, u_per: f64) -> f64 {
 type FallbackTessellation = (
     Vec<Vec3>,
     Vec<[u32; 3]>,
-    Vec<std::ops::Range<usize>>,
+    Vec<(springrep::topo::FaceId, std::ops::Range<usize>)>,
     Vec<usize>,
     usize,
 );
@@ -1634,7 +2496,7 @@ fn fallback_tessellate_faces(body: &Brep, span: f64) -> FallbackTessellation {
                     triangles.push([i1, j1, j0]);
                 }
             }
-            face_ranges.push(tri_start..triangles.len());
+            face_ranges.push((face_id, tri_start..triangles.len()));
             continue;
         }
         // Largest absolute-area loop is the outer boundary; remaining loops are holes.
@@ -1700,7 +2562,7 @@ fn fallback_tessellate_faces(body: &Brep, span: f64) -> FallbackTessellation {
             };
             triangles.push(tri);
         }
-        face_ranges.push(tri_start..triangles.len());
+        face_ranges.push((face_id, tri_start..triangles.len()));
     }
     (positions, triangles, face_ranges, skipped, total)
 }
@@ -1715,6 +2577,18 @@ fn dedup_clips(clips: &[ClipPlane]) -> Result<Vec<ClipPlane>> {
             offset: if c.offset == 0.0 { 0.0 } else { c.offset },
             ..c
         };
+        if !unique.contains(&norm) {
+            unique.push(norm);
+        }
+    }
+    Ok(unique)
+}
+
+fn dedup_cutouts(cutouts: &[Cutout]) -> Result<Vec<Cutout>> {
+    let mut unique = Vec::with_capacity(cutouts.len());
+    for co in cutouts {
+        co.validate_with_spec(None)?;
+        let norm = co.normalized();
         if !unique.contains(&norm) {
             unique.push(norm);
         }
@@ -1745,10 +2619,96 @@ fn clip_segment_against_clips(mut a: Vec3, mut b: Vec3, clips: &[ClipPlane]) -> 
             b = mid;
         }
     }
-    Some([a, b])
+    (a.dist(b) > 1e-9).then_some([a, b])
+}
+
+/// Remove the open convex wedge `{ p : ∀ pl ∈ cutout.planes, pl.signed_distance(p) > 0 }`
+/// from 3D segment `[a, b]`, appending 0, 1, or 2 disjoint surviving sub-segments.
+fn clip_segment_against_cutout(a: Vec3, b: Vec3, cutout: &Cutout, out: &mut Vec<[Vec3; 2]>) {
+    let mut t_lo = 0.0_f64;
+    let mut t_hi = 1.0_f64;
+    for &plane in &cutout.planes {
+        let da = plane.signed_distance(a);
+        let db = plane.signed_distance(b);
+        if da <= 1e-9 && db <= 1e-9 {
+            if a.dist(b) > 1e-9 {
+                out.push([a, b]);
+            }
+            return;
+        }
+        if da > 1e-9 && db > 1e-9 {
+            continue;
+        }
+        let denom = da - db;
+        let t = if denom.abs() > 0.0 {
+            (da / denom).clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        if da > 1e-9 {
+            t_hi = t_hi.min(t);
+        } else {
+            t_lo = t_lo.max(t);
+        }
+        if t_lo >= t_hi - 1e-9 {
+            if a.dist(b) > 1e-9 {
+                out.push([a, b]);
+            }
+            return;
+        }
+    }
+    if t_lo > 1e-9 {
+        let mid = a + (b - a) * t_lo;
+        if a.dist(mid) > 1e-9 {
+            out.push([a, mid]);
+        }
+    }
+    if t_hi < 1.0 - 1e-9 {
+        let mid = a + (b - a) * t_hi;
+        if mid.dist(b) > 1e-9 {
+            out.push([mid, b]);
+        }
+    }
+}
+
+fn clip_segment_against_all(
+    a: Vec3,
+    b: Vec3,
+    clips: &[ClipPlane],
+    cutouts: &[Cutout],
+    skip_cutout: Option<usize>,
+    out: &mut Vec<[Vec3; 2]>,
+) {
+    let Some(initial) = clip_segment_against_clips(a, b, clips) else {
+        return;
+    };
+    let mut cur = vec![initial];
+    let mut next = Vec::new();
+    for (idx, co) in cutouts.iter().enumerate() {
+        if skip_cutout == Some(idx) {
+            continue;
+        }
+        next.clear();
+        for &[s0, s1] in &cur {
+            clip_segment_against_cutout(s0, s1, co, &mut next);
+        }
+        std::mem::swap(&mut cur, &mut next);
+        if cur.is_empty() {
+            return;
+        }
+    }
+    out.extend(cur);
 }
 
 fn validate_render_options(options: &RenderOptions) -> Result<()> {
+    for c in &options.clips {
+        if !c.offset.is_finite() {
+            return Err(Error::usage("invalid non-finite clip offset"));
+        }
+    }
+    for co in &options.cutouts {
+        co.validate_with_spec(None)?;
+    }
     if let Some(focus) = options.focus {
         match focus {
             RenderFocus::PointRadius { center, radius } => {
@@ -1779,19 +2739,14 @@ fn clip_preview_edges(
     edge_segments: &[[Vec3; 2]],
     cut_caps: &[CutCap],
     clips: &[ClipPlane],
+    cutouts: &[Cutout],
 ) -> Vec<[Vec3; 2]> {
     let mut out = Vec::with_capacity(edge_segments.len());
     for &[a, b] in edge_segments {
-        if let Some(seg) = clip_segment_against_clips(a, b, clips) {
-            out.push(seg);
-        }
+        clip_segment_against_all(a, b, clips, cutouts, None, &mut out);
     }
     for cap in cut_caps {
-        for &[a, b] in cap.points_3d.as_chunks::<2>().0 {
-            if let Some(seg) = clip_segment_against_clips(a, b, clips) {
-                out.push(seg);
-            }
-        }
+        out.extend_from_slice(&cap.outline_edges);
     }
     out
 }
@@ -1801,6 +2756,7 @@ fn render_mesh(
     triangles: &[[u32; 3]],
     tri_colors: Option<&[Option<[f64; 3]>]>,
     groups: &[PreviewGroup],
+    effective_group_colors: &[Option<[f64; 3]>],
     edge_segments: &[[Vec3; 2]],
     options: &RenderOptions,
 ) -> Result<Vec<u8>> {
@@ -1811,11 +2767,20 @@ fn render_mesh(
     }
     validate_render_options(options)?;
     let clips = dedup_clips(&options.clips)?;
+    let cutouts = dedup_cutouts(&options.cutouts)?;
     let clipped_storage;
-    let (verts, tris, active_tri_colors, cut_caps) = if clips.is_empty() {
+    let (verts, tris, active_tri_colors, cut_caps) = if clips.is_empty() && cutouts.is_empty() {
         (vertices, triangles, tri_colors, Vec::new())
     } else {
-        clipped_storage = clip_mesh(vertices, triangles, tri_colors, groups, &clips);
+        clipped_storage = clip_mesh(
+            vertices,
+            triangles,
+            tri_colors,
+            groups,
+            effective_group_colors,
+            &clips,
+            &cutouts,
+        );
         (
             clipped_storage.0.as_slice(),
             clipped_storage.1.as_slice(),
@@ -1827,10 +2792,10 @@ fn render_mesh(
         return Err(Error::render("no visible faces"));
     }
     let clipped_edges_storage;
-    let active_edges: &[[Vec3; 2]] = if clips.is_empty() {
+    let active_edges: &[[Vec3; 2]] = if clips.is_empty() && cutouts.is_empty() {
         edge_segments
     } else {
-        clipped_edges_storage = clip_preview_edges(edge_segments, &cut_caps, &clips);
+        clipped_edges_storage = clip_preview_edges(edge_segments, &cut_caps, &clips, &cutouts);
         &clipped_edges_storage
     };
     if options.view == RenderView::Sheet {
@@ -1841,6 +2806,7 @@ fn render_mesh(
             active_edges,
             &cut_caps,
             &clips,
+            &cutouts,
             options,
         )
     } else {
@@ -1858,6 +2824,7 @@ fn render_mesh(
             },
             &cut_caps,
             &clips,
+            &cutouts,
             options.view,
             options,
             show_edges,
@@ -1878,9 +2845,17 @@ struct CutCap {
     bands: Vec<Vec<Segment2>>,
     /// Boundary box `[min_u, min_v, max_u, max_v]` for winding queries.
     uv_bounds: [f64; 4],
-    /// Original 3D endpoints used to bound the screen scan.
-    points_3d: Vec<Vec3>,
-    /// Optional component base RGB colour (`0.0..=255.0`); `None` uses default `CUT_RGB`.
+    /// 3D points bounding the active exposed portion of this cap for screen scans.
+    bounds_points_3d: Vec<Vec3>,
+    /// Clipped 3D section outline segments (plus internal re-entrant corner creases)
+    /// for crisp `--edges`, `--hidden-lines`, and `--line-art` rendering.
+    outline_edges: Vec<[Vec3; 2]>,
+    /// Sibling planes from the owning [`Cutout`]: a point `p` on `plane` is active
+    /// iff every sibling satisfies `sib.signed_distance(p) >= -1e-9`.
+    cutout_siblings: Vec<ClipPlane>,
+    /// Index of the owning [`Cutout`] in `cutouts` when this cap belongs to a cutout.
+    cutout_index: Option<usize>,
+    /// Optional component/solid base RGB colour (`0.0..=255.0`); `None` uses default `CUT_RGB`.
     color_rgb: Option<[f64; 3]>,
 }
 
@@ -1974,62 +2949,317 @@ type ClippedMesh = (
     Vec<CutCap>,
 );
 
+fn third_axis(a: ClipAxis, b: ClipAxis) -> ClipAxis {
+    match (a, b) {
+        (ClipAxis::X, ClipAxis::Y) | (ClipAxis::Y, ClipAxis::X) => ClipAxis::Z,
+        (ClipAxis::X, ClipAxis::Z) | (ClipAxis::Z, ClipAxis::X) => ClipAxis::Y,
+        _ => ClipAxis::X,
+    }
+}
+
+fn axis_unit(axis: ClipAxis) -> Vec3 {
+    match axis {
+        ClipAxis::X => Vec3::new(1., 0., 0.),
+        ClipAxis::Y => Vec3::new(0., 1., 0.),
+        ClipAxis::Z => Vec3::new(0., 0., 1.),
+    }
+}
+
+/// Compute 3D intervals along the intersection line `plane_r ∩ plane_s` inside a
+/// solid's 2D cross-section on `plane_r`, returning `(cap_bounds_segments, reentrant_crease_segments)`.
+#[allow(clippy::too_many_arguments)]
+fn cutout_intersection_segments(
+    plane_r: ClipPlane,
+    plane_s: ClipPlane,
+    e1: Vec3,
+    e2: Vec3,
+    segments: &[Segment2],
+    bands: &[Vec<Segment2>],
+    uv_bounds: [f64; 4],
+    extra_clips: &[ClipPlane],
+    cutouts: &[Cutout],
+    cutout_index: usize,
+) -> (Vec<[Vec3; 2]>, Vec<[Vec3; 2]>) {
+    let t_axis = third_axis(plane_r.axis, plane_s.axis);
+    let t_hat = axis_unit(t_axis);
+    let origin =
+        axis_unit(plane_r.axis) * plane_r.offset + axis_unit(plane_s.axis) * plane_s.offset;
+    let u0 = origin.dot(e1);
+    let v0 = origin.dot(e2);
+    let du = t_hat.dot(e1);
+    let dv = t_hat.dot(e2);
+    let vertical_in_uv = du.abs() < 0.5;
+    let phi = |q: [f64; 2]| if vertical_in_uv { q[0] - u0 } else { q[1] - v0 };
+    let w_of = |q: [f64; 2]| {
+        if vertical_in_uv {
+            (q[1] - v0) / dv
+        } else {
+            (q[0] - u0) / du
+        }
+    };
+    let mut crossings = Vec::new();
+    for &(a, b) in segments {
+        let pa = phi(a);
+        let pb = phi(b);
+        if (pa <= 0.0 && pb > 0.0) || (pb <= 0.0 && pa > 0.0) {
+            let denom = pa - pb;
+            if denom.abs() > 0.0 {
+                let frac = (pa / denom).clamp(0.0, 1.0);
+                let w = w_of(a) + frac * (w_of(b) - w_of(a));
+                if w.is_finite() {
+                    crossings.push(w);
+                }
+            }
+        }
+    }
+    if crossings.len() < 2 {
+        return (Vec::new(), Vec::new());
+    }
+    crossings.sort_by(f64::total_cmp);
+
+    let span = ((uv_bounds[2] - uv_bounds[0]).max(uv_bounds[3] - uv_bounds[1])).max(1.0);
+    let nudge = (span * 1e-6).clamp(1e-6, 1e-3);
+    let s_norm = plane_s.normal();
+    let is_inside = |p: Vec3| {
+        let u = p.dot(e1);
+        let v = p.dot(e2);
+        let row = band(v, uv_bounds, bands.len());
+        winding_nonzero(&bands[row], uv_bounds, u, v)
+    };
+
+    let mut bound_segs = Vec::new();
+    let mut crease_segs = Vec::new();
+    for win in crossings.windows(2) {
+        let (w0, w1) = (win[0], win[1]);
+        if w1 - w0 <= 1e-7 {
+            continue;
+        }
+        let pm = origin + t_hat * (0.5 * (w0 + w1));
+        let active_side = is_inside(pm + s_norm * nudge);
+        if !active_side {
+            continue;
+        }
+        let kept_side = is_inside(pm - s_norm * nudge);
+        let p0 = origin + t_hat * w0;
+        let p1 = origin + t_hat * w1;
+        let mut clipped = Vec::new();
+        clip_segment_against_all(
+            p0,
+            p1,
+            extra_clips,
+            cutouts,
+            Some(cutout_index),
+            &mut clipped,
+        );
+        if kept_side {
+            crease_segs.extend_from_slice(&clipped);
+        }
+        bound_segs.extend(clipped);
+    }
+    (bound_segs, crease_segs)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_cut_cap(
+    vertices: &[Vec3],
+    tris: &[[u32; 3]],
+    plane: ClipPlane,
+    color_rgb: Option<[f64; 3]>,
+    cutout_siblings: Vec<ClipPlane>,
+    cutout_index: Option<usize>,
+    plane_idx_in_cutout: usize,
+    all_cutout_planes: &[ClipPlane],
+    clips: &[ClipPlane],
+    cutouts: &[Cutout],
+) -> Option<CutCap> {
+    let (e1, e2) = plane.plane_basis();
+    let (segments, points_3d) = slice_plane_segments(vertices, tris, plane);
+    if segments.is_empty() {
+        return None;
+    }
+    let mut uv_bounds = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for &(a, b) in &segments {
+        uv_bounds[0] = uv_bounds[0].min(a[0]).min(b[0]);
+        uv_bounds[1] = uv_bounds[1].min(a[1]).min(b[1]);
+        uv_bounds[2] = uv_bounds[2].max(a[0]).max(b[0]);
+        uv_bounds[3] = uv_bounds[3].max(a[1]).max(b[1]);
+    }
+    let bands = segment_bands(segments.clone(), uv_bounds);
+
+    // Build half-space constraints for clipping the cap's boundary edges:
+    // keep all global `clips` AND all `sib.signed_distance(p) >= 0` (`sib.flipped()`).
+    let mut boundary_clips: Vec<ClipPlane> =
+        Vec::with_capacity(clips.len() + cutout_siblings.len());
+    for &c in clips {
+        if c != plane {
+            boundary_clips.push(c);
+        }
+    }
+    for &sib in &cutout_siblings {
+        boundary_clips.push(sib.flipped());
+    }
+
+    let mut outline_edges = Vec::new();
+    for &[a, b] in points_3d.as_chunks::<2>().0 {
+        clip_segment_against_all(
+            a,
+            b,
+            &boundary_clips,
+            cutouts,
+            cutout_index,
+            &mut outline_edges,
+        );
+    }
+
+    let mut bounds_points_3d = Vec::with_capacity(outline_edges.len() * 2);
+    for &[a, b] in &outline_edges {
+        bounds_points_3d.push(a);
+        bounds_points_3d.push(b);
+    }
+
+    // For a Cutout cap, also compute intersection intervals with every sibling plane so:
+    // 1. `bounds_points_3d` tightly covers any exposed corner on the intersection line, and
+    // 2. each internal re-entrant corner crease (`plane_r ∩ plane_s`, for `r < s`) is emitted
+    //    once in `outline_edges` for crisp `--edges`, `--hidden-lines`, and `--line-art`.
+    if let Some(c_idx) = cutout_index {
+        for (s_idx, &plane_s) in all_cutout_planes.iter().enumerate() {
+            if s_idx == plane_idx_in_cutout {
+                continue;
+            }
+            let mut extra_clips: Vec<ClipPlane> = Vec::with_capacity(clips.len() + 1);
+            for &c in clips {
+                if c != plane && c != plane_s {
+                    extra_clips.push(c);
+                }
+            }
+            for (t_idx, &plane_t) in all_cutout_planes.iter().enumerate() {
+                if t_idx != plane_idx_in_cutout && t_idx != s_idx {
+                    extra_clips.push(plane_t.flipped());
+                }
+            }
+            let (bound_segs, crease_segs) = cutout_intersection_segments(
+                plane,
+                plane_s,
+                e1,
+                e2,
+                &segments,
+                &bands,
+                uv_bounds,
+                &extra_clips,
+                cutouts,
+                c_idx,
+            );
+            for &[a, b] in &bound_segs {
+                bounds_points_3d.push(a);
+                bounds_points_3d.push(b);
+            }
+            if plane_idx_in_cutout < s_idx {
+                outline_edges.extend(crease_segs);
+            }
+        }
+    }
+
+    if bounds_points_3d.is_empty() {
+        return None;
+    }
+
+    Some(CutCap {
+        plane,
+        e1,
+        e2,
+        bands,
+        uv_bounds,
+        bounds_points_3d,
+        outline_edges,
+        cutout_siblings,
+        cutout_index,
+        color_rgb,
+    })
+}
+
 fn clip_mesh(
     vertices: &[Vec3],
     triangles: &[[u32; 3]],
     tri_colors: Option<&[Option<[f64; 3]>]>,
     groups: &[PreviewGroup],
+    effective_group_colors: &[Option<[f64; 3]>],
     clips: &[ClipPlane],
+    cutouts: &[Cutout],
 ) -> ClippedMesh {
     let has_colors = tri_colors.is_some();
+    let use_groups = !groups.is_empty()
+        && (groups.len() >= 2 || effective_group_colors.iter().any(Option::is_some));
+
     // Collect cut-cap loops from the original closed mesh so each plane's
     // cross-section consists of closed loops even when multiple planes intersect.
-    // When component colours are active, slice each component group separately
-    // so each component's section cap carries its own colour.
-    let mut caps = Vec::with_capacity(clips.len());
-    for &plane in clips {
-        let (e1, e2) = plane.plane_basis();
-        let mut push_cap = |tris: &[[u32; 3]], color_rgb: Option<[f64; 3]>| {
-            let (segments, points_3d) = slice_plane_segments(vertices, tris, plane);
-            if !segments.is_empty() {
-                let mut uv_bounds = [
-                    f64::INFINITY,
-                    f64::INFINITY,
-                    f64::NEG_INFINITY,
-                    f64::NEG_INFINITY,
-                ];
-                for &(a, b) in &segments {
-                    uv_bounds[0] = uv_bounds[0].min(a[0]).min(b[0]);
-                    uv_bounds[1] = uv_bounds[1].min(a[1]).min(b[1]);
-                    uv_bounds[2] = uv_bounds[2].max(a[0]).max(b[0]);
-                    uv_bounds[3] = uv_bounds[3].max(a[1]).max(b[1]);
-                }
-                let bands = segment_bands(segments, uv_bounds);
-                caps.push(CutCap {
-                    plane,
-                    e1,
-                    e2,
-                    bands,
-                    uv_bounds,
-                    points_3d,
-                    color_rgb,
-                });
-            }
-        };
-        if has_colors && !groups.is_empty() {
-            for g in groups {
+    // Slice each solid/component group separately so every solid carries its own
+    // tinted section cap and independent internal crease lines.
+    let mut caps = Vec::with_capacity(clips.len() + cutouts.len() * 2);
+    let mut emit_plane_caps = |plane: ClipPlane,
+                               siblings: Vec<ClipPlane>,
+                               cutout_index: Option<usize>,
+                               plane_idx: usize,
+                               all_cutout_planes: &[ClipPlane]| {
+        if use_groups {
+            for (g_idx, g) in groups.iter().enumerate() {
                 let start = g.tri_range.start.min(triangles.len());
                 let end = g.tri_range.end.min(triangles.len());
                 if start < end {
-                    push_cap(&triangles[start..end], g.color_rgb);
+                    let col = effective_group_colors.get(g_idx).copied().flatten();
+                    if let Some(cap) = build_cut_cap(
+                        vertices,
+                        &triangles[start..end],
+                        plane,
+                        col,
+                        siblings.clone(),
+                        cutout_index,
+                        plane_idx,
+                        all_cutout_planes,
+                        clips,
+                        cutouts,
+                    ) {
+                        caps.push(cap);
+                    }
                 }
             }
-        } else {
-            push_cap(triangles, None);
+        } else if let Some(cap) = build_cut_cap(
+            vertices,
+            triangles,
+            plane,
+            None,
+            siblings,
+            cutout_index,
+            plane_idx,
+            all_cutout_planes,
+            clips,
+            cutouts,
+        ) {
+            caps.push(cap);
+        }
+    };
+
+    for &plane in clips {
+        emit_plane_caps(plane, Vec::new(), None, 0, &[]);
+    }
+    for (c_idx, co) in cutouts.iter().enumerate() {
+        for (p_idx, &plane) in co.planes.iter().enumerate() {
+            let siblings: Vec<ClipPlane> = co
+                .planes
+                .iter()
+                .enumerate()
+                .filter_map(|(k, &pl)| (k != p_idx).then_some(pl))
+                .collect();
+            emit_plane_caps(plane, siblings, Some(c_idx), p_idx, &co.planes);
         }
     }
 
-    // Sequentially clip exterior triangles against every half-space.
+    // Sequentially clip exterior triangles against every half-space clip, then
+    // partition into mutually disjoint convex slabs for each subtractive cutout.
     let mut current: Vec<([Vec3; 3], Option<[f64; 3]>)> = triangles
         .iter()
         .enumerate()
@@ -2053,6 +3283,34 @@ fn clip_mesh(
         }
         std::mem::swap(&mut current, &mut next);
     }
+    for co in cutouts {
+        next.clear();
+        let mut remainder: Vec<([Vec3; 3], Option<[f64; 3]>)> = Vec::new();
+        let mut next_rem: Vec<([Vec3; 3], Option<[f64; 3]>)> = Vec::new();
+        for &(tri, col) in &current {
+            // Slab 0: P_0 <= 0 (kept directly)
+            clip_triangle_against_plane(tri, col, co.planes[0], &mut next);
+            // Remainder enters P_0 >= 0
+            remainder.clear();
+            clip_triangle_against_plane(tri, col, co.planes[0].flipped(), &mut remainder);
+            for (k, &plane_k) in co.planes.iter().enumerate().skip(1) {
+                if remainder.is_empty() {
+                    break;
+                }
+                for &(rtri, rcol) in &remainder {
+                    clip_triangle_against_plane(rtri, rcol, plane_k, &mut next);
+                }
+                if k + 1 < co.planes.len() {
+                    next_rem.clear();
+                    for &(rtri, rcol) in &remainder {
+                        clip_triangle_against_plane(rtri, rcol, plane_k.flipped(), &mut next_rem);
+                    }
+                    std::mem::swap(&mut remainder, &mut next_rem);
+                }
+            }
+        }
+        std::mem::swap(&mut current, &mut next);
+    }
 
     let mut out_verts = Vec::with_capacity(current.len() * 3);
     let mut out_tris = Vec::with_capacity(current.len());
@@ -2068,6 +3326,48 @@ fn clip_mesh(
         }
     }
     (out_verts, out_tris, out_colors, caps)
+}
+
+/// Derive a distinct darkened/cross-toned section-cap shade from a solid's base
+/// RGB colour (`0.0..=255.0`) so cut faces contrast clearly against both lit
+/// exterior surfaces and adjacent solids without washing out toward white.
+fn section_cap_rgb(rgb: [f64; 3]) -> [f64; 3] {
+    let lum = (rgb[0] + rgb[1] + rgb[2]) / 3.0;
+    let target_lum = if lum < 64.0 {
+        (lum * 1.15 + 26.0).min(96.0)
+    } else {
+        lum * 0.72
+    };
+    let sat_boost = 1.18;
+    [
+        (target_lum + (rgb[0] - lum) * sat_boost).clamp(16.0, 240.0),
+        (target_lum + (rgb[1] - lum) * sat_boost).clamp(16.0, 240.0),
+        (target_lum + (rgb[2] - lum) * sat_boost).clamp(16.0, 240.0),
+    ]
+}
+
+fn cap_point_active(cap: &CutCap, p: Vec3, clips: &[ClipPlane], cutouts: &[Cutout]) -> bool {
+    if cap
+        .cutout_siblings
+        .iter()
+        .any(|&sib| sib.signed_distance(p) < -1e-9)
+    {
+        return false;
+    }
+    if clips
+        .iter()
+        .any(|&other| other != cap.plane && other.signed_distance(p) > 1e-9)
+    {
+        return false;
+    }
+    if cutouts
+        .iter()
+        .enumerate()
+        .any(|(idx, co)| cap.cutout_index != Some(idx) && co.removes(p))
+    {
+        return false;
+    }
+    true
 }
 
 fn clip_triangle_against_plane(
@@ -2733,6 +4033,7 @@ fn rasterize_panel(
     edge_segments: &[[Vec3; 2]],
     cut_caps: &[CutCap],
     clips: &[ClipPlane],
+    cutouts: &[Cutout],
     preset: RenderView,
     options: &RenderOptions,
     show_edges: bool,
@@ -2774,7 +4075,7 @@ fn rasterize_panel(
     };
     let mut depth = vec![f64::NEG_INFINITY; n * n];
     let mut colors = vec![bg_color; n * n];
-    let has_clips = !clips.is_empty();
+    let has_clips = !clips.is_empty() || !cutouts.is_empty();
     let light = Vec3::new(-0.42, -0.72, 0.55);
 
     for (tri_idx, &triangle) in triangles.iter().enumerate() {
@@ -2867,7 +4168,7 @@ fn rasterize_panel(
         let mut max_x = f64::NEG_INFINITY;
         let mut min_y = f64::INFINITY;
         let mut max_y = f64::NEG_INFINITY;
-        for &p in &cap.points_3d {
+        for &p in &cap.bounds_points_3d {
             let q = (project(p) - Vec3::new(cx, cy, 0.)) * scale + Vec3::new(half, half, 0.);
             min_x = min_x.min(q.x);
             max_x = max_x.max(q.x);
@@ -2888,7 +4189,7 @@ fn rasterize_panel(
             let n_screen = Vec3::new(n_dot_r, -n_dot_u, n_dot_v);
             let shade = 0.48 + 0.52 * n_screen.dot(light).max(0.);
             let cap_base = match cap.color_rgb {
-                Some(rgb) => rgb.map(|c| (c * 0.78 + 56.0).min(245.0)),
+                Some(rgb) => section_cap_rgb(rgb),
                 None => CUT_RGB,
             };
             cap_base.map(|t| (t * shade) as u8)
@@ -2905,10 +4206,7 @@ fn rasterize_panel(
                     continue;
                 }
                 let p = r_hat * sx - u_hat * sy + v_hat * sz;
-                if clips
-                    .iter()
-                    .any(|&other| other != cap.plane && other.signed_distance(p) > 1e-9)
-                {
+                if !cap_point_active(cap, p, clips, cutouts) {
                     continue;
                 }
                 let v = p.dot(cap.e2);
@@ -2994,6 +4292,7 @@ fn rasterize_surface_buffer(
     triangles: &[[u32; 3]],
     cut_caps: &[CutCap],
     clips: &[ClipPlane],
+    cutouts: &[Cutout],
     project: &impl Fn(Vec3) -> Vec3,
     r_hat: Vec3,
     u_hat: Vec3,
@@ -3088,7 +4387,7 @@ fn rasterize_surface_buffer(
         let mut max_x = f64::NEG_INFINITY;
         let mut min_y = f64::INFINITY;
         let mut max_y = f64::NEG_INFINITY;
-        for &p in &cap.points_3d {
+        for &p in &cap.bounds_points_3d {
             let q = (project(p) - Vec3::new(cx, cy, 0.)) * scale + Vec3::new(half, half, 0.);
             min_x = min_x.min(q.x);
             max_x = max_x.max(q.x);
@@ -3116,10 +4415,7 @@ fn rasterize_surface_buffer(
                     continue;
                 }
                 let p = r_hat * sx - u_hat * sy + v_hat * sz;
-                if clips
-                    .iter()
-                    .any(|&other| other != cap.plane && other.signed_distance(p) > 1e-9)
-                {
+                if !cap_point_active(cap, p, clips, cutouts) {
                     continue;
                 }
                 let v = p.dot(cap.e2);
@@ -3146,6 +4442,7 @@ struct DiffScene<'a> {
     edges_b: &'a [[Vec3; 2]],
     caps_b: &'a [CutCap],
     clips: &'a [ClipPlane],
+    cutouts: &'a [Cutout],
     world_span: f64,
 }
 
@@ -3189,6 +4486,7 @@ fn rasterize_diff_panel(
         scene.tris_a,
         scene.caps_a,
         scene.clips,
+        scene.cutouts,
         &project,
         r_hat,
         u_hat,
@@ -3203,6 +4501,7 @@ fn rasterize_diff_panel(
         scene.tris_b,
         scene.caps_b,
         scene.clips,
+        scene.cutouts,
         &project,
         r_hat,
         u_hat,
@@ -3335,35 +4634,54 @@ fn rasterize_diff_panel(
 
 fn render_diff_meshes(pa: &Preview, pb: &Preview, options: &RenderOptions) -> Result<Vec<u8>> {
     let clips = dedup_clips(&options.clips)?;
+    let cutouts = dedup_cutouts(&options.cutouts)?;
     let clipped_a;
-    let (verts_a, tris_a, caps_a): (&[Vec3], &[[u32; 3]], Vec<CutCap>) = if clips.is_empty() {
-        (&pa.positions, &pa.triangles, Vec::new())
-    } else {
-        clipped_a = clip_mesh(&pa.positions, &pa.triangles, None, &[], &clips);
-        (&clipped_a.0, &clipped_a.1, clipped_a.3)
-    };
+    let (verts_a, tris_a, caps_a): (&[Vec3], &[[u32; 3]], Vec<CutCap>) =
+        if clips.is_empty() && cutouts.is_empty() {
+            (&pa.positions, &pa.triangles, Vec::new())
+        } else {
+            clipped_a = clip_mesh(
+                &pa.positions,
+                &pa.triangles,
+                None,
+                &pa.groups,
+                &[],
+                &clips,
+                &cutouts,
+            );
+            (&clipped_a.0, &clipped_a.1, clipped_a.3)
+        };
     let clipped_b;
-    let (verts_b, tris_b, caps_b): (&[Vec3], &[[u32; 3]], Vec<CutCap>) = if clips.is_empty() {
-        (&pb.positions, &pb.triangles, Vec::new())
-    } else {
-        clipped_b = clip_mesh(&pb.positions, &pb.triangles, None, &[], &clips);
-        (&clipped_b.0, &clipped_b.1, clipped_b.3)
-    };
+    let (verts_b, tris_b, caps_b): (&[Vec3], &[[u32; 3]], Vec<CutCap>) =
+        if clips.is_empty() && cutouts.is_empty() {
+            (&pb.positions, &pb.triangles, Vec::new())
+        } else {
+            clipped_b = clip_mesh(
+                &pb.positions,
+                &pb.triangles,
+                None,
+                &pb.groups,
+                &[],
+                &clips,
+                &cutouts,
+            );
+            (&clipped_b.0, &clipped_b.1, clipped_b.3)
+        };
     if tris_a.is_empty() && tris_b.is_empty() {
         return Err(Error::render("no visible faces"));
     }
     let edges_a_storage;
-    let edges_a: &[[Vec3; 2]] = if clips.is_empty() {
+    let edges_a: &[[Vec3; 2]] = if clips.is_empty() && cutouts.is_empty() {
         &pa.edge_segments
     } else {
-        edges_a_storage = clip_preview_edges(&pa.edge_segments, &caps_a, &clips);
+        edges_a_storage = clip_preview_edges(&pa.edge_segments, &caps_a, &clips, &cutouts);
         &edges_a_storage
     };
     let edges_b_storage;
-    let edges_b: &[[Vec3; 2]] = if clips.is_empty() {
+    let edges_b: &[[Vec3; 2]] = if clips.is_empty() && cutouts.is_empty() {
         &pb.edge_segments
     } else {
-        edges_b_storage = clip_preview_edges(&pb.edge_segments, &caps_b, &clips);
+        edges_b_storage = clip_preview_edges(&pb.edge_segments, &caps_b, &clips, &cutouts);
         &edges_b_storage
     };
     let mut bmin = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
@@ -3383,6 +4701,7 @@ fn render_diff_meshes(pa: &Preview, pb: &Preview, options: &RenderOptions) -> Re
         edges_b,
         caps_b: &caps_b,
         clips: &clips,
+        cutouts: &cutouts,
         world_span,
     };
 
@@ -3420,6 +4739,7 @@ fn render_diff_meshes(pa: &Preview, pb: &Preview, options: &RenderOptions) -> Re
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_sheet(
     vertices: &[Vec3],
     triangles: &[[u32; 3]],
@@ -3427,6 +4747,7 @@ fn render_sheet(
     edge_segments: &[[Vec3; 2]],
     cut_caps: &[CutCap],
     clips: &[ClipPlane],
+    cutouts: &[Cutout],
     options: &RenderOptions,
 ) -> Result<Vec<u8>> {
     let panels = [
@@ -3450,6 +4771,7 @@ fn render_sheet(
             },
             cut_caps,
             clips,
+            cutouts,
             view,
             options,
             show_edges,
@@ -3644,6 +4966,7 @@ mod tests {
             ],
             triangles: vec![[0, 1, 2]],
             face_ranges: std::iter::once(0..1).collect(),
+            face_colors: Vec::new(),
             edge_segments: Vec::new(),
             groups: Vec::new(),
             warnings: vec!["preview fallback: test".into()],
@@ -4114,8 +5437,16 @@ part "HoledFillet" {
         assert!(total >= 10);
         assert!(skipped.is_empty(), "unexpected skipped faces: {skipped:?}");
         assert!(!tris.is_empty());
-        let png =
-            super::render_mesh(&verts, &tris, None, &[], &[], &RenderOptions::default()).unwrap();
+        let png = super::render_mesh(
+            &verts,
+            &tris,
+            None,
+            &[],
+            &[],
+            &[],
+            &RenderOptions::default(),
+        )
+        .unwrap();
         let (w, h, pixels) = decode_rgb_png(&png);
         assert_eq!((w, h), (SIZE, SIZE));
         assert!(pixels.iter().any(|&p| p != super::BG));
@@ -4747,6 +6078,7 @@ part "MeshTest" {
             ],
             triangles: vec![[0, 1, 2], [3, 4, 5], [0, 1, 6]],
             face_ranges: Vec::new(), // also exercises empty face_ranges fallback
+            face_colors: Vec::new(),
             edge_segments: Vec::new(),
             groups: Vec::new(),
             warnings: Vec::new(),
@@ -4785,5 +6117,87 @@ part "MeshTest" {
         assert_eq!(parse_color_rgb("#12345"), None);
         assert_eq!(parse_color_rgb("#zzzzzz"), None);
         assert_eq!(parse_color_rgb("unknown_swatch"), None);
+    }
+
+    #[test]
+    fn cutout_parse_validation_and_segment_clipping() {
+        use super::{Cutout, Vec3, clip_segment_against_cutout};
+        let q = Cutout::parse("+x,-y").unwrap();
+        assert_eq!(q.planes.len(), 2);
+        assert_eq!(q.to_spec(), "x,-y");
+        assert_eq!(Cutout::parse(&q.to_spec()).unwrap(), q);
+
+        let oct = Cutout::parse("+x=0,-y=0,+z=30").unwrap();
+        assert_eq!(oct.planes.len(), 3);
+        assert_eq!(oct.to_spec(), "x,-y,z=30");
+        assert!(oct.removes(Vec3::new(1.0, -1.0, 31.0)));
+        assert!(!oct.removes(Vec3::new(-1.0, -1.0, 31.0)));
+        assert!(!oct.removes(Vec3::new(1.0, 1.0, 31.0)));
+        assert!(!oct.removes(Vec3::new(1.0, -1.0, 29.0)));
+
+        for bad in [
+            "",
+            "+x",
+            "+x,-x",
+            "x,x,y",
+            "x,y,z,x",
+            "+x,",
+            "+x,-y=nan",
+            "+x,-y=inf",
+            "w,x",
+        ] {
+            assert!(Cutout::parse(bad).is_err(), "expected error for '{bad}'");
+        }
+
+        // Segment crossing into removed quadrant (+x, -y) clips cleanly at x=0.
+        let mut out = Vec::new();
+        clip_segment_against_cutout(
+            Vec3::new(-10.0, -5.0, 5.0),
+            Vec3::new(10.0, -5.0, 5.0),
+            &q,
+            &mut out,
+        );
+        assert_eq!(out.len(), 1);
+        assert!((out[0][0] - Vec3::new(-10.0, -5.0, 5.0)).norm() < 1e-9);
+        assert!((out[0][1] - Vec3::new(0.0, -5.0, 5.0)).norm() < 1e-9);
+
+        // Segment completely inside removed quadrant vanishes.
+        out.clear();
+        clip_segment_against_cutout(
+            Vec3::new(2.0, -8.0, 5.0),
+            Vec3::new(8.0, -2.0, 5.0),
+            &q,
+            &mut out,
+        );
+        assert!(out.is_empty());
+
+        // Segment in kept +y half survives unbroken.
+        out.clear();
+        clip_segment_against_cutout(
+            Vec3::new(-10.0, 5.0, 5.0),
+            Vec3::new(10.0, 5.0, 5.0),
+            &q,
+            &mut out,
+        );
+        assert_eq!(out.len(), 1);
+        assert!((out[0][0] - Vec3::new(-10.0, 5.0, 5.0)).norm() < 1e-9);
+        assert!((out[0][1] - Vec3::new(10.0, 5.0, 5.0)).norm() < 1e-9);
+    }
+
+    #[test]
+    fn section_cap_rgb_contrasts_and_preserves_hue() {
+        use super::{ASSEMBLY_PALETTE, section_cap_rgb};
+        let blue = section_cap_rgb(ASSEMBLY_PALETTE[0]);
+        let amber = section_cap_rgb(ASSEMBLY_PALETTE[1]);
+        // Darkened vs base surface without washing out toward white.
+        assert!(blue[0] + blue[1] + blue[2] < ASSEMBLY_PALETTE[0].iter().sum::<f64>());
+        assert!(amber[0] + amber[1] + amber[2] < ASSEMBLY_PALETTE[1].iter().sum::<f64>());
+        // Strong chromatic separation preserved.
+        assert!(blue[2] > blue[0] + 100.0);
+        assert!(amber[0] > amber[2] + 140.0);
+        // Dark/black base lifts slightly so cut face stays readable.
+        let black = [34.0, 38.0, 44.0];
+        let black_cap = section_cap_rgb(black);
+        assert!(black_cap.iter().sum::<f64>() > black.iter().sum::<f64>() + 60.0);
     }
 }

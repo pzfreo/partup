@@ -159,6 +159,8 @@ struct LeafPart {
     proto_name: String,
     proto_solid: Arc<Brep>,
     color: Option<[f64; 3]>,
+    solid_colors: Vec<Option<[f64; 3]>>,
+    face_colors: Vec<(springrep::topo::FaceId, [f64; 3])>,
     transform: Transform,
     placed_solid: Option<Brep>,
     joint_axis: Option<Vec3>,
@@ -180,6 +182,8 @@ struct PlacedPart {
     centroid: Vec3,
     joint_axis: Option<Vec3>,
     color: Option<[f64; 3]>,
+    solid_colors: Vec<Option<[f64; 3]>>,
+    face_colors: Vec<(springrep::topo::FaceId, [f64; 3])>,
 }
 
 fn mirror_plane_tag(plane: Plane) -> u8 {
@@ -364,6 +368,8 @@ fn finalize_prototypes_and_instances(
             centroid,
             joint_axis: leaf.joint_axis,
             color: leaf.color,
+            solid_colors: leaf.solid_colors,
+            face_colors: leaf.face_colors,
         });
     }
     (prototypes, instances)
@@ -545,6 +551,16 @@ impl Assembly {
                 |((inst, color_rgb), explode_vec)| crate::render::AssemblyPreviewPart {
                     body: &inst.solid,
                     color_rgb,
+                    solid_colors: inst
+                        .solid_colors
+                        .iter()
+                        .map(|c| c.map(crate::render::rgb01_to_255))
+                        .collect(),
+                    face_colors: inst
+                        .face_colors
+                        .iter()
+                        .map(|&(fid, c)| (fid, crate::render::rgb01_to_255(c)))
+                        .collect(),
                     explode_vec,
                 },
             )
@@ -602,19 +618,89 @@ impl Assembly {
     ) -> crate::DistanceQueryReport {
         crate::distance::query_exact_distance(&self.solid, point, radius_mm, kind)
     }
+    fn solid_names(&self) -> Vec<Option<String>> {
+        let mut names = Vec::new();
+        for inst in &self.instances {
+            let count = crate::audit::outer_solid_count(&inst.solid);
+            if count == 1 {
+                names.push(Some(inst.id.clone()));
+            } else if count > 1 {
+                for k in 0..count {
+                    names.push(Some(format!("{}[{k}]", inst.id)));
+                }
+            }
+        }
+        names
+    }
+
+    fn fit_exempt_solid_pairs(&self) -> BTreeSet<(usize, usize)> {
+        let has_fit = self.relationships.values().any(|r| {
+            matches!(
+                r,
+                Relationship::Threaded { .. } | Relationship::Pressed { .. }
+            )
+        });
+        if !has_fit || self.instances.len() < 2 {
+            return BTreeSet::new();
+        }
+        let mut solid_to_inst: Vec<usize> = Vec::new();
+        for (inst_idx, inst) in self.instances.iter().enumerate() {
+            let count = crate::audit::outer_solid_count(&inst.solid);
+            for _ in 0..count {
+                solid_to_inst.push(inst_idx);
+            }
+        }
+        let mut inst_pair_exempt: BTreeMap<(usize, usize), bool> = BTreeMap::new();
+        let mut exempt = BTreeSet::new();
+        for i in 0..solid_to_inst.len() {
+            for j in (i + 1)..solid_to_inst.len() {
+                let ia = solid_to_inst[i];
+                let ib = solid_to_inst[j];
+                if ia == ib {
+                    continue;
+                }
+                let key = if ia < ib { (ia, ib) } else { (ib, ia) };
+                let is_ex = *inst_pair_exempt.entry(key).or_insert_with(|| {
+                    let a = &self.instances[key.0];
+                    let b = &self.instances[key.1];
+                    mech_audit::is_fit_exempt_pair(
+                        &a.id,
+                        &a.solid,
+                        &b.id,
+                        &b.solid,
+                        &self.relationships,
+                    )
+                });
+                if is_ex {
+                    exempt.insert((i, j));
+                }
+            }
+        }
+        exempt
+    }
+
     pub fn measure_min_wall(&self) -> Option<crate::WallMeasurement> {
-        crate::audit::measure_min_wall(&self.solid)
+        let names = self.solid_names();
+        crate::audit::measure_min_wall_named(&self.solid, Some(&names))
     }
     pub fn topology(&self) -> crate::TopologySummary {
-        crate::audit::topology_of(&self.solid)
+        let names = self.solid_names();
+        crate::audit::topology_of_named(&self.solid, Some(&names))
     }
     pub fn audit(&self, options: &crate::AuditOptions) -> crate::AuditReport {
-        let mut report = crate::audit::audit_brep_with_lazy_step(
+        let names = self.solid_names();
+        let exempt = self.fit_exempt_solid_pairs();
+        let ctx = crate::audit::AuditContext {
+            solid_names: Some(&names),
+            fit_exempt_pairs: Some(&exempt),
+        };
+        let mut report = crate::audit::audit_brep_with_context(
             &self.solid,
             None,
             None,
             || self.export_step().ok().map(String::into_bytes),
             false,
+            &ctx,
             options,
         );
         let mech_warnings = mech_audit::audit_assembly_mechanics(&self.mech, &self.relationships);
@@ -3800,11 +3886,7 @@ impl Loader<'_> {
                 .map_err(|e| e.in_file(&u.file, &text))?;
             let has_component_pmi = !compiled.model().pmi.is_empty();
             let (m, solid) = compiled.into_parts();
-            let color = m
-                .metadata
-                .color
-                .as_deref()
-                .and_then(crate::render::parse_color_rgb);
+            let resolved_colors = crate::render::resolve_model_colors(&m, &solid);
             let source_hash = coordinate::fnv64_hex(text.as_bytes());
             let leaf = LeafPart {
                 rel_id: String::new(),
@@ -3815,7 +3897,9 @@ impl Loader<'_> {
                 },
                 proto_name: m.name.clone(),
                 proto_solid: Arc::new(solid.clone()),
-                color,
+                color: resolved_colors.base_color,
+                solid_colors: resolved_colors.solid_colors,
+                face_colors: resolved_colors.face_colors,
                 transform: Transform::IDENTITY,
                 placed_solid: None,
                 joint_axis: None,

@@ -456,6 +456,9 @@ pub fn audit_stl_with_options(
                 faces: facets.len(),
                 topology: TopologySummary::default(),
                 min_wall: None,
+                inter_solid_min_clearance_mm: None,
+                touching_pairs: 0,
+                interfering_pairs: 0,
                 warnings,
             })
         }
@@ -559,6 +562,9 @@ impl LoadedStl {
                 faces: self.triangles,
                 topology: TopologySummary::default(),
                 min_wall: None,
+                inter_solid_min_clearance_mm: None,
+                touching_pairs: 0,
+                interfering_pairs: 0,
                 warnings: self.raw_defects.clone(),
             };
         }

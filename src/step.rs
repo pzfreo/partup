@@ -2506,6 +2506,110 @@ fn cut_missed_stock(stock: &Brep, tool: &Brep, after: &Brep, feature: &str) -> b
     true
 }
 
+fn format_sweep_axis(v: Vec3) -> String {
+    let eps = 1.0 - 1e-6;
+    if v.x > eps {
+        "+X".into()
+    } else if v.x < -eps {
+        "-X".into()
+    } else if v.y > eps {
+        "+Y".into()
+    } else if v.y < -eps {
+        "-Y".into()
+    } else if v.z > eps {
+        "+Z".into()
+    } else if v.z < -eps {
+        "-Z".into()
+    } else {
+        let clean = |c: f64| if c.abs() < 1e-9 { 0.0 } else { c };
+        format!("[{:.3}, {:.3}, {:.3}]", clean(v.x), clean(v.y), clean(v.z))
+    }
+}
+
+/// Format the warning emitted when a subtractive sketch cut misses stock, appending an
+/// inline opposite-normal hint when sweeping the same depth along the opposite sketch
+/// normal would remove material from `stock` (#335).
+fn format_missed_cut_warning(
+    stock: &Brep,
+    f: &SweepFeature,
+    siblings: Option<&support::SiblingSolids>,
+    current_body: &str,
+) -> String {
+    let base_msg = format!("cut '{}' missed stock and removed no material", f.feature);
+    if f.sweep_dir == 0
+        || !f.height.is_finite()
+        || f.height <= 0.0
+        || !matches!(
+            f.motion,
+            Motion::Linear | Motion::Placed(_) | Motion::Draft { .. }
+        )
+    {
+        return base_msg;
+    }
+    let normal_raw = match &f.motion {
+        Motion::Placed(frame) => vector(frame.z),
+        Motion::Draft {
+            placement: Some(frame),
+            ..
+        } => vector(frame.z),
+        _ => vector(f.plane.world([0.0, 0.0], 1.0)),
+    };
+    let Some(plane_normal) = normal_raw.unit() else {
+        return base_msg;
+    };
+    let mut probe = f.clone();
+    if f.sweep_dir < 0 {
+        probe.base = f.base + f.height;
+    } else {
+        probe.base = f.base - f.height;
+    }
+    if let Motion::Draft { ref mut down, .. } = probe.motion {
+        *down = !*down;
+    }
+    let Ok(probe_tool) = sweep_with_body(&probe, None, Some(stock), siblings, current_body) else {
+        return base_msg;
+    };
+    if probe_tool.solid_ids().next().is_none() {
+        return base_msg;
+    }
+    if !aabb_intersects(&hull_bbox(stock), &hull_bbox(&probe_tool), 0.0) {
+        return base_msg;
+    }
+    let hits_stock = springrep::boolean::intersection(stock, &probe_tool)
+        .ok()
+        .is_some_and(|hit| {
+            hit.solid_ids().next().is_some()
+                && springrep::measure::mass_properties(&hit).volume > 1e-6
+        });
+    if !hits_stock {
+        return base_msg;
+    }
+    let actual_cut = if f.sweep_dir < 0 {
+        -plane_normal
+    } else {
+        plane_normal
+    };
+    let (cut_dir, opp_dir) = if f.support.is_some() {
+        (
+            format_sweep_axis(actual_cut),
+            format_sweep_axis(-actual_cut),
+        )
+    } else if f.sweep_dir < 0 {
+        (
+            format!("-normal ({})", format_sweep_axis(-plane_normal)),
+            format!("+normal ({})", format_sweep_axis(plane_normal)),
+        )
+    } else {
+        (
+            format!("+normal ({})", format_sweep_axis(plane_normal)),
+            format!("-normal ({})", format_sweep_axis(-plane_normal)),
+        )
+    };
+    format!(
+        "{base_msg} (hint: cut advances along {cut_dir}, while stock was found along {opp_dir}; sketch on the opposite entry plane or flip the frame normal)"
+    )
+}
+
 fn can_continue_empty_after(next: Option<&Operation>, allow_empty: bool) -> bool {
     match next {
         Some(Operation::Combine { .. } | Operation::CutTool { .. }) => true,
@@ -3235,9 +3339,11 @@ pub(crate) fn build_located_with_cache_opt(
                                 {
                                     op_warnings.push((
                                         op_index + k,
-                                        format!(
-                                            "cut '{}' missed stock and removed no material",
-                                            f.feature
+                                        format_missed_cut_warning(
+                                            &solid,
+                                            f,
+                                            siblings,
+                                            &m.first.feature,
                                         ),
                                     ));
                                 }
@@ -4909,7 +5015,7 @@ pub(crate) fn build_located_with_cache_opt(
                 {
                     op_warnings.push((
                         op_index,
-                        format!("cut '{}' missed stock and removed no material", f.feature),
+                        format_missed_cut_warning(&solid, f, siblings, current_body),
                     ));
                 }
                 if result.solid_ids().next().is_none()

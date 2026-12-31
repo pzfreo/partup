@@ -83,6 +83,8 @@ pub struct LoadedStep {
     rejected: Vec<String>,
     import_needs_gap_audit: bool,
     solid: Brep,
+    bodies: Vec<step::Body>,
+    face_colours: Vec<(springrep::topo::FaceId, [f64; 3])>,
     raw_step: Vec<u8>,
 }
 
@@ -147,6 +149,8 @@ pub fn load_step(bytes: &[u8], name: &str) -> Result<LoadedStep> {
         rejected: import.rejected,
         import_needs_gap_audit,
         solid: import.brep,
+        bodies: import.bodies,
+        face_colours: import.face_colours,
         raw_step: bytes.to_vec(),
     })
 }
@@ -171,7 +175,7 @@ impl LoadedStep {
     /// Tessellate once for repeated views of this solid. The returned
     /// preview owns its mesh and remains a snapshot if the design changes.
     pub fn prepare_preview(&self) -> Result<crate::Preview> {
-        crate::render::tessellate_body_with_fallback(&self.solid)
+        crate::render::tessellate_step_with_fallback(&self.solid, &self.bodies, &self.face_colours)
     }
 
     /// Export binary STL at default watertight tessellation quality.
@@ -197,11 +201,11 @@ impl LoadedStep {
     }
 
     pub fn render_png_with(&self, options: &RenderOptions) -> Result<Vec<u8>> {
-        crate::render::render_with(&self.solid, options)
+        crate::render::render_step_with(&self.solid, &self.bodies, &self.face_colours, options)
     }
 
     pub fn render_png_report(&self, options: &RenderOptions) -> Result<RenderOutput> {
-        crate::render::render_report(&self.solid, options)
+        crate::render::render_step_report(&self.solid, &self.bodies, &self.face_colours, options)
     }
 
     pub fn slice_profile(&self, axis: ClipAxis, count: usize) -> Result<Vec<CrossSection>> {
@@ -231,20 +235,86 @@ impl LoadedStep {
         crate::distance::query_exact_distance(&self.solid, point, radius_mm, kind)
     }
 
+    /// Returns `true` when the loaded STEP file represents a multi-component / multi-product
+    /// assembly (either carrying NAUO occurrence instance paths or multiple distinctly named products).
+    pub fn is_assembly(&self) -> bool {
+        if self.bodies.is_empty() {
+            return false;
+        }
+        if self.bodies.iter().any(|b| !b.instance.is_empty()) {
+            return true;
+        }
+        if self.bodies.len() > 1 {
+            let distinct_names: std::collections::BTreeSet<&str> = self
+                .bodies
+                .iter()
+                .filter_map(|b| b.name.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+                .collect();
+            if distinct_names.len() > 1 {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn solid_names(&self) -> Vec<Option<String>> {
+        let mut by_solid: std::collections::BTreeMap<springrep::topo::SolidId, Option<String>> =
+            std::collections::BTreeMap::new();
+        for body in &self.bodies {
+            let inst_parts: Vec<&str> = body
+                .instance
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let formatted = if !inst_parts.is_empty() {
+                Some(inst_parts.join("."))
+            } else {
+                body.name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            };
+            by_solid.insert(body.solid, formatted);
+        }
+        let mut out = Vec::new();
+        for sid in self.solid.solid_ids() {
+            let base = by_solid.get(&sid).cloned().flatten();
+            let solid = self.solid.solid(sid);
+            let n_outer = solid.outer.min(solid.shells.len());
+            if n_outer == 1 {
+                out.push(base);
+            } else if n_outer > 1 {
+                for k in 0..n_outer {
+                    out.push(base.as_ref().map(|n| format!("{n}[{k}]")));
+                }
+            }
+        }
+        out
+    }
+
     /// Compute exact Euler-Poincaré topology (`genus`, `voids`, `shells`, `per_solid`).
     pub fn topology(&self) -> crate::TopologySummary {
-        crate::audit::topology_of(&self.solid)
+        let names = self.solid_names();
+        crate::audit::topology_of_named(&self.solid, Some(&names))
     }
 
     /// Audit the loaded STEP solid for validity, thin walls, suspect fillets,
     /// sliver faces, and mesh/edge gaps.
     pub fn audit(&self, options: &crate::AuditOptions) -> crate::AuditReport {
-        let mut rep = crate::audit::audit_brep_with_lazy_step(
+        let names = self.solid_names();
+        let ctx = crate::audit::AuditContext {
+            solid_names: Some(&names),
+            fit_exempt_pairs: None,
+        };
+        let mut rep = crate::audit::audit_brep_with_context(
             &self.solid,
             None,
             Some(&self.raw_step),
             || None,
             self.import_needs_gap_audit,
+            &ctx,
             options,
         );
         if !self.rejected.is_empty() {

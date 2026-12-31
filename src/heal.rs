@@ -96,6 +96,7 @@ fn validity_audit_options() -> AuditOptions {
         min_wall_mm: 0.0,
         min_fillet_mm: 0.0,
         max_solids: None,
+        check_interpenetration: false,
     }
 }
 
@@ -623,6 +624,9 @@ fn build_preflight_haecceity_report(bytes: &[u8], rejected: &[String]) -> AuditR
         faces,
         topology: crate::TopologySummary::default(),
         min_wall: None,
+        inter_solid_min_clearance_mm: None,
+        touching_pairs: 0,
+        interfering_pairs: 0,
         warnings,
     }
 }

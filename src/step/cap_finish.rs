@@ -263,6 +263,7 @@ pub(super) fn overlapping_circle_union_finish(ctx: &CapFinishCtx<'_>) -> Fallbac
                 plane: m.first.plane,
                 base: m.first.base,
                 height: m.first.height,
+                sweep_dir: m.first.sweep_dir,
                 motion: Motion::Linear,
                 op: Boolean::Add,
                 support: None,

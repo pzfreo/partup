@@ -88,11 +88,22 @@ pub fn topology_json(topology: &TopologySummary) -> Value {
         "per_solid": topology
             .per_solid
             .iter()
-            .map(|s| json!({
-                "genus": s.genus,
-                "voids": s.voids,
-                "faces": s.faces,
-            }))
+            .map(|s| {
+                let mut obj = json!({
+                    "genus": s.genus,
+                    "voids": s.voids,
+                    "faces": s.faces,
+                    "volume_mm3": s.volume_mm3,
+                    "bbox_min_mm": s.bbox_min_mm,
+                    "bbox_max_mm": s.bbox_max_mm,
+                });
+                if let Some(ref name) = s.name {
+                    obj.as_object_mut()
+                        .unwrap()
+                        .insert("name".into(), json!(name));
+                }
+                obj
+            })
             .collect::<Vec<_>>(),
     })
 }
@@ -154,17 +165,37 @@ pub fn audit_report_compact_json(report: &AuditReport) -> Value {
             .unwrap()
             .insert("min_wall_mm".into(), json!(w.min_thickness_mm));
     }
+    if report.solids >= 2 {
+        let map = payload.as_object_mut().unwrap();
+        map.insert(
+            "inter_solid_min_clearance_mm".into(),
+            json!(report.inter_solid_min_clearance_mm),
+        );
+        map.insert("touching_pairs".into(), json!(report.touching_pairs));
+        map.insert("interfering_pairs".into(), json!(report.interfering_pairs));
+    }
     payload
 }
 
 pub fn audit_report_json(report: &AuditReport) -> Value {
     let min_wall = report.min_wall.as_ref().map(|w| {
-        json!({
+        let mut obj = json!({
             "min_thickness_mm": w.min_thickness_mm,
             "points_mm": w.points_mm,
             "faces": w.faces,
             "method": w.method,
-        })
+        });
+        if let Some(solid) = w.solid {
+            obj.as_object_mut()
+                .unwrap()
+                .insert("solid".into(), json!(solid));
+        }
+        if let Some(ref name) = w.solid_name {
+            obj.as_object_mut()
+                .unwrap()
+                .insert("solid_name".into(), json!(name));
+        }
+        obj
     });
     let warnings: Vec<Value> = report
         .warnings
@@ -192,6 +223,9 @@ pub fn audit_report_json(report: &AuditReport) -> Value {
         "faces": report.faces,
         "topology": topology_json(&report.topology),
         "min_wall": min_wall,
+        "inter_solid_min_clearance_mm": report.inter_solid_min_clearance_mm,
+        "touching_pairs": report.touching_pairs,
+        "interfering_pairs": report.interfering_pairs,
         "warnings": warnings,
     })
 }
@@ -300,9 +334,25 @@ pub fn print_audit(v: &AuditView<'_>) -> bool {
     );
     println!("  topology: {}", v.report.topology.format_short());
     if let Some(w) = &v.report.min_wall {
+        let solid_tag = match (w.solid, w.solid_name.as_deref()) {
+            (Some(idx), Some(name)) => format!(", solid {idx} '{name}'"),
+            (Some(idx), None) if v.report.solids > 1 => format!(", solid {idx}"),
+            _ => String::new(),
+        };
         println!(
-            "  min_wall: {:.4} mm ({}, faces #{} and #{})",
-            w.min_thickness_mm, w.method, w.faces[0], w.faces[1]
+            "  min_wall: {:.4} mm ({}, faces #{} and #{}{})",
+            w.min_thickness_mm, w.method, w.faces[0], w.faces[1], solid_tag
+        );
+    }
+    if v.report.solids >= 2 {
+        let clr = v
+            .report
+            .inter_solid_min_clearance_mm
+            .map(|d| format!("{d:.4} mm"))
+            .unwrap_or_else(|| "n/a".into());
+        println!(
+            "  inter_solid: min_clearance={clr}, touching_pairs={}, interfering_pairs={}",
+            v.report.touching_pairs, v.report.interfering_pairs
         );
     }
     if !v.report.warnings.is_empty() {
@@ -639,6 +689,9 @@ mod tests {
             faces: 100,
             topology: TopologySummary::default(),
             min_wall: None,
+            inter_solid_min_clearance_mm: None,
+            touching_pairs: 0,
+            interfering_pairs: 0,
             warnings,
         };
         let compact = audit_report_compact_json(&report);

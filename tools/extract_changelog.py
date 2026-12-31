@@ -70,7 +70,8 @@ def main(argv: list[str]) -> int:
         print(f"error: {exc} ({changelog_path})", file=sys.stderr)
         return 1
 
-    print(notes)
+    sys.stdout.buffer.write((notes + "\n").encode("utf-8"))
+    sys.stdout.flush()
     return 0
 
 

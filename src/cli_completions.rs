@@ -159,6 +159,12 @@ const FLAG_CLIP: FlagSpec = FlagSpec {
     value: ValueKind::String,
     description: "Section clip [+-]x|y|z[=mm]",
 };
+const FLAG_CUTOUT: FlagSpec = FlagSpec {
+    long: "--cutout",
+    short: None,
+    value: ValueKind::String,
+    description: "Subtractive 3/4 quadrant or 7/8 octant cutaway e.g. +x,-y",
+};
 const FLAG_FOCUS: FlagSpec = FlagSpec {
     long: "--focus",
     short: None,
@@ -219,6 +225,12 @@ const FLAG_EXPLODE: FlagSpec = FlagSpec {
     value: ValueKind::Number,
     description: "Exploded-view separation factor for assemblies (0..=10)",
 };
+const FLAG_COLOR_BY_SOLID: FlagSpec = FlagSpec {
+    long: "--color-by-solid",
+    short: None,
+    value: ValueKind::None,
+    description: "Colour uncolored disconnected solids distinctly",
+};
 const FLAG_MIN_WALL: FlagSpec = FlagSpec {
     long: "--min-wall",
     short: None,
@@ -236,6 +248,12 @@ const FLAG_MAX_SOLIDS: FlagSpec = FlagSpec {
     short: None,
     value: ValueKind::Number,
     description: "Maximum allowed disconnected solid count",
+};
+const FLAG_ASSEMBLY: FlagSpec = FlagSpec {
+    long: "--assembly",
+    short: None,
+    value: ValueKind::None,
+    description: "Treat input as a multi-solid assembly during audit",
 };
 const FLAG_MAX_CACHE_MB: FlagSpec = FlagSpec {
     long: "--max-cache-mb",
@@ -367,6 +385,7 @@ const BUILD_FLAGS: &[FlagSpec] = &[
     FLAG_OUT,
     FLAG_VIEW,
     FLAG_CLIP,
+    FLAG_CUTOUT,
     FLAG_FOCUS,
     FLAG_RADIUS,
     FLAG_BOX,
@@ -377,6 +396,7 @@ const BUILD_FLAGS: &[FlagSpec] = &[
     FLAG_GRID,
     FLAG_MM_PER_PX,
     FLAG_EXPLODE,
+    FLAG_COLOR_BY_SOLID,
     FlagSpec {
         long: "--ap242",
         short: None,
@@ -411,6 +431,7 @@ const RENDER_FLAGS: &[FlagSpec] = &[
     FLAG_WATCH,
     FLAG_VIEW,
     FLAG_CLIP,
+    FLAG_CUTOUT,
     FLAG_FOCUS,
     FLAG_RADIUS,
     FLAG_BOX,
@@ -421,6 +442,7 @@ const RENDER_FLAGS: &[FlagSpec] = &[
     FLAG_GRID,
     FLAG_MM_PER_PX,
     FLAG_EXPLODE,
+    FLAG_COLOR_BY_SOLID,
     FLAG_INFO,
     FLAG_AUDIT,
     FLAG_MIN_WALL,
@@ -566,6 +588,7 @@ const SURVEY_FLAGS: &[FlagSpec] = &[
 
 const AUDIT_FLAGS: &[FlagSpec] = &[
     FLAG_POSE,
+    FLAG_ASSEMBLY,
     FLAG_MIN_WALL,
     FLAG_MIN_FILLET,
     FLAG_MAX_SOLIDS,
@@ -617,6 +640,7 @@ const DIFF_FLAGS: &[FlagSpec] = &[
     },
     FLAG_VIEW,
     FLAG_CLIP,
+    FLAG_CUTOUT,
     FLAG_FOCUS,
     FLAG_RADIUS,
     FLAG_BOX,
@@ -975,7 +999,7 @@ fn generate_bash(examples: &[&str], docs_topics: &[&str]) -> String {
                      _partup_complete_files all \"$cur\"\n\
                      return 0\n\
                      ;;\n\
-                 --mesh-tol|--clip|--focus|--radius|--box|--mm-per-px|--explode|--slices|--near|--min-radius|--min-area|--limit|--out|--part|--min-wall|--min-fillet|--max-solids|--tolerance|--max-move|--max-import-bytes|--max-triangles|--max-cache-mb|--idle-secs|--uuid-namespace)\n\
+                 --mesh-tol|--clip|--cutout|--focus|--radius|--box|--mm-per-px|--explode|--slices|--near|--min-radius|--min-area|--limit|--out|--part|--min-wall|--min-fillet|--max-solids|--tolerance|--max-move|--max-import-bytes|--max-triangles|--max-cache-mb|--idle-secs|--uuid-namespace)\n\
                      COMPREPLY=()\n\
                      return 0\n\
                      ;;\n\
@@ -1195,7 +1219,7 @@ fn generate_zsh(examples: &[&str], docs_topics: &[&str]) -> String {
         );
         for f in cmd.flags {
             let desc = zsh_escape(f.description);
-            let repeat = if matches!(f.long, "--set" | "--clip" | "--out") {
+            let repeat = if matches!(f.long, "--set" | "--clip" | "--cutout" | "--out") {
                 "*"
             } else {
                 ""

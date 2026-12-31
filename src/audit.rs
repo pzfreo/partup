@@ -7,11 +7,11 @@
 use crate::Model;
 use crate::ir::Operation;
 use springrep::{
-    check,
+    boolean, check, distance,
     geom::Surface,
     math::{Aabb, Vec3},
-    measure, mesh,
-    topo::{Brep, EdgeId, FaceId, ShellId, VertexId},
+    measure, mesh, overlap,
+    topo::{Brep, EdgeId, FaceId, ShellId, SolidId, VertexId},
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
@@ -25,6 +25,9 @@ pub struct AuditOptions {
     /// Maximum expected disconnected solids before warning (`Some(1)` by default; `None` disables,
     /// e.g., for multi-component assemblies).
     pub max_solids: Option<usize>,
+    /// Check multi-solid models for volumetric interpenetration (clashing solid pairs).
+    /// Enabled by default in [`AuditOptions::for_assembly`], disabled in [`AuditOptions::default`].
+    pub check_interpenetration: bool,
 }
 
 impl Default for AuditOptions {
@@ -33,15 +36,18 @@ impl Default for AuditOptions {
             min_wall_mm: 0.8,
             min_fillet_mm: 0.15,
             max_solids: Some(1),
+            check_interpenetration: false,
         }
     }
 }
 
 impl AuditOptions {
-    /// Default thresholds tuned for multi-solid assemblies (`max_solids: None`).
+    /// Default thresholds tuned for multi-solid assemblies (`max_solids: None`,
+    /// `check_interpenetration: true`).
     pub fn for_assembly() -> Self {
         Self {
             max_solids: None,
+            check_interpenetration: true,
             ..Self::default()
         }
     }
@@ -86,21 +92,33 @@ pub struct WallMeasurement {
     pub points_mm: [[f64; 3]; 2],
     pub faces: [usize; 2],
     pub method: &'static str,
+    /// 0-based solid index in [`TopologySummary::per_solid`] owning this wall.
+    pub solid: Option<usize>,
+    /// Optional name of the owning solid (e.g. assembly instance path or STEP product name).
+    pub solid_name: Option<String>,
 }
 
 /// Euler-Poincaré topology summary for one B-rep solid.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SolidTopology {
+    /// Optional solid/component name (e.g. `.asm` instance path or STEP product/occurrence name).
+    pub name: Option<String>,
     /// Topological genus (handle / through-tunnel count across closed shells of this solid).
     pub genus: usize,
     /// Number of internal cavity shells belonging to this solid.
     pub voids: usize,
     /// Number of faces belonging to this solid.
     pub faces: usize,
+    /// Exact solid volume in mm³.
+    pub volume_mm3: f64,
+    /// World-space minimum bounding box corner in mm.
+    pub bbox_min_mm: [f64; 3],
+    /// World-space maximum bounding box corner in mm.
+    pub bbox_max_mm: [f64; 3],
 }
 
 /// Euler-Poincaré topology summary for a B-rep body (one or more solids).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TopologySummary {
     pub solids: usize,
     /// Total shells across all solids (`solids + voids` for closed solids; orphan shell count if `solids == 0`).
@@ -137,6 +155,13 @@ pub struct AuditReport {
     pub faces: usize,
     pub topology: TopologySummary,
     pub min_wall: Option<WallMeasurement>,
+    /// Minimum inter-solid clearance in mm across all unordered pairs of distinct outer solids.
+    /// `None` when `solids < 2`; `Some(0.0)` when any pair touches or interferes.
+    pub inter_solid_min_clearance_mm: Option<f64>,
+    /// Number of unordered solid pairs touching (`0 <= clearance <= 1e-4 mm`, no volumetric overlap > 1e-6 mm³).
+    pub touching_pairs: usize,
+    /// Number of unordered solid pairs with volumetric interpenetration (`> 1e-6 mm³`).
+    pub interfering_pairs: usize,
     pub warnings: Vec<AuditWarning>,
 }
 
@@ -441,90 +466,232 @@ fn bbox_volume_pair(bb: [[f64; 3]; 2]) -> f64 {
     dx * dy * dz
 }
 
-/// Compute exact Euler-Poincaré topology (`genus`, `voids`, `shells`, `per_solid`) for a B-rep.
-pub fn topology_of(brep: &Brep) -> TopologySummary {
-    topology_of_with_mesh(brep, None)
+struct OuterSolid {
+    solid_id: SolidId,
+    /// `shells[0]` is the exterior boundary shell; `shells[1..]` are its hosted void shells.
+    shells: Vec<ShellId>,
+    /// All faces belonging to this outer solid (outer + hosted voids), in the exact face order
+    /// produced by `solids_of` / `outer_parts`.
+    faces: Vec<FaceId>,
+    volume_mm3: f64,
+    bbox_min_mm: [f64; 3],
+    bbox_max_mm: [f64; 3],
+    /// Single-solid `Brep` when already extracted via `boolean::outer_parts` (`n_outer > 1`).
+    extracted: Option<Brep>,
 }
 
-fn topology_of_with_mesh(brep: &Brep, cached_mesh: Option<&mesh::Mesh>) -> TopologySummary {
-    let mut per_solid = Vec::new();
+fn shell_unsigned_volume(brep: &Brep, shell_id: ShellId, apex: Vec3) -> f64 {
+    let sum: f64 = brep
+        .shell(shell_id)
+        .faces
+        .iter()
+        .map(|&fid| measure::face_volume(brep, fid, apex))
+        .filter(|v| v.is_finite())
+        .sum();
+    sum.abs()
+}
+
+fn partition_outer_solids(brep: &Brep) -> Vec<OuterSolid> {
+    let raw_solids = brep.solid_ids().count();
+    let mut out = Vec::new();
+    for sid in brep.solid_ids() {
+        let solid = brep.solid(sid);
+        let n_outer = solid.outer.min(solid.shells.len());
+        let (outer_shells, void_shells) = solid.shells.split_at(n_outer);
+        if n_outer == 1 {
+            let shells = solid.shells.clone();
+            let faces: Vec<FaceId> = shells
+                .iter()
+                .flat_map(|&sh_id| brep.shell(sh_id).faces.iter().copied())
+                .collect();
+            let (volume_mm3, bbox_min_mm, bbox_max_mm, extracted) = if raw_solids == 1 {
+                let mp = measure::mass_properties(brep);
+                let vol = if mp.volume.is_finite() {
+                    clean_zero(mp.volume)
+                } else {
+                    0.0
+                };
+                let bb = measure::bbox(brep);
+                let (lo, hi) = bbox_pair(&bb).map_or(([0.0; 3], [0.0; 3]), |[lo, hi]| (lo, hi));
+                (vol, lo, hi, None)
+            } else {
+                let part_brep = boolean::solids_of(brep, &[sid]);
+                let mp = measure::mass_properties(&part_brep);
+                let vol = if mp.volume.is_finite() {
+                    clean_zero(mp.volume)
+                } else {
+                    0.0
+                };
+                let bb = measure::bbox(&part_brep);
+                let (lo, hi) = bbox_pair(&bb).map_or(([0.0; 3], [0.0; 3]), |[lo, hi]| (lo, hi));
+                (vol, lo, hi, Some(part_brep))
+            };
+            out.push(OuterSolid {
+                solid_id: sid,
+                shells,
+                faces,
+                volume_mm3,
+                bbox_min_mm,
+                bbox_max_mm,
+                extracted,
+            });
+        } else if n_outer > 1 {
+            if let Ok(parts) = boolean::outer_parts(brep, sid)
+                && parts.len() == n_outer
+            {
+                for (part_idx, (part_brep, orig_faces)) in parts.into_iter().enumerate() {
+                    let mut shells = vec![outer_shells[part_idx]];
+                    if !void_shells.is_empty() {
+                        let orig_set: BTreeSet<FaceId> = orig_faces.iter().copied().collect();
+                        for &v_sh in void_shells {
+                            if brep
+                                .shell(v_sh)
+                                .faces
+                                .first()
+                                .is_some_and(|fid| orig_set.contains(fid))
+                            {
+                                shells.push(v_sh);
+                            }
+                        }
+                    }
+                    let mp = measure::mass_properties(&part_brep);
+                    let vol = if mp.volume.is_finite() {
+                        clean_zero(mp.volume)
+                    } else {
+                        0.0
+                    };
+                    let bb = measure::bbox(&part_brep);
+                    let (lo, hi) = bbox_pair(&bb).map_or(([0.0; 3], [0.0; 3]), |[lo, hi]| (lo, hi));
+                    out.push(OuterSolid {
+                        solid_id: sid,
+                        shells,
+                        faces: orig_faces,
+                        volume_mm3: vol,
+                        bbox_min_mm: lo,
+                        bbox_max_mm: hi,
+                        extracted: Some(part_brep),
+                    });
+                }
+                continue;
+            }
+            // Fallback if `outer_parts` cannot place a void shell: group voids by tightest outer AABB.
+            let outer_bbs: Vec<Option<[[f64; 3]; 2]>> = outer_shells
+                .iter()
+                .map(|&sh_id| shell_bbox_pair(brep, sh_id))
+                .collect();
+            let mut shell_groups: Vec<Vec<ShellId>> =
+                outer_shells.iter().map(|&sh_id| vec![sh_id]).collect();
+            for &v_sh in void_shells {
+                let v_bb = shell_bbox_pair(brep, v_sh);
+                let host = v_bb
+                    .and_then(|vbb| {
+                        outer_bbs
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(k, obb)| {
+                                let obb = (*obb)?;
+                                bbox_contains_pair(obb, vbb).then_some((k, bbox_volume_pair(obb)))
+                            })
+                            .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
+                            .map(|(k, _)| k)
+                    })
+                    .unwrap_or(0);
+                shell_groups[host].push(v_sh);
+            }
+            for (k, shells) in shell_groups.into_iter().enumerate() {
+                let faces: Vec<FaceId> = shells
+                    .iter()
+                    .flat_map(|&sh_id| brep.shell(sh_id).faces.iter().copied())
+                    .collect();
+                let (lo, hi) = outer_bbs[k].map_or(([0.0; 3], [0.0; 3]), |[lo, hi]| (lo, hi));
+                let apex = Vec3::new(
+                    0.5 * (lo[0] + hi[0]),
+                    0.5 * (lo[1] + hi[1]),
+                    0.5 * (lo[2] + hi[2]),
+                );
+                let outer_vol = shell_unsigned_volume(brep, shells[0], apex);
+                let void_vol: f64 = shells[1..]
+                    .iter()
+                    .map(|&v_sh| shell_unsigned_volume(brep, v_sh, apex))
+                    .sum();
+                let vol = clean_zero((outer_vol - void_vol).max(0.0));
+                out.push(OuterSolid {
+                    solid_id: sid,
+                    shells,
+                    faces,
+                    volume_mm3: vol,
+                    bbox_min_mm: lo,
+                    bbox_max_mm: hi,
+                    extracted: None,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Compute exact Euler-Poincaré topology (`genus`, `voids`, `shells`, `per_solid`) for a B-rep.
+pub fn topology_of(brep: &Brep) -> TopologySummary {
+    topology_of_named(brep, None)
+}
+
+pub(crate) fn topology_of_named(
+    brep: &Brep,
+    solid_names: Option<&[Option<String>]>,
+) -> TopologySummary {
+    let outer_solids = partition_outer_solids(brep);
+    topology_from_outer_solids(brep, &outer_solids, None, solid_names)
+}
+
+fn topology_from_outer_solids(
+    brep: &Brep,
+    outer_solids: &[OuterSolid],
+    cached_mesh: Option<&mesh::Mesh>,
+    solid_names: Option<&[Option<String>]>,
+) -> TopologySummary {
+    let shell_genus = |sh_id: ShellId| {
+        shell_genus_brep(brep, sh_id).unwrap_or_else(|| shell_genus_mesh(brep, sh_id, cached_mesh))
+    };
+
+    let mut per_solid = Vec::with_capacity(outer_solids.len());
     let mut total_genus = 0usize;
     let mut total_voids = 0usize;
     let mut total_shells = 0usize;
     let mut has_solids = false;
+
     for sid in brep.solid_ids() {
         has_solids = true;
         let solid = brep.solid(sid);
         let n_outer = solid.outer.min(solid.shells.len());
-        let (outer_shells, void_shells) = solid.shells.split_at(n_outer);
         total_shells += solid.shells.len();
-        total_voids += void_shells.len();
-
-        let shell_genus = |sh_id: ShellId| {
-            shell_genus_brep(brep, sh_id)
-                .unwrap_or_else(|| shell_genus_mesh(brep, sh_id, cached_mesh))
-        };
-
-        if n_outer == 1 {
-            let mut solid_faces = 0usize;
-            let mut solid_genus = 0usize;
-            for &sh_id in &solid.shells {
-                solid_faces += brep.shell(sh_id).faces.len();
-                solid_genus += shell_genus(sh_id);
-            }
-            total_genus += solid_genus;
-            per_solid.push(SolidTopology {
-                genus: solid_genus,
-                voids: void_shells.len(),
-                faces: solid_faces,
-            });
-        } else if n_outer > 1 {
-            let mut entries: Vec<SolidTopology> = outer_shells
-                .iter()
-                .map(|&sh_id| {
-                    let g = shell_genus(sh_id);
-                    total_genus += g;
-                    SolidTopology {
-                        genus: g,
-                        voids: 0,
-                        faces: brep.shell(sh_id).faces.len(),
-                    }
-                })
-                .collect();
-            if !void_shells.is_empty() {
-                let outer_bbs: Vec<Option<[[f64; 3]; 2]>> = outer_shells
-                    .iter()
-                    .map(|&sh_id| shell_bbox_pair(brep, sh_id))
-                    .collect();
-                for &v_sh in void_shells {
-                    let v_bb = shell_bbox_pair(brep, v_sh);
-                    let host = v_bb
-                        .and_then(|vbb| {
-                            outer_bbs
-                                .iter()
-                                .enumerate()
-                                .filter_map(|(k, obb)| {
-                                    let obb = (*obb)?;
-                                    bbox_contains_pair(obb, vbb)
-                                        .then_some((k, bbox_volume_pair(obb)))
-                                })
-                                .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
-                                .map(|(k, _)| k)
-                        })
-                        .unwrap_or(0);
-                    let g = shell_genus(v_sh);
-                    total_genus += g;
-                    entries[host].genus += g;
-                    entries[host].voids += 1;
-                    entries[host].faces += brep.shell(v_sh).faces.len();
-                }
-            }
-            per_solid.extend(entries);
-        } else {
-            for &v_sh in void_shells {
+        if n_outer == 0 {
+            total_voids += solid.shells.len();
+            for &v_sh in &solid.shells {
                 total_genus += shell_genus(v_sh);
             }
         }
+    }
+    for (idx, os) in outer_solids.iter().enumerate() {
+        let mut solid_genus = 0usize;
+        for &sh_id in &os.shells {
+            solid_genus += shell_genus(sh_id);
+        }
+        let voids = os.shells.len().saturating_sub(1);
+        total_genus += solid_genus;
+        total_voids += voids;
+        let name = solid_names
+            .and_then(|names| names.get(idx))
+            .cloned()
+            .flatten();
+        per_solid.push(SolidTopology {
+            name,
+            genus: solid_genus,
+            voids,
+            faces: os.faces.len(),
+            volume_mm3: os.volume_mm3,
+            bbox_min_mm: os.bbox_min_mm,
+            bbox_max_mm: os.bbox_max_mm,
+        });
     }
     if !has_solids {
         total_shells = brep.shell_ids().count();
@@ -846,6 +1013,7 @@ struct CylFace {
     concave: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn consider_candidate(
     best: &mut Option<WallMeasurement>,
     thickness: f64,
@@ -854,6 +1022,8 @@ fn consider_candidate(
     fa: usize,
     fb: usize,
     method: &'static str,
+    solid: Option<usize>,
+    solid_name: Option<&str>,
 ) {
     if !thickness.is_finite() || thickness <= 1e-5 {
         return;
@@ -867,6 +1037,8 @@ fn consider_candidate(
             points_mm: [arr_clean(a), arr_clean(b)],
             faces: [fa, fb],
             method,
+            solid,
+            solid_name: solid_name.map(str::to_owned),
         });
     }
 }
@@ -934,36 +1106,164 @@ fn refine_ray_hit(brep: &Brep, fid: FaceId, origin: Vec3, dir: Vec3, t_mesh: f64
     t_mesh
 }
 
-/// Estimate the minimum solid wall thickness of `brep` in mm.
+/// Estimate the minimum intra-solid wall thickness of `brep` in mm.
 ///
 /// Combines exact analytic pair checks (opposed parallel planes, concentric
 /// cylinders, holes near planar walls, and hole-to-hole webs) with an inward
-/// raycast over sampled B-rep faces so general oblique/curved walls are also
-/// detected without false positives at sharp corners or across air gaps.
+/// raycast over sampled B-rep faces strictly per outer solid so inter-solid
+/// clearance gaps in assemblies are never misreported as thin walls (#336).
 pub(crate) fn measure_min_wall(brep: &Brep) -> Option<WallMeasurement> {
-    measure_min_wall_with_mesh(brep, None)
+    measure_min_wall_named(brep, None)
 }
 
-fn measure_min_wall_with_mesh(
+pub(crate) fn measure_min_wall_named(
     brep: &Brep,
-    cached_mesh: Option<&mesh::Mesh>,
+    solid_names: Option<&[Option<String>]>,
 ) -> Option<WallMeasurement> {
-    if brep.solid_ids().next().is_none() || brep.face_count() == 0 {
-        return None;
-    }
+    let outer_solids = partition_outer_solids(brep);
     let face_ids: Vec<FaceId> = brep.face_ids().collect();
     let face_index: BTreeMap<FaceId, usize> = face_ids
         .iter()
         .enumerate()
         .map(|(idx, &id)| (id, idx))
         .collect();
-    let groups = match cached_mesh {
-        Some(m) => face_mesh_groups_from_mesh(m, &face_index),
-        None => build_face_mesh_groups(brep, &face_index),
-    };
-    if groups.is_empty() {
+    let single_breps = extract_single_breps(brep, &outer_solids);
+    measure_min_wall_with_solids(
+        brep,
+        None,
+        &outer_solids,
+        &single_breps,
+        &face_index,
+        solid_names,
+    )
+}
+
+/// Extract one standalone single-solid `Brep` per outer solid when `outer_solids.len() > 1`.
+/// Returns an empty `Vec` for single-solid B-reps (which borrow `brep` directly with zero clones).
+fn extract_single_breps(brep: &Brep, outer_solids: &[OuterSolid]) -> Vec<Brep> {
+    if outer_solids.len() <= 1 {
+        return Vec::new();
+    }
+    outer_solids
+        .iter()
+        .map(|os| match &os.extracted {
+            Some(b) => b.clone(),
+            None => boolean::solids_of(brep, &[os.solid_id]),
+        })
+        .collect()
+}
+
+fn measure_min_wall_with_solids(
+    brep: &Brep,
+    cached_mesh: Option<&mesh::Mesh>,
+    outer_solids: &[OuterSolid],
+    single_breps: &[Brep],
+    face_index: &BTreeMap<FaceId, usize>,
+    solid_names: Option<&[Option<String>]>,
+) -> Option<WallMeasurement> {
+    if outer_solids.is_empty() || brep.face_count() == 0 {
         return None;
     }
+
+    if outer_solids.len() == 1 {
+        let face_ids: Vec<FaceId> = brep.face_ids().collect();
+        let global_indices: Vec<usize> = (0..face_ids.len()).collect();
+        let groups = match cached_mesh {
+            Some(m) => face_mesh_groups_from_mesh(m, face_index),
+            None => build_face_mesh_groups(brep, face_index),
+        };
+        let solid_name = solid_names
+            .and_then(|ns| ns.first())
+            .and_then(|n| n.as_deref());
+        let mut best = None;
+        measure_min_wall_single_solid(brep, &global_indices, &groups, 0, solid_name, &mut best);
+        return best;
+    }
+
+    // Tessellate once if no cached mesh was supplied, then slice mesh groups strictly per solid.
+    let owned_mesh = if cached_mesh.is_none() {
+        let diag = measure::bbox(brep).diagonal();
+        let tol = (diag * 1e-3).clamp(0.02, 0.25);
+        mesh::tessellate(brep, &mesh::MeshOptions::within(tol))
+            .or_else(|_| mesh::tessellate(brep, &mesh::MeshOptions::within((tol * 4.0).max(0.25))))
+            .ok()
+    } else {
+        None
+    };
+    let mesh_ref = cached_mesh.or(owned_mesh.as_ref());
+
+    let mut best: Option<WallMeasurement> = None;
+    for (s_idx, os) in outer_solids.iter().enumerate() {
+        let Some(single_brep) = single_breps.get(s_idx) else {
+            continue;
+        };
+        let local_count = single_brep.face_count();
+        if local_count == 0 {
+            continue;
+        }
+        let orig_to_local: BTreeMap<FaceId, usize> = os
+            .faces
+            .iter()
+            .enumerate()
+            .map(|(lidx, &fid)| (fid, lidx))
+            .collect();
+        let global_indices: Vec<usize> = if os.faces.len() == local_count {
+            os.faces
+                .iter()
+                .map(|fid| face_index.get(fid).copied().unwrap_or(0))
+                .collect()
+        } else {
+            (0..local_count).collect()
+        };
+        let groups = match mesh_ref {
+            Some(m) if os.faces.len() == local_count => {
+                face_mesh_groups_from_mesh(m, &orig_to_local)
+            }
+            _ => {
+                let local_map: BTreeMap<FaceId, usize> = single_brep
+                    .face_ids()
+                    .enumerate()
+                    .map(|(lidx, fid)| (fid, lidx))
+                    .collect();
+                build_face_mesh_groups(single_brep, &local_map)
+            }
+        };
+        if groups.is_empty() {
+            continue;
+        }
+        let solid_name = solid_names
+            .and_then(|ns| ns.get(s_idx))
+            .and_then(|n| n.as_deref());
+        measure_min_wall_single_solid(
+            single_brep,
+            &global_indices,
+            &groups,
+            s_idx,
+            solid_name,
+            &mut best,
+        );
+    }
+    best
+}
+
+fn measure_min_wall_single_solid(
+    brep: &Brep,
+    global_face_indices: &[usize],
+    groups: &[FaceMeshGroup],
+    solid_idx: usize,
+    solid_name: Option<&str>,
+    best: &mut Option<WallMeasurement>,
+) {
+    if groups.is_empty() || brep.face_count() == 0 {
+        return;
+    }
+    let face_ids: Vec<FaceId> = brep.face_ids().collect();
+    let global_of = |local_idx: usize| -> usize {
+        global_face_indices
+            .get(local_idx)
+            .copied()
+            .unwrap_or(local_idx)
+    };
 
     let mut planes = Vec::new();
     let mut cyls = Vec::new();
@@ -982,7 +1282,7 @@ fn measure_min_wall_with_mesh(
                 }
                 planes.push(PlaneFace {
                     id: fid,
-                    idx,
+                    idx: global_of(idx),
                     origin: p.frame.origin,
                     normal,
                     bb: measure::face_bbox(brep, fid),
@@ -995,7 +1295,7 @@ fn measure_min_wall_with_mesh(
                 let span = cylinder_axial_span(brep, fid, c.frame.origin, axis);
                 cyls.push(CylFace {
                     id: fid,
-                    idx,
+                    idx: global_of(idx),
                     origin: c.frame.origin,
                     axis,
                     radius: c.radius,
@@ -1007,8 +1307,6 @@ fn measure_min_wall_with_mesh(
         }
         all_samples.push((idx, samples));
     }
-
-    let mut best: Option<WallMeasurement> = None;
 
     // 1. Analytic opposed parallel planar faces.
     for i in 0..planes.len() {
@@ -1044,7 +1342,7 @@ fn measure_min_wall_with_mesh(
                 if let Some((hit_id, dist)) = measure::face_at(brep, other)
                     && hit_id == b.id
                     && dist <= 1e-4
-                    && segment_inside_solid(&groups, pt, other)
+                    && segment_inside_solid(groups, pt, other)
                 {
                     verified = Some((pt, other));
                     break;
@@ -1056,7 +1354,7 @@ fn measure_min_wall_with_mesh(
                     if let Some((hit_id, dist)) = measure::face_at(brep, other)
                         && hit_id == a.id
                         && dist <= 1e-4
-                        && segment_inside_solid(&groups, other, pt)
+                        && segment_inside_solid(groups, other, pt)
                     {
                         verified = Some((other, pt));
                         break;
@@ -1073,20 +1371,22 @@ fn measure_min_wall_with_mesh(
                     && da <= 1e-4
                     && hb == b.id
                     && db <= 1e-4
-                    && segment_inside_solid(&groups, pa, pb)
+                    && segment_inside_solid(groups, pa, pb)
                 {
                     verified = Some((pa, pb));
                 }
             }
             if let Some((pa, pb)) = verified {
                 consider_candidate(
-                    &mut best,
+                    best,
                     thickness,
                     pa,
                     pb,
                     a.idx,
                     b.idx,
                     "analytic_plane_pair",
+                    Some(solid_idx),
+                    solid_name,
                 );
             }
         }
@@ -1144,16 +1444,18 @@ fn measure_min_wall_with_mesh(
                         && di <= 1e-4
                         && ho == outer.id
                         && do_ <= 1e-4
-                        && segment_inside_solid(&groups, p_in, p_out)
+                        && segment_inside_solid(groups, p_in, p_out)
                     {
                         consider_candidate(
-                            &mut best,
+                            best,
                             thickness,
                             p_in,
                             p_out,
                             inner.idx,
                             outer.idx,
                             "analytic_concentric_cylinder",
+                            Some(solid_idx),
+                            solid_name,
                         );
                         break;
                     }
@@ -1179,16 +1481,18 @@ fn measure_min_wall_with_mesh(
                     && da <= 1e-4
                     && hb == b.id
                     && db <= 1e-4
-                    && segment_inside_solid(&groups, pa, pb)
+                    && segment_inside_solid(groups, pa, pb)
                 {
                     consider_candidate(
-                        &mut best,
+                        best,
                         thickness,
                         pa,
                         pb,
                         a.idx,
                         b.idx,
                         "analytic_hole_to_hole",
+                        Some(solid_idx),
+                        solid_name,
                     );
                 }
             }
@@ -1231,25 +1535,24 @@ fn measure_min_wall_with_mesh(
                 && dc <= 1e-4
                 && hp == p.id
                 && dp <= 1e-4
-                && segment_inside_solid(&groups, p_cyl, p_wall)
+                && segment_inside_solid(groups, p_cyl, p_wall)
             {
                 consider_candidate(
-                    &mut best,
+                    best,
                     thickness,
                     p_cyl,
                     p_wall,
                     c.idx,
                     p.idx,
                     "analytic_hole_to_plane",
+                    Some(solid_idx),
+                    solid_name,
                 );
             }
         }
     }
 
-    // 4. General inward-raycast pass over sampled B-rep face points.
-    // Find the FIRST exit hit across all faces (including the same face for convex
-    // cylinders, spheres, tori, and closed splines) so the ray can never leap across
-    // an air gap, then accept only when that first exit opposes `n_out` (`dot <= -0.5`).
+    // 4. General inward-raycast pass over sampled B-rep face points (strictly within this solid).
     let eps = 1e-4;
     for (src_idx, samples) in &all_samples {
         for &(pt, n_out) in samples {
@@ -1265,13 +1568,11 @@ fn measure_min_wall_with_mesh(
                 continue;
             }
             let mut nearest: Option<(f64, usize, Vec3)> = None;
-            for g in &groups {
+            for g in groups {
                 if !ray_hits_aabb(origin, dir, g.bb_min, g.bb_max, max_t) {
                     continue;
                 }
                 for tri in &g.tris {
-                    // Only consider exiting triangles (`tri.normal · dir > 0`); ignore
-                    // front-facing entry hits on inscribed convex chords near the origin.
                     if tri.normal.dot(dir) <= 0.0 {
                         continue;
                     }
@@ -1286,27 +1587,226 @@ fn measure_min_wall_with_mesh(
             }
             if let Some((t_mesh, hit_idx, hit_normal)) = nearest
                 && hit_normal.dot(n_out) <= -0.5
+                && let Some(&hit_fid) = face_ids.get(hit_idx)
             {
-                let hit_fid = face_ids[hit_idx];
                 let t = refine_ray_hit(brep, hit_fid, origin, dir, t_mesh);
                 let thickness = t + eps;
                 let hit_pt = origin + dir * t;
-                if segment_inside_solid(&groups, pt, hit_pt) {
+                if segment_inside_solid(groups, pt, hit_pt) {
                     consider_candidate(
-                        &mut best,
+                        best,
                         thickness,
                         pt,
                         hit_pt,
-                        *src_idx,
-                        hit_idx,
+                        global_of(*src_idx),
+                        global_of(hit_idx),
                         "inward_raycast",
+                        Some(solid_idx),
+                        solid_name,
                     );
                 }
             }
         }
     }
+}
 
-    best
+fn format_solid_label(idx: usize, solid_names: Option<&[Option<String>]>) -> String {
+    match solid_names
+        .and_then(|ns| ns.get(idx))
+        .and_then(|n| n.as_deref())
+    {
+        Some(name) => format!("solid {idx} ('{name}')"),
+        None => format!("solid {idx}"),
+    }
+}
+
+fn aabb_pair_gap(a_min: [f64; 3], a_max: [f64; 3], b_min: [f64; 3], b_max: [f64; 3]) -> f64 {
+    let dx = (a_min[0] - b_max[0]).max(b_min[0] - a_max[0]).max(0.0);
+    let dy = (a_min[1] - b_max[1]).max(b_min[1] - a_max[1]).max(0.0);
+    let dz = (a_min[2] - b_max[2]).max(b_min[2] - a_max[2]).max(0.0);
+    dx.hypot(dy).hypot(dz)
+}
+
+fn aabb_pair_overlap_box(
+    a_min: [f64; 3],
+    a_max: [f64; 3],
+    b_min: [f64; 3],
+    b_max: [f64; 3],
+) -> [[f64; 3]; 2] {
+    let lo = [
+        clean_zero(a_min[0].max(b_min[0])),
+        clean_zero(a_min[1].max(b_min[1])),
+        clean_zero(a_min[2].max(b_min[2])),
+    ];
+    let hi = [
+        clean_zero(a_max[0].min(b_max[0]).max(lo[0])),
+        clean_zero(a_max[1].min(b_max[1]).max(lo[1])),
+        clean_zero(a_max[2].min(b_max[2]).max(lo[2])),
+    ];
+    [lo, hi]
+}
+
+struct InterSolidProximity {
+    min_clearance_mm: Option<f64>,
+    touching_pairs: usize,
+    interfering_pairs: usize,
+}
+
+fn audit_inter_solid_proximity(
+    outer_solids: &[OuterSolid],
+    single_breps: &[Brep],
+    solid_names: Option<&[Option<String>]>,
+    check_interpenetration: bool,
+    exempt_pairs: Option<&BTreeSet<(usize, usize)>>,
+    warnings: &mut Vec<AuditWarning>,
+) -> InterSolidProximity {
+    const TOUCH_TOL_MM: f64 = 1e-4;
+    const INTERFERENCE_VOL_MM3: f64 = 1e-6;
+
+    let n = outer_solids.len();
+    if n < 2 || single_breps.len() != n {
+        return InterSolidProximity {
+            min_clearance_mm: None,
+            touching_pairs: 0,
+            interfering_pairs: 0,
+        };
+    }
+
+    let mut pairs: Vec<(f64, usize, usize)> = Vec::with_capacity(n * (n - 1) / 2);
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let gap = aabb_pair_gap(
+                outer_solids[i].bbox_min_mm,
+                outer_solids[i].bbox_max_mm,
+                outer_solids[j].bbox_min_mm,
+                outer_solids[j].bbox_max_mm,
+            );
+            pairs.push((gap, i, j));
+        }
+    }
+    pairs.sort_by(|a, b| {
+        a.0.total_cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+
+    let mut best_clearance: Option<f64> = None;
+    let mut touching_pairs = 0usize;
+    let mut interfering_pairs = 0usize;
+
+    let push_interference_warning =
+        |i: usize,
+         j: usize,
+         vol: f64,
+         overlap_brep: Option<Brep>,
+         warnings: &mut Vec<AuditWarning>| {
+            if check_interpenetration && !exempt_pairs.is_some_and(|ex| ex.contains(&(i, j))) {
+                let obbox = overlap_brep
+                    .and_then(|ob| bbox_pair(&measure::bbox(&ob)))
+                    .unwrap_or_else(|| {
+                        aabb_pair_overlap_box(
+                            outer_solids[i].bbox_min_mm,
+                            outer_solids[i].bbox_max_mm,
+                            outer_solids[j].bbox_min_mm,
+                            outer_solids[j].bbox_max_mm,
+                        )
+                    });
+                let loc = [
+                    clean_zero(0.5 * (obbox[0][0] + obbox[1][0])),
+                    clean_zero(0.5 * (obbox[0][1] + obbox[1][1])),
+                    clean_zero(0.5 * (obbox[0][2] + obbox[1][2])),
+                ];
+                warnings.push(AuditWarning {
+                    code: "solid_interpenetration".into(),
+                    severity: AuditSeverity::Error,
+                    message: format!(
+                        "{} and {} interpenetrate (overlap volume {:.4} mm³)",
+                        format_solid_label(i, solid_names),
+                        format_solid_label(j, solid_names),
+                        vol
+                    ),
+                    count: Some(1),
+                    measured_mm: None,
+                    threshold_mm: None,
+                    location_mm: Some(loc),
+                    bbox_mm: Some(obbox),
+                    faces: Vec::new(),
+                    edges: Vec::new(),
+                    feature: None,
+                });
+            }
+        };
+
+    for (box_gap, i, j) in pairs {
+        // Pairs are sorted by AABB lower bound: once `box_gap > TOUCH_TOL_MM` and
+        // `box_gap >= best_clearance`, no remaining pair can touch, interfere, or beat `best_clearance`.
+        if box_gap > TOUCH_TOL_MM && best_clearance.is_some_and(|best| box_gap >= best - 1e-9) {
+            break;
+        }
+        let a = &single_breps[i];
+        let b = &single_breps[j];
+        match overlap::between(a, b) {
+            Ok(overlap::Meeting::Shared(vol)) if vol.is_finite() && vol > INTERFERENCE_VOL_MM3 => {
+                interfering_pairs += 1;
+                best_clearance = Some(0.0);
+                let overlap_brep = if check_interpenetration
+                    && !exempt_pairs.is_some_and(|ex| ex.contains(&(i, j)))
+                {
+                    boolean::intersection(a, b).ok()
+                } else {
+                    None
+                };
+                push_interference_warning(i, j, vol, overlap_brep, warnings);
+            }
+            Ok(overlap::Meeting::Shared(_) | overlap::Meeting::Touching) => {
+                touching_pairs += 1;
+                best_clearance = Some(0.0);
+            }
+            Ok(overlap::Meeting::Apart(gap)) if gap.is_finite() => {
+                if gap <= TOUCH_TOL_MM {
+                    touching_pairs += 1;
+                    best_clearance = Some(0.0);
+                } else {
+                    let g = clean_zero(gap);
+                    best_clearance = Some(best_clearance.map_or(g, |cur| cur.min(g)));
+                }
+            }
+            Ok(overlap::Meeting::Apart(_)) | Err(_) => {
+                if box_gap <= TOUCH_TOL_MM
+                    && let Ok(inter) = boolean::intersection(a, b)
+                {
+                    let vol = measure::mass_properties(&inter).volume;
+                    if vol.is_finite() && vol > INTERFERENCE_VOL_MM3 {
+                        interfering_pairs += 1;
+                        best_clearance = Some(0.0);
+                        push_interference_warning(i, j, vol, Some(inter), warnings);
+                        continue;
+                    }
+                }
+                if let Ok(cl) = distance::closest(
+                    a,
+                    &distance::Selection::body(a),
+                    b,
+                    &distance::Selection::body(b),
+                ) && cl.distance.is_finite()
+                {
+                    if cl.distance <= TOUCH_TOL_MM {
+                        touching_pairs += 1;
+                        best_clearance = Some(0.0);
+                    } else {
+                        let g = clean_zero(cl.distance);
+                        best_clearance = Some(best_clearance.map_or(g, |cur| cur.min(g)));
+                    }
+                }
+            }
+        }
+    }
+
+    InterSolidProximity {
+        min_clearance_mm: best_clearance.map(clean_zero),
+        touching_pairs,
+        interfering_pairs,
+    }
 }
 
 fn finish_feature_names(model: &Model) -> Vec<String> {
@@ -2444,6 +2944,13 @@ fn brep_has_tolerance_above(brep: &Brep, limit_mm: f64) -> bool {
     })
 }
 
+/// Optional per-solid naming and fit-exemption metadata supplied by assembly or STEP callers.
+#[derive(Default)]
+pub(crate) struct AuditContext<'a> {
+    pub solid_names: Option<&'a [Option<String>]>,
+    pub fit_exempt_pairs: Option<&'a BTreeSet<(usize, usize)>>,
+}
+
 /// Audit a B-rep solid (and optional IR model / STEP bytes) for solid validity,
 /// mesh manifoldness, untriangulated faces, thin walls, suspect/tiny fillets,
 /// sliver faces, and vanished finishes.
@@ -2453,7 +2960,15 @@ pub(crate) fn audit_brep(
     raw_step: Option<&[u8]>,
     options: &AuditOptions,
 ) -> AuditReport {
-    audit_brep_with_lazy_step(brep, model, raw_step, || None, false, options)
+    audit_brep_with_context(
+        brep,
+        model,
+        raw_step,
+        || None,
+        false,
+        &AuditContext::default(),
+        options,
+    )
 }
 
 /// Audit a B-rep solid, only evaluating `lazy_step` and running `haecceity`'s
@@ -2466,6 +2981,29 @@ pub(crate) fn audit_brep_with_lazy_step<F>(
     raw_step: Option<&[u8]>,
     lazy_step: F,
     force_haecceity_gaps: bool,
+    options: &AuditOptions,
+) -> AuditReport
+where
+    F: FnOnce() -> Option<Vec<u8>>,
+{
+    audit_brep_with_context(
+        brep,
+        model,
+        raw_step,
+        lazy_step,
+        force_haecceity_gaps,
+        &AuditContext::default(),
+        options,
+    )
+}
+
+pub(crate) fn audit_brep_with_context<F>(
+    brep: &Brep,
+    model: Option<&Model>,
+    raw_step: Option<&[u8]>,
+    lazy_step: F,
+    force_haecceity_gaps: bool,
+    ctx: &AuditContext<'_>,
     options: &AuditOptions,
 ) -> AuditReport
 where
@@ -2951,8 +3489,17 @@ where
         }
     }
 
-    // 6. Thin-wall check (reusing the standard mesh when available).
-    let min_wall = measure_min_wall_with_mesh(brep, cached_std_mesh.as_ref());
+    // 6. Strictly intra-solid thin-wall check and inter-solid proximity summary (#335, #336).
+    let outer_solids = partition_outer_solids(brep);
+    let single_breps = extract_single_breps(brep, &outer_solids);
+    let min_wall = measure_min_wall_with_solids(
+        brep,
+        cached_std_mesh.as_ref(),
+        &outer_solids,
+        &single_breps,
+        &face_index,
+        ctx.solid_names,
+    );
     if options.min_wall_mm > 0.0
         && let Some(ref wall) = min_wall
         && wall.min_thickness_mm + 1e-6 < options.min_wall_mm
@@ -2979,11 +3526,16 @@ where
                 wall.points_mm[1][2],
             ),
         );
+        let solid_ctx = match (wall.solid, wall.solid_name.as_deref()) {
+            (Some(idx), Some(name)) => format!(" in solid {idx} ('{name}')"),
+            (Some(idx), None) if solids > 1 => format!(" in solid {idx}"),
+            _ => String::new(),
+        };
         warnings.push(AuditWarning {
             code: "thin_wall".into(),
             severity: AuditSeverity::Warning,
             message: format!(
-                "minimum wall thickness is {:.4} mm (< {:.3} mm) between faces #{} and #{}",
+                "minimum wall thickness is {:.4} mm (< {:.3} mm){solid_ctx} between faces #{} and #{}",
                 wall.min_thickness_mm, options.min_wall_mm, wall.faces[0], wall.faces[1]
             ),
             count: Some(1),
@@ -2997,7 +3549,21 @@ where
         });
     }
 
-    let topology = topology_of_with_mesh(brep, cached_std_mesh.as_ref());
+    let proximity = audit_inter_solid_proximity(
+        &outer_solids,
+        &single_breps,
+        ctx.solid_names,
+        options.check_interpenetration,
+        ctx.fit_exempt_pairs,
+        &mut warnings,
+    );
+
+    let topology = topology_from_outer_solids(
+        brep,
+        &outer_solids,
+        cached_std_mesh.as_ref(),
+        ctx.solid_names,
+    );
     let passed = warnings.is_empty();
     AuditReport {
         passed,
@@ -3006,6 +3572,9 @@ where
         faces,
         topology,
         min_wall,
+        inter_solid_min_clearance_mm: proximity.min_clearance_mm,
+        touching_pairs: proximity.touching_pairs,
+        interfering_pairs: proximity.interfering_pairs,
         warnings,
     }
 }
@@ -3363,14 +3932,14 @@ mod tests {
         assert_eq!(t_cube.shells, 1);
         assert_eq!(t_cube.genus, 0);
         assert_eq!(t_cube.voids, 0);
-        assert_eq!(
-            t_cube.per_solid,
-            vec![SolidTopology {
-                genus: 0,
-                voids: 0,
-                faces: 6,
-            }]
-        );
+        assert_eq!(t_cube.per_solid.len(), 1);
+        assert_eq!(t_cube.per_solid[0].name, None);
+        assert_eq!(t_cube.per_solid[0].genus, 0);
+        assert_eq!(t_cube.per_solid[0].voids, 0);
+        assert_eq!(t_cube.per_solid[0].faces, 6);
+        assert!((t_cube.per_solid[0].volume_mm3 - 1000.0).abs() < 1e-6);
+        assert_eq!(t_cube.per_solid[0].bbox_min_mm, [-5.0, -5.0, 0.0]);
+        assert_eq!(t_cube.per_solid[0].bbox_max_mm, [5.0, 5.0, 10.0]);
 
         // 2. Plate with 1 through-hole: genus 1, 0 voids.
         let one_hole = compile(
@@ -3613,20 +4182,13 @@ mod tests {
         assert_eq!(t_touch.solids, 2);
         assert_eq!(t_touch.voids, 0);
         assert_eq!(t_touch.shells, 2);
-        assert_eq!(
-            t_touch.per_solid,
-            vec![
-                SolidTopology {
-                    genus: 0,
-                    voids: 0,
-                    faces: 6,
-                },
-                SolidTopology {
-                    genus: 0,
-                    voids: 0,
-                    faces: 6,
-                },
-            ]
-        );
+        assert_eq!(t_touch.per_solid.len(), 2);
+        for s in &t_touch.per_solid {
+            assert_eq!(s.name, None);
+            assert_eq!(s.genus, 0);
+            assert_eq!(s.voids, 0);
+            assert_eq!(s.faces, 6);
+            assert!((s.volume_mm3 - 1000.0).abs() < 1e-6);
+        }
     }
 }
