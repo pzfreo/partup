@@ -458,12 +458,15 @@ impl<'a> Reader<'a> {
         }
         let (value, tail) = self.rest.split_at(n);
         if tail.starts_with(ident_char)
-            && !["deg", "rad", "mm", "cm", "m", "inch", "kg", "g"]
-                .iter()
-                .any(|unit| {
-                    tail.strip_prefix(unit)
-                        .is_some_and(|t| !t.starts_with(ident_char))
-                })
+            && ![
+                "deg", "rad", "mm3", "cm3", "mm", "cm", "mL", "m", "L", "inch", "kg", "g", "Nm",
+                "N",
+            ]
+            .iter()
+            .any(|unit| {
+                tail.strip_prefix(unit)
+                    .is_some_and(|t| !t.starts_with(ident_char))
+            })
         {
             return Err(self.error("unexpected numeric suffix"));
         }
@@ -566,6 +569,14 @@ impl<'a> Reader<'a> {
                     return Err(self.error("inch length overflow"));
                 }
                 Some(Unit::Inch)
+            } else if self.take_unit("mm3") {
+                Some(Unit::Mm3)
+            } else if self.take_unit("cm3") {
+                Some(Unit::Cm3)
+            } else if self.take_unit("mL") {
+                Some(Unit::Ml)
+            } else if self.take_unit("L") {
+                Some(Unit::Litre)
             } else if self.take_unit("mm") {
                 Some(Unit::Mm)
             } else if self.take_unit("cm") {
@@ -580,6 +591,18 @@ impl<'a> Reader<'a> {
                 Some(Unit::Kilogram)
             } else if self.take_unit("g") {
                 Some(Unit::Gram)
+            } else if self.take_unit("Nm/deg") {
+                Some(Unit::NewtonMetrePerDeg)
+            } else if self.take_unit("Nm/rad") {
+                Some(Unit::NewtonMetrePerRad)
+            } else if self.take_unit("Nm") {
+                Some(Unit::NewtonMetre)
+            } else if self.take_unit("N/mm") {
+                Some(Unit::NewtonPerMm)
+            } else if self.take_unit("N/m") {
+                Some(Unit::NewtonPerMetre)
+            } else if self.take_unit("N") {
+                Some(Unit::Newton)
             } else {
                 self.rest = rest;
                 None
@@ -671,6 +694,11 @@ impl<'a> Reader<'a> {
 pub(super) fn ident_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
+pub(crate) fn apply_range_unit(low: &mut Expr, high: &Expr) {
+    if let Some(unit) = literal_unit(high) {
+        apply_unit_to_bare_literal(low, unit);
+    }
+}
 fn literal_unit(e: &Expr) -> Option<Unit> {
     match &e.kind {
         ExprKind::Quantity(_, u) => Some(*u),
@@ -696,6 +724,7 @@ struct Header {
     bindings: Vec<Binding>,
     frames: Vec<FrameDecl>,
     frame_spans: Vec<usize>,
+    warning_spans: Vec<usize>,
 }
 pub(crate) fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> Result<Binding> {
     let id = r.ident()?.to_owned();
@@ -708,6 +737,7 @@ pub(crate) fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> 
             "count" => ParameterType::Count,
             "ratio" => ParameterType::Ratio,
             "mass" => ParameterType::Mass,
+            "volume" => ParameterType::Volume,
             _ => return Err(r.error("unsupported parameter type")),
         })
     } else {
@@ -725,7 +755,7 @@ pub(crate) fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> 
             .ok_or_else(|| {
                 r.error_at(
                     value.span.start,
-                    "cannot infer parameter type: use an explicit type or a literal with a length, angle, or mass unit",
+                    "cannot infer parameter type: use an explicit type or a literal with a length, angle, mass, or volume unit",
                 )
             })?;
         let range = if r.take("in") {
@@ -771,10 +801,17 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>)>
     let mut color_points = Default::default();
     let mut frames = vec![];
     let mut frame_spans = vec![];
+    let mut warning_spans = vec![];
     loop {
         r.skip();
         let stmt_start = r.byte_offset();
-        if r.metadata(&mut metadata, &mut color_points, &mut center_of_mass)? {
+        if r.metadata(
+            &mut metadata,
+            &mut color_points,
+            &mut center_of_mass,
+            &mut warning_spans,
+            stmt_start,
+        )? {
             continue;
         }
         if r.take("frame") {
@@ -838,6 +875,7 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>)>
             bindings,
             frames,
             frame_spans,
+            warning_spans,
         },
         r,
     ))
@@ -866,6 +904,7 @@ pub fn parse(source: &str) -> Result<Part> {
             bindings,
             mut frames,
             mut frame_spans,
+            mut warning_spans,
         },
         mut r,
     ) = header(source, false)?;
@@ -879,6 +918,7 @@ pub fn parse(source: &str) -> Result<Part> {
     let mut size_limits = vec![];
     let mut size_limit_spans = vec![];
     let mut min_wall_limits = vec![];
+    let mut capacity_limits = vec![];
     const HISTORY_LIMIT: usize = 1024;
     loop {
         if history.len() > HISTORY_LIMIT {
@@ -910,12 +950,24 @@ pub fn parse(source: &str) -> Result<Part> {
                 }
                 r.expect(")")?;
                 history.push(Statement::Tool(id, file, params));
-            } else if r.metadata(&mut metadata, &mut color_points, &mut center_of_mass)? {
+            } else if r.metadata(
+                &mut metadata,
+                &mut color_points,
+                &mut center_of_mass,
+                &mut warning_spans,
+                stmt_start,
+            )? {
                 break 'stmt;
             } else if r.take("check") {
                 if r.take("min_wall") {
                     r.expect(">=")?;
                     min_wall_limits.push((r.expr()?, stmt_start));
+                } else if r.take("capacity") {
+                    r.expect("(")?;
+                    let target = r.face_target()?;
+                    r.expect(")")?;
+                    r.expect(">=")?;
+                    capacity_limits.push((target, r.expr()?, stmt_start));
                 } else {
                     r.expect("size")?;
                     r.expect(".")?;
@@ -944,6 +996,7 @@ pub fn parse(source: &str) -> Result<Part> {
                 history.push(Statement::Drill {
                     witness: None,
                     station: None,
+                    placement: None,
                     name: pending.name,
                     support: pending.support,
                     at: Box::new(Transform::Repeat(vec![Box::new(pending.at)])),
@@ -2300,15 +2353,19 @@ pub fn parse(source: &str) -> Result<Part> {
                     }
                     "hole" => {
                         let feature = r.ident()?.to_string();
-                        let station =
-                            if matches!(feature.as_str(), "xy" | "xz" | "yz") && r.take("(") {
-                                let w = r.expr()?;
-                                r.expect(")")?;
-                                Some(w)
-                            } else {
-                                None
-                            };
-                        let role = if station.is_none() && r.take(".") {
+                        let (placement, station) = if feature == "place" && r.take("(") {
+                            r.expect("origin")?;
+                            let p = r.explicit_place()?;
+                            r.expect(")")?;
+                            (Some(Box::new(p)), None)
+                        } else if matches!(feature.as_str(), "xy" | "xz" | "yz") && r.take("(") {
+                            let w = r.expr()?;
+                            r.expect(")")?;
+                            (None, Some(w))
+                        } else {
+                            (None, None)
+                        };
+                        let role = if placement.is_none() && station.is_none() && r.take(".") {
                             let role = r.ident()?;
                             if role == "side" && r.take("(") {
                                 r.expect("edge")?;
@@ -2378,8 +2435,11 @@ pub fn parse(source: &str) -> Result<Part> {
                             let designation = r.string()?.to_string();
                             // ISO 2306 metric coarse tapping-drill pilot diameters
                             // (M3, M4, M5, M6, M8, M10 verified against publisher STEP files;
-                            // M12 inferred from the same ISO 2306 table for source-only evidence).
+                            // M2, M2.5, and M12 follow the same ISO 2306 coarse table for
+                            // source-only public evidence).
                             let pilot = match designation.as_str() {
+                                "M2" => 1.6,
+                                "M2.5" => 2.05,
                                 "M3" => 2.5,
                                 "M4" => 3.3,
                                 "M5" => 4.2,
@@ -2389,7 +2449,7 @@ pub fn parse(source: &str) -> Result<Part> {
                                 "M12" => 10.2,
                                 _ => {
                                     return Err(r.error(
-                                        "unknown thread pilot diameter (supported M3, M4, M5, M6, M8, M10, M12)",
+                                        "unknown thread pilot diameter (supported M2, M2.5, M3, M4, M5, M6, M8, M10, M12)",
                                     ));
                                 }
                             };
@@ -2451,6 +2511,7 @@ pub fn parse(source: &str) -> Result<Part> {
                             history.push(Statement::Drill {
                                 witness,
                                 station,
+                                placement,
                                 name,
                                 support,
                                 at: Box::new(at),
@@ -2461,6 +2522,58 @@ pub fn parse(source: &str) -> Result<Part> {
                                 bore,
                             });
                         }
+                    }
+                    "thread" => {
+                        let target = r.face_target()?;
+                        let mut pitch = None;
+                        let mut from = None;
+                        let mut left = None;
+                        let mut depth = None;
+                        let mut angle = None;
+                        let mut root = None;
+                        let mut turns = None;
+                        let mut starts = None;
+                        while r.take(",") {
+                            let key = r.ident()?;
+                            r.expect(":")?;
+                            match key {
+                                "pitch" if pitch.is_none() => pitch = Some(r.expr()?),
+                                "from" if from.is_none() => from = Some(r.face_target()?),
+                                "hand" if left.is_none() => {
+                                    left = Some(match r.ident()? {
+                                        "right" => false,
+                                        "left" => true,
+                                        _ => {
+                                            return Err(
+                                                r.error("expected right or left for thread hand")
+                                            );
+                                        }
+                                    });
+                                }
+                                "depth" if depth.is_none() => depth = Some(r.expr()?),
+                                "angle" if angle.is_none() => angle = Some(r.expr()?),
+                                "root" if root.is_none() => root = Some(r.expr()?),
+                                "turns" if turns.is_none() => turns = Some(r.expr()?),
+                                "starts" if starts.is_none() => starts = Some(r.expr()?),
+                                _ => {
+                                    return Err(r.error("unknown or duplicate thread option"));
+                                }
+                            }
+                        }
+                        r.expect(")")?;
+                        let pitch = pitch.ok_or_else(|| r.error("thread requires pitch"))?;
+                        history.push(Statement::Thread {
+                            name,
+                            target,
+                            from,
+                            pitch,
+                            left: left.unwrap_or(false),
+                            depth,
+                            angle,
+                            root,
+                            turns,
+                            starts,
+                        });
                     }
                     "extrude" | "revolve" | "cut" => {
                         history.push(Statement::Sweep(Box::new(sweep(&mut r, name, op)?)))
@@ -2520,6 +2633,8 @@ pub fn parse(source: &str) -> Result<Part> {
         size_limits,
         size_limit_spans,
         min_wall_limits,
+        capacity_limits,
+        warning_spans,
     })
 }
 
@@ -2617,10 +2732,8 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl> {
         r.expect(":")?;
         match key {
             "draft" if matches!(kind, "extrude" | "cut") => result.draft = Some(r.expr()?),
-            "wrap" if kind == "extrude" => {
-                result.wrap = Some(r.ident()?.to_string());
-                r.expect(".")?;
-                r.expect("sides")?;
+            "wrap" if matches!(kind, "extrude" | "cut") => {
+                result.wrap = Some(r.wrap_target()?);
             }
             "down" | "both" if kind != "revolve" => {
                 if seen.contains("both") && seen.contains("down") {
@@ -2689,6 +2802,7 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl> {
     }
     r.expect(")")?;
     if kind == "cut"
+        && result.wrap.is_none()
         && result.draft.is_some()
         && (result.height.is_none()
             || result.op != crate::ir::Boolean::Cut
@@ -2708,7 +2822,8 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl> {
         }
     } else if kind == "revolve" || result.angle.is_some() || result.at.is_some() {
         return Err(r.error("missing revolution axis"));
-    } else if result.height.is_none()
+    } else if result.wrap.is_none()
+        && result.height.is_none()
         && (seen.contains("from")
             || seen.contains("down")
             || (seen.contains("both") && !matches!(result.sweep, Sweep::Both)))

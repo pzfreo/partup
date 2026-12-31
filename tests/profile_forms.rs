@@ -313,18 +313,19 @@ fn periodic_plot_spline_loft_sections() {
             .contains("must not repeat its first point")
     );
 
-    // Planar boolean on a periodic spline outline remains an explicit error.
-    let bool_err = r#"
+    // Planar boolean on a periodic spline outline lowers cleanly into the 2D region engine (#330).
+    let bool_ring = r#"
         sketch bot on xy {
             p = spline(plot(a, from: 0, to: 330, count: 12, at: [10 * cos(a * 1 deg), 10 * sin(a * 1 deg)])) - circle(r: 3)
         }
         body = extrude(bot, 5)
     "#;
+    let m_ring = model(bool_ring).unwrap();
+    let expected_ring_vol = 5.0 * std::f64::consts::PI * (100.0 - 9.0);
     assert!(
-        model(bool_err)
-            .unwrap_err()
-            .to_string()
-            .contains("spline region requires a standalone outline")
+        (m_ring.measurements().volume - expected_ring_vol).abs() / expected_ring_vol < 1e-3,
+        "vol={} expected={expected_ring_vol}",
+        m_ring.measurements().volume
     );
 
     // A variable literally named `plot` still resolves as a named point list.

@@ -2,6 +2,15 @@ use super::*;
 use crate::ir::{EdgeSet, FaceTarget};
 use springrep::topo::{EdgeId, FaceId};
 
+pub(crate) fn resolve_face_id(
+    b: &Brep,
+    name: &str,
+    target: &FaceTarget,
+    current_body: &str,
+) -> crate::Result<FaceId> {
+    resolve_face(b, name, target, current_body).map_err(|e| e.0)
+}
+
 pub(super) fn resolve_face(
     b: &Brep,
     name: &str,
@@ -67,28 +76,7 @@ pub(super) fn resolve_face(
             Ok(id)
         }
         FaceTarget::Named { feature, role } => {
-            let mut matching = b.face_ids().filter(|&f| {
-                let face = b.face(f);
-                let orientation =
-                    util::outward_plane_normal(face).and_then(|n| direction(array(n)));
-                face.names.iter().any(|n| {
-                    if n.feature != *feature {
-                        return false;
-                    }
-                    match role.as_str() {
-                        "start" | "end" => n.face == *role,
-                        "sides" | "walls" => !matches!(n.face.as_str(), "start" | "end"),
-                        "top" => {
-                            orientation == Some("top") || (orientation.is_none() && n.face == "end")
-                        }
-                        "bottom" => {
-                            orientation == Some("bottom")
-                                || (orientation.is_none() && n.face == "start")
-                        }
-                        r => orientation == Some(r) || n.face == r,
-                    }
-                })
-            });
+            let mut matching = matching_named_faces(b, feature, role);
             let id = matching
                 .next()
                 .ok_or_else(|| format!("{name}: missing face {feature}.{role}"))?;
@@ -99,6 +87,135 @@ pub(super) fn resolve_face(
         }
         _ => Err(format!("{name}: unsupported face target").into()),
     }
+}
+
+fn matching_named_faces<'a>(
+    b: &'a Brep,
+    feature: &'a str,
+    role: &'a str,
+) -> impl Iterator<Item = FaceId> + 'a {
+    b.face_ids().filter(move |&f| {
+        let face = b.face(f);
+        let orientation = util::outward_plane_normal(face).and_then(|n| direction(array(n)));
+        face.names.iter().any(|n| {
+            if n.feature != feature {
+                return false;
+            }
+            match role {
+                "start" | "end" => n.face == role,
+                "sides" | "walls" => !matches!(n.face.as_str(), "start" | "end"),
+                "wall" => {
+                    matches!(n.face.as_str(), "wall" | "side" | "bore")
+                        || (!matches!(n.face.as_str(), "start" | "end")
+                            && matches!(face.surface, Surface::Cylinder(_)))
+                }
+                "top" => orientation == Some("top") || (orientation.is_none() && n.face == "end"),
+                "bottom" => {
+                    orientation == Some("bottom") || (orientation.is_none() && n.face == "start")
+                }
+                r if r.starts_with("label.") => r[6..].split('|').any(|k| n.face == k),
+                r => orientation == Some(r) || n.face == r,
+            }
+        })
+    })
+}
+
+/// Resolve a `FaceTarget` into one or more matching faces (for example, seam-split
+/// coaxial cylindrical fragments of one named wall or a `near(...)` pick on a split
+/// cylindrical surface).
+pub(super) fn resolve_face_set(
+    b: &Brep,
+    name: &str,
+    target: &FaceTarget,
+    current_body: &str,
+) -> StepResult<Vec<FaceId>> {
+    match target {
+        FaceTarget::Named { feature, role } => {
+            let ids: Vec<FaceId> = matching_named_faces(b, feature, role).collect();
+            if ids.is_empty() {
+                return Err(format!("{name}: missing face {feature}.{role}").into());
+            }
+            Ok(ids)
+        }
+        FaceTarget::Near { feature, .. } => {
+            let id = resolve_face(b, name, target, current_body)?;
+            let mut ids = vec![id];
+            if let Surface::Cylinder(c) = &b.face(id).surface
+                && let Some(axis) = c.frame.z.unit()
+            {
+                let origin = c.frame.origin - axis * c.frame.origin.dot(axis);
+                let ref_sense = cylinder_outward_sense(b, id, c.frame.origin, axis);
+                let ref_names: BTreeSet<(&str, &str)> = b
+                    .face(id)
+                    .names
+                    .iter()
+                    .filter(|n| feature == current_body || n.feature == *feature)
+                    .map(|n| (n.feature.as_str(), n.face.as_str()))
+                    .collect();
+                // Traverse only across shared boundary edges so seam-split halves of
+                // the picked cylindrical wall merge while axially disconnected coaxial
+                // bands (e.g. separated by a relief groove) stay distinct.
+                let mut visited = BTreeSet::from([id]);
+                let mut queue = std::collections::VecDeque::from([id]);
+                while let Some(cur) = queue.pop_front() {
+                    for &lp in &b.face(cur).loops {
+                        for &co in &b.lp(lp).coedges {
+                            let eid = b.coedge(co).edge;
+                            for &u in b.edge_uses(eid) {
+                                let other = b.coedge_face(u);
+                                if !visited.insert(other) {
+                                    continue;
+                                }
+                                let face = b.face(other);
+                                let Surface::Cylinder(oc) = &face.surface else {
+                                    continue;
+                                };
+                                if (oc.radius - c.radius).abs() > 1e-3 {
+                                    continue;
+                                }
+                                let Some(oaxis) = oc.frame.z.unit() else {
+                                    continue;
+                                };
+                                if axis.cross(oaxis).norm() > 1e-4 {
+                                    continue;
+                                }
+                                let d = oc.frame.origin - origin;
+                                let perp = (d - axis * d.dot(axis)).norm();
+                                if perp > 1e-3 {
+                                    continue;
+                                }
+                                if cylinder_outward_sense(b, other, oc.frame.origin, oaxis)
+                                    != ref_sense
+                                {
+                                    continue;
+                                }
+                                let shares_name = face.names.iter().any(|n| {
+                                    ref_names.contains(&(n.feature.as_str(), n.face.as_str()))
+                                });
+                                if shares_name {
+                                    ids.push(other);
+                                    queue.push_back(other);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(ids)
+        }
+        _ => Err(format!("{name}: unsupported face target").into()),
+    }
+}
+
+pub(super) fn cylinder_outward_sense(b: &Brep, fid: FaceId, origin: Vec3, axis: Vec3) -> bool {
+    if let Some(&(p, n_out)) = measure::face_samples(b, fid, 1).first() {
+        let q = p - origin;
+        let radial = q - axis * q.dot(axis);
+        if radial.norm() > 1e-12 {
+            return n_out.dot(radial) >= 0.0;
+        }
+    }
+    !b.face(fid).reversed
 }
 
 pub(super) fn resolve_unique_faces(
@@ -347,18 +464,50 @@ pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> StepResu
     };
     if let EdgeSet::Faces { first, second, .. } = set {
         for (feature, role) in first.0.iter().chain(&second.0) {
-            if let Some(key) = role.strip_prefix("label.")
-                && b.face_ids()
-                    .filter(|&id| {
-                        b.face(id)
-                            .names
+            if let Some(key) = role.strip_prefix("label.") {
+                let matching: Vec<FaceId> =
+                    b.face_ids()
+                        .filter(|&id| {
+                            b.face(id).names.iter().any(|n| {
+                                n.feature == *feature && key.split('|').any(|k| n.face == k)
+                            })
+                        })
+                        .collect();
+                let valid = match matching.len() {
+                    0 => false,
+                    1 => true,
+                    _ => {
+                        // Allow seam-split non-planar (e.g. revolved cylindrical/conical)
+                        // faces that form a single edge-connected surface, while keeping
+                        // planar walls split by a later cut rejected as ambiguous.
+                        let all_curved = matching
                             .iter()
-                            .any(|n| n.feature == *feature && n.face == key)
-                    })
-                    .count()
-                    != 1
-            {
-                return Err(format!("missing or ambiguous side of {feature}").into());
+                            .all(|&id| !matches!(b.face(id).surface, Surface::Plane(_)));
+                        if !all_curved {
+                            false
+                        } else {
+                            let set_ids: BTreeSet<FaceId> = matching.iter().copied().collect();
+                            let mut seen = BTreeSet::from([matching[0]]);
+                            let mut q = std::collections::VecDeque::from([matching[0]]);
+                            while let Some(cur) = q.pop_front() {
+                                for &lp in &b.face(cur).loops {
+                                    for &co in &b.lp(lp).coedges {
+                                        for &u in b.edge_uses(b.coedge(co).edge) {
+                                            let nb = b.coedge_face(u);
+                                            if set_ids.contains(&nb) && seen.insert(nb) {
+                                                q.push_back(nb);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            seen.len() == set_ids.len()
+                        }
+                    }
+                };
+                if !valid {
+                    return Err(format!("missing or ambiguous side of {feature}").into());
+                }
             }
         }
     }
@@ -387,7 +536,7 @@ pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> StepResu
                     }
                     match role.as_str() {
                         "" => true,
-                        "sides" | "walls" => !matches!(n.face.as_str(), "start" | "end"),
+                        "sides" | "wall" | "walls" => !matches!(n.face.as_str(), "start" | "end"),
                         "start" | "end" => n.face == *role,
                         "top" => {
                             orientation == Some("top") || (orientation.is_none() && n.face == "end")
@@ -396,7 +545,7 @@ pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> StepResu
                             orientation == Some("bottom")
                                 || (orientation.is_none() && n.face == "start")
                         }
-                        r if r.starts_with("label.") => n.face == r[6..],
+                        r if r.starts_with("label.") => r[6..].split('|').any(|k| n.face == k),
                         r => orientation == Some(r),
                     }
                 })

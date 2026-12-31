@@ -239,7 +239,7 @@ fn convex_inset(lp: &Loop, distance: f64) -> Option<Region> {
         points.push(a);
     }
     let n = points.len();
-    if !(3..=1024).contains(&n)
+    if !(3..=8192).contains(&n)
         || (0..n).any(|i| {
             let a = points[i];
             let b = points[(i + 1) % n];
@@ -265,7 +265,7 @@ fn convex_inset(lp: &Loop, distance: f64) -> Option<Region> {
         }
         points = clipped;
     }
-    polygon(&points, &[]).ok()
+    plain_loop(&points).ok()
 }
 
 // A concave tangent fillet vanishes once its parallel reaches the
@@ -672,6 +672,21 @@ fn spread_region(
     Ok(())
 }
 
+fn plain_loop(pts: &[V]) -> R<Region> {
+    let n = pts.len();
+    if !(3..=8192).contains(&n) {
+        return Err(Error::model("invalid number of vertices"));
+    }
+    outline(
+        (0..n)
+            .map(|i| Geom::Line {
+                a: pts[i],
+                b: pts[(i + 1) % n],
+            })
+            .collect(),
+    )
+}
+
 fn stroke_polyline(pts: &[V], w: f64) -> R<Region> {
     if pts.len() < 2 {
         return Err(Error::model("empty stroke"));
@@ -785,12 +800,12 @@ fn stroke_polyline(pts: &[V], w: f64) -> R<Region> {
         let inner_ok = preserves_edges(&inner) && signed_area(&inner) * orig_area > 0.0;
         if outer_ok {
             if inner_ok
-                && let (Ok(out_r), Ok(in_r)) = (polygon(&outer, &[]), polygon(&inner, &[]))
+                && let (Ok(out_r), Ok(in_r)) = (plain_loop(&outer), plain_loop(&inner))
                 && let Ok(ring) = combine(out_r, in_r, Bool::Cut)
                 && !ring.loops.is_empty()
             {
                 return Ok(ring);
-            } else if !inner_ok && let Ok(solid_out) = polygon(&outer, &[]) {
+            } else if !inner_ok && let Ok(solid_out) = plain_loop(&outer) {
                 // Inward offset collapsed/inverted (stroke width >= interior clearance):
                 // the stroke fills the entire interior without carving a phantom hole.
                 return Ok(solid_out);
@@ -833,7 +848,7 @@ fn stroke_polyline(pts: &[V], w: f64) -> R<Region> {
     let mut poly = Vec::with_capacity(2 * reduced.len());
     poly.extend_from_slice(&right);
     poly.extend(left.into_iter().rev());
-    match polygon(&poly, &[]) {
+    match plain_loop(&poly) {
         Ok(region) => Ok(region),
         Err(_) => {
             // Self-crossing open polyline (e.g. a figure-4): union each mitered segment quad
@@ -883,62 +898,257 @@ fn offset_geom(edge: &Geom, signed_h: f64) -> R<Geom> {
     }
 }
 
-/// Join a sequence of offset primitives on one side of a stroke, mitering consecutive lines
+/// Exact signed area of a closed loop of line and circular-arc primitives via Green's theorem.
+fn geom_loop_signed_area(segs: &[Geom]) -> f64 {
+    let mut area = 0.0;
+    for g in segs {
+        let a = g.start();
+        let b = g.end();
+        area += 0.5 * (a.x * b.y - b.x * a.y);
+        if let Geom::Arc { r, sweep, .. } = *g {
+            area += 0.5 * r * r * (sweep - sweep.sin());
+        }
+    }
+    area
+}
+
+/// Join a sequence of tagged offset primitives on one side of a stroke, mitering consecutive lines
 /// (within miter limit 4*h) and connecting line/arc or arc/arc gaps with short bevel chords.
-fn join_offset_side(mut segs: Vec<Geom>, h: f64) -> Option<Vec<Geom>> {
-    let mut out = Vec::with_capacity(segs.len() * 2);
+/// When `closed` is true, joins cyclically including the `n - 1 -> 0` closing joint.
+fn join_offset_side_tagged(
+    mut segs: Vec<(Geom, Option<String>)>,
+    h: f64,
+    closed: bool,
+) -> Option<Vec<(Geom, Option<String>)>> {
     let n = segs.len();
-    for i in 0..n {
-        if i + 1 < n {
-            let end = segs[i].end();
-            let start = segs[i + 1].start();
-            let gap = end.dist(start);
-            if gap <= 1e-6 {
-                if let Geom::Line { b, .. } = &mut segs[i] {
-                    *b = start;
-                } else if let Geom::Line { a, .. } = &mut segs[i + 1] {
-                    *a = end;
-                }
-                out.push(segs[i].clone());
-                continue;
+    if n == 0 {
+        return None;
+    }
+    let joint_count = if closed { n } else { n.saturating_sub(1) };
+    let mut bridges: Vec<Option<Geom>> = vec![None; n];
+    for i in 0..joint_count {
+        let next = (i + 1) % n;
+        let end = segs[i].0.end();
+        let start = segs[next].0.start();
+        let gap = end.dist(start);
+        if gap <= 1e-6 {
+            if let Geom::Line { b, .. } = &mut segs[i].0 {
+                *b = start;
+            } else if let Geom::Line { a, .. } = &mut segs[next].0 {
+                *a = end;
             }
-            if let (Geom::Line { a: a0, b: b0 }, Geom::Line { a: a1, b: b1 }) =
-                (segs[i].clone(), segs[i + 1].clone())
-            {
-                let d0 = b0 - a0;
-                let d1 = b1 - a1;
-                let denom = d0.cross(d1);
-                if denom.abs() > 1e-12 * d0.norm() * d1.norm() {
-                    let t = (a1 - a0).cross(d1) / denom;
-                    let meet = a0 + d0 * t;
-                    if meet.dist(b0) <= 4.0 * h + 1e-6
-                        && (meet - a0).dot(d0) > springrep::tol::LINEAR * d0.norm()
-                        && (b1 - meet).dot(d1) > springrep::tol::LINEAR * d1.norm()
-                    {
-                        segs[i] = Geom::Line { a: a0, b: meet };
-                        segs[i + 1] = Geom::Line { a: meet, b: b1 };
-                        out.push(segs[i].clone());
-                        continue;
-                    }
+            continue;
+        }
+        if let (Geom::Line { a: a0, b: b0 }, Geom::Line { a: a1, b: b1 }) =
+            (segs[i].0.clone(), segs[next].0.clone())
+        {
+            let d0 = b0 - a0;
+            let d1 = b1 - a1;
+            let denom = d0.cross(d1);
+            if denom.abs() > 1e-12 * d0.norm() * d1.norm() {
+                let t = (a1 - a0).cross(d1) / denom;
+                let meet = a0 + d0 * t;
+                if meet.dist(b0) <= 4.0 * h + 1e-6
+                    && (meet - a0).dot(d0) > springrep::tol::LINEAR * d0.norm()
+                    && (b1 - meet).dot(d1) > springrep::tol::LINEAR * d1.norm()
+                {
+                    segs[i].0 = Geom::Line { a: a0, b: meet };
+                    segs[next].0 = Geom::Line { a: meet, b: b1 };
+                    continue;
                 }
-                return None;
-            }
-            // Line/arc or arc/arc offset transition: connect the offset endpoints directly when
-            // they are reasonably close (avoiding wild jumps on sharp reversals).
-            if gap <= 2.0 * h + 1e-6 {
-                out.push(segs[i].clone());
-                out.push(Geom::Line { a: end, b: start });
-                continue;
             }
             return None;
         }
-        out.push(segs[i].clone());
+        if gap <= 2.0 * h + 1e-6 {
+            bridges[i] = Some(Geom::Line { a: end, b: start });
+            continue;
+        }
+        return None;
+    }
+    let mut out = Vec::with_capacity(n * 2);
+    for (seg, bridge) in segs.into_iter().zip(bridges) {
+        out.push(seg);
+        if let Some(b) = bridge {
+            out.push((b, None));
+        }
     }
     Some(out)
 }
 
-/// Build a flat butt-capped, miter-joined constant-width strip along an open chain of line/arc
-/// edges, falling back to unioning per-segment mitered strips when the chain self-crosses
+fn stroke_chain_tagged(raw_tagged: &[(Geom, Option<String>)], w: f64) -> R<Region> {
+    if raw_tagged.is_empty() {
+        return Err(Error::model("empty stroke"));
+    }
+    if raw_tagged.iter().all(|(_, t)| t.is_none()) {
+        let edges: Vec<Geom> = raw_tagged.iter().map(|(g, _)| g.clone()).collect();
+        return stroke_chain(&edges, w);
+    }
+    // Coalesce sub-`tol::LINEAR` line micro-chords (which `flatten_bspline_to_lines` can emit
+    // down to `1e-9 mm`) so `offset_geom` never aborts with `"degenerate stroke"`.
+    let mut cleaned: Vec<(Geom, Option<String>)> = Vec::with_capacity(raw_tagged.len());
+    for (g, t) in raw_tagged {
+        if let Geom::Line { a, b } = *g
+            && a.dist(b) <= springrep::tol::LINEAR
+        {
+            if let Some((Geom::Line { b: prev_b, .. }, _)) = cleaned.last_mut()
+                && prev_b.dist(a) <= springrep::tol::LINEAR
+            {
+                *prev_b = b;
+            }
+            continue;
+        }
+        if let Geom::Line { a, b } = *g
+            && let Some(prev_end) = cleaned.last().map(|(pg, _)| pg.end())
+            && prev_end.dist(a) <= springrep::tol::LINEAR
+            && prev_end.dist(b) > springrep::tol::LINEAR
+        {
+            cleaned.push((Geom::Line { a: prev_end, b }, t.clone()));
+            continue;
+        }
+        cleaned.push((g.clone(), t.clone()));
+    }
+    if cleaned.is_empty() {
+        let edges: Vec<Geom> = raw_tagged.iter().map(|(g, _)| g.clone()).collect();
+        return stroke_chain(&edges, w);
+    }
+    let tagged = cleaned.as_slice();
+    let h = w / 2.;
+    let n = tagged.len();
+    let closed = tagged[0].0.start().dist(tagged[n - 1].0.end()) <= springrep::tol::LINEAR;
+    let right_raw: Vec<(Geom, Option<String>)> = tagged
+        .iter()
+        .map(|(g, t)| Ok((offset_geom(g, -h)?, t.as_ref().map(|s| format!("{s}r__")))))
+        .collect::<R<_>>()?;
+    let left_raw: Vec<(Geom, Option<String>)> = tagged
+        .iter()
+        .map(|(g, t)| Ok((offset_geom(g, h)?, t.as_ref().map(|s| format!("{s}l__")))))
+        .collect::<R<_>>()?;
+    let plain_edges: Vec<Geom> = tagged.iter().map(|(g, _)| g.clone()).collect();
+    if closed {
+        if let (Some(right), Some(left)) = (
+            join_offset_side_tagged(right_raw, h, true),
+            join_offset_side_tagged(left_raw, h, true),
+        ) {
+            let orig_area = geom_loop_signed_area(&plain_edges);
+            let r_geoms: Vec<Geom> = right.iter().map(|(g, _)| g.clone()).collect();
+            let l_geoms: Vec<Geom> = left.iter().map(|(g, _)| g.clone()).collect();
+            let r_area = geom_loop_signed_area(&r_geoms);
+            let l_area = geom_loop_signed_area(&l_geoms);
+            let (outer_segs, inner_segs, outer_area, inner_area) = if r_area.abs() >= l_area.abs() {
+                (right, left, r_area, l_area)
+            } else {
+                (left, right, l_area, r_area)
+            };
+            if outer_area * orig_area > 0.0
+                && let Ok(out_r) = checked_outline_tagged(outer_segs, || None)
+            {
+                if inner_area * orig_area > 0.0
+                    && let Ok(in_r) = checked_outline_tagged(inner_segs, || None)
+                    && let Ok(ring) = combine(out_r.clone(), in_r, Bool::Cut)
+                    && !ring.loops.is_empty()
+                {
+                    return Ok(ring);
+                }
+                if inner_area * orig_area <= 0.0 {
+                    return Ok(out_r);
+                }
+            }
+        }
+    } else if let (Some(right), Some(left)) = (
+        join_offset_side_tagged(right_raw.clone(), h, false),
+        join_offset_side_tagged(left_raw.clone(), h, false),
+    ) {
+        let mut contour = Vec::with_capacity(right.len() + left.len() + 2);
+        contour.extend_from_slice(&right);
+        let r_end = right[right.len() - 1].0.end();
+        let l_end = left[left.len() - 1].0.end();
+        if r_end.dist(l_end) > springrep::tol::LINEAR {
+            contour.push((Geom::Line { a: r_end, b: l_end }, None));
+        }
+        for (g, t) in left.into_iter().rev() {
+            contour.push((g.reversed(), t));
+        }
+        let l_start = contour[contour.len() - 1].0.end();
+        let r_start = contour[0].0.start();
+        if l_start.dist(r_start) > springrep::tol::LINEAR {
+            contour.push((
+                Geom::Line {
+                    a: l_start,
+                    b: r_start,
+                },
+                None,
+            ));
+        }
+        if let Ok(region) = checked_outline_tagged(contour, || None) {
+            return Ok(region);
+        }
+    }
+    stroke_chain(&plain_edges, w)
+}
+
+/// Join a sequence of offset primitives on one side of a stroke, mitering consecutive lines
+/// (within miter limit 4*h) and connecting line/arc or arc/arc gaps with short bevel chords.
+/// When `closed` is true, joins cyclically including the `n - 1 -> 0` closing joint.
+fn join_offset_side(mut segs: Vec<Geom>, h: f64, closed: bool) -> Option<Vec<Geom>> {
+    let n = segs.len();
+    if n == 0 {
+        return None;
+    }
+    let joint_count = if closed { n } else { n.saturating_sub(1) };
+    let mut bridges: Vec<Option<Geom>> = vec![None; n];
+    for i in 0..joint_count {
+        let next = (i + 1) % n;
+        let end = segs[i].end();
+        let start = segs[next].start();
+        let gap = end.dist(start);
+        if gap <= 1e-6 {
+            if let Geom::Line { b, .. } = &mut segs[i] {
+                *b = start;
+            } else if let Geom::Line { a, .. } = &mut segs[next] {
+                *a = end;
+            }
+            continue;
+        }
+        if let (Geom::Line { a: a0, b: b0 }, Geom::Line { a: a1, b: b1 }) =
+            (segs[i].clone(), segs[next].clone())
+        {
+            let d0 = b0 - a0;
+            let d1 = b1 - a1;
+            let denom = d0.cross(d1);
+            if denom.abs() > 1e-12 * d0.norm() * d1.norm() {
+                let t = (a1 - a0).cross(d1) / denom;
+                let meet = a0 + d0 * t;
+                if meet.dist(b0) <= 4.0 * h + 1e-6
+                    && (meet - a0).dot(d0) > springrep::tol::LINEAR * d0.norm()
+                    && (b1 - meet).dot(d1) > springrep::tol::LINEAR * d1.norm()
+                {
+                    segs[i] = Geom::Line { a: a0, b: meet };
+                    segs[next] = Geom::Line { a: meet, b: b1 };
+                    continue;
+                }
+            }
+            return None;
+        }
+        // Line/arc or arc/arc offset transition: connect the offset endpoints directly when
+        // they are reasonably close (avoiding wild jumps on sharp reversals).
+        if gap <= 2.0 * h + 1e-6 {
+            bridges[i] = Some(Geom::Line { a: end, b: start });
+            continue;
+        }
+        return None;
+    }
+    let mut out = Vec::with_capacity(n * 2);
+    for (seg, bridge) in segs.into_iter().zip(bridges) {
+        out.push(seg);
+        if let Some(b) = bridge {
+            out.push(b);
+        }
+    }
+    Some(out)
+}
+
+/// Build a flat butt-capped, miter-joined constant-width strip along an open or closed chain of
+/// line/arc edges, falling back to unioning per-segment mitered strips when the chain self-crosses
 /// (e.g. letterforms like `R` or `6`).
 fn stroke_chain(edges: &[Geom], w: f64) -> R<Region> {
     if edges.is_empty() {
@@ -954,12 +1164,44 @@ fn stroke_chain(edges: &[Geom], w: f64) -> R<Region> {
     }
     let h = w / 2.;
     let closed = edges[0].start().dist(edges[edges.len() - 1].end()) <= springrep::tol::LINEAR;
-    if !closed {
+    if closed {
         let right_raw: Vec<Geom> = edges.iter().map(|g| offset_geom(g, -h)).collect::<R<_>>()?;
         let left_raw: Vec<Geom> = edges.iter().map(|g| offset_geom(g, h)).collect::<R<_>>()?;
         if let (Some(right), Some(left)) = (
-            join_offset_side(right_raw.clone(), h),
-            join_offset_side(left_raw.clone(), h),
+            join_offset_side(right_raw, h, true),
+            join_offset_side(left_raw, h, true),
+        ) {
+            let orig_area = geom_loop_signed_area(edges);
+            let r_area = geom_loop_signed_area(&right);
+            let l_area = geom_loop_signed_area(&left);
+            let (outer_segs, inner_segs, outer_area, inner_area) = if r_area.abs() >= l_area.abs() {
+                (right, left, r_area, l_area)
+            } else {
+                (left, right, l_area, r_area)
+            };
+            if outer_area * orig_area > 0.0
+                && let Ok(out_r) = outline(outer_segs)
+            {
+                if inner_area * orig_area > 0.0
+                    && let Ok(in_r) = outline(inner_segs)
+                    && let Ok(ring) = combine(out_r.clone(), in_r, Bool::Cut)
+                    && !ring.loops.is_empty()
+                {
+                    return Ok(ring);
+                }
+                if inner_area * orig_area <= 0.0 {
+                    // Inward offset collapsed/inverted (stroke width >= interior clearance):
+                    // the stroke fills the entire interior without carving a phantom hole.
+                    return Ok(out_r);
+                }
+            }
+        }
+    } else {
+        let right_raw: Vec<Geom> = edges.iter().map(|g| offset_geom(g, -h)).collect::<R<_>>()?;
+        let left_raw: Vec<Geom> = edges.iter().map(|g| offset_geom(g, h)).collect::<R<_>>()?;
+        if let (Some(right), Some(left)) = (
+            join_offset_side(right_raw.clone(), h, false),
+            join_offset_side(left_raw.clone(), h, false),
         ) {
             let mut contour = Vec::with_capacity(right.len() + left.len() + 2);
             contour.extend_from_slice(&right);
@@ -1218,6 +1460,7 @@ fn union(regions: Vec<Region>) -> R<Region> {
     }
 }
 const SIDE_TAG_PREFIX: &str = "__partup_side_";
+const SPLINE_RUN_TAG_PREFIX: &str = "__partup_spline_run_";
 
 struct SideTrack {
     next_id: std::cell::Cell<usize>,
@@ -1278,6 +1521,407 @@ fn retag_side(region: &mut Region, track: &SideTrack) {
     }
 }
 
+fn has_spline_tag(region: &Region) -> bool {
+    region
+        .segs()
+        .any(|s| s.names.iter().any(|n| n.starts_with(SPLINE_RUN_TAG_PREFIX)))
+}
+
+fn geom_closest_point(g: &Geom, p: V) -> (f64, V, f64) {
+    match g {
+        &Geom::Line { a, b } => {
+            let ab = b - a;
+            let len2 = ab.dot(ab);
+            if len2 <= 1e-24 {
+                return (p.dist(a), a, 0.0);
+            }
+            let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
+            let foot = a + ab * t;
+            (p.dist(foot), foot, t)
+        }
+        arc @ Geom::Arc { .. } => {
+            let t = arc.param(p).clamp(0.0, 1.0);
+            let foot = arc.at(t);
+            (p.dist(foot), foot, t)
+        }
+    }
+}
+
+fn trim_geom_end(g: &Geom, t: f64, p: V) -> Option<Geom> {
+    match *g {
+        Geom::Line { a, .. } => {
+            (a.dist(p) > springrep::tol::LINEAR).then_some(Geom::Line { a, b: p })
+        }
+        Geom::Arc { c, r, a0, sweep } => {
+            let ns = sweep * t;
+            (r * ns.abs() > springrep::tol::LINEAR).then_some(Geom::Arc {
+                c,
+                r,
+                a0,
+                sweep: ns,
+            })
+        }
+    }
+}
+
+fn trim_geom_start(g: &Geom, t: f64, p: V) -> Option<Geom> {
+    match *g {
+        Geom::Line { b, .. } => {
+            (p.dist(b) > springrep::tol::LINEAR).then_some(Geom::Line { a: p, b })
+        }
+        Geom::Arc { c, r, a0, sweep } => {
+            let rem = sweep * (1.0 - t);
+            (r * rem.abs() > springrep::tol::LINEAR).then_some(Geom::Arc {
+                c,
+                r,
+                a0: a0 + sweep * t,
+                sweep: rem,
+            })
+        }
+    }
+}
+
+/// Rolling-ball corner fillet fallback when at least one side of a sharp 2D corner belongs to a
+/// chord-flattened `SPLINE_RUN_TAG_PREFIX` spline run whose individual end chord is shorter than
+/// the fillet tangent setback.
+fn fillet_across_spline_run(shape: &mut Region, id_a: &str, id_b: &str, radius: f64) -> bool {
+    let mut found = None;
+    for (li, lp) in shape.loops.iter().enumerate() {
+        let n = lp.segs.len();
+        if n < 3 {
+            continue;
+        }
+        if let Some(ia) = (0..n)
+            .find(|&k| lp.segs[k].names.contains(id_a) && lp.segs[(k + 1) % n].names.contains(id_b))
+        {
+            found = Some((li, ia, (ia + 1) % n));
+            break;
+        }
+    }
+    let Some((li, idx_a, idx_b)) = found else {
+        return false;
+    };
+    let lp = &shape.loops[li];
+    let n = lp.segs.len();
+    let tag_a = lp.segs[idx_a]
+        .names
+        .iter()
+        .find(|s| s.starts_with(SPLINE_RUN_TAG_PREFIX))
+        .cloned();
+    let tag_b = lp.segs[idx_b]
+        .names
+        .iter()
+        .find(|s| s.starts_with(SPLINE_RUN_TAG_PREFIX))
+        .cloned();
+    if tag_a.is_none() && tag_b.is_none() {
+        return false;
+    }
+
+    let u = lp.segs[idx_a].geom.tangent(1.0);
+    let v = lp.segs[idx_b].geom.tangent(0.0);
+    let cross = u.cross(v);
+    if cross.abs() <= springrep::tol::TANGENT {
+        return false;
+    }
+    let side = cross.signum();
+
+    let mut chain_a = vec![idx_a];
+    if let Some(ref ta) = tag_a {
+        let mut cur = idx_a;
+        while chain_a.len() + 1 < n {
+            let prev = (cur + n - 1) % n;
+            if prev == idx_b || !lp.segs[prev].names.contains(ta) {
+                break;
+            }
+            chain_a.push(prev);
+            cur = prev;
+        }
+    }
+    let mut chain_b = vec![idx_b];
+    if let Some(ref tb) = tag_b {
+        let mut cur = idx_b;
+        while chain_a.len() + chain_b.len() < n {
+            let next = (cur + 1) % n;
+            if chain_a.contains(&next) || !lp.segs[next].names.contains(tb) {
+                break;
+            }
+            chain_b.push(next);
+            cur = next;
+        }
+    }
+
+    enum OffsetPiece {
+        Seg {
+            seg_idx: usize,
+            orig: Geom,
+            off: Geom,
+            t0: f64,
+            t1: f64,
+        },
+        Pivot {
+            seg_idx: usize,
+            pivot: V,
+            r: f64,
+            a0: f64,
+            sweep: f64,
+        },
+    }
+    impl OffsetPiece {
+        fn eval(&self, s: f64) -> (V, usize, V, f64) {
+            match *self {
+                Self::Seg {
+                    seg_idx,
+                    ref orig,
+                    ref off,
+                    t0,
+                    t1,
+                } => {
+                    let t = t0 + (t1 - t0) * s;
+                    (off.at(t), seg_idx, orig.at(t), t)
+                }
+                Self::Pivot {
+                    seg_idx,
+                    pivot,
+                    r,
+                    a0,
+                    sweep,
+                } => (pivot + polar(a0 + sweep * s) * r, seg_idx, pivot, 1.0),
+            }
+        }
+    }
+
+    let mut raw_b = Vec::with_capacity(chain_b.len());
+    for &ib in &chain_b {
+        let orig = lp.segs[ib].geom.clone();
+        let Ok(off) = offset_geom(&orig, side * radius) else {
+            return false;
+        };
+        raw_b.push((ib, orig, off, 0.0_f64, 1.0_f64));
+    }
+    let mut pivots: Vec<Option<(V, f64, f64)>> = vec![None; raw_b.len()];
+    for k in 0..raw_b.len().saturating_sub(1) {
+        if let (Geom::Line { a: a0, b: b0 }, Geom::Line { a: a1, b: b1 }) =
+            (raw_b[k].2.clone(), raw_b[k + 1].2.clone())
+        {
+            let d0 = b0 - a0;
+            let d1 = b1 - a1;
+            let denom = d0.cross(d1);
+            let scale = d0.norm() * d1.norm();
+            if denom * side > 1e-12 * scale {
+                let s0 = (a1 - a0).cross(d1) / denom;
+                let s1 = (a1 - a0).cross(d0) / denom;
+                if (-0.25..=1.25).contains(&s0) && (-0.25..=1.25).contains(&s1) {
+                    raw_b[k].4 = raw_b[k].4.min(s0.clamp(0.0, 1.0));
+                    raw_b[k + 1].3 = raw_b[k + 1].3.max(s1.clamp(0.0, 1.0));
+                }
+            } else if denom * side < -1e-12 * scale {
+                let pivot = raw_b[k].1.end();
+                let ang0 = angle(b0 - pivot);
+                let ang1 = angle(a1 - pivot);
+                let mut sw = (ang1 - ang0).rem_euclid(TAU);
+                if sw > PI {
+                    sw -= TAU;
+                }
+                if sw.abs() > 1e-9 && sw.abs() < PI * 0.5 {
+                    pivots[k] = Some((pivot, ang0, sw));
+                }
+            }
+        }
+    }
+    let mut pieces = Vec::with_capacity(raw_b.len() * 2);
+    for ((ib, orig, off, t0, t1), piv) in raw_b.into_iter().zip(pivots) {
+        if t1 > t0 + 1e-9 {
+            pieces.push(OffsetPiece::Seg {
+                seg_idx: ib,
+                orig,
+                off,
+                t0,
+                t1,
+            });
+        }
+        if let Some((pivot, a0, sweep)) = piv {
+            pieces.push(OffsetPiece::Pivot {
+                seg_idx: ib,
+                pivot,
+                r: radius,
+                a0,
+                sweep,
+            });
+        }
+    }
+    if pieces.is_empty() {
+        return false;
+    }
+
+    let signed_dist_a = |c: V| -> (f64, usize, V, f64) {
+        let mut best_u = f64::INFINITY;
+        let mut best = (
+            f64::NEG_INFINITY,
+            chain_a[0],
+            lp.segs[chain_a[0]].geom.end(),
+            1.0,
+        );
+        for &ia in &chain_a {
+            let (d, foot, t) = geom_closest_point(&lp.segs[ia].geom, c);
+            if d < best_u {
+                best_u = d;
+                let tan = lp.segs[ia].geom.tangent(t);
+                let lnorm = V::new(-tan.y, tan.x);
+                let sd = if (c - foot).dot(lnorm) * side >= 0.0 {
+                    d
+                } else {
+                    -d
+                };
+                best = (sd, ia, foot, t);
+            }
+        }
+        best
+    };
+
+    let mut bracket = None;
+    const STEPS: usize = 16;
+    for (pi, piece) in pieces.iter().enumerate() {
+        let (c0, _, _, _) = piece.eval(0.0);
+        let mut prev_s = 0.0;
+        let mut prev_f = signed_dist_a(c0).0 - radius;
+        for step in 1..=STEPS {
+            let s = step as f64 / STEPS as f64;
+            let (c, _, _, _) = piece.eval(s);
+            let f = signed_dist_a(c).0 - radius;
+            if prev_f <= 0.0 && f >= 0.0 {
+                bracket = Some((pi, prev_s, s));
+                break;
+            }
+            prev_s = s;
+            prev_f = f;
+        }
+        if bracket.is_some() {
+            break;
+        }
+    }
+    let Some((pi, mut lo, mut hi)) = bracket else {
+        return false;
+    };
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        let (c, _, _, _) = pieces[pi].eval(mid);
+        if signed_dist_a(c).0 - radius <= 0.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let s_star = 0.5 * (lo + hi);
+    let (c, idx_b_hit, p_b, t_b) = pieces[pi].eval(s_star);
+    let (sd_a, idx_a_hit, p_a, t_a) = signed_dist_a(c);
+    if (sd_a - radius).abs() > 1e-5 * radius.max(1.0) {
+        return false;
+    }
+
+    let last_a = *chain_a.last().unwrap();
+    let last_b = *chain_b.last().unwrap();
+    if idx_a_hit == last_a && p_a.dist(lp.segs[idx_a_hit].geom.start()) <= springrep::tol::LINEAR {
+        return false;
+    }
+    if idx_b_hit == last_b && p_b.dist(lp.segs[idx_b_hit].geom.end()) <= springrep::tol::LINEAR {
+        return false;
+    }
+
+    let a0 = angle(p_a - c);
+    let a1 = angle(p_b - c);
+    let sweep = if side > 0.0 {
+        (a1 - a0).rem_euclid(TAU)
+    } else {
+        -((a0 - a1).rem_euclid(TAU))
+    };
+    if !(1e-7..(PI - 1e-7)).contains(&sweep.abs()) {
+        return false;
+    }
+
+    let trimmed_a = trim_geom_end(&lp.segs[idx_a_hit].geom, t_a, p_a).map(|geom| Seg {
+        geom,
+        names: lp.segs[idx_a_hit].names.clone(),
+    });
+    let trimmed_b = trim_geom_start(&lp.segs[idx_b_hit].geom, t_b, p_b).map(|geom| Seg {
+        geom,
+        names: lp.segs[idx_b_hit].names.clone(),
+    });
+    let fillet_seg = Seg {
+        geom: Geom::Arc {
+            c,
+            r: radius,
+            a0,
+            sweep,
+        },
+        names: BTreeSet::new(),
+    };
+
+    let mut replaced = vec![false; n];
+    let mut cur = idx_a_hit;
+    loop {
+        replaced[cur] = true;
+        if cur == idx_b_hit {
+            break;
+        }
+        cur = (cur + 1) % n;
+    }
+
+    let mut new_segs = Vec::with_capacity(n + 3);
+    let mut inserted = false;
+    for (k, &is_replaced) in replaced.iter().enumerate() {
+        if is_replaced {
+            if k == idx_a_hit {
+                if let Some(sa) = trimmed_a.clone() {
+                    new_segs.push(sa);
+                }
+                new_segs.push(fillet_seg.clone());
+                if let Some(sb) = trimmed_b.clone() {
+                    new_segs.push(sb);
+                }
+                inserted = true;
+            }
+        } else {
+            new_segs.push(lp.segs[k].clone());
+        }
+    }
+    if !inserted || new_segs.len() < 3 {
+        return false;
+    }
+
+    let mut candidate = shape.clone();
+    candidate.loops[li].segs = new_segs;
+    if candidate.check_simple().is_err() {
+        return false;
+    }
+    *shape = candidate;
+    true
+}
+
+fn retag_spline(region: &mut Region, seq: &std::cell::Cell<usize>) {
+    let mut map = BTreeMap::<String, String>::new();
+    for lp in &mut region.loops {
+        for s in &mut lp.segs {
+            let old: Vec<String> = s
+                .names
+                .iter()
+                .filter(|n| n.starts_with(SPLINE_RUN_TAG_PREFIX))
+                .cloned()
+                .collect();
+            if !old.is_empty() {
+                s.names.retain(|n| !n.starts_with(SPLINE_RUN_TAG_PREFIX));
+                for k in old {
+                    let fresh = map.entry(k).or_insert_with(|| {
+                        let id = seq.get();
+                        seq.set(id + 1);
+                        format!("{SPLINE_RUN_TAG_PREFIX}{id}__")
+                    });
+                    s.names.insert(fresh.clone());
+                }
+            }
+        }
+    }
+}
+
 fn profile_inputs<'a>(p: &'a Profile, used: &mut BTreeSet<&'a str>) {
     match p {
         Profile::Reference(name) => {
@@ -1304,11 +1948,17 @@ struct SketchEval<'a> {
     env: &'a Env,
     formulas: &'a super::Formulas<'a>,
     budget: &'a std::cell::Cell<usize>,
+    spline_seq: &'a std::cell::Cell<usize>,
     names: BTreeMap<String, Region>,
     side_track: Option<&'a SideTrack>,
     svg_files: &'a BTreeMap<String, String>,
 }
 impl SketchEval<'_> {
+    fn fresh_spline_tag(&self) -> String {
+        let id = self.spline_seq.get();
+        self.spline_seq.set(id + 1);
+        format!("{SPLINE_RUN_TAG_PREFIX}{id}__")
+    }
     fn p(&self, c: &[Expr; 2]) -> R<V> {
         Ok(V::new(length(&c[0], self.env)?, length(&c[1], self.env)?))
     }
@@ -1427,6 +2077,7 @@ impl SketchEval<'_> {
         curve: &springrep::geom::BSpline,
         start_pt: V,
         end_pt: V,
+        tag: Option<&str>,
         out: &mut Vec<(Geom, Option<String>)>,
     ) {
         let (u0, u1) = curve.domain();
@@ -1453,7 +2104,12 @@ impl SketchEval<'_> {
             }
         };
 
-        const MAX_DEPTH: usize = 7;
+        let spans = breaks.len().saturating_sub(1).max(1);
+        let max_depth = if spans <= 8 {
+            7
+        } else {
+            (1024 / spans).max(4).ilog2().min(7) as usize
+        };
         const CHORD_TOL: f64 = 5e-4;
         const MAX_TURN_COS: f64 = 0.9945; // ~6 degrees
 
@@ -1473,6 +2129,7 @@ impl SketchEval<'_> {
             (a, pa): (f64, V),
             (b, pb): (f64, V),
             depth: usize,
+            max_depth: usize,
             pts: &mut Vec<V>,
         ) {
             let chord = pb - pa;
@@ -1500,9 +2157,9 @@ impl SketchEval<'_> {
                 }
                 _ => true,
             };
-            if depth < MAX_DEPTH && (dist > CHORD_TOL || !turn_ok) {
-                subdivide(eval2, tan2, (a, pa), (mid_u, pm), depth + 1, pts);
-                subdivide(eval2, tan2, (mid_u, pm), (b, pb), depth + 1, pts);
+            if depth < max_depth && (dist > CHORD_TOL || !turn_ok) {
+                subdivide(eval2, tan2, (a, pa), (mid_u, pm), depth + 1, max_depth, pts);
+                subdivide(eval2, tan2, (mid_u, pm), (b, pb), depth + 1, max_depth, pts);
             } else {
                 pts.push(pb);
             }
@@ -1518,7 +2175,7 @@ impl SketchEval<'_> {
             } else {
                 eval2(b)
             };
-            subdivide(&eval2, &tan2, (a, pa), (b, pb), 0, &mut pts);
+            subdivide(&eval2, &tan2, (a, pa), (b, pb), 0, max_depth, &mut pts);
         }
         if let Some(last) = pts.last_mut() {
             *last = end_pt;
@@ -1526,7 +2183,7 @@ impl SketchEval<'_> {
         let mut cursor = start_pt;
         for q in pts.into_iter().skip(1) {
             if cursor.dist(q) > 1e-9 {
-                out.push((Geom::Line { a: cursor, b: q }, None));
+                out.push((Geom::Line { a: cursor, b: q }, tag.map(str::to_owned)));
                 cursor = q;
             }
         }
@@ -1541,7 +2198,7 @@ impl SketchEval<'_> {
                         a: start_pt,
                         b: end_pt,
                     },
-                    None,
+                    tag.map(str::to_owned),
                 ));
             }
         }
@@ -1551,6 +2208,7 @@ impl SketchEval<'_> {
         &self,
         start: &[Expr; 2],
         steps: &[Step],
+        width: Option<&Expr>,
         depth: usize,
     ) -> R<Region> {
         let centripetal = true;
@@ -1605,6 +2263,53 @@ impl SketchEval<'_> {
             });
         }
         let explicitly_closed = last_target.is_some_and(|t| t.dist(first) <= 1e-8);
+        if let Some(w_expr) = width {
+            let w = self.positive(w_expr)?;
+            let is_closed = explicitly_closed || p.dist(first) <= 1e-9;
+            if !is_closed
+                && (runs.first().is_some_and(|r| r.smooth_start)
+                    || runs.last().is_some_and(|r| r.smooth_end))
+            {
+                return Err(Error::model(
+                    "smooth endpoint needs a line or arc neighbour",
+                ));
+            }
+            let mut tagged = Vec::new();
+            for (i, run) in runs.iter().enumerate() {
+                if let Some(a) = &run.arc {
+                    tagged.push((
+                        Geom::Arc {
+                            c: V::new(a.center[0], a.center[1]),
+                            r: a.radius,
+                            a0: a.start,
+                            sweep: a.sweep,
+                        },
+                        None,
+                    ));
+                } else if let [a, b] = run.points.as_slice() {
+                    tagged.push((
+                        Geom::Line {
+                            a: V::new(a[0], a[1]),
+                            b: V::new(b[0], b[1]),
+                        },
+                        None,
+                    ));
+                } else {
+                    let curve = crate::step::smooth::interpolate_runs(&runs, i)?;
+                    let p0 = run.points[0];
+                    let p1 = *run.points.last().unwrap();
+                    let spline_tag = self.fresh_spline_tag();
+                    Self::flatten_bspline_to_lines(
+                        &curve,
+                        V::new(p0[0], p0[1]),
+                        V::new(p1[0], p1[1]),
+                        Some(&spline_tag),
+                        &mut tagged,
+                    );
+                }
+            }
+            return stroke_chain_tagged(&tagged, w);
+        }
         if p.dist(first) > if explicitly_closed { 1e-7 } else { 1e-9 } {
             runs.push(crate::ir::PathRun {
                 points: vec![array(p), array(first)],
@@ -1618,8 +2323,9 @@ impl SketchEval<'_> {
                 "single-spline loop requires a periodic curve, but spline(samples) uses open interpolation even when its endpoints coincide. Use separate segments to specify the intended outline",
             ));
         }
-        // Preserve original source step indices on exact line/arc steps while leaving
-        // multi-chord spline approximations untagged so `seg[k]` never shifts onto a spline chord.
+        // Preserve original source step indices on exact line/arc steps while tagging
+        // multi-chord spline approximations with an internal non-numeric prefix so
+        // `seg[k]` never shifts onto a spline chord and `round(...)` skips smooth interior chords.
         let mut edges: Vec<(Geom, Option<String>)> = Vec::new();
         for (i, run) in runs.iter().enumerate() {
             if let Some(a) = &run.arc {
@@ -1644,10 +2350,12 @@ impl SketchEval<'_> {
                 let curve = crate::step::smooth::interpolate_runs(&runs, i)?;
                 let p0 = run.points[0];
                 let p1 = *run.points.last().unwrap();
+                let spline_tag = self.fresh_spline_tag();
                 Self::flatten_bspline_to_lines(
                     &curve,
                     V::new(p0[0], p0[1]),
                     V::new(p1[0], p1[1]),
+                    Some(&spline_tag),
                     &mut edges,
                 );
             }
@@ -1694,8 +2402,8 @@ impl SketchEval<'_> {
                         last = q;
                     }
                     if !collinear {
-                        if allow_curved_splines && width.is_none() {
-                            return self.path_with_curved_splines(start, steps, depth);
+                        if allow_curved_splines {
+                            return self.path_with_curved_splines(start, steps, width, depth);
                         }
                         return Err(Error::model(
                             "nonlinear spline paths need a standalone outline",
@@ -1704,8 +2412,8 @@ impl SketchEval<'_> {
                     (Geom::Line { a: p, b: end }, Some(end))
                 }
                 Step::Spline(..) => {
-                    if allow_curved_splines && width.is_none() {
-                        return self.path_with_curved_splines(start, steps, depth);
+                    if allow_curved_splines {
+                        return self.path_with_curved_splines(start, steps, width, depth);
                     }
                     return Err(Error::model("smooth splines need a standalone outline"));
                 }
@@ -1785,12 +2493,18 @@ impl SketchEval<'_> {
                 }
             }
         }
-        if copies.len() > 1
-            && let Some(track) = self.side_track
-            && has_side_tag(&r)
-        {
-            for copy in copies.iter_mut().skip(1) {
-                retag_side(copy, track);
+        if copies.len() > 1 {
+            if let Some(track) = self.side_track
+                && has_side_tag(&r)
+            {
+                for copy in copies.iter_mut().skip(1) {
+                    retag_side(copy, track);
+                }
+            }
+            if has_spline_tag(&r) {
+                for copy in copies.iter_mut().skip(1) {
+                    retag_spline(copy, self.spline_seq);
+                }
             }
         }
         union(copies)
@@ -1888,6 +2602,7 @@ impl SketchEval<'_> {
                     env: self.env,
                     formulas: self.formulas,
                     budget: self.budget,
+                    spline_seq: self.spline_seq,
                     names: self.names.clone(),
                     side_track: None,
                     svg_files: self.svg_files,
@@ -1947,8 +2662,28 @@ impl SketchEval<'_> {
         }
         let child = |p| self.region(p, depth + 1);
         match profile {
-            Profile::SplineRegion(_) => {
-                Err(Error::model("spline region requires a standalone outline"))
+            Profile::SplineRegion(samples) => {
+                let points = self.positions_at(samples, depth + 1)?;
+                if points.len() < 3 || points.windows(2).any(|w| w[0].dist(w[1]) < 1e-9) {
+                    return Err(Error::model(
+                        "spline region requires at least three samples without repeated neighbours",
+                    ));
+                }
+                let first = points[0];
+                let last = points[points.len() - 1];
+                if first.dist(last) <= 1e-9 {
+                    return Err(Error::model(
+                        "periodic spline region must not repeat its first point",
+                    ));
+                }
+                let raw: Vec<[f64; 2]> = points.iter().copied().map(array).collect();
+                let [a, b] = crate::step::smooth::periodic_centripetal(&raw)?;
+                let mid = points[points.len() / 2];
+                let spline_tag = self.fresh_spline_tag();
+                let mut edges = Vec::new();
+                Self::flatten_bspline_to_lines(&a, first, mid, Some(&spline_tag), &mut edges);
+                Self::flatten_bspline_to_lines(&b, mid, first, Some(&spline_tag), &mut edges);
+                checked_outline_tagged(edges, || None)
             }
             Profile::SculptGroup(_) => Err(Error::model(
                 "sculpt group cannot be used as a planar region",
@@ -2004,33 +2739,39 @@ impl SketchEval<'_> {
                     names: Default::default(),
                     formulas: self.formulas,
                     budget: self.budget,
+                    spline_seq: self.spline_seq,
                     side_track: None,
                     svg_files: self.svg_files,
                 }
                 .region(body, depth + 1)
             }
-            Profile::Gear {
-                teeth,
-                module,
-                backlash,
-                pressure,
-                turn,
-            } => {
-                let m = self.positive(module)?;
+            Profile::Gear(spec) => {
+                let m = self.positive(&spec.module)?;
                 gear(
-                    self.count(teeth)?,
+                    self.count(&spec.teeth)?,
                     m,
-                    backlash
+                    spec.backlash
                         .as_ref()
                         .map(|e| length(e, self.env))
                         .transpose()?
                         .unwrap_or(0.01 * m),
-                    pressure
+                    spec.pressure
                         .as_ref()
                         .map(|e| self.radians(e))
                         .transpose()?
                         .unwrap_or(20_f64.to_radians()),
-                    turn.as_ref()
+                    spec.turn
+                        .as_ref()
+                        .map(|e| self.radians(e))
+                        .transpose()?
+                        .unwrap_or(0.),
+                    spec.shift
+                        .as_ref()
+                        .map(|e| scalar(e, self.env))
+                        .transpose()?
+                        .unwrap_or(0.),
+                    spec.cone
+                        .as_ref()
                         .map(|e| self.radians(e))
                         .transpose()?
                         .unwrap_or(0.),
@@ -2063,6 +2804,9 @@ impl SketchEval<'_> {
                     .get(name)
                     .cloned()
                     .ok_or_else(|| Error::model(format!("unknown sketch region {name}")))?;
+                if has_spline_tag(&r) {
+                    retag_spline(&mut r, self.spline_seq);
+                }
                 if let Some(track) = self.side_track
                     && has_side_tag(&r)
                 {
@@ -2121,7 +2865,9 @@ impl SketchEval<'_> {
                     let n = lp.segs.len();
                     for (k, s) in lp.segs.iter_mut().enumerate() {
                         let id = format!("edge{i}_{k}");
-                        s.names.retain(|n| n.starts_with(SIDE_TAG_PREFIX));
+                        s.names.retain(|n| {
+                            n.starts_with(SIDE_TAG_PREFIX) || n.starts_with(SPLINE_RUN_TAG_PREFIX)
+                        });
                         s.names.insert(id);
                     }
                     if n > 1 {
@@ -2132,12 +2878,23 @@ impl SketchEval<'_> {
                             if u.cross(v).abs() <= springrep::tol::TANGENT && u.dot(v) > 0. {
                                 continue;
                             }
+                            let same_spline_run = lp.segs[k].names.iter().any(|tag| {
+                                tag.starts_with(SPLINE_RUN_TAG_PREFIX)
+                                    && lp.segs[next].names.contains(tag)
+                            });
+                            if same_spline_run && u.dot(v) > 0.9 {
+                                continue;
+                            }
                             pairs.push((format!("edge{i}_{k}"), format!("edge{i}_{next}")));
                         }
                     }
                 }
                 for (a, b) in pairs {
-                    shape.fillet(&a, &b, radius).map_err(error)?;
+                    if let Err(err) = shape.fillet(&a, &b, radius)
+                        && !fillet_across_spline_run(&mut shape, &a, &b, radius)
+                    {
+                        return Err(error(err));
+                    }
                 }
                 Ok(shape)
             }
@@ -2310,11 +3067,13 @@ pub(super) fn supported_section(
     svg_files: &BTreeMap<String, String>,
 ) -> R<Section> {
     let budget = std::cell::Cell::new(1024);
+    let spline_seq = std::cell::Cell::new(0);
     let mut ctx = SketchEval {
         support,
         profiles: &sketch.profiles,
         formulas,
         budget: &budget,
+        spline_seq: &spline_seq,
         env,
         names: BTreeMap::new(),
         side_track: None,
@@ -2572,6 +3331,7 @@ pub(super) fn centers(t: &Transform, env: &Env) -> R<Vec<[f64; 2]>> {
         names: Default::default(),
         formulas: &Default::default(),
         budget: &std::cell::Cell::new(0),
+        spline_seq: &std::cell::Cell::new(0),
         side_track: None,
         svg_files: &empty_svgs,
     };
@@ -2674,12 +3434,14 @@ pub(super) fn named_sides(
         return Err(Error::model("lost profile identity"));
     }
     let budget = std::cell::Cell::new(1024);
+    let spline_seq = std::cell::Cell::new(0);
     let track = SideTrack::new();
     let mut ctx = SketchEval {
         support,
         profiles: &sketch.profiles,
         formulas,
         budget: &budget,
+        spline_seq: &spline_seq,
         env,
         names: BTreeMap::new(),
         side_track: Some(&track),
@@ -2771,6 +3533,7 @@ fn boundary_index(
         profiles: &sketch.profiles,
         formulas,
         budget: &std::cell::Cell::new(1024),
+        spline_seq: &std::cell::Cell::new(0),
         env,
         names: BTreeMap::new(),
         side_track: None,

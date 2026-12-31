@@ -8,24 +8,34 @@ impl Reader<'_> {
         let mut group = vec![];
         loop {
             let role = if self.take(".") { self.ident()? } else { "" };
-            if role == "side" {
-                self.expect("(")?;
-                let profile = self.ident()?;
-                self.expect(".")?;
-                let member = self.ident()?;
-                let key = if matches!(member, "edge" | "seg") {
-                    self.expect("[")?;
+            if matches!(role, "side" | "wall") && self.take("(") {
+                let first = self.ident()?;
+                let spec = if matches!(first, "edge" | "seg") && self.take("[") {
                     let n = self.number()?;
-                    if n.fract() != 0. || n > 1023. {
+                    if n.fract() != 0. || !(0. ..=1023.).contains(&n) {
                         return Err(self.error("invalid side index"));
                     }
                     self.expect("]")?;
-                    format!("{member}.{n}")
+                    format!("side.{first}.{n}")
+                } else if self.take(".") {
+                    let member = self.ident()?;
+                    let key = if matches!(member, "edge" | "seg") {
+                        self.expect("[")?;
+                        let n = self.number()?;
+                        if n.fract() != 0. || !(0. ..=1023.).contains(&n) {
+                            return Err(self.error("invalid side index"));
+                        }
+                        self.expect("]")?;
+                        format!("{member}.{n}")
+                    } else {
+                        member.to_owned()
+                    };
+                    format!("side.{first}.{key}")
                 } else {
-                    member.to_owned()
+                    format!("side.{first}")
                 };
                 self.expect(")")?;
-                group.push((id, format!("side.{profile}.{key}")));
+                group.push((id, spec));
             } else {
                 if !matches!(
                     role,
@@ -37,6 +47,7 @@ impl Reader<'_> {
                         | "right"
                         | "front"
                         | "back"
+                        | "wall"
                         | "walls"
                         | "floor"
                         | "sides"
@@ -189,7 +200,7 @@ impl Reader<'_> {
         })
     }
     pub(super) fn face_target(&mut self) -> Result<FaceTargetExpr> {
-        let face = self.face_ref()?;
+        let mut face = self.face_ref()?;
         if face.role == "near" {
             self.expect("(")?;
             let point = self.triple()?;
@@ -198,8 +209,93 @@ impl Reader<'_> {
                 feature: face.feature,
                 point,
             })
+        } else if matches!(face.role.as_str(), "side" | "wall") && self.take("(") {
+            let first = self.ident()?;
+            let role = if matches!(first, "edge" | "seg") && self.take("[") {
+                let n = self.number()?;
+                if n.fract() != 0. || !(0. ..=1023.).contains(&n) {
+                    return Err(self.error("invalid side index"));
+                }
+                self.expect("]")?;
+                format!("side.{first}.{n}")
+            } else if self.take(".") {
+                let member = self.ident()?;
+                let key = if matches!(member, "edge" | "seg") {
+                    self.expect("[")?;
+                    let n = self.number()?;
+                    if n.fract() != 0. || !(0. ..=1023.).contains(&n) {
+                        return Err(self.error("invalid side index"));
+                    }
+                    self.expect("]")?;
+                    format!("{member}.{n}")
+                } else {
+                    member.to_owned()
+                };
+                format!("side.{first}.{key}")
+            } else {
+                format!("side.{first}")
+            };
+            self.expect(")")?;
+            face.role = role;
+            Ok(FaceTargetExpr::Named(face))
         } else {
             Ok(FaceTargetExpr::Named(face))
+        }
+    }
+    pub(super) fn wrap_target(&mut self) -> Result<WrapTargetExpr> {
+        let face = self.face_ref()?;
+        if face.role == "near" {
+            self.expect("(")?;
+            let point = self.triple()?;
+            self.expect(")")?;
+            Ok(WrapTargetExpr::Near {
+                feature: face.feature,
+                point,
+            })
+        } else if matches!(face.role.as_str(), "side" | "wall") && self.take("(") {
+            let first = self.ident()?;
+            if matches!(first, "edge" | "seg") && self.take("[") {
+                let n = self.number()?;
+                if n < 0. || n.fract() != 0. || n > 1023. {
+                    return Err(self.error("invalid side index"));
+                }
+                self.expect("]")?;
+                self.expect(")")?;
+                Ok(WrapTargetExpr::Side {
+                    feature: face.feature,
+                    profile: None,
+                    member: format!("{first}.{n}"),
+                })
+            } else if !self.take(".") {
+                self.expect(")")?;
+                Ok(WrapTargetExpr::Side {
+                    feature: face.feature,
+                    profile: None,
+                    member: first.to_owned(),
+                })
+            } else {
+                let profile = first.to_owned();
+                let member = self.ident()?;
+                let key = if matches!(member, "edge" | "seg") {
+                    self.expect("[")?;
+                    let n = self.number()?;
+                    if n < 0. || n.fract() != 0. || n > 1023. {
+                        return Err(self.error("invalid side index"));
+                    }
+                    self.expect("]")?;
+                    format!("{member}.{n}")
+                } else {
+                    member.to_owned()
+                };
+                self.expect(")")?;
+                Ok(WrapTargetExpr::Side {
+                    feature: face.feature,
+                    profile: Some(profile),
+                    member: key,
+                })
+            }
+        } else {
+            Ok(WrapTargetExpr::Named(face))
         }
     }
     pub(super) fn face_targets(&mut self) -> Result<Vec<FaceTargetExpr>> {
@@ -294,6 +390,13 @@ impl Reader<'_> {
                 let datum = self.ident()?.into();
                 self.expect("]")?;
                 RequirementKind::Position { within, datum }
+            }
+            (false, "flatness") => {
+                for t in [",", "within", ":"] {
+                    self.expect(t)?;
+                }
+                let within = self.expr()?;
+                RequirementKind::Flatness { within }
             }
             _ => return Err(self.error("unsupported PMI declaration")),
         };

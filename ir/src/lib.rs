@@ -7,6 +7,7 @@ pub enum ParameterType {
     Count,
     Ratio,
     Mass,
+    Volume,
 }
 impl ParameterType {
     /// Stable wire-format name used in CLI JSON output and diagnostics.
@@ -17,6 +18,7 @@ impl ParameterType {
             Self::Count => "Count",
             Self::Ratio => "Ratio",
             Self::Mass => "Mass",
+            Self::Volume => "Volume",
         }
     }
 }
@@ -57,6 +59,8 @@ pub struct Metadata {
     pub designation: Option<String>,
     /// Primary route first, followed by alternatives in declaration order.
     pub routes: Vec<Route>,
+    /// Part-level author warnings declared via `warning "..."`.
+    pub warnings: Vec<String>,
 }
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Material {
@@ -82,6 +86,7 @@ pub struct Process {
     pub stock: Option<String>,
     pub supports: Option<bool>,
     pub multicolor: Option<bool>,
+    pub in_place: Option<bool>,
     pub piece: Option<String>,
     pub process: Option<String>,
     pub walls: Option<u32>,
@@ -280,7 +285,10 @@ pub enum Motion {
         blend: f64,
         detail: f64,
     },
-    Wrap(String),
+    Wrap {
+        target: WrapTarget,
+        placement: Option<Box<Frame>>,
+    },
     Imported(Box<Model>),
     ImportedScaled {
         model: Box<Model>,
@@ -410,6 +418,20 @@ pub enum FaceTarget {
 
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
+pub enum WrapTarget {
+    /// Named feature + role (e.g. `stand.sides`, `bore.walls`, `bore.wall`).
+    Named { feature: String, role: String },
+    /// Resolved profile side/wall face label(s) from `.side(...)` or `.wall(...)`.
+    Labels {
+        feature: String,
+        labels: Vec<String>,
+    },
+    /// Point-picked face on a feature (`feat.near([x, y, z])`).
+    Near { feature: String, point: [f64; 3] },
+}
+
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Operation {
     DraftCaps {
         name: String,
@@ -440,6 +462,19 @@ pub enum Operation {
     DeleteFaces {
         name: String,
         faces: Vec<FaceTarget>,
+    },
+    /// Cut a helical thread groove into a cylindrical wall face (or coaxial face set).
+    Thread {
+        name: String,
+        target: FaceTarget,
+        from: Option<FaceTarget>,
+        pitch: f64,
+        left: bool,
+        depth: Option<f64>,
+        angle_rad: Option<f64>,
+        root: Option<f64>,
+        turns: Option<f64>,
+        starts: usize,
     },
     /// Variable-radius fillet along an edge/chain with ordered (radius, point) stations.
     VariableFillet {
@@ -572,6 +607,7 @@ impl Operation {
             | Self::OffsetFaces { name, .. }
             | Self::MoveFaces { name, .. }
             | Self::DeleteFaces { name, .. }
+            | Self::Thread { name, .. }
             | Self::VariableFillet { name, .. }
             | Self::FullRound { name, .. }
             | Self::ChamferAlong { name, .. }
@@ -683,7 +719,25 @@ pub struct PositionZone {
     /// Index in Requirements::datums.
     pub datum: usize,
 }
-/// Declared datums, ISO 286 size fits, and positional tolerances.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SizeDeviation {
+    pub name: String,
+    pub feature: String,
+    pub role: String,
+    pub diameter: f64,
+    pub plus: f64,
+    pub minus: f64,
+    pub internal: bool,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlatnessZone {
+    pub name: String,
+    pub feature: String,
+    pub cap: Cap,
+    pub within: f64,
+}
+/// Declared datums, ISO 286 size fits, bilateral/asymmetric size deviations,
+/// positional tolerances, and flatness form tolerances.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Requirements {
     pub datums: Vec<DatumFace>,
@@ -691,14 +745,20 @@ pub struct Requirements {
     pub h7: Option<String>,
     /// All declared ISO 286 diameter fits (internal bore walls and external cylindrical shafts).
     pub fits: Vec<SizeFit>,
+    /// Declared plus/minus diameter tolerances (internal bore walls and external cylindrical shafts).
+    pub size_deviations: Vec<SizeDeviation>,
     pub position: Option<PositionZone>,
+    /// Declared planar flatness form tolerances.
+    pub flatness: Vec<FlatnessZone>,
 }
 impl Requirements {
     pub fn is_empty(&self) -> bool {
         self.datums.is_empty()
             && self.h7.is_none()
             && self.fits.is_empty()
+            && self.size_deviations.is_empty()
             && self.position.is_none()
+            && self.flatness.is_empty()
     }
 }
 
@@ -1121,6 +1181,7 @@ mod tests {
         assert_eq!(ParameterType::Count.as_str(), "Count");
         assert_eq!(ParameterType::Ratio.as_str(), "Ratio");
         assert_eq!(ParameterType::Mass.as_str(), "Mass");
+        assert_eq!(ParameterType::Volume.as_str(), "Volume");
         assert_eq!(format!("{}", ParameterType::Length), "Length");
 
         let mut m = sweep(

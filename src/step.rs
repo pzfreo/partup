@@ -23,14 +23,16 @@ pub(crate) mod rib;
 mod ridge;
 mod rolling;
 mod scallop;
-mod select;
+pub(crate) mod select;
 mod separated;
 mod sheet_import;
 mod skin;
 pub(crate) mod smooth;
 mod support;
+mod thread;
 mod transition;
 mod util;
+mod wrap;
 use crate::{Model, Section};
 use finish::{
     Fallback, bevel_base, blend_options_fallback, circle_section, reseamed_cylinder_union,
@@ -979,6 +981,16 @@ fn sweep_with(
     target: Option<&Brep>,
     siblings: Option<&support::SiblingSolids>,
 ) -> StepResult<Brep> {
+    sweep_with_body(model, hole, target, siblings, "")
+}
+
+fn sweep_with_body(
+    model: &SweepFeature,
+    hole: Option<&crate::ir::ThroughHole>,
+    target: Option<&Brep>,
+    siblings: Option<&support::SiblingSolids>,
+    current_body: &str,
+) -> StepResult<Brep> {
     #[cfg(not(feature = "experimental"))]
     if matches!(model.motion, Motion::StepFile(..) | Motion::Precision(..)) {
         return Err(Error::feature_disabled(crate::EXPERIMENTAL_DISABLED).into());
@@ -1081,8 +1093,18 @@ fn sweep_with(
             &model.feature,
         );
     }
-    if let Motion::Wrap(key) = &model.motion {
-        return wrapped(model, target.ok_or("missing spherical stock")?, key);
+    if let Motion::Wrap {
+        target: wrap_target,
+        placement,
+    } = &model.motion
+    {
+        return wrap::build_wrapped(
+            model,
+            target.ok_or("wrap requires an existing stock solid")?,
+            wrap_target,
+            placement.as_deref(),
+            current_body,
+        );
     }
     if let Motion::Mesh(facets) = &model.motion {
         return mesh_solid_direct(facets);
@@ -1559,14 +1581,14 @@ fn is_batchable_sweep(f: &SweepFeature, batch_op: Boolean, needed: &BTreeSet<&st
     match batch_op {
         Boolean::Cut => !matches!(
             f.motion,
-            Motion::Wrap(_)
+            Motion::Wrap { .. }
                 | Motion::StepSheet { .. }
                 | Motion::CurvedSkin { .. }
                 | Motion::CurvedSurfaceCut { .. }
         ),
         Boolean::Add => !matches!(
             f.motion,
-            Motion::Wrap(_)
+            Motion::Wrap { .. }
                 | Motion::Through
                 | Motion::PlacedThrough(_)
                 | Motion::PlacedBore(_)
@@ -2495,7 +2517,7 @@ fn can_continue_empty_after(next: Option<&Operation>, allow_empty: bool) -> bool
                         | Motion::PlacedThrough(_)
                         | Motion::PlacedBore(_)
                         | Motion::CurvedSurfaceCut { .. }
-                        | Motion::Wrap(_)
+                        | Motion::Wrap { .. }
                 )
         }
         None => allow_empty,
@@ -3444,6 +3466,37 @@ pub(crate) fn build_located_with_cache_opt(
                 {
                     return Err(format!("{name}: invalid solid after deleting faces").into());
                 }
+                if needed.contains(name.as_str()) {
+                    named.insert(name.clone(), out.clone());
+                }
+                out
+            }
+            Operation::Thread {
+                name,
+                target,
+                from,
+                pitch,
+                left,
+                depth,
+                angle_rad,
+                root,
+                turns,
+                starts,
+            } => {
+                let out = thread::apply_thread(
+                    &solid,
+                    name,
+                    target,
+                    from.as_ref(),
+                    *pitch,
+                    *left,
+                    *depth,
+                    *angle_rad,
+                    *root,
+                    *turns,
+                    *starts,
+                    current_body,
+                )?;
                 if needed.contains(name.as_str()) {
                     named.insert(name.clone(), out.clone());
                 }
@@ -4826,8 +4879,8 @@ pub(crate) fn build_located_with_cache_opt(
                         return Err(err.into());
                     }
                 }
-                let tool =
-                    sweep_with(f, None, Some(&solid), siblings).map_err(|e| e.context(&f.feature))?;
+                let tool = sweep_with_body(f, None, Some(&solid), siblings, current_body)
+                    .map_err(|e| e.context(&f.feature))?;
                 let result = if op_index == 0 && ellipse::is_near_parallel_recess(m, f) {
                     ellipse::recess(m, f)
                         .or_else(|_| boolean_result(&solid, &tool, f.op))
@@ -5158,81 +5211,6 @@ fn sewn_tool(rails: &[Vec<[f64; 3]>], name: &str) -> StepResult<Brep> {
         )?);
     }
     Ok(sew(&pieces, 1e-6, name)?)
-}
-
-// Exponential map from the planar sketch onto a spherical support.
-// Radial planes join mapped vertices. Clip the resulting frusta at
-// the outer radius so each raised polygon retains a spherical cap.
-fn wrapped(f: &SweepFeature, stock: &Brep, key: &str) -> StepResult<Brep> {
-    let sphere = stock
-        .face_ids()
-        .find_map(|i| {
-            let face = stock.face(i);
-            if let Surface::Sphere(s) = &face.surface
-                && face.names.iter().any(|n| n.feature == key)
-            {
-                Some(s)
-            } else {
-                None
-            }
-        })
-        .ok_or("wrap needs a named sphere")?;
-    let r = sphere.radius;
-    let center = sphere.frame.origin;
-    let [cx, cy, w] = f.plane.local(array(center));
-    if (f.base - w).abs() > 1e-6 {
-        return Err("wrap sketch must pass through sphere centre".into());
-    }
-    let pole = vector(f.plane.world([0., 0.], 1.));
-    let Section::Contours(islands) = &f.section else {
-        return Err("wrap requires polygon outlines".into());
-    };
-    let mut tools = Brep::new();
-    for island in islands {
-        let [outline] = island.as_slice() else {
-            return Err("unsupported wrap holes".into());
-        };
-        let mut rays = vec![];
-        for edge in outline {
-            let crate::ir::Edge::Line([u, v], _) = *edge else {
-                return Err("wrap requires straight edges".into());
-            };
-            let tangent = vector(f.plane.world([u - cx, v - cy], 0.));
-            let angle = tangent.norm() / r;
-            if angle >= std::f64::consts::PI {
-                return Err("wrap extends past antipode".into());
-            }
-            rays.push(pole * angle.cos() + tangent.unit_or_zero() * angle.sin());
-        }
-        let normal = rays
-            .iter()
-            .fold(Vec3::ZERO, |s, p| s + *p)
-            .unit()
-            .ok_or("invalid wrapped polygon")?;
-        let x = normal
-            .cross(rays[0])
-            .unit()
-            .ok_or("degenerate wrapped edge")?;
-        let y = normal.cross(x);
-        let mut levels = vec![];
-        for distance in [r * 0.9, (r + f.height) * 1.05] {
-            let mut points = vec![];
-            for p in &rays {
-                if p.dot(normal) < 0.92 {
-                    return Err("wrap patch too broad".into());
-                }
-                points.push(Vec2::new(p.dot(x), p.dot(y)) * (distance / p.dot(normal)));
-            }
-            let profile = Profile::polygon(&points, &vec!["side"; points.len()]).normalized()?;
-            levels.push(springrep::loft::Section::new(
-                profile,
-                Frame::new(center + normal * distance, normal, x)?,
-            ));
-        }
-        tools.append(&springrep::loft::loft(&levels, true, &f.feature)?);
-    }
-    let outer = springrep::primitive::sphere(&sphere.frame, r + f.height, &f.feature)?;
-    combine(&tools, &outer, Boolean::Intersect)
 }
 
 mod sculpt;

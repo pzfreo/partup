@@ -7,13 +7,15 @@ type Face = (f64, BTreeMap<char, Glyph>);
 
 fn face(font: &str) -> R<&'static Face> {
     static BOLD: OnceLock<Face> = OnceLock::new();
+    static SANS: OnceLock<Face> = OnceLock::new();
     static SERIF: OnceLock<Face> = OnceLock::new();
     let (cell, data) = match font {
         "bold" => (&BOLD, include_str!("../../../fonts/bold.json")),
+        "sans" => (&SANS, include_str!("../../../fonts/sans.json")),
         "serif" => (&SERIF, include_str!("../../../fonts/serif.json")),
         _ => {
             return Err(Error::model(format!(
-                "unavailable text font {font} (use bold or serif)"
+                "unavailable text font {font} (use bold, sans, or serif)"
             )));
         }
     };

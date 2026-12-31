@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod math;
 use math::*;
-pub(crate) use math::{Env, Overrides, numeric_overrides};
+pub(crate) use math::{Env, Overrides, Value, numeric_overrides};
 /// Diagnostic only: validate declarations and binding defaults through the
 /// first sketch keyword or tube opening. No geometry or frame resolution is attempted.
 pub fn check_preamble(source: &str) -> Result<()> {
@@ -271,6 +271,23 @@ fn parse_iso286_fit(class: &str) -> Option<bool> {
     LETTERS.contains(&upper.as_str()).then_some(is_hole)
 }
 
+fn single_circle_diameter(section: &Section) -> Option<f64> {
+    match section {
+        Section::Circle { diameter } => Some(*diameter),
+        Section::Contours(islands) if islands.len() == 1 && islands[0].len() == 1 => {
+            match islands[0][0].as_slice() {
+                [Edge::Arc { radius, sweep, .. }]
+                    if (sweep.abs() - std::f64::consts::TAU).abs() < 1e-9 =>
+                {
+                    Some(2. * radius)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 fn cylindrical_shaft_diameter(f: &SweepFeature) -> Option<f64> {
     if f.op != Boolean::Add {
         return None;
@@ -285,20 +302,21 @@ fn cylindrical_shaft_diameter(f: &SweepFeature) -> Option<f64> {
             Section::Circle { diameter } => Some(diameter),
             _ => None,
         },
-        Motion::Linear | Motion::Placed(_) => match &f.section {
-            Section::Circle { diameter } => Some(*diameter),
-            Section::Contours(islands) if islands.len() == 1 && islands[0].len() == 1 => {
-                match islands[0][0].as_slice() {
-                    [Edge::Arc { radius, sweep, .. }]
-                        if (sweep.abs() - std::f64::consts::TAU).abs() < 1e-9 =>
-                    {
-                        Some(2. * radius)
-                    }
-                    _ => None,
-                }
-            }
-            _ => None,
-        },
+        Motion::Linear | Motion::Placed(_) => single_circle_diameter(&f.section),
+        _ => None,
+    }
+}
+
+fn cylindrical_bore_diameter(f: &SweepFeature) -> Option<f64> {
+    if f.op != Boolean::Cut {
+        return None;
+    }
+    match &f.motion {
+        Motion::Linear
+        | Motion::Through
+        | Motion::Placed(_)
+        | Motion::PlacedBore(_)
+        | Motion::PlacedThrough(_) => single_circle_diameter(&f.section),
         _ => None,
     }
 }
@@ -306,6 +324,101 @@ fn cylindrical_shaft_diameter(f: &SweepFeature) -> Option<f64> {
 fn is_identity_frame(f: &Frame) -> bool {
     let close = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(x, y)| (*x - y).abs() <= 1e-12);
     close(f.origin, [0., 0., 0.]) && close(f.x, [1., 0., 0.]) && close(f.z, [0., 0., 1.])
+}
+
+fn eval_face_target_basic(
+    target: &FaceTargetExpr,
+    env: &Env,
+    names: &BTreeSet<String>,
+    reversed: &BTreeSet<String>,
+    following: &[Operation],
+) -> Result<FaceTarget> {
+    match target {
+        FaceTargetExpr::Near { feature, point } => {
+            if !names.contains(feature) {
+                return Err(Error::model(format!("unknown feature {feature}")));
+            }
+            Ok(FaceTarget::Near {
+                feature: feature.clone(),
+                point: xyz(point, env)?,
+            })
+        }
+        FaceTargetExpr::Named(face) => {
+            if !names.contains(&face.feature) {
+                return Err(Error::model(format!("unknown feature {}", face.feature)));
+            }
+            if face.role.starts_with("side.") {
+                return Err(Error::model(format!(
+                    "expected planar rim face, got {}.{}",
+                    face.feature, face.role
+                )));
+            }
+            if face.role == "floor" {
+                if !finite_floor(following, &face.feature) {
+                    return Err(Error::model(format!(
+                        "{}.floor requires a finite cut",
+                        face.feature
+                    )));
+                }
+                let role = if reversed.contains(&face.feature) {
+                    "start"
+                } else {
+                    "end"
+                };
+                return Ok(FaceTarget::Named {
+                    feature: face.feature.clone(),
+                    role: role.to_owned(),
+                });
+            }
+            let role = match face.role.as_str() {
+                "start" if reversed.contains(&face.feature) => "end",
+                "end" if reversed.contains(&face.feature) => "start",
+                other => other,
+            };
+            Ok(FaceTarget::Named {
+                feature: face.feature.clone(),
+                role: role.to_owned(),
+            })
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_face_target<'a>(
+    target: &FaceTargetExpr,
+    env: &Env,
+    first: Option<&SweepFeature>,
+    names: &BTreeSet<String>,
+    reversed: &BTreeSet<String>,
+    following: &[Operation],
+    sketches: &BTreeMap<String, EvaluatedSketch<'a>>,
+    sketch_supports: &BTreeMap<String, Section>,
+    svg_files: &BTreeMap<String, String>,
+    formulas: &Formulas<'a>,
+) -> Result<FaceTarget> {
+    if let FaceTargetExpr::Named(face) = target
+        && let Some(query) = face.role.strip_prefix("side.")
+    {
+        if !names.contains(&face.feature) {
+            return Err(Error::model(format!("unknown feature {}", face.feature)));
+        }
+        let keys = resolve_named_side_keys(
+            &face.feature,
+            query,
+            env,
+            first,
+            following,
+            sketches,
+            sketch_supports,
+            svg_files,
+            formulas,
+        )?;
+        return Ok(FaceTarget::Named {
+            feature: face.feature.clone(),
+            role: format!("label.{}", keys.join("|")),
+        });
+    }
+    eval_face_target_basic(target, env, names, reversed, following)
 }
 
 fn xyz(v: &[Expr; 3], env: &Env) -> Result<[f64; 3]> {
@@ -570,6 +683,99 @@ fn load_sketch_svgs<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn resolve_named_side_keys<'a>(
+    id: &str,
+    query: &str,
+    env: &Env,
+    first: Option<&SweepFeature>,
+    following: &[Operation],
+    sketches: &BTreeMap<String, EvaluatedSketch<'a>>,
+    sketch_supports: &BTreeMap<String, Section>,
+    svg_files: &BTreeMap<String, String>,
+    formulas: &Formulas<'a>,
+) -> Result<Vec<String>> {
+    let f = first
+        .into_iter()
+        .chain(following.iter().filter_map(|op| {
+            if let Operation::Sweep(f) = op {
+                Some(f.as_ref())
+            } else {
+                None
+            }
+        }))
+        .find(|s| s.feature == id)
+        .ok_or_else(|| Error::model("expected extrusion or revolution"))?;
+    if !matches!(
+        f.motion,
+        Motion::Linear
+            | Motion::Placed(_)
+            | Motion::Through
+            | Motion::PlacedThrough(_)
+            | Motion::Revolve { .. }
+    ) {
+        return Err(Error::model(
+            "expected original extruded or revolved profile",
+        ));
+    }
+    let &(sketch, plane, _, sign, ..) = sketches
+        .get(&f.sketch)
+        .ok_or_else(|| Error::model("missing sketch"))?;
+    if sketch.profile_name != f.profile {
+        return Err(Error::model(
+            "expected original extruded or revolved profile",
+        ));
+    }
+    let (profile, member): (&str, &str) = if query.starts_with("edge.") || query.starts_with("seg.")
+    {
+        let wants_edge = query.starts_with("edge.");
+        let matches_kind = |p: &Profile| {
+            if wants_edge {
+                matches!(p, Profile::Polygon(..) | Profile::BoundPolygon(..))
+            } else {
+                matches!(p, Profile::Path(_, _, None))
+            }
+        };
+        let primary_matches = sketch
+            .profiles
+            .iter()
+            .any(|(n, p)| n == &sketch.profile_name && matches_kind(p));
+        let chosen = if primary_matches {
+            sketch.profile_name.as_str()
+        } else {
+            let mut cands = sketch
+                .profiles
+                .iter()
+                .filter(|(_, p)| matches_kind(p))
+                .map(|(n, _)| n.as_str());
+            match (cands.next(), cands.next()) {
+                (Some(only), None) => only,
+                _ => sketch.profile_name.as_str(),
+            }
+        };
+        (chosen, query)
+    } else if !query.contains('.') {
+        (sketch.profile_name.as_str(), query)
+    } else {
+        query
+            .split_once('.')
+            .ok_or_else(|| Error::model("missing profile member"))?
+    };
+    let mirror =
+        (matches!(sketch.support, Support::Face(_)) && sign < 0.).then_some(plane != Plane::Xy);
+    planar::named_sides(
+        sketch,
+        env,
+        formulas,
+        sketch_supports.get(&f.sketch),
+        svg_files,
+        &f.section,
+        profile,
+        member,
+        mirror,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn resolve_face_group<'a>(
     g: &FaceGroup,
     env: &Env,
@@ -588,44 +794,16 @@ fn resolve_face_group<'a>(
             return Err(Error::model(format!("unknown feature {id}")));
         }
         if let Some(query) = role.strip_prefix("side.") {
-            let (profile, member) = query
-                .split_once('.')
-                .ok_or_else(|| Error::model("missing profile member"))?;
-            let f = first
-                .into_iter()
-                .chain(following.iter().filter_map(|op| {
-                    if let Operation::Sweep(f) = op {
-                        Some(f.as_ref())
-                    } else {
-                        None
-                    }
-                }))
-                .find(|s| s.feature == *id)
-                .ok_or_else(|| Error::model("expected extrusion"))?;
-            if !matches!(
-                f.motion,
-                Motion::Linear | Motion::Placed(_) | Motion::Through | Motion::PlacedThrough(_)
-            ) {
-                return Err(Error::model("expected original extruded profile"));
-            }
-            let &(sketch, plane, _, sign, ..) = sketches
-                .get(&f.sketch)
-                .ok_or_else(|| Error::model("missing sketch"))?;
-            if sketch.profile_name != f.profile {
-                return Err(Error::model("expected original extruded profile"));
-            }
-            let mirror = (matches!(sketch.support, Support::Face(_)) && sign < 0.)
-                .then_some(plane != Plane::Xy);
-            let keys = planar::named_sides(
-                sketch,
+            let keys = resolve_named_side_keys(
+                id,
+                query,
                 env,
-                formulas,
-                sketch_supports.get(&f.sketch),
+                first,
+                following,
+                sketches,
+                sketch_supports,
                 svg_files,
-                &f.section,
-                profile,
-                member,
-                mirror,
+                formulas,
             )?;
             for key in keys {
                 if out.len() >= 256 {
@@ -957,55 +1135,6 @@ fn history<'a, 'c>(
         }
         Ok(Some([sx, sy, sz]))
     };
-    let eval_face_target = |target: &FaceTargetExpr,
-                            env: &Env,
-                            names: &BTreeSet<String>,
-                            reversed: &BTreeSet<String>,
-                            following: &[Operation]|
-     -> Result<FaceTarget> {
-        match target {
-            FaceTargetExpr::Near { feature, point } => {
-                if !names.contains(feature) {
-                    return Err(Error::model(format!("unknown feature {feature}")));
-                }
-                Ok(FaceTarget::Near {
-                    feature: feature.clone(),
-                    point: xyz(point, env)?,
-                })
-            }
-            FaceTargetExpr::Named(face) => {
-                if !names.contains(&face.feature) {
-                    return Err(Error::model(format!("unknown feature {}", face.feature)));
-                }
-                if face.role == "floor" {
-                    if !finite_floor(following, &face.feature) {
-                        return Err(Error::model(format!(
-                            "{}.floor requires a finite cut",
-                            face.feature
-                        )));
-                    }
-                    let role = if reversed.contains(&face.feature) {
-                        "start"
-                    } else {
-                        "end"
-                    };
-                    return Ok(FaceTarget::Named {
-                        feature: face.feature.clone(),
-                        role: role.to_owned(),
-                    });
-                }
-                let role = match face.role.as_str() {
-                    "start" if reversed.contains(&face.feature) => "end",
-                    "end" if reversed.contains(&face.feature) => "start",
-                    other => other,
-                };
-                Ok(FaceTarget::Named {
-                    feature: face.feature.clone(),
-                    role: role.to_owned(),
-                })
-            }
-        }
-    };
     const MAX_EDGE_SETS: usize = 256;
     for (stmt_idx, item) in part.history.iter().enumerate() {
         let span = part.history_spans.get(stmt_idx).copied();
@@ -1136,7 +1265,18 @@ fn history<'a, 'c>(
                     };
                     let mut targets = Vec::with_capacity(faces.len());
                     for f in faces {
-                        targets.push(eval_face_target(f, env, &names, &reversed, &following)?);
+                        targets.push(eval_face_target(
+                            f,
+                            env,
+                            first.as_ref(),
+                            &names,
+                            &reversed,
+                            &following,
+                            &sketches,
+                            &sketch_supports,
+                            &svg_files,
+                            &special.formulas,
+                        )?);
                     }
                     names.insert(name.clone());
                     following.push(Operation::DraftFaces {
@@ -1153,7 +1293,18 @@ fn history<'a, 'c>(
                     let by = length(by, env)?;
                     let mut targets = Vec::with_capacity(faces.len());
                     for f in faces {
-                        targets.push(eval_face_target(f, env, &names, &reversed, &following)?);
+                        targets.push(eval_face_target(
+                            f,
+                            env,
+                            first.as_ref(),
+                            &names,
+                            &reversed,
+                            &following,
+                            &sketches,
+                            &sketch_supports,
+                            &svg_files,
+                            &special.formulas,
+                        )?);
                     }
                     names.insert(name.clone());
                     following.push(Operation::OffsetFaces {
@@ -1169,7 +1320,18 @@ fn history<'a, 'c>(
                     let by = xyz(by, env)?;
                     let mut targets = Vec::with_capacity(faces.len());
                     for f in faces {
-                        targets.push(eval_face_target(f, env, &names, &reversed, &following)?);
+                        targets.push(eval_face_target(
+                            f,
+                            env,
+                            first.as_ref(),
+                            &names,
+                            &reversed,
+                            &following,
+                            &sketches,
+                            &sketch_supports,
+                            &svg_files,
+                            &special.formulas,
+                        )?);
                     }
                     names.insert(name.clone());
                     following.push(Operation::MoveFaces {
@@ -1184,12 +1346,148 @@ fn history<'a, 'c>(
                     }
                     let mut targets = Vec::with_capacity(faces.len());
                     for f in faces {
-                        targets.push(eval_face_target(f, env, &names, &reversed, &following)?);
+                        targets.push(eval_face_target(
+                            f,
+                            env,
+                            first.as_ref(),
+                            &names,
+                            &reversed,
+                            &following,
+                            &sketches,
+                            &sketch_supports,
+                            &svg_files,
+                            &special.formulas,
+                        )?);
                     }
                     names.insert(name.clone());
                     following.push(Operation::DeleteFaces {
                         name: name.clone(),
                         faces: targets,
+                    });
+                }
+                Statement::Thread {
+                    name,
+                    target,
+                    from,
+                    pitch,
+                    left,
+                    depth,
+                    angle,
+                    root,
+                    turns,
+                    starts,
+                } => {
+                    if first.is_none() || names.contains(name) {
+                        return Err(Error::model("thread requires stock and a unique name"));
+                    }
+                    let target_face = eval_face_target(
+                        target,
+                        env,
+                        first.as_ref(),
+                        &names,
+                        &reversed,
+                        &following,
+                        &sketches,
+                        &sketch_supports,
+                        &svg_files,
+                        &special.formulas,
+                    )?;
+                    let from_face = from
+                        .as_ref()
+                        .map(|f| {
+                            eval_face_target(
+                                f,
+                                env,
+                                first.as_ref(),
+                                &names,
+                                &reversed,
+                                &following,
+                                &sketches,
+                                &sketch_supports,
+                                &svg_files,
+                                &special.formulas,
+                            )
+                        })
+                        .transpose()?;
+                    let pitch_mm = length(pitch, env)?;
+                    if !pitch_mm.is_finite() || pitch_mm <= 0. {
+                        return Err(Error::model(format!(
+                            "thread {name} requires positive pitch"
+                        )));
+                    }
+                    let depth_mm = depth.as_ref().map(|e| length(e, env)).transpose()?;
+                    if let Some(d) = depth_mm
+                        && (!d.is_finite() || d <= 0.)
+                    {
+                        return Err(Error::model(format!(
+                            "thread {name} requires positive depth"
+                        )));
+                    }
+                    let angle_rad = angle
+                        .as_ref()
+                        .map(|e| typed(e, env, ParameterType::Angle).map(f64::to_radians))
+                        .transpose()?;
+                    if let Some(a) = angle_rad
+                        && (!a.is_finite() || a <= 0. || a >= std::f64::consts::PI)
+                    {
+                        return Err(Error::model(format!(
+                            "thread {name} flank angle must be strictly between 0 and 180 deg"
+                        )));
+                    }
+                    let root_mm = root.as_ref().map(|e| length(e, env)).transpose()?;
+                    if let Some(r) = root_mm
+                        && (!r.is_finite() || r < 0.)
+                    {
+                        return Err(Error::model(format!(
+                            "thread {name} root width must be nonnegative"
+                        )));
+                    }
+                    let turns_val = turns.as_ref().map(|e| scalar(e, env)).transpose()?;
+                    if let Some(t) = turns_val
+                        && (!t.is_finite() || t <= 0.)
+                    {
+                        return Err(Error::model(format!(
+                            "thread {name} turns must be positive"
+                        )));
+                    }
+                    let starts_val = if let Some(s) = starts {
+                        let count = typed(s, env, ParameterType::Count)?;
+                        if count.fract() != 0. || !(1. ..=16.).contains(&count) {
+                            return Err(Error::model(format!(
+                                "thread {name} starts must be an integer in 1..=16"
+                            )));
+                        }
+                        count as usize
+                    } else {
+                        1
+                    };
+                    let alpha = angle_rad.unwrap_or(std::f64::consts::FRAC_PI_3);
+                    let tan_half = (alpha * 0.5).tan();
+                    let d = depth_mm.unwrap_or_else(|| 5. * pitch_mm / (16. * tan_half));
+                    let w_root = root_mm.unwrap_or_else(|| {
+                        (0.94 * pitch_mm - 2. * d * tan_half).clamp(0.0, 0.125 * pitch_mm)
+                    });
+                    let w_open = w_root + 2. * d * tan_half;
+                    if !w_open.is_finite()
+                        || w_open <= springrep::tol::LINEAR
+                        || w_open >= pitch_mm - 1e-4
+                    {
+                        return Err(Error::model(format!(
+                            "thread {name} groove width ({w_open:.3} mm) must be strictly less than pitch ({pitch_mm:.3} mm)"
+                        )));
+                    }
+                    names.insert(name.clone());
+                    following.push(Operation::Thread {
+                        name: name.clone(),
+                        target: target_face,
+                        from: from_face,
+                        pitch: pitch_mm,
+                        left: *left,
+                        depth: depth_mm,
+                        angle_rad,
+                        root: root_mm,
+                        turns: turns_val,
+                        starts: starts_val,
                     });
                 }
                 Statement::VariableFillet {
@@ -1265,9 +1563,42 @@ fn history<'a, 'c>(
                     if first.is_none() || names.contains(name) {
                         return Err(Error::model("full round requires stock and a unique name"));
                     }
-                    let side_a = eval_face_target(&sides[0], env, &names, &reversed, &following)?;
-                    let side_b = eval_face_target(&sides[1], env, &names, &reversed, &following)?;
-                    let mid = eval_face_target(middle, env, &names, &reversed, &following)?;
+                    let side_a = eval_face_target(
+                        &sides[0],
+                        env,
+                        first.as_ref(),
+                        &names,
+                        &reversed,
+                        &following,
+                        &sketches,
+                        &sketch_supports,
+                        &svg_files,
+                        &special.formulas,
+                    )?;
+                    let side_b = eval_face_target(
+                        &sides[1],
+                        env,
+                        first.as_ref(),
+                        &names,
+                        &reversed,
+                        &following,
+                        &sketches,
+                        &sketch_supports,
+                        &svg_files,
+                        &special.formulas,
+                    )?;
+                    let mid = eval_face_target(
+                        middle,
+                        env,
+                        first.as_ref(),
+                        &names,
+                        &reversed,
+                        &following,
+                        &sketches,
+                        &sketch_supports,
+                        &svg_files,
+                        &special.formulas,
+                    )?;
                     names.insert(name.clone());
                     following.push(Operation::FullRound {
                         name: name.clone(),
@@ -1347,7 +1678,18 @@ fn history<'a, 'c>(
                             }
                         }
                     }
-                    let along_target = eval_face_target(along, env, &names, &reversed, &following)?;
+                    let along_target = eval_face_target(
+                        along,
+                        env,
+                        first.as_ref(),
+                        &names,
+                        &reversed,
+                        &following,
+                        &sketches,
+                        &sketch_supports,
+                        &svg_files,
+                        &special.formulas,
+                    )?;
                     names.insert(name.clone());
                     following.push(Operation::ChamferAlong {
                         name: name.clone(),
@@ -2044,6 +2386,7 @@ fn history<'a, 'c>(
                 Statement::Drill {
                     witness,
                     station,
+                    placement: inline_place,
                     name,
                     support,
                     at,
@@ -2139,7 +2482,9 @@ fn history<'a, 'c>(
                     };
                     let witness_pt = witness.as_ref().map(|p| xyz(p, env)).transpose()?;
                     let (key, plane, start, top, placement) = if support.role.is_empty() {
-                        let frame = if let Some(w) = station {
+                        let frame = if let Some(def) = inline_place {
+                            explicit_frame(def, env)?
+                        } else if let Some(w) = station {
                             let plane = match support.feature.as_str() {
                                 "xy" => Plane::Xy,
                                 "xz" => Plane::Xz,
@@ -3167,19 +3512,108 @@ fn history<'a, 'c>(
                             "placed sketches require finite linear motion, revolution or helix",
                         ));
                     }
-                    let (base, height, motion) = if let Some(key) = &decl.wrap {
-                        let h = len(&decl.height, env)?;
-                        if first.is_none()
-                            || h <= 0.
-                            || !names.contains(key)
-                            || placement.is_some()
-                            || support.is_some()
-                            || !matches!(decl.sweep, Sweep::Up)
-                            || decl.from.is_some()
-                        {
-                            return Err(Error::model("invalid wrap support or height"));
+                    let (base, height, motion) = if let Some(wrap_expr) = &decl.wrap {
+                        if first.is_none() {
+                            return Err(Error::model("wrap requires an existing solid"));
                         }
-                        (*offset, h, Motion::Wrap(key.clone()))
+                        if decl.draft.is_some() {
+                            return Err(Error::model("wrap cannot be combined with draft"));
+                        }
+                        if decl.helix.is_some()
+                            || decl.axis.is_some()
+                            || decl.angle.is_some()
+                            || decl.at.is_some()
+                        {
+                            return Err(Error::model("conflicting wrap options"));
+                        }
+                        if decl.op == Boolean::Intersect {
+                            return Err(Error::model("wrap does not support outside"));
+                        }
+                        if !matches!(decl.sweep, Sweep::Up) {
+                            return Err(Error::model("wrap does not support both or down"));
+                        }
+                        if decl.from.is_some() {
+                            return Err(Error::model("wrap does not support from"));
+                        }
+                        if support.is_some() {
+                            return Err(Error::model("wrap requires a plane or frame sketch"));
+                        }
+                        let Some(height_expr) = &decl.height else {
+                            return Err(Error::model("wrap requires positive height or depth"));
+                        };
+                        let h = length(height_expr, env)?;
+                        if h <= 0. {
+                            return Err(Error::model("wrap requires positive height or depth")
+                                .with_byte(height_expr.span.start));
+                        }
+                        let target = match wrap_expr {
+                            WrapTargetExpr::Named(face) => {
+                                if face.feature == decl.name || !names.contains(&face.feature) {
+                                    return Err(Error::model(format!(
+                                        "unknown feature {}",
+                                        face.feature
+                                    )));
+                                }
+                                let role = match face.role.as_str() {
+                                    "start" if reversed.contains(&face.feature) => "end",
+                                    "end" if reversed.contains(&face.feature) => "start",
+                                    other => other,
+                                };
+                                WrapTarget::Named {
+                                    feature: face.feature.clone(),
+                                    role: role.to_owned(),
+                                }
+                            }
+                            WrapTargetExpr::Near { feature, point } => {
+                                if *feature == decl.name || !names.contains(feature) {
+                                    return Err(Error::model(format!(
+                                        "unknown feature {feature}"
+                                    )));
+                                }
+                                WrapTarget::Near {
+                                    feature: feature.clone(),
+                                    point: xyz(point, env)?,
+                                }
+                            }
+                            WrapTargetExpr::Side {
+                                feature,
+                                profile,
+                                member,
+                            } => {
+                                if *feature == decl.name || !names.contains(feature) {
+                                    return Err(Error::model(format!(
+                                        "unknown feature {feature}"
+                                    )));
+                                }
+                                let query = match profile {
+                                    Some(p) => format!("{p}.{member}"),
+                                    None => member.clone(),
+                                };
+                                let labels = resolve_named_side_keys(
+                                    feature,
+                                    &query,
+                                    env,
+                                    first.as_ref(),
+                                    &following,
+                                    &sketches,
+                                    &sketch_supports,
+                                    &svg_files,
+                                    &special.formulas,
+                                )?;
+                                WrapTarget::Labels {
+                                    feature: feature.clone(),
+                                    labels,
+                                }
+                            }
+                        };
+                        (
+                            *offset,
+                            h,
+                            Motion::Wrap {
+                                target,
+                                placement: placement.cloned().map(Box::new),
+                            },
+                        )
                     } else if let Some((pitch, turns, about, left)) = &decl.helix {
                         let (origin, axis) = match part
                             .frames
@@ -3605,11 +4039,23 @@ fn resolve(
     };
     let mut through = None;
     let mut single_bores = BTreeMap::<String, f64>::new();
+    let mut sweep_counts = BTreeMap::<&str, usize>::new();
     for op in &following {
-        if let Operation::Drill(d) = op
-            && d.centers.len() == 1
-        {
-            single_bores.insert(d.name.clone(), d.diameter);
+        if let Operation::Sweep(s) = op {
+            *sweep_counts.entry(s.feature.as_str()).or_default() += 1;
+        }
+    }
+    for op in &following {
+        match op {
+            Operation::Drill(d) if d.centers.len() == 1 => {
+                single_bores.insert(d.name.clone(), d.diameter);
+            }
+            Operation::Sweep(s) if sweep_counts.get(s.feature.as_str()) == Some(&1) => {
+                if let Some(d) = cylindrical_bore_diameter(s) {
+                    single_bores.insert(s.feature.clone(), d);
+                }
+            }
+            _ => {}
         }
     }
     if let Some(hole) = &part.hole {
@@ -3766,41 +4212,40 @@ fn resolve(
     let mut pmi = Requirements::default();
     let mut datum_spans = Vec::new();
     let mut fit_spans = Vec::new();
+    let mut dev_spans = Vec::new();
+    let mut flatness_spans = Vec::new();
     let mut position_span = None;
-    let mut names = std::collections::BTreeSet::new();
+    let mut req_names = std::collections::BTreeSet::new();
     for (req_idx, req) in part.requirements.iter().enumerate() {
         let req_span = part.requirement_spans.get(req_idx).copied();
         (|| -> Result<()> {
-            if !names.insert(&req.name) {
+            if !req_names.insert(&req.name) {
                 return Err(Error::model(format!("duplicate requirement {}", req.name)));
             }
             let face = &req.target;
+            let resolve_cap = |kind_label: &str| -> Result<Cap> {
+                match face.role.as_str() {
+                    "top" => Ok(Cap::Top),
+                    "bottom" => Ok(Cap::Bottom),
+                    "start" => Ok(if reversed.contains(&face.feature) {
+                        Cap::End
+                    } else {
+                        Cap::Start
+                    }),
+                    "end" => Ok(if reversed.contains(&face.feature) {
+                        Cap::Start
+                    } else {
+                        Cap::End
+                    }),
+                    _ => Err(Error::model(format!(
+                        "{}: unsupported {kind_label} target {}.{} (use a planar cap: top, bottom, start, or end)",
+                        req.name, face.feature, face.role
+                    ))),
+                }
+            };
             match &req.kind {
                 RequirementKind::Datum => {
-                    let cap = match face.role.as_str() {
-                        "top" => Cap::Top,
-                        "bottom" => Cap::Bottom,
-                        "start" => {
-                            if reversed.contains(&face.feature) {
-                                Cap::End
-                            } else {
-                                Cap::Start
-                            }
-                        }
-                        "end" => {
-                            if reversed.contains(&face.feature) {
-                                Cap::Start
-                            } else {
-                                Cap::End
-                            }
-                        }
-                        _ => {
-                            return Err(Error::model(format!(
-                                "{}: unsupported datum target {}.{} (use a planar cap: top, bottom, start, or end)",
-                                req.name, face.feature, face.role
-                            )));
-                        }
-                    };
+                    let cap = resolve_cap("datum")?;
                     let high = matches!(cap, Cap::Top | Cap::End);
                     if pmi.datums.iter().any(|d| {
                         d.feature == face.feature && matches!(d.cap, Cap::Top | Cap::End) == high
@@ -3821,23 +4266,28 @@ fn resolve(
                             req.name, face.feature, face.role
                         )));
                     };
-                    if pmi
-                        .fits
-                        .iter()
-                        .any(|f| f.feature == face.feature && f.role == face.role)
-                    {
-                        return Err(Error::model(format!(
-                            "{}: duplicate size fit on {}.{}",
-                            req.name, face.feature, face.role
-                        )));
-                    }
-                    if face.role == "wall"
+                    let has_dup_size = |internal: bool| {
+                        pmi.fits
+                            .iter()
+                            .any(|f| f.feature == face.feature && f.internal == internal)
+                            || pmi
+                                .size_deviations
+                                .iter()
+                                .any(|d| d.feature == face.feature && d.internal == internal)
+                    };
+                    if matches!(face.role.as_str(), "wall" | "walls")
                         && let Some(&diameter) = single_bores.get(&face.feature)
                     {
+                        if has_dup_size(true) {
+                            return Err(Error::model(format!(
+                                "{}: duplicate size fit on {}.{}",
+                                req.name, face.feature, face.role
+                            )));
+                        }
                         if !is_hole_class {
                             return Err(Error::model(format!(
-                                "{}: hole fit on {}.wall requires an uppercase ISO 286 hole class (got {class:?})",
-                                req.name, face.feature
+                                "{}: hole fit on {}.{} requires an uppercase ISO 286 hole class (got {class:?})",
+                                req.name, face.feature, face.role
                             )));
                         }
                         if Some(&face.feature) == hole_name
@@ -3858,6 +4308,12 @@ fn resolve(
                     } else if face.role == "sides"
                         && let Some(&diameter) = cylindrical_shafts.get(&face.feature)
                     {
+                        if has_dup_size(false) {
+                            return Err(Error::model(format!(
+                                "{}: duplicate size fit on {}.{}",
+                                req.name, face.feature, face.role
+                            )));
+                        }
                         if is_hole_class {
                             return Err(Error::model(format!(
                                 "{}: shaft fit on {}.sides requires a lowercase ISO 286 shaft class (got {class:?})",
@@ -3881,14 +4337,75 @@ fn resolve(
                     }
                 }
                 RequirementKind::PlusMinus { plus, minus } => {
-                    let _ = (length(plus, &env)?, length(minus, &env)?);
-                    return Err(Error::model(format!(
-                        "{}: plus/minus size tolerance on {}.{} is not yet supported for STEP PMI export",
-                        req.name, face.feature, face.role
-                    )));
+                    let plus_mm = length(plus, &env)?;
+                    let minus_mm = length(minus, &env)?;
+                    if !plus_mm.is_finite()
+                        || !minus_mm.is_finite()
+                        || plus_mm < 0.
+                        || minus_mm < 0.
+                        || plus_mm + minus_mm <= 0.
+                    {
+                        return Err(Error::model(format!(
+                            "{}: plus/minus size tolerance requires non-negative plus and minus with positive band",
+                            req.name
+                        )));
+                    }
+                    let has_dup_size = |internal: bool| {
+                        pmi.fits
+                            .iter()
+                            .any(|f| f.feature == face.feature && f.internal == internal)
+                            || pmi
+                                .size_deviations
+                                .iter()
+                                .any(|d| d.feature == face.feature && d.internal == internal)
+                    };
+                    if matches!(face.role.as_str(), "wall" | "walls")
+                        && let Some(&diameter) = single_bores.get(&face.feature)
+                    {
+                        if has_dup_size(true) {
+                            return Err(Error::model(format!(
+                                "{}: duplicate size fit on {}.{}",
+                                req.name, face.feature, face.role
+                            )));
+                        }
+                        pmi.size_deviations.push(SizeDeviation {
+                            name: req.name.clone(),
+                            feature: face.feature.clone(),
+                            role: face.role.clone(),
+                            diameter,
+                            plus: plus_mm,
+                            minus: minus_mm,
+                            internal: true,
+                        });
+                        dev_spans.push(req_span);
+                    } else if face.role == "sides"
+                        && let Some(&diameter) = cylindrical_shafts.get(&face.feature)
+                    {
+                        if has_dup_size(false) {
+                            return Err(Error::model(format!(
+                                "{}: duplicate size fit on {}.{}",
+                                req.name, face.feature, face.role
+                            )));
+                        }
+                        pmi.size_deviations.push(SizeDeviation {
+                            name: req.name.clone(),
+                            feature: face.feature.clone(),
+                            role: face.role.clone(),
+                            diameter,
+                            plus: plus_mm,
+                            minus: minus_mm,
+                            internal: false,
+                        });
+                        dev_spans.push(req_span);
+                    } else {
+                        return Err(Error::model(format!(
+                            "{}: unsupported plus/minus size target {}.{} (use a named hole wall or cylindrical feature sides)",
+                            req.name, face.feature, face.role
+                        )));
+                    }
                 }
                 RequirementKind::Position { within, datum } => {
-                    let Some(&bore_diameter) = (face.role == "wall")
+                    let Some(&bore_diameter) = matches!(face.role.as_str(), "wall" | "walls")
                         .then(|| single_bores.get(&face.feature))
                         .flatten()
                     else {
@@ -3916,6 +4433,25 @@ fn resolve(
                         datum: index,
                     });
                     position_span = req_span;
+                }
+                RequirementKind::Flatness { within } => {
+                    let cap = resolve_cap("flatness")?;
+                    let high = matches!(cap, Cap::Top | Cap::End);
+                    if pmi.flatness.iter().any(|f| {
+                        f.feature == face.feature && matches!(f.cap, Cap::Top | Cap::End) == high
+                    }) {
+                        return Err(Error::model(format!(
+                            "{}: duplicate flatness tolerance on {}.{}",
+                            req.name, face.feature, face.role
+                        )));
+                    }
+                    pmi.flatness.push(FlatnessZone {
+                        name: req.name.clone(),
+                        feature: face.feature.clone(),
+                        cap,
+                        within: dim(within)?,
+                    });
+                    flatness_spans.push(req_span);
                 }
             }
             Ok(())
@@ -3963,13 +4499,24 @@ fn resolve(
             };
             err.error.with_byte_opt(span)
         })?;
-    let build_warnings: Vec<crate::BuildWarning> = op_warnings
-        .into_iter()
-        .map(|(op_idx, message)| crate::BuildWarning {
-            message,
-            byte: op_spans.get(op_idx).copied().flatten(),
+    let mut build_warnings: Vec<crate::BuildWarning> = model
+        .metadata
+        .warnings
+        .iter()
+        .enumerate()
+        .map(|(i, message)| crate::BuildWarning {
+            message: message.clone(),
+            byte: part.warning_spans.get(i).copied(),
         })
         .collect();
+    build_warnings.extend(
+        op_warnings
+            .into_iter()
+            .map(|(op_idx, message)| crate::BuildWarning {
+                message,
+                byte: op_spans.get(op_idx).copied().flatten(),
+            }),
+    );
     let mut checks = Vec::new();
     for (idx, (axis, e)) in part.size_limits.iter().enumerate() {
         let limit = length(e, &env)?;
@@ -4048,6 +4595,66 @@ fn resolve(
             });
         }
     }
+    if !part.capacity_limits.is_empty() {
+        let mut feature_names = BTreeSet::new();
+        feature_names.insert(model.first.feature.clone());
+        for op in &model.following {
+            feature_names.insert(op.feature_name().to_owned());
+        }
+        if let Some(h) = &model.hole {
+            feature_names.insert(h.name.clone());
+        }
+        let current_body = model
+            .following
+            .last()
+            .map(|op| op.feature_name().to_owned())
+            .unwrap_or_else(|| model.first.feature.clone());
+        for (target_expr, limit_expr, span) in &part.capacity_limits {
+            let target = eval_face_target_basic(
+                target_expr,
+                &env,
+                &feature_names,
+                &reversed,
+                &model.following,
+            )
+            .map_err(|e| e.with_byte(*span))?;
+            let limit_mm3 = typed(limit_expr, &env, ParameterType::Volume)?;
+            if !limit_mm3.is_finite() || limit_mm3 <= 0. {
+                return Err(Error::model("expected positive capacity limit")
+                    .with_byte(limit_expr.span.start));
+            }
+            let cap = crate::capacity::measure_capacity(&solid, &model, &target, &current_body)
+                .map_err(|e| e.with_byte(*span))?;
+            let actual_mm3 = cap.volume_mm3;
+            let target_label = match target_expr {
+                FaceTargetExpr::Named(f) => format!("{}.{}", f.feature, f.role),
+                FaceTargetExpr::Near { feature, .. } => format!("{feature}.near(...)"),
+            };
+            let passed = actual_mm3 + 1e-3 >= limit_mm3;
+            let actual_ml = actual_mm3 / 1000.0;
+            let limit_ml = limit_mm3 / 1000.0;
+            let detail = if passed {
+                format!(
+                    "capacity({target_label}) is {actual_ml:.3} mL ({actual_mm3:.1} mm3) (>= {limit_ml:.3} mL)"
+                )
+            } else {
+                format!(
+                    "capacity({target_label}) is {actual_ml:.3} mL ({actual_mm3:.1} mm3) below {limit_ml:.3} mL"
+                )
+            };
+            checks.push(crate::ir::CheckResult {
+                name: format!("capacity({target_label}) >= {limit_ml:.3} mL"),
+                kind: "capacity".into(),
+                passed,
+                measured: Some(actual_mm3),
+                limit: Some(limit_mm3),
+                unit: Some("mm3".into()),
+                detail,
+                location_mm: None,
+                byte: Some(*span),
+            });
+        }
+    }
     model.checks = checks;
     if enforce_checks && let Some(failed) = model.checks.iter().find(|c| !c.passed) {
         return Err(Error::model(failed.detail.clone()).with_byte_opt(failed.byte));
@@ -4066,6 +4673,7 @@ fn resolve(
             .map_err(|e| Error::model(e).with_byte_opt(span))?;
         if !model.sweeps().any(|f| {
             f.feature == datum.feature
+                && f.op == Boolean::Add
                 && f.motion == Motion::Linear
                 && (f.plane == Plane::Xy || matches!(datum.cap, Cap::Start | Cap::End))
         }) {
@@ -4079,6 +4687,36 @@ fn resolve(
                 fit.name, fit.feature, fit.role
             ))
             .with_byte_opt(span));
+        }
+    }
+    for (dev, &span) in model.pmi.size_deviations.iter().zip(&dev_spans) {
+        if !crate::step::has_surviving_cylinder(&solid, &dev.feature, dev.diameter, dev.internal) {
+            return Err(Error::model(format!(
+                "{}: no surviving cylindrical face for {}.{}",
+                dev.name, dev.feature, dev.role
+            ))
+            .with_byte_opt(span));
+        }
+    }
+    for (flat, &span) in model.pmi.flatness.iter().zip(&flatness_spans) {
+        let role = match flat.cap {
+            Cap::Top => "top",
+            Cap::Bottom => "bottom",
+            Cap::Start => "start",
+            Cap::End => "end",
+        };
+        let key = format!("{}.{role}", flat.feature);
+        model
+            .topology
+            .face(&key)
+            .map_err(|e| Error::model(e).with_byte_opt(span))?;
+        if !model.sweeps().any(|f| {
+            f.feature == flat.feature
+                && f.op == Boolean::Add
+                && f.motion == Motion::Linear
+                && (f.plane == Plane::Xy || matches!(flat.cap, Cap::Start | Cap::End))
+        }) {
+            return Err(Error::model("flatness requires a linear sweep cap").with_byte_opt(span));
         }
     }
     if let Some(zone) = &model.pmi.position

@@ -134,6 +134,7 @@ function unitForParamKind(kind) {
     case "Length": return "mm";
     case "Angle": return "deg";
     case "Mass": return "g";
+    case "Volume": return "mm³";
     default: return "";
   }
 }

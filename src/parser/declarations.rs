@@ -132,24 +132,23 @@ impl Reader<'_> {
                         }
                         "infill" => {
                             let n = self.number()?;
-                            if n > 100. {
+                            let _ = self.take("%");
+                            if !(0. ..=100.).contains(&n) {
                                 return Err(self.error("invalid infill percentage"));
                             }
                             self.set(&mut step.infill_percent, n)?;
                         }
-                        "multicolor" | "supports" => {
+                        "multicolor" | "supports" | "in_place" => {
                             let value = self.take("true");
                             if !value {
                                 self.expect("false")?;
                             }
-                            self.set(
-                                if k == "supports" {
-                                    &mut step.supports
-                                } else {
-                                    &mut step.multicolor
-                                },
-                                value,
-                            )?;
+                            let slot = match k {
+                                "supports" => &mut step.supports,
+                                "multicolor" => &mut step.multicolor,
+                                _ => &mut step.in_place,
+                            };
+                            self.set(slot, value)?;
                         }
                         "piece" => {
                             let value = self.string()?;
@@ -210,6 +209,8 @@ impl Reader<'_> {
         m: &mut Metadata,
         points: &mut std::collections::BTreeMap<(usize, usize), [Expr; 3]>,
         com: &mut Option<Box<[Expr; 3]>>,
+        warning_spans: &mut Vec<usize>,
+        stmt_start: usize,
     ) -> Result<bool> {
         if self.take("material") {
             {
@@ -268,6 +269,10 @@ impl Reader<'_> {
                 let value = self.string()?;
                 self.set(&mut m.designation, value)?
             };
+        } else if self.take("warning") {
+            let value = self.string()?;
+            m.warnings.push(value);
+            warning_spans.push(stmt_start);
         } else if self.take("bought") {
             if m.bought || !m.routes.is_empty() {
                 return Err(self.error("conflicting procurement declarations"));

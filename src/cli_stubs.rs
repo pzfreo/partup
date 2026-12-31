@@ -202,6 +202,10 @@ fn format_param_decl(version: LanguageVersion, name: &str, p: &MergedParam) -> S
         }
         (LanguageVersion::V3, ParameterType::Mass) => format!("  param {name} = {val} g"),
         (LanguageVersion::V2, ParameterType::Mass) => format!("  param {name}: mass = {val} g"),
+        (LanguageVersion::V3, ParameterType::Volume) => format!("  param {name} = {val} mm3"),
+        (LanguageVersion::V2, ParameterType::Volume) => {
+            format!("  param {name}: volume = {val} mm3")
+        }
         (_, ParameterType::Count) => {
             let int_val = p.value.round() as i64;
             format!("  param {name}: count = {int_val}")
