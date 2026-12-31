@@ -1085,16 +1085,7 @@ fn sweep_with(
         return wrapped(model, target.ok_or("missing spherical stock")?, key);
     }
     if let Motion::Mesh(facets) = &model.motion {
-        let points = facets
-            .iter()
-            .flatten()
-            .copied()
-            .map(vector)
-            .collect::<Vec<_>>();
-        let triangles = (0..facets.len() as u32)
-            .map(|i| [3 * i, 3 * i + 1, 3 * i + 2])
-            .collect::<Vec<_>>();
-        return Ok(springrep::mesh::solid(&points, &triangles)?);
+        return mesh_solid_direct(facets);
     }
     if let Motion::Imported(m) = &model.motion {
         return imported_with(m, &model.feature, siblings);
@@ -2512,6 +2503,476 @@ fn can_continue_empty_after(next: Option<&Operation>, allow_empty: bool) -> bool
     }
 }
 
+enum DirectMeshOutcome {
+    Built(Box<Brep>),
+    /// Fatal semantic defect (e.g. inside-out closed component) that must not be
+    /// silently flipped or masked by voxel reconstruction.
+    Rejected(String),
+    /// Mesh is open, non-manifold, or failed direct B-rep conversion and may try
+    /// voxel reconstruction fallback.
+    NeedsFallback(String),
+}
+
+fn build_component_mesh_solid(
+    welded_pos: &[Vec3],
+    tri_indices: &[usize],
+    clean_tris: &[[usize; 3]],
+    reverse_winding: bool,
+) -> StepResult<Brep> {
+    let mut remap: std::collections::HashMap<usize, u32> =
+        std::collections::HashMap::with_capacity(tri_indices.len());
+    let mut pts: Vec<Vec3> = Vec::with_capacity(tri_indices.len());
+    let mut tris: Vec<[u32; 3]> = Vec::with_capacity(tri_indices.len());
+    for &ti in tri_indices {
+        let [a, b, c] = clean_tris[ti];
+        let mut map_v = |idx: usize| -> StepResult<u32> {
+            if let Some(&local) = remap.get(&idx) {
+                return Ok(local);
+            }
+            let local = u32::try_from(pts.len())
+                .map_err(|_| StepError::from("STL mesh vertex count exceeds 32-bit index limit"))?;
+            pts.push(welded_pos[idx]);
+            remap.insert(idx, local);
+            Ok(local)
+        };
+        let la = map_v(a)?;
+        let lb = map_v(b)?;
+        let lc = map_v(c)?;
+        if reverse_winding {
+            tris.push([la, lc, lb]);
+        } else {
+            tris.push([la, lb, lc]);
+        }
+    }
+    Ok(springrep::mesh::solid(&pts, &tris)?)
+}
+
+fn mesh_solid_direct_outcome(facets: &[[[f64; 3]; 3]]) -> DirectMeshOutcome {
+    let Some(vert_count) = facets
+        .len()
+        .checked_mul(3)
+        .filter(|&n| u32::try_from(n).is_ok())
+    else {
+        return DirectMeshOutcome::Rejected(
+            "STL mesh vertex count exceeds 32-bit index limit".into(),
+        );
+    };
+
+    // Weld vertices within springrep::tol::LINEAR using a bounded spatial hash grid
+    // and drop zero-area triangles before checking 2-manifold edge pairing.
+    let tol = springrep::tol::LINEAR;
+    let tol2 = tol * tol;
+    let cell = 2.0 * tol;
+    const MAX_CELL_COORD: f64 = 1e15;
+
+    let mut grid: std::collections::HashMap<(i64, i64, i64), Vec<usize>> =
+        std::collections::HashMap::with_capacity(facets.len());
+    let mut welded_pos: Vec<Vec3> = Vec::with_capacity(facets.len() / 2 + 4);
+
+    let mut weld = |p: Vec3| -> Option<(usize, Vec3)> {
+        if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+            return None;
+        }
+        let fx = (p.x / cell).floor();
+        let fy = (p.y / cell).floor();
+        let fz = (p.z / cell).floor();
+        if fx.abs() > MAX_CELL_COORD || fy.abs() > MAX_CELL_COORD || fz.abs() > MAX_CELL_COORD {
+            let id = welded_pos.len();
+            welded_pos.push(p);
+            return Some((id, p));
+        }
+        let cx = fx as i64;
+        let cy = fy as i64;
+        let cz = fz as i64;
+        let mut best: Option<(f64, usize)> = None;
+        for dx in -1_i64..=1 {
+            for dy in -1_i64..=1 {
+                for dz in -1_i64..=1 {
+                    let (Some(nx), Some(ny), Some(nz)) =
+                        (cx.checked_add(dx), cy.checked_add(dy), cz.checked_add(dz))
+                    else {
+                        continue;
+                    };
+                    if let Some(bucket) = grid.get(&(nx, ny, nz)) {
+                        for &cand in bucket {
+                            let d = welded_pos[cand] - p;
+                            let d2 = d.dot(d);
+                            if d2 <= tol2 && best.is_none_or(|(bd2, _)| d2 < bd2) {
+                                best = Some((d2, cand));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((_, cand)) = best {
+            return Some((cand, welded_pos[cand]));
+        }
+        let id = welded_pos.len();
+        welded_pos.push(p);
+        grid.entry((cx, cy, cz)).or_default().push(id);
+        Some((id, p))
+    };
+
+    let mut clean_tris: Vec<[usize; 3]> = Vec::with_capacity(facets.len());
+    for facet in facets {
+        let (Some((a, pa)), Some((b, pb)), Some((c, pc))) = (
+            weld(vector(facet[0])),
+            weld(vector(facet[1])),
+            weld(vector(facet[2])),
+        ) else {
+            return DirectMeshOutcome::Rejected("STL mesh contains non-finite coordinates".into());
+        };
+        if a == b || b == c || c == a {
+            continue;
+        }
+        let area2 = (pb - pa).cross(pc - pa).norm();
+        if !area2.is_finite() || area2 <= 1e-18 {
+            continue;
+        }
+        clean_tris.push([a, b, c]);
+    }
+    if clean_tris.len() < 4 {
+        return DirectMeshOutcome::NeedsFallback(
+            "STL mesh has fewer than 4 non-degenerate triangles".into(),
+        );
+    }
+
+    #[derive(Clone, Copy)]
+    struct EdgeSlot {
+        t0: usize,
+        fwd0: bool,
+        t1: usize,
+        fwd1: bool,
+        over: bool,
+    }
+
+    let mut edge_map: std::collections::HashMap<(usize, usize), EdgeSlot> =
+        std::collections::HashMap::with_capacity(clean_tris.len() * 3 / 2 + 8);
+    for (ti, &[a, b, c]) in clean_tris.iter().enumerate() {
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            let (key, fwd) = if u < v {
+                ((u, v), true)
+            } else {
+                ((v, u), false)
+            };
+            edge_map
+                .entry(key)
+                .and_modify(|slot| {
+                    if slot.t1 == usize::MAX {
+                        slot.t1 = ti;
+                        slot.fwd1 = fwd;
+                    } else {
+                        slot.over = true;
+                    }
+                })
+                .or_insert(EdgeSlot {
+                    t0: ti,
+                    fwd0: fwd,
+                    t1: usize::MAX,
+                    fwd1: false,
+                    over: false,
+                });
+        }
+    }
+
+    let mut open_edges = 0usize;
+    let mut non_manifold_edges = 0usize;
+    let mut inconsistent_edges = 0usize;
+    for slot in edge_map.values() {
+        if slot.over {
+            non_manifold_edges += 1;
+        } else if slot.t1 == usize::MAX {
+            open_edges += 1;
+        } else if slot.fwd0 == slot.fwd1 {
+            inconsistent_edges += 1;
+        }
+    }
+    if open_edges > 0 || non_manifold_edges > 0 || inconsistent_edges > 0 {
+        return DirectMeshOutcome::NeedsFallback(format!(
+            "STL mesh is not a closed oriented 2-manifold ({open_edges} open edge(s), {non_manifold_edges} non-manifold edge(s), {inconsistent_edges} inconsistently oriented edge(s))"
+        ));
+    }
+
+    // Verify each welded vertex has a single connected 1-ring triangle fan so
+    // vertex-pinched shells (sharing a vertex but zero edges) are not silently split
+    // into separate solids that hide `non_manifold_mesh_vertices`.
+    let mut vert_deg = vec![0usize; welded_pos.len()];
+    let mut seed_tri = vec![usize::MAX; welded_pos.len()];
+    for (ti, &[a, b, c]) in clean_tris.iter().enumerate() {
+        for v in [a, b, c] {
+            vert_deg[v] += 1;
+            if seed_tri[v] == usize::MAX {
+                seed_tri[v] = ti;
+            }
+        }
+    }
+    let mut non_manifold_verts = 0usize;
+    for (v, &deg) in vert_deg.iter().enumerate() {
+        if deg == 0 {
+            continue;
+        }
+        let seed = seed_tri[v];
+        let mut cur = seed;
+        let mut steps = 0usize;
+        while steps < deg {
+            let [a, b, c] = clean_tris[cur];
+            let next_v = if a == v {
+                b
+            } else if b == v {
+                c
+            } else {
+                a
+            };
+            let key = if v < next_v { (v, next_v) } else { (next_v, v) };
+            let Some(slot) = edge_map.get(&key) else {
+                break;
+            };
+            cur = if slot.t0 == cur { slot.t1 } else { slot.t0 };
+            steps += 1;
+            if cur == seed {
+                break;
+            }
+        }
+        if cur != seed || steps != deg {
+            non_manifold_verts += 1;
+        }
+    }
+    if non_manifold_verts > 0 {
+        return DirectMeshOutcome::NeedsFallback(format!(
+            "STL mesh has {non_manifold_verts} non-manifold vertex/vertices with >1 disconnected triangle fan"
+        ));
+    }
+
+    // Partition triangles into connected 2-manifold components across 2-use opposite-direction edges.
+    let mut comp_of = vec![usize::MAX; clean_tris.len()];
+    let mut components: Vec<Vec<usize>> = Vec::new();
+    let mut queue = std::collections::VecDeque::new();
+    for start in 0..clean_tris.len() {
+        if comp_of[start] != usize::MAX {
+            continue;
+        }
+        let cid = components.len();
+        comp_of[start] = cid;
+        queue.push_back(start);
+        let mut tris = Vec::new();
+        while let Some(ti) = queue.pop_front() {
+            tris.push(ti);
+            let [a, b, c] = clean_tris[ti];
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                let key = if u < v { (u, v) } else { (v, u) };
+                if let Some(slot) = edge_map.get(&key) {
+                    let nb = if slot.t0 == ti { slot.t1 } else { slot.t0 };
+                    if nb != usize::MAX && comp_of[nb] == usize::MAX {
+                        comp_of[nb] = cid;
+                        queue.push_back(nb);
+                    }
+                }
+            }
+        }
+        components.push(tris);
+    }
+
+    let component_stats = |tris: &[usize]| -> (f64, Vec3, Vec3) {
+        let p_ref = welded_pos[clean_tris[tris[0]][0]];
+        let mut vol6 = 0.0_f64;
+        let mut bmin = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        let mut bmax = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for &ti in tris {
+            let [a, b, c] = clean_tris[ti];
+            let pa = welded_pos[a];
+            let pb = welded_pos[b];
+            let pc = welded_pos[c];
+            for p in [pa, pb, pc] {
+                bmin = Vec3::new(bmin.x.min(p.x), bmin.y.min(p.y), bmin.z.min(p.z));
+                bmax = Vec3::new(bmax.x.max(p.x), bmax.y.max(p.y), bmax.z.max(p.z));
+            }
+            vol6 += (pa - p_ref).dot((pb - p_ref).cross(pc - p_ref));
+        }
+        (vol6 / 6.0, bmin, bmax)
+    };
+
+    // Fast path: single closed oriented 2-manifold sheet.
+    if components.len() == 1 {
+        let (vol, _, _) = component_stats(&components[0]);
+        if vol < -1e-12 {
+            return DirectMeshOutcome::Rejected("STL mesh component is turned inside out".into());
+        }
+        if vol <= 1e-12 {
+            return DirectMeshOutcome::Rejected("STL mesh component has near-zero volume".into());
+        }
+        let mut points = Vec::with_capacity(vert_count);
+        let mut triangles = Vec::with_capacity(facets.len());
+        for (i, facet) in facets.iter().enumerate() {
+            let base = (i * 3) as u32;
+            points.push(vector(facet[0]));
+            points.push(vector(facet[1]));
+            points.push(vector(facet[2]));
+            triangles.push([base, base + 1, base + 2]);
+        }
+        return match springrep::mesh::solid(&points, &triangles) {
+            Ok(b) => DirectMeshOutcome::Built(Box::new(b)),
+            Err(e) => DirectMeshOutcome::NeedsFallback(e.to_string()),
+        };
+    }
+
+    // Multi-component path: separate exterior solids (V > 0) and interior void cavities (V < 0).
+    struct CompInfo {
+        tris: Vec<usize>,
+        vol: f64,
+        bmin: Vec3,
+        bmax: Vec3,
+    }
+    let mut outers: Vec<CompInfo> = Vec::new();
+    let mut voids: Vec<CompInfo> = Vec::new();
+    for tris in components {
+        let (vol, bmin, bmax) = component_stats(&tris);
+        if vol.abs() <= 1e-12 {
+            return DirectMeshOutcome::Rejected("STL mesh component has near-zero volume".into());
+        }
+        let info = CompInfo {
+            tris,
+            vol,
+            bmin,
+            bmax,
+        };
+        if vol > 0.0 {
+            outers.push(info);
+        } else {
+            voids.push(info);
+        }
+    }
+    if outers.is_empty() {
+        return DirectMeshOutcome::Rejected("STL mesh component is turned inside out".into());
+    }
+
+    // Sort exteriors smallest-volume first so each void attaches to its tightest enclosing body.
+    outers.sort_by(|a, b| a.vol.total_cmp(&b.vol));
+
+    struct BuiltOuter {
+        brep: Brep,
+        bmin: Vec3,
+        bmax: Vec3,
+        vol: f64,
+    }
+    let mut built_outers: Vec<BuiltOuter> = Vec::with_capacity(outers.len());
+    for outer in &outers {
+        match build_component_mesh_solid(&welded_pos, &outer.tris, &clean_tris, false) {
+            Ok(brep) => built_outers.push(BuiltOuter {
+                brep,
+                bmin: outer.bmin,
+                bmax: outer.bmax,
+                vol: outer.vol,
+            }),
+            Err(e) => return DirectMeshOutcome::NeedsFallback(e.to_string()),
+        }
+    }
+
+    let aabb_encloses = |outer_min: Vec3, outer_max: Vec3, inner_min: Vec3, inner_max: Vec3| {
+        const EPS: f64 = 1e-5;
+        outer_min.x - EPS <= inner_min.x
+            && outer_min.y - EPS <= inner_min.y
+            && outer_min.z - EPS <= inner_min.z
+            && outer_max.x + EPS >= inner_max.x
+            && outer_max.y + EPS >= inner_max.y
+            && outer_max.z + EPS >= inner_max.z
+    };
+
+    for void_comp in &voids {
+        let void_abs_vol = void_comp.vol.abs();
+        let void_brep =
+            match build_component_mesh_solid(&welded_pos, &void_comp.tris, &clean_tris, true) {
+                Ok(b) => b,
+                Err(e) => return DirectMeshOutcome::NeedsFallback(e.to_string()),
+            };
+        let mut attached = false;
+        let mut bool_err: Option<String> = None;
+        for outer in &mut built_outers {
+            if outer.vol <= void_abs_vol
+                || !aabb_encloses(outer.bmin, outer.bmax, void_comp.bmin, void_comp.bmax)
+            {
+                continue;
+            }
+            let vol_before = measure::volume(&outer.brep);
+            match springrep::boolean::difference(&outer.brep, &void_brep) {
+                Ok(diff) => {
+                    let vol_after = measure::volume(&diff);
+                    let removed = vol_before - vol_after;
+                    if (removed - void_abs_vol).abs() <= 1e-2 * void_abs_vol.max(1e-3) {
+                        outer.brep = diff;
+                        outer.vol = vol_after;
+                        attached = true;
+                        break;
+                    }
+                }
+                Err(e) => {
+                    bool_err = Some(e.to_string());
+                }
+            }
+        }
+        if !attached {
+            if let Some(err) = bool_err {
+                return DirectMeshOutcome::NeedsFallback(format!(
+                    "failed to subtract interior void cavity from STL solid: {err}"
+                ));
+            }
+            return DirectMeshOutcome::Rejected("STL mesh component is turned inside out".into());
+        }
+    }
+
+    let mut iter = built_outers.into_iter();
+    let mut combined = iter.next().unwrap().brep;
+    for outer in iter {
+        combined.append(&outer.brep);
+    }
+    let issues = springrep::check::check(&combined);
+    if !issues.is_empty() {
+        return DirectMeshOutcome::NeedsFallback(format!(
+            "STL solid failed B-rep validation: {}",
+            issues[0]
+        ));
+    }
+    DirectMeshOutcome::Built(Box::new(combined))
+}
+
+fn mesh_solid_direct(facets: &[[[f64; 3]; 3]]) -> StepResult<Brep> {
+    match mesh_solid_direct_outcome(facets) {
+        DirectMeshOutcome::Built(b) => Ok(*b),
+        DirectMeshOutcome::Rejected(msg) | DirectMeshOutcome::NeedsFallback(msg) => Err(msg.into()),
+    }
+}
+
+pub(crate) fn mesh_brep_direct_only(facets: &[[[f64; 3]; 3]]) -> std::result::Result<Brep, String> {
+    match mesh_solid_direct_outcome(facets) {
+        DirectMeshOutcome::Built(brep) => Ok(*brep),
+        DirectMeshOutcome::Rejected(msg) | DirectMeshOutcome::NeedsFallback(msg) => Err(msg),
+    }
+}
+
+pub(crate) fn mesh_brep_from_facets(
+    facets: &[[[f64; 3]; 3]],
+) -> crate::Result<(Brep, Vec<String>, Vec<crate::AuditWarning>)> {
+    match mesh_solid_direct_outcome(facets) {
+        DirectMeshOutcome::Built(brep) => Ok((*brep, Vec::new(), Vec::new())),
+        DirectMeshOutcome::Rejected(msg) => Err(Error::model(msg)),
+        DirectMeshOutcome::NeedsFallback(direct_err) => {
+            let brep = sculpt::reconstruct_mesh(facets).map_err(|reconstruct_err| {
+                Error::model(format!(
+                    "failed to build solid from STL mesh: {direct_err}; voxel reconstruction fallback also failed: {reconstruct_err}"
+                ))
+            })?;
+            let raw_defects = crate::audit::analyze_raw_facets_warnings(facets, Some(&direct_err));
+            Ok((
+                brep,
+                vec![format!(
+                    "STL mesh was reconstructed via voxel fallback after direct B-rep conversion failed ({direct_err})"
+                )],
+                raw_defects,
+            ))
+        }
+    }
+}
+
 pub(crate) fn build_located_with_cache_opt(
     m: &Model,
     version: crate::LanguageVersion,
@@ -2524,10 +2985,25 @@ pub(crate) fn build_located_with_cache_opt(
         op_index: None,
         error: e.into_error(),
     };
-    if matches!(m.first.motion, Motion::Limbs(..))
-        || (matches!(m.first.motion, Motion::Mesh(_))
-            && sweep_with(&m.first, None, None, siblings).is_err())
-    {
+    let mut prebuilt_mesh: Option<Brep> = None;
+    let needs_mesh_sample = if let Motion::Mesh(facets) = &m.first.motion {
+        match mesh_solid_direct_outcome(facets) {
+            DirectMeshOutcome::Built(b) => {
+                prebuilt_mesh = Some(*b);
+                false
+            }
+            DirectMeshOutcome::Rejected(msg) => {
+                return Err(BuildError {
+                    op_index: None,
+                    error: Error::model(msg),
+                });
+            }
+            DirectMeshOutcome::NeedsFallback(_) => true,
+        }
+    } else {
+        false
+    };
+    if matches!(m.first.motion, Motion::Limbs(..)) || needs_mesh_sample {
         if let Some(inc) = incremental.as_deref_mut() {
             inc.record_fallback_fresh();
             inc.record_executed(1 + m.following.len());
@@ -2604,7 +3080,10 @@ pub(crate) fn build_located_with_cache_opt(
         if let Some(inc) = incremental.as_deref_mut() {
             inc.record_executed(1);
         }
-        let solid = sweep_with(&m.first, m.hole.as_ref(), None, siblings).map_err(first_err)?;
+        let solid = match prebuilt_mesh.take() {
+            Some(b) => b,
+            None => sweep_with(&m.first, m.hole.as_ref(), None, siblings).map_err(first_err)?,
+        };
         if solid.solid_ids().next().is_none()
             && !can_continue_empty_after(m.following.first(), allow_empty)
         {

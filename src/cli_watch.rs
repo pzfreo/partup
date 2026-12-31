@@ -4,8 +4,8 @@ use crate::{
     BuildFormat, MassInfo, Options, audit_options_from, cli_audit,
     cli_style::{Style, did_you_mean_suffix},
     diagnostics::{self, Failure, diagnostic},
-    is_step_path, mass_from_assembly, mass_from_model, output, read_step_file,
-    verify_exported_step,
+    is_step_path, is_stl_path, mass_from_assembly, mass_from_model, output, read_step_file,
+    read_stl_file, verify_exported_step,
 };
 use serde_json::json;
 use std::{
@@ -452,7 +452,7 @@ fn stamp_file(path: &Path) -> FileStamp {
 /// `import(...)` or assembly components (sandboxed to single normal filenames, bounded).
 fn discover_watched_paths(root: &Path) -> Vec<PathBuf> {
     let mut paths = vec![root.to_path_buf()];
-    if is_step_path(root) {
+    if is_step_path(root) || is_stl_path(root) {
         return paths;
     }
     let mut visited = BTreeSet::new();
@@ -487,6 +487,7 @@ fn discover_watched_paths(root: &Path) -> Vec<PathBuf> {
                 &BTreeMap::new(),
                 partup::CompileOptions {
                     max_import_bytes: Some(MAX_HASH_FILE_BYTES),
+                    ..Default::default()
                 },
             ) {
                 for comp in contract.components {
@@ -568,16 +569,21 @@ fn execute_watch_cycle(
     let started = Instant::now();
     let compile_opts = partup::CompileOptions {
         max_import_bytes: o.max_import_bytes,
+        max_stl_triangles: o.max_triangles,
     };
     let ro = o.render_options();
     let mut warnings = Vec::new();
 
-    if is_step_path(&o.input) {
+    if is_step_path(&o.input) || is_stl_path(&o.input) {
+        let kind_label = if is_stl_path(&o.input) { "STL" } else { "STEP" };
         if o.cmd != "render" {
             let err = diagnostic(
                 &o.input,
                 "E_INPUT",
-                format!("direct STEP input is not supported for {} --watch", o.cmd),
+                format!(
+                    "direct {kind_label} input is not supported for {} --watch",
+                    o.cmd
+                ),
             );
             return CycleOutcome {
                 ok: false,
@@ -594,78 +600,40 @@ fn execute_watch_cycle(
                 source: None,
             };
         }
-        let bytes = match read_step_file(&o.input, o.max_import_bytes) {
-            Ok(b) => b,
-            Err(errors) => {
-                return CycleOutcome {
-                    ok: false,
-                    summary: String::new(),
-                    cache_note: None,
-                    reused_steps: 0,
-                    total_steps: 0,
-                    elapsed_ms: started.elapsed().as_millis() as u64,
-                    stl_meta: None,
-                    collisions: Vec::new(),
-                    warnings,
-                    errors,
-                    checks: Vec::new(),
-                    source: None,
-                };
-            }
-        };
-        let step_name = o
-            .input
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("step");
-        let loaded = match partup::load_step(&bytes, step_name) {
-            Ok(l) => l,
-            Err(e) => {
-                return CycleOutcome {
-                    ok: false,
-                    summary: String::new(),
-                    cache_note: None,
-                    reused_steps: 0,
-                    total_steps: 0,
-                    elapsed_ms: started.elapsed().as_millis() as u64,
-                    stl_meta: None,
-                    collisions: Vec::new(),
-                    warnings,
-                    errors: diagnostic(&o.input, "E_MODEL", e),
-                    checks: Vec::new(),
-                    source: None,
-                };
-            }
-        };
-        warnings.extend(loaded.warnings().iter().cloned());
-        if let Some(out_path) = &o.output {
-            let res = (|| -> Result<(), Failure> {
-                let pending = output::Pending::new(out_path, &o.input, force_output)?;
-                let rendered = loaded
+        let res: Result<(), Failure> = (|| {
+            let name = o
+                .input
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(if is_stl_path(&o.input) { "stl" } else { "step" });
+            let rendered = if is_stl_path(&o.input) {
+                let bytes = read_stl_file(&o.input, o.max_import_bytes)?;
+                let loaded = crate::load_stl_cli(&bytes, name, o.max_triangles)
+                    .map_err(|e| diagnostic(&o.input, crate::stl_error_code(&e), e))?;
+                warnings.extend(loaded.warnings().iter().cloned());
+                loaded
                     .render_png_report(&ro)
-                    .map_err(|e| diagnostic(&o.input, "E_RENDER", e))?;
-                warnings.extend(rendered.warnings);
-                pending.publish(&rendered.png)
-            })();
-            if let Err(errors) = res {
-                return CycleOutcome {
-                    ok: false,
-                    summary: String::new(),
-                    cache_note: None,
-                    reused_steps: 0,
-                    total_steps: 0,
-                    elapsed_ms: started.elapsed().as_millis() as u64,
-                    stl_meta: None,
-                    collisions: Vec::new(),
-                    warnings,
-                    errors,
-                    checks: Vec::new(),
-                    source: None,
-                };
+                    .map_err(|e| diagnostic(&o.input, "E_RENDER", e))?
+            } else {
+                let bytes = read_step_file(&o.input, o.max_import_bytes)?;
+                let loaded = partup::load_step(&bytes, name)
+                    .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?;
+                warnings.extend(loaded.warnings().iter().cloned());
+                loaded
+                    .render_png_report(&ro)
+                    .map_err(|e| diagnostic(&o.input, "E_RENDER", e))?
+            };
+            warnings.extend(rendered.warnings);
+            if let Some(out_path) = &o.output {
+                let pending = output::Pending::new(out_path, &o.input, force_output)?;
+                pending.publish(&rendered.png)?;
             }
+            Ok(())
+        })();
+        if let Err(errors) = res {
             return CycleOutcome {
-                ok: true,
-                summary: format!("Rendered {}", out_path.display()),
+                ok: false,
+                summary: String::new(),
                 cache_note: None,
                 reused_steps: 0,
                 total_steps: 0,
@@ -673,11 +641,29 @@ fn execute_watch_cycle(
                 stl_meta: None,
                 collisions: Vec::new(),
                 warnings,
-                errors: Vec::new(),
+                errors,
                 checks: Vec::new(),
                 source: None,
             };
         }
+        return CycleOutcome {
+            ok: true,
+            summary: o
+                .output
+                .as_ref()
+                .map(|p| format!("Rendered {}", p.display()))
+                .unwrap_or_else(|| "Rendered".to_owned()),
+            cache_note: None,
+            reused_steps: 0,
+            total_steps: 0,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            stl_meta: None,
+            collisions: Vec::new(),
+            warnings,
+            errors: Vec::new(),
+            checks: Vec::new(),
+            source: None,
+        };
     }
 
     let source = match fs::read_to_string(&o.input) {
@@ -1453,18 +1439,22 @@ fn emit_cycle(o: &Options, cycle: usize, outcome: &CycleOutcome) {
 /// (such as direct STEP input on `check`/`build`, or refusing to overwrite a
 /// pre-existing output file when `--force` was not passed).
 fn validate_watch_preconditions(o: &Options) -> Result<(), Failure> {
-    if o.pose.is_some() && is_step_path(&o.input) {
+    if o.pose.is_some() && (is_step_path(&o.input) || is_stl_path(&o.input)) {
         return Err(diagnostic(
             &o.input,
             "E_USAGE",
             "--pose requires an assembly (.asm) input",
         ));
     }
-    if is_step_path(&o.input) && o.cmd != "render" {
+    if (is_step_path(&o.input) || is_stl_path(&o.input)) && o.cmd != "render" {
+        let kind_label = if is_stl_path(&o.input) { "STL" } else { "STEP" };
         return Err(diagnostic(
             &o.input,
             "E_INPUT",
-            format!("direct STEP input is not supported for {} --watch", o.cmd),
+            format!(
+                "direct {kind_label} input is not supported for {} --watch",
+                o.cmd
+            ),
         ));
     }
     if let Some(out_path) = &o.output {

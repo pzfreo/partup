@@ -2195,6 +2195,114 @@ fn audit_tessellation_and_mesh(
     (std_res.ok(), has_fatal, mesh_checked)
 }
 
+/// Analyze raw STL triangle facets for open boundary edges, non-manifold edges,
+/// and non-manifold vertices, returning fatal [`AuditWarning`] entries. When
+/// `fallback_reason` is supplied and no topological defect was detected (for
+/// example, a self-intersecting or inside-out closed sheet), emits a
+/// `solid_invalid` error warning so `audit` never falsely passes.
+pub(crate) fn analyze_raw_facets_warnings(
+    facets: &[[[f64; 3]; 3]],
+    fallback_reason: Option<&str>,
+) -> Vec<AuditWarning> {
+    let mut warnings = Vec::new();
+    if let Some(vert_count) = facets
+        .len()
+        .checked_mul(3)
+        .filter(|&n| u32::try_from(n).is_ok())
+    {
+        let mut positions = Vec::with_capacity(vert_count);
+        let mut tris_with_face = Vec::with_capacity(facets.len());
+        for (i, facet) in facets.iter().enumerate() {
+            let base = (i * 3) as u32;
+            positions.push(Vec3::new(facet[0][0], facet[0][1], facet[0][2]));
+            positions.push(Vec3::new(facet[1][0], facet[1][1], facet[1][2]));
+            positions.push(Vec3::new(facet[2][0], facet[2][1], facet[2][2]));
+            tris_with_face.push(([base, base + 1, base + 2], i));
+        }
+        let findings = analyze_mesh_topology(&positions, &tris_with_face);
+        if findings.open_edges > 0 {
+            let faces: Vec<usize> = findings.open_faces.into_iter().take(32).collect();
+            warnings.push(AuditWarning {
+                code: "open_mesh_edges".into(),
+                severity: AuditSeverity::Error,
+                message: format!("STL mesh has {} open boundary edge(s)", findings.open_edges),
+                count: Some(findings.open_edges),
+                measured_mm: None,
+                threshold_mm: None,
+                location_mm: findings.open_mid,
+                bbox_mm: findings.open_bbox,
+                faces,
+                edges: Vec::new(),
+                feature: None,
+            });
+        }
+        if findings.non_manifold_edges > 0 {
+            let faces: Vec<usize> = findings
+                .non_manifold_edge_faces
+                .into_iter()
+                .take(32)
+                .collect();
+            warnings.push(AuditWarning {
+                code: "non_manifold_mesh_edges".into(),
+                severity: AuditSeverity::Error,
+                message: format!(
+                    "STL mesh has {} non-manifold edge(s) shared by >2 triangles",
+                    findings.non_manifold_edges
+                ),
+                count: Some(findings.non_manifold_edges),
+                measured_mm: None,
+                threshold_mm: None,
+                location_mm: findings.non_manifold_edge_mid,
+                bbox_mm: findings.non_manifold_edge_bbox,
+                faces,
+                edges: Vec::new(),
+                feature: None,
+            });
+        }
+        if findings.non_manifold_vertices > 0 {
+            let faces: Vec<usize> = findings
+                .non_manifold_vertex_faces
+                .into_iter()
+                .take(32)
+                .collect();
+            warnings.push(AuditWarning {
+                code: "non_manifold_mesh_vertices".into(),
+                severity: AuditSeverity::Error,
+                message: format!(
+                    "STL mesh has {} non-manifold vertex/vertices with >1 disconnected triangle fan",
+                    findings.non_manifold_vertices
+                ),
+                count: Some(findings.non_manifold_vertices),
+                measured_mm: None,
+                threshold_mm: None,
+                location_mm: findings.non_manifold_vertex_loc,
+                bbox_mm: findings.non_manifold_vertex_bbox,
+                faces,
+                edges: Vec::new(),
+                feature: None,
+            });
+        }
+    }
+    if warnings.is_empty()
+        && let Some(reason) = fallback_reason
+    {
+        warnings.push(AuditWarning {
+            code: "solid_invalid".into(),
+            severity: AuditSeverity::Error,
+            message: format!("STL mesh is not a valid closed solid: {reason}"),
+            count: Some(1),
+            measured_mm: None,
+            threshold_mm: None,
+            location_mm: None,
+            bbox_mm: None,
+            faces: Vec::new(),
+            edges: Vec::new(),
+            feature: None,
+        });
+    }
+    warnings
+}
+
 #[cfg(any(feature = "ap242", feature = "survey"))]
 fn audit_step_with_haecceity(
     brep: &Brep,

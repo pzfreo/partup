@@ -269,10 +269,10 @@ pub fn format_warning(file: &Path, source: &str, warning: &partup::BuildWarning)
 }
 
 pub fn model(file: &Path, source: &str, error: &partup::Error) -> Failure {
-    let code = if error.kind() == partup::ErrorKind::Syntax {
-        "E_SYNTAX"
-    } else {
-        "E_MODEL"
+    let code = match error.kind() {
+        partup::ErrorKind::Syntax => "E_SYNTAX",
+        partup::ErrorKind::Usage => "E_USAGE",
+        _ => "E_MODEL",
     };
     vec![from_error(file, source, code, error)]
 }

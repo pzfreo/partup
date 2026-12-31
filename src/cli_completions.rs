@@ -74,9 +74,10 @@ pub struct FlagSpec {
 pub enum PositionalKind {
     None,
     PartOrAsm,
-    AnyModel,
+    PartAsmOrStep,
+    AnyModelWithStl,
     StepOnly,
-    TwoModels,
+    TwoModelsWithStl,
     NewFile,
     ExampleName,
     DocsTopics,
@@ -133,6 +134,12 @@ const FLAG_MAX_IMPORT_BYTES: FlagSpec = FlagSpec {
     short: None,
     value: ValueKind::Number,
     description: "Maximum byte size for imported STEP/STL files",
+};
+const FLAG_MAX_TRIANGLES: FlagSpec = FlagSpec {
+    long: "--max-triangles",
+    short: None,
+    value: ValueKind::Number,
+    description: "Maximum triangle count for STL files (default 5000000)",
 };
 const FLAG_OUTPUT: FlagSpec = FlagSpec {
     long: "--output",
@@ -308,6 +315,7 @@ const CHECK_FLAGS: &[FlagSpec] = &[
     FLAG_JSON,
     FLAG_COMPACT,
     FLAG_MAX_IMPORT_BYTES,
+    FLAG_MAX_TRIANGLES,
     FLAG_SET,
 ];
 
@@ -390,6 +398,7 @@ const BUILD_FLAGS: &[FlagSpec] = &[
     FLAG_JSON,
     FLAG_COMPACT,
     FLAG_MAX_IMPORT_BYTES,
+    FLAG_MAX_TRIANGLES,
     FLAG_POSE,
     FLAG_SET,
 ];
@@ -420,6 +429,7 @@ const RENDER_FLAGS: &[FlagSpec] = &[
     FLAG_JSON,
     FLAG_COMPACT,
     FLAG_MAX_IMPORT_BYTES,
+    FLAG_MAX_TRIANGLES,
     FLAG_SET,
 ];
 
@@ -434,6 +444,7 @@ const INFO_FLAGS: &[FlagSpec] = &[
     FLAG_JSON,
     FLAG_COMPACT,
     FLAG_MAX_IMPORT_BYTES,
+    FLAG_MAX_TRIANGLES,
     FLAG_SET,
 ];
 
@@ -533,6 +544,7 @@ const INSPECT_FLAGS: &[FlagSpec] = &[
     FLAG_JSON,
     FLAG_COMPACT,
     FLAG_MAX_IMPORT_BYTES,
+    FLAG_MAX_TRIANGLES,
     FLAG_POSE,
     FLAG_SET,
 ];
@@ -548,6 +560,7 @@ const SURVEY_FLAGS: &[FlagSpec] = &[
     FLAG_JSON,
     FLAG_COMPACT,
     FLAG_MAX_IMPORT_BYTES,
+    FLAG_MAX_TRIANGLES,
     FLAG_SET,
 ];
 
@@ -565,6 +578,7 @@ const AUDIT_FLAGS: &[FlagSpec] = &[
     FLAG_JSON,
     FLAG_COMPACT,
     FLAG_MAX_IMPORT_BYTES,
+    FLAG_MAX_TRIANGLES,
     FLAG_SET,
 ];
 
@@ -616,12 +630,18 @@ const DIFF_FLAGS: &[FlagSpec] = &[
     FLAG_JSON,
     FLAG_COMPACT,
     FLAG_MAX_IMPORT_BYTES,
+    FLAG_MAX_TRIANGLES,
     FLAG_SET,
 ];
 
-const MCP_FLAGS: &[FlagSpec] = &[FLAG_MAX_CACHE_MB, FLAG_MAX_IMPORT_BYTES];
+const MCP_FLAGS: &[FlagSpec] = &[FLAG_MAX_CACHE_MB, FLAG_MAX_IMPORT_BYTES, FLAG_MAX_TRIANGLES];
 
-const SESSION_FLAGS: &[FlagSpec] = &[FLAG_SOCKET, FLAG_MAX_CACHE_MB, FLAG_MAX_IMPORT_BYTES];
+const SESSION_FLAGS: &[FlagSpec] = &[
+    FLAG_SOCKET,
+    FLAG_MAX_CACHE_MB,
+    FLAG_MAX_IMPORT_BYTES,
+    FLAG_MAX_TRIANGLES,
+];
 
 const DAEMON_FLAGS: &[FlagSpec] = &[
     FLAG_SOCKET,
@@ -633,6 +653,7 @@ const DAEMON_FLAGS: &[FlagSpec] = &[
     },
     FLAG_MAX_CACHE_MB,
     FLAG_MAX_IMPORT_BYTES,
+    FLAG_MAX_TRIANGLES,
 ];
 
 const DOCS_FLAGS: &[FlagSpec] = &[FLAG_JSON, FLAG_COMPACT];
@@ -662,36 +683,36 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "render",
         group: Group::Author,
-        summary: "Write a PNG preview (.part, .asm, .step) (--watch)",
-        positional: PositionalKind::AnyModel,
+        summary: "Write a PNG preview (.part, .asm, .step, .stl) (--watch)",
+        positional: PositionalKind::AnyModelWithStl,
         flags: RENDER_FLAGS,
     },
     CommandSpec {
         name: "info",
         group: Group::Inspect,
-        summary: "Inspect parameters, ranges, bounds and geometry",
-        positional: PositionalKind::AnyModel,
+        summary: "Inspect parameters, ranges, bounds and geometry (.part, .asm, .step, .stl)",
+        positional: PositionalKind::AnyModelWithStl,
         flags: INFO_FLAGS,
     },
     CommandSpec {
         name: "inspect",
         group: Group::Inspect,
-        summary: "Summarize analytic B-rep surfaces (.step, .part, .asm)",
-        positional: PositionalKind::AnyModel,
+        summary: "Summarize analytic B-rep surfaces (.step, .stl, .part, .asm)",
+        positional: PositionalKind::AnyModelWithStl,
         flags: INSPECT_FLAGS,
     },
     CommandSpec {
         name: "survey",
         group: Group::Inspect,
         summary: "Survey recognized features, patterns and AP242 PMI",
-        positional: PositionalKind::AnyModel,
+        positional: PositionalKind::PartAsmOrStep,
         flags: SURVEY_FLAGS,
     },
     CommandSpec {
         name: "audit",
         group: Group::Inspect,
         summary: "Warn about thin walls, suspect fillets, slivers, and solid gaps",
-        positional: PositionalKind::AnyModel,
+        positional: PositionalKind::AnyModelWithStl,
         flags: AUDIT_FLAGS,
     },
     CommandSpec {
@@ -705,7 +726,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         name: "diff",
         group: Group::Inspect,
         summary: "Compare geometry, ranked features and PMI of two files",
-        positional: PositionalKind::TwoModels,
+        positional: PositionalKind::TwoModelsWithStl,
         flags: DIFF_FLAGS,
     },
     CommandSpec {
@@ -879,6 +900,11 @@ fn generate_bash(examples: &[&str], docs_topics: &[&str]) -> String {
                              *.part|*.asm|*.part.txt|*.asm.txt|*.step|*.stp) COMPREPLY+=(\"$item\") ;;\n\
                          esac\n\
                          ;;\n\
+                     model_stl)\n\
+                         case \"$item\" in\n\
+                             *.part|*.asm|*.part.txt|*.asm.txt|*.step|*.stp|*.stl) COMPREPLY+=(\"$item\") ;;\n\
+                         esac\n\
+                         ;;\n\
                      step)\n\
                          case \"$item\" in\n\
                              *.step|*.stp) COMPREPLY+=(\"$item\") ;;\n\
@@ -949,7 +975,7 @@ fn generate_bash(examples: &[&str], docs_topics: &[&str]) -> String {
                      _partup_complete_files all \"$cur\"\n\
                      return 0\n\
                      ;;\n\
-                 --mesh-tol|--clip|--focus|--radius|--box|--mm-per-px|--explode|--slices|--near|--min-radius|--min-area|--limit|--out|--part|--min-wall|--min-fillet|--max-solids|--tolerance|--max-move|--max-import-bytes|--max-cache-mb|--idle-secs|--uuid-namespace)\n\
+                 --mesh-tol|--clip|--focus|--radius|--box|--mm-per-px|--explode|--slices|--near|--min-radius|--min-area|--limit|--out|--part|--min-wall|--min-fillet|--max-solids|--tolerance|--max-move|--max-import-bytes|--max-triangles|--max-cache-mb|--idle-secs|--uuid-namespace)\n\
                      COMPREPLY=()\n\
                      return 0\n\
                      ;;\n\
@@ -997,8 +1023,14 @@ fn generate_bash(examples: &[&str], docs_topics: &[&str]) -> String {
             PositionalKind::PartOrAsm => {
                 let _ = writeln!(s, "                _partup_complete_files part \"$cur\"");
             }
-            PositionalKind::AnyModel | PositionalKind::TwoModels => {
+            PositionalKind::PartAsmOrStep => {
                 let _ = writeln!(s, "                _partup_complete_files model \"$cur\"");
+            }
+            PositionalKind::AnyModelWithStl | PositionalKind::TwoModelsWithStl => {
+                let _ = writeln!(
+                    s,
+                    "                _partup_complete_files model_stl \"$cur\""
+                );
             }
             PositionalKind::StepOnly => {
                 let _ = writeln!(s, "                _partup_complete_files step \"$cur\"");
@@ -1201,10 +1233,16 @@ fn generate_zsh(examples: &[&str], docs_topics: &[&str]) -> String {
                     "                                '1:design:_files -g \"*.(part|asm|part.txt|asm.txt)\"'"
                 );
             }
-            PositionalKind::AnyModel => {
+            PositionalKind::PartAsmOrStep => {
                 let _ = writeln!(
                     s,
                     "                                '1:model:_files -g \"*.(part|asm|part.txt|asm.txt|step|stp)\"'"
+                );
+            }
+            PositionalKind::AnyModelWithStl => {
+                let _ = writeln!(
+                    s,
+                    "                                '1:model:_files -g \"*.(part|asm|part.txt|asm.txt|step|stp|stl)\"'"
                 );
             }
             PositionalKind::StepOnly => {
@@ -1213,11 +1251,11 @@ fn generate_zsh(examples: &[&str], docs_topics: &[&str]) -> String {
                     "                                '1:step file:_files -g \"*.(step|stp)\"'"
                 );
             }
-            PositionalKind::TwoModels => {
+            PositionalKind::TwoModelsWithStl => {
                 let _ = writeln!(
                     s,
-                    "                                '1:first model:_files -g \"*.(part|asm|part.txt|asm.txt|step|stp)\"' \\\n\
-                                                     '2:second model:_files -g \"*.(part|asm|part.txt|asm.txt|step|stp)\"'"
+                    "                                '1:first model:_files -g \"*.(part|asm|part.txt|asm.txt|step|stp|stl)\"' \\\n\
+                                                     '2:second model:_files -g \"*.(part|asm|part.txt|asm.txt|step|stp|stl)\"'"
                 );
             }
             PositionalKind::NewFile => {
@@ -1337,9 +1375,10 @@ fn generate_fish(examples: &[&str], docs_topics: &[&str]) -> String {
         );
         match cmd.positional {
             PositionalKind::PartOrAsm
-            | PositionalKind::AnyModel
+            | PositionalKind::PartAsmOrStep
+            | PositionalKind::AnyModelWithStl
             | PositionalKind::StepOnly
-            | PositionalKind::TwoModels
+            | PositionalKind::TwoModelsWithStl
             | PositionalKind::NewFile => {
                 let _ = writeln!(s, "complete -c partup -n '{cond}' -F");
             }
@@ -1612,6 +1651,7 @@ pub fn extract_param_completions(path: &Path) -> Vec<(String, String)> {
             &BTreeMap::new(),
             partup::CompileOptions {
                 max_import_bytes: Some(MAX_COMPLETE_FILE_BYTES),
+                ..Default::default()
             },
         ) else {
             return Vec::new();

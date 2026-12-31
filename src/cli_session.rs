@@ -12,8 +12,9 @@
 use crate::cli_survey;
 use crate::{
     DiffView, LoadedInput, MassInfo, canonical_target, cli_audit, cli_docs, diagnostics,
-    diff_payload_json, insert_mass_json, inspect_payload_json, is_step_path, mass_from_assembly,
-    mass_from_model, output, read_step_file, verify_exported_step,
+    diff_payload_json, insert_mass_json, inspect_payload_json, is_step_path, is_stl_path,
+    load_stl_cli, mass_from_assembly, mass_from_model, output, read_step_file, read_stl_file,
+    stl_error_code, verify_exported_step,
 };
 use base64::Engine as _;
 use partup::ir::Measurements;
@@ -49,6 +50,11 @@ pub struct SessionReply {
     pub images: Vec<InlineImage>,
 }
 
+enum CachedAsset {
+    Step(Arc<partup::LoadedStep>),
+    Stl(Arc<partup::LoadedStl>),
+}
+
 struct CachedStep {
     path: PathBuf,
     len: u64,
@@ -56,7 +62,7 @@ struct CachedStep {
     content_hash: u64,
     approx_bytes: usize,
     last_used: u64,
-    loaded: Arc<partup::LoadedStep>,
+    loaded: CachedAsset,
 }
 
 #[derive(Debug, Clone)]
@@ -190,11 +196,16 @@ pub struct SessionEngine {
     next_rev_seq: u64,
     sessions: BTreeMap<String, SessionState>,
     max_import_bytes: Option<u64>,
+    max_stl_triangles: Option<usize>,
     requests: u64,
 }
 
 impl SessionEngine {
-    pub fn new(max_cache_bytes: usize, max_import_bytes: Option<u64>) -> Self {
+    pub fn new(
+        max_cache_bytes: usize,
+        max_import_bytes: Option<u64>,
+        max_stl_triangles: Option<usize>,
+    ) -> Self {
         let bounded = max_cache_bytes.max(1024 * 1024);
         let brep_budget = (bounded * 3 / 8).max(384 * 1024);
         let comp_budget = (bounded / 4).max(256 * 1024);
@@ -217,6 +228,7 @@ impl SessionEngine {
             next_rev_seq: 0,
             sessions: BTreeMap::new(),
             max_import_bytes,
+            max_stl_triangles,
             requests: 0,
         }
     }
@@ -292,6 +304,7 @@ impl SessionEngine {
     fn compile_opts(&self) -> partup::CompileOptions {
         partup::CompileOptions {
             max_import_bytes: self.max_import_bytes,
+            max_stl_triangles: self.max_stl_triangles,
         }
     }
 
@@ -369,46 +382,15 @@ impl SessionEngine {
         Some(id)
     }
 
-    fn load_step_cached(
+    fn insert_cached_asset(
         &mut self,
-        path: &Path,
-        warnings: &mut Vec<String>,
-    ) -> Result<Arc<partup::LoadedStep>, Vec<Value>> {
-        let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        let bytes = read_step_file(&canon, self.max_import_bytes)?;
-        let len = bytes.len() as u64;
-        let mtime_nanos = fs::metadata(&canon)
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let content_hash = fnv1a_64(&bytes);
-
-        if let Some(pos) = self.step_cache.iter().position(|e| {
-            e.path == canon
-                && e.len == len
-                && e.mtime_nanos == mtime_nanos
-                && e.content_hash == content_hash
-        }) {
-            self.step_tick += 1;
-            self.step_cache[pos].last_used = self.step_tick;
-            for w in self.step_cache[pos].loaded.warnings() {
-                warnings.push(w.clone());
-            }
-            return Ok(Arc::clone(&self.step_cache[pos].loaded));
-        }
-
-        let name = canon.file_stem().and_then(|s| s.to_str()).unwrap_or("step");
-        let loaded = Arc::new(
-            partup::load_step(&bytes, name)
-                .map_err(|e| diagnostics::diagnostic(path, "E_MODEL", e))?,
-        );
-        for w in loaded.warnings() {
-            warnings.push(w.clone());
-        }
-        let approx_bytes = bytes.len().saturating_mul(2).max(4096);
-
+        canon: PathBuf,
+        len: u64,
+        mtime_nanos: u128,
+        content_hash: u64,
+        approx_bytes: usize,
+        loaded: CachedAsset,
+    ) {
         if let Some(old) = self.step_cache.iter().position(|e| e.path == canon) {
             let removed = self.step_cache.remove(old);
             self.step_cache_bytes = self.step_cache_bytes.saturating_sub(removed.approx_bytes);
@@ -441,9 +423,114 @@ impl SessionEngine {
                 content_hash,
                 approx_bytes,
                 last_used: self.step_tick,
-                loaded: Arc::clone(&loaded),
+                loaded,
             });
         }
+    }
+
+    fn load_step_cached(
+        &mut self,
+        path: &Path,
+        warnings: &mut Vec<String>,
+    ) -> Result<Arc<partup::LoadedStep>, Vec<Value>> {
+        let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let bytes = read_step_file(&canon, self.max_import_bytes)?;
+        let len = bytes.len() as u64;
+        let mtime_nanos = fs::metadata(&canon)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let content_hash = fnv1a_64(&bytes);
+
+        if let Some(pos) = self.step_cache.iter().position(|e| {
+            e.path == canon
+                && e.len == len
+                && e.mtime_nanos == mtime_nanos
+                && e.content_hash == content_hash
+                && matches!(e.loaded, CachedAsset::Step(_))
+        }) {
+            self.step_tick += 1;
+            self.step_cache[pos].last_used = self.step_tick;
+            if let CachedAsset::Step(ref loaded) = self.step_cache[pos].loaded {
+                for w in loaded.warnings() {
+                    warnings.push(w.clone());
+                }
+                return Ok(Arc::clone(loaded));
+            }
+        }
+
+        let name = canon.file_stem().and_then(|s| s.to_str()).unwrap_or("step");
+        let loaded = Arc::new(
+            partup::load_step(&bytes, name)
+                .map_err(|e| diagnostics::diagnostic(path, "E_MODEL", e))?,
+        );
+        for w in loaded.warnings() {
+            warnings.push(w.clone());
+        }
+        let approx_bytes = bytes.len().saturating_mul(2).max(4096);
+        self.insert_cached_asset(
+            canon,
+            len,
+            mtime_nanos,
+            content_hash,
+            approx_bytes,
+            CachedAsset::Step(Arc::clone(&loaded)),
+        );
+        Ok(loaded)
+    }
+
+    fn load_stl_cached(
+        &mut self,
+        path: &Path,
+        warnings: &mut Vec<String>,
+    ) -> Result<Arc<partup::LoadedStl>, Vec<Value>> {
+        let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let bytes = read_stl_file(&canon, self.max_import_bytes)?;
+        let len = bytes.len() as u64;
+        let mtime_nanos = fs::metadata(&canon)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let content_hash = fnv1a_64(&bytes);
+
+        if let Some(pos) = self.step_cache.iter().position(|e| {
+            e.path == canon
+                && e.len == len
+                && e.mtime_nanos == mtime_nanos
+                && e.content_hash == content_hash
+                && matches!(e.loaded, CachedAsset::Stl(_))
+        }) {
+            self.step_tick += 1;
+            self.step_cache[pos].last_used = self.step_tick;
+            if let CachedAsset::Stl(ref loaded) = self.step_cache[pos].loaded {
+                for w in loaded.warnings() {
+                    warnings.push(w.clone());
+                }
+                return Ok(Arc::clone(loaded));
+            }
+        }
+
+        let name = canon.file_stem().and_then(|s| s.to_str()).unwrap_or("stl");
+        let loaded = Arc::new(
+            load_stl_cli(&bytes, name, self.max_stl_triangles)
+                .map_err(|e| diagnostics::diagnostic(path, stl_error_code(&e), e))?,
+        );
+        for w in loaded.warnings() {
+            warnings.push(w.clone());
+        }
+        let approx_bytes = loaded.approx_heap_bytes().max(bytes.len()).max(4096);
+        self.insert_cached_asset(
+            canon,
+            len,
+            mtime_nanos,
+            content_hash,
+            approx_bytes,
+            CachedAsset::Stl(Arc::clone(&loaded)),
+        );
         Ok(loaded)
     }
 
@@ -469,6 +556,7 @@ impl SessionEngine {
             };
             let effective_opts = asm_options.cloned().unwrap_or(partup::AssemblyOptions {
                 max_import_bytes: self.max_import_bytes,
+                max_stl_triangles: self.max_stl_triangles,
                 ..Default::default()
             });
             let a =
@@ -520,6 +608,7 @@ impl SessionEngine {
             check_all_poses: false,
             sweep_steps: None,
             max_import_bytes: self.max_import_bytes,
+            max_stl_triangles: self.max_stl_triangles,
         });
         if let Some(src) = source {
             let (doc, _) =
@@ -550,6 +639,17 @@ impl SessionEngine {
             }
             let loaded = self.load_step_cached(p, warnings)?;
             return Ok(SessionSolid::Step(loaded));
+        }
+        if is_stl_path(p) {
+            if pose.is_some() {
+                return Err(diagnostics::diagnostic(
+                    p,
+                    "E_USAGE",
+                    "'pose' is only supported for assembly (.asm) inputs",
+                ));
+            }
+            let loaded = self.load_stl_cached(p, warnings)?;
+            return Ok(SessionSolid::Stl(loaded));
         }
         let src = fs::read_to_string(p).map_err(|e| diagnostics::diagnostic(p, "E_INPUT", e))?;
         let (doc, _) =
@@ -755,11 +855,11 @@ impl SessionEngine {
         }
         if let Some(ref p) = path_buf
             && inline_source.is_none()
-            && is_step_path(p)
+            && (is_step_path(p) || is_stl_path(p))
         {
             return usage_error(
                 "build_verify_render",
-                "build_verify_render expects a .part or .asm file (use 'inspect' or 'diff' for .step files)",
+                "build_verify_render expects a .part or .asm file (use 'inspect' or 'diff' for .step or .stl files)",
             );
         }
         if let Some(ref dir) = base_dir
@@ -939,6 +1039,7 @@ impl SessionEngine {
             check_all_poses: check_poses,
             sweep_steps,
             max_import_bytes: self.max_import_bytes,
+            max_stl_triangles: self.max_stl_triangles,
         };
         let (doc, import_deps) = match self.compile_part_source(
             &source_owned,
@@ -1734,21 +1835,24 @@ impl SessionEngine {
             let ranked = {
                 let ref_bytes = self.step_bytes_of(&ref_solid);
                 let cur_bytes = match step_bytes_for_diff {
-                    Some(ref s) => Ok(s.as_bytes().to_vec()),
+                    Some(ref s) => Some(Ok(s.as_bytes().to_vec())),
                     None => loaded_for_diff.step_bytes(),
                 };
                 match (ref_bytes, cur_bytes) {
-                    (Ok(ra), Ok(cb)) => match partup::diff_step_bytes_ranked(&ra, &cb) {
-                        Ok(r) => Some(r),
-                        Err(e) => {
-                            warnings.push(format!("ranked feature diff skipped: {e}"));
-                            None
+                    (Some(Ok(ra)), Some(Ok(cb))) => {
+                        match partup::diff_step_bytes_ranked(&ra, &cb) {
+                            Ok(r) => Some(r),
+                            Err(e) => {
+                                warnings.push(format!("ranked feature diff skipped: {e}"));
+                                None
+                            }
                         }
-                    },
-                    (Err(e), _) | (_, Err(e)) => {
+                    }
+                    (Some(Err(e)), _) | (_, Some(Err(e))) => {
                         warnings.push(format!("ranked feature diff skipped: {e}"));
                         None
                     }
+                    (None, _) | (_, None) => None,
                 }
             };
             #[cfg(not(feature = "survey"))]
@@ -2117,11 +2221,13 @@ impl SessionEngine {
         }
         if pose.is_some()
             && inline_source.is_none()
-            && path_buf.as_deref().is_some_and(is_step_path)
+            && path_buf
+                .as_deref()
+                .is_some_and(|p| is_step_path(p) || is_stl_path(p))
         {
             return usage_error(
                 "inspect",
-                "'pose' requires an assembly (.asm) input, not a .step file",
+                "'pose' requires an assembly (.asm) input, not a .step or .stl file",
             );
         }
         if !overrides.is_empty() && result_id_req.is_some() {
@@ -2132,11 +2238,13 @@ impl SessionEngine {
         }
         if !overrides.is_empty()
             && inline_source.is_none()
-            && path_buf.as_deref().is_some_and(is_step_path)
+            && path_buf
+                .as_deref()
+                .is_some_and(|p| is_step_path(p) || is_stl_path(p))
         {
             return usage_error(
                 "inspect",
-                "'overrides' require a .part or .asm input, not a .step file",
+                "'overrides' require a .part or .asm input, not a .step or .stl file",
             );
         }
         let mut inspect_opts = partup::InspectOptions {
@@ -2341,6 +2449,26 @@ impl SessionEngine {
             .filter(|p| !p.is_dir())
             .unwrap_or_else(|| PathBuf::from("<inline.part>"));
 
+        if want_survey
+            && inline_source.is_none()
+            && result_id_req.is_none()
+            && path_buf.as_deref().is_some_and(is_stl_path)
+        {
+            return error_reply(
+                "inspect",
+                &display_path_buf,
+                diagnostics::diagnostic(
+                    &display_path_buf,
+                    "E_UNSUPPORTED",
+                    format!(
+                        "survey is not yet supported for STL mesh files ('{}'); omit 'survey' to inspect the mesh",
+                        display_path_buf.display()
+                    ),
+                ),
+                Vec::new(),
+            );
+        }
+
         #[cfg(not(feature = "survey"))]
         if want_survey {
             return error_reply(
@@ -2402,6 +2530,9 @@ impl SessionEngine {
                     partup::SolidRef::Step(s) => {
                         (s.name().to_owned(), s.exact_distance(pt, radius, kind))
                     }
+                    partup::SolidRef::Stl(s) => {
+                        (s.name().to_owned(), s.exact_distance(pt, radius, kind))
+                    }
                 }
             };
             let mut payload = exact_distance_payload_json(display_path, &name, &report, &warnings);
@@ -2451,12 +2582,20 @@ impl SessionEngine {
                     s.topology(),
                     s.inspect(&inspect_opts),
                 ),
+                partup::SolidRef::Stl(s) => (
+                    s.name().to_owned(),
+                    s.measurements().clone(),
+                    MassInfo::default(),
+                    s.topology(),
+                    s.inspect(&inspect_opts),
+                ),
             };
             let slice_json = if let Some((axis, count)) = slices_spec {
                 let res = match sref {
                     partup::SolidRef::Part(c) => c.slice_profile_report(axis, count),
                     partup::SolidRef::Assembly(a) => a.slice_profile_report(axis, count),
                     partup::SolidRef::Step(s) => s.slice_profile_report(axis, count),
+                    partup::SolidRef::Stl(s) => s.slice_profile_report(axis, count),
                 };
                 match res {
                     Ok((stations, sw)) => {
@@ -2485,7 +2624,7 @@ impl SessionEngine {
             #[cfg(feature = "survey")]
             let survey_json = if want_survey {
                 match self.step_bytes_of(&solid) {
-                    Ok(bytes) => match partup::survey_step_bytes(&bytes, &name) {
+                    Some(Ok(bytes)) => match partup::survey_step_bytes(&bytes, &name) {
                         Ok(sr) => Some(cli_survey::survey_payload_json(
                             display_path,
                             &sr,
@@ -2498,10 +2637,11 @@ impl SessionEngine {
                             None
                         }
                     },
-                    Err(e) => {
+                    Some(Err(e)) => {
                         warnings.push(format!("survey skipped: {e}"));
                         None
                     }
+                    None => None,
                 }
             } else {
                 None
@@ -2605,8 +2745,12 @@ impl SessionEngine {
         if b_path_opt.is_some() == b_rev_opt.is_some() {
             return usage_error("diff", "specify exactly one of 'b' or 'b_result_id'");
         }
-        let a_is_part_file = a_path_opt.as_deref().is_some_and(|p| !is_step_path(p));
-        let b_is_part_file = b_path_opt.as_deref().is_some_and(|p| !is_step_path(p));
+        let a_is_part_file = a_path_opt
+            .as_deref()
+            .is_some_and(|p| !is_step_path(p) && !is_stl_path(p));
+        let b_is_part_file = b_path_opt
+            .as_deref()
+            .is_some_and(|p| !is_step_path(p) && !is_stl_path(p));
         if !overrides.is_empty() && !a_is_part_file && !b_is_part_file {
             return usage_error(
                 "diff",
@@ -2740,17 +2884,18 @@ impl SessionEngine {
 
         #[cfg(feature = "survey")]
         let ranked = match (self.step_bytes_of(&solid_a), self.step_bytes_of(&solid_b)) {
-            (Ok(sa), Ok(sb)) => match partup::diff_step_bytes_ranked(&sa, &sb) {
+            (Some(Ok(sa)), Some(Ok(sb))) => match partup::diff_step_bytes_ranked(&sa, &sb) {
                 Ok(r) => Some(r),
                 Err(e) => {
                     warnings.push(format!("ranked feature diff skipped: {e}"));
                     None
                 }
             },
-            (Err(e), _) | (_, Err(e)) => {
+            (Some(Err(e)), _) | (_, Some(Err(e))) => {
                 warnings.push(format!("ranked feature diff skipped: {e}"));
                 None
             }
+            (None, _) | (_, None) => None,
         };
 
         let mut payload = diff_payload_json(&DiffView {
@@ -2914,9 +3059,9 @@ impl SessionEngine {
                         (reusable, false)
                     }
                     LoadedInput::Assembly(_) => (None, true),
-                    LoadedInput::Step(_) => {
+                    LoadedInput::Step(_) | LoadedInput::Stl(_) => {
                         return Err(format!(
-                            "component_results['{key}'] refers to a STEP revision, not a Partdown component"
+                            "component_results['{key}'] refers to a STEP/STL revision, not a Partdown component"
                         ));
                     }
                 };
@@ -3338,6 +3483,7 @@ impl SessionEngine {
             check_all_poses: check_poses,
             sweep_steps,
             max_import_bytes: self.max_import_bytes,
+            max_stl_triangles: self.max_stl_triangles,
         };
         let report = match partup::integrate_assembly_with_options(
             &src,
@@ -3744,15 +3890,17 @@ impl SessionEngine {
         match solid {
             SessionSolid::Owned(l) => l.as_solid_ref(),
             SessionSolid::Step(s) => partup::SolidRef::Step(s),
+            SessionSolid::Stl(s) => partup::SolidRef::Stl(s),
             SessionSolid::Revision(r) => r.loaded.as_solid_ref(),
         }
     }
 
     #[cfg(feature = "survey")]
-    fn step_bytes_of(&self, solid: &SessionSolid) -> partup::Result<Vec<u8>> {
+    fn step_bytes_of(&self, solid: &SessionSolid) -> Option<partup::Result<Vec<u8>>> {
         match solid {
             SessionSolid::Owned(l) => l.step_bytes(),
-            SessionSolid::Step(s) => Ok(s.raw_step().to_vec()),
+            SessionSolid::Step(s) => Some(Ok(s.raw_step().to_vec())),
+            SessionSolid::Stl(_) => None,
             SessionSolid::Revision(r) => r.loaded.step_bytes(),
         }
     }
@@ -3952,6 +4100,7 @@ pub(crate) fn contract_to_json(c: &partup::AssemblyContract, compact: bool) -> V
 enum SessionSolid {
     Owned(LoadedInput),
     Step(Arc<partup::LoadedStep>),
+    Stl(Arc<partup::LoadedStl>),
     Revision(Arc<StoredRevision>),
 }
 
@@ -4941,8 +5090,9 @@ fn handle_jsonl_line(engine: &mut SessionEngine, line: &str) -> (Value, bool) {
 pub fn run_stdio_session(
     max_cache_bytes: usize,
     max_import_bytes: Option<u64>,
+    max_stl_triangles: Option<usize>,
 ) -> Result<(), String> {
-    let mut engine = SessionEngine::new(max_cache_bytes, max_import_bytes);
+    let mut engine = SessionEngine::new(max_cache_bytes, max_import_bytes, max_stl_triangles);
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = BufReader::new(stdin.lock());
@@ -5135,6 +5285,7 @@ pub fn run_unix_daemon(
     idle_secs: u64,
     max_cache_bytes: usize,
     max_import_bytes: Option<u64>,
+    max_stl_triangles: Option<usize>,
 ) -> Result<(), String> {
     use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
     use std::os::unix::net::UnixStream;
@@ -5212,7 +5363,7 @@ pub fn run_unix_daemon(
         .set_nonblocking(true)
         .map_err(|e| format!("failed to configure daemon listener: {e}"))?;
 
-    let mut engine = SessionEngine::new(max_cache_bytes, max_import_bytes);
+    let mut engine = SessionEngine::new(max_cache_bytes, max_import_bytes, max_stl_triangles);
     let mut last_activity = Instant::now();
     let idle_limit = Duration::from_secs(idle_secs.max(1));
 
@@ -5370,6 +5521,7 @@ pub fn run_unix_daemon(
     _idle_secs: u64,
     _max_cache_bytes: usize,
     _max_import_bytes: Option<u64>,
+    _max_stl_triangles: Option<usize>,
 ) -> Result<(), String> {
     Err("`partup daemon` requires Unix domain sockets; use `partup session` or `partup mcp` on this platform".into())
 }

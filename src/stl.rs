@@ -1,9 +1,574 @@
-//! Direct binary and ASCII STL mesh export with `f32`-quantized watertightness
-//! verification (#298).
+//! Direct binary and ASCII STL mesh import and export (#298, #300).
 
-use crate::{Error, Result};
+use crate::{
+    AuditOptions, AuditReport, ClipAxis, CrossSection, DistanceKind, DistanceQueryReport, Error,
+    InspectOptions, InspectReport, RenderOptions, RenderOutput, Result, TopologySummary,
+};
 use springrep::{math::Vec3, topo::Brep};
 use std::{collections::HashMap, fmt::Write as _};
+
+/// Default maximum allowed triangle count when reading an STL mesh (5,000,000 triangles,
+/// ~250 MB binary STL). Override via [`StlLoadOptions`], [`crate::CompileOptions`],
+/// `--max-triangles`, or `PARTUP_MAX_STL_TRIANGLES`.
+pub const DEFAULT_MAX_STL_TRIANGLES: usize = 5_000_000;
+
+/// Options controlling STL mesh parsing and direct loading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StlLoadOptions {
+    /// Maximum allowed triangle count (must be `>= 1`; defaults to
+    /// [`DEFAULT_MAX_STL_TRIANGLES`]).
+    pub max_triangles: usize,
+}
+
+impl Default for StlLoadOptions {
+    fn default() -> Self {
+        Self {
+            max_triangles: DEFAULT_MAX_STL_TRIANGLES,
+        }
+    }
+}
+
+/// Resolve the effective STL triangle limit from an optional explicit override,
+/// falling back to `PARTUP_MAX_STL_TRIANGLES` (when set) and then
+/// [`DEFAULT_MAX_STL_TRIANGLES`].
+pub(crate) fn resolve_max_stl_triangles(explicit: Option<usize>) -> Result<usize> {
+    if let Some(limit) = explicit {
+        if limit == 0 {
+            return Err(Error::usage(
+                "maximum STL triangle limit must be a positive integer (>= 1)",
+            ));
+        }
+        return Ok(limit);
+    }
+    match std::env::var("PARTUP_MAX_STL_TRIANGLES") {
+        Ok(raw) => {
+            let trimmed = raw.trim();
+            let parsed = trimmed
+                .parse::<usize>()
+                .ok()
+                .filter(|&n| n >= 1)
+                .ok_or_else(|| {
+                    Error::usage(format!(
+                        "invalid PARTUP_MAX_STL_TRIANGLES='{raw}': expected a positive integer"
+                    ))
+                })?;
+            Ok(parsed)
+        }
+        Err(std::env::VarError::NotPresent) => Ok(DEFAULT_MAX_STL_TRIANGLES),
+        Err(std::env::VarError::NotUnicode(_)) => Err(Error::usage(
+            "invalid PARTUP_MAX_STL_TRIANGLES: value is not valid UTF-8",
+        )),
+    }
+}
+
+fn as_ascii_stl(bytes: &[u8], exact_binary: bool) -> Option<&str> {
+    // 1. O(1) prefix check: skip optional UTF-8 BOM and ASCII whitespace, then require
+    //    case-insensitive "solid" followed by EOF or ASCII whitespace.
+    let mut start = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        3
+    } else {
+        0
+    };
+    while start < bytes.len() && bytes[start].is_ascii_whitespace() {
+        start += 1;
+    }
+    let after = bytes.get(start..)?;
+    if after.len() < 5 || !after[..5].eq_ignore_ascii_case(b"solid") {
+        return None;
+    }
+    if after.len() > 5 && !after[5].is_ascii_whitespace() {
+        return None;
+    }
+
+    // 2. Reject any NUL or non-whitespace C0/DEL control byte, or invalid UTF-8.
+    if bytes
+        .iter()
+        .any(|&b| (b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r')) || b == 0x7F)
+    {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+
+    // 3. Disambiguate against binary STLs that happen to start with "solid ".
+    if exact_binary {
+        let rest = &text[start + 5..];
+        for line in rest.split(['\n', '\r']).skip(1) {
+            let t = line.trim();
+            if t.is_empty() {
+                continue;
+            }
+            let kw = t.split_ascii_whitespace().next().unwrap_or("");
+            return (kw.eq_ignore_ascii_case("facet") || kw.eq_ignore_ascii_case("endsolid"))
+                .then_some(text);
+        }
+        return None;
+    }
+    if bytes.len() < 80 || text.contains(['\n', '\r']) {
+        Some(text)
+    } else {
+        None
+    }
+}
+
+fn check_triangle_count(count: usize, max_triangles: usize) -> Result<()> {
+    if count < 4 {
+        return Err(Error::io(format!(
+            "STL mesh has {count} triangle(s); a closed 3D solid requires at least 4 triangles"
+        )));
+    }
+    if count > max_triangles {
+        return Err(Error::io(format!(
+            "STL mesh has {count} triangles, exceeding maximum allowed limit of {max_triangles} triangles (set PARTUP_MAX_STL_TRIANGLES or --max-triangles to increase)"
+        )));
+    }
+    Ok(())
+}
+
+fn parse_binary_stl(bytes: &[u8], max_triangles: usize) -> Result<Vec<[[f64; 3]; 3]>> {
+    if bytes.len() < 84 {
+        return Err(Error::io(format!(
+            "invalid binary STL: file is {} bytes (minimum header is 84 bytes)",
+            bytes.len()
+        )));
+    }
+    let n = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize;
+    let expected = n.checked_mul(50).and_then(|v| v.checked_add(84));
+    let length_ok = expected.is_some_and(|exp| {
+        bytes.len() == exp || (bytes.len() > exp && bytes[exp..].iter().all(|&b| b == 0))
+    });
+    if !length_ok {
+        let expected_str = expected
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| format!("84 + 50 * {n}"));
+        return Err(Error::io(format!(
+            "invalid binary STL byte length: header declares {n} triangles (expected {expected_str} bytes, got {} bytes)",
+            bytes.len()
+        )));
+    }
+    check_triangle_count(n, max_triangles)?;
+    let body_end = 84 + 50 * n;
+    let mut facets = Vec::with_capacity(n);
+    for record in bytes[84..body_end].as_chunks::<50>().0 {
+        let mut facet = [[0.0_f64; 3]; 3];
+        for (coord, raw) in facet
+            .iter_mut()
+            .flatten()
+            .zip(record[12..48].as_chunks::<4>().0)
+        {
+            *coord = f32::from_le_bytes(*raw) as f64;
+            if !coord.is_finite() {
+                return Err(Error::io("invalid STL coordinate (non-finite float)"));
+            }
+        }
+        facets.push(facet);
+    }
+    Ok(facets)
+}
+
+fn parse_ascii_stl(text: &str, max_triangles: usize) -> Result<Vec<[[f64; 3]; 3]>> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum State {
+        Outside,
+        InSolid,
+        InFacet,
+        InLoop,
+        AfterLoop,
+    }
+
+    let trimmed = text.trim_start_matches('\u{feff}');
+    let mut state = State::Outside;
+    let mut saw_solid = false;
+    let mut facets: Vec<[[f64; 3]; 3]> = Vec::new();
+    let mut total_facets = 0usize;
+    let mut cur_verts = [[0.0_f64; 3]; 3];
+    let mut vert_idx = 0usize;
+
+    let mut line_no = 0usize;
+    let mut rest = trimmed;
+    while !rest.is_empty() {
+        let (raw_line, next_rest) = match rest.find(['\n', '\r']) {
+            Some(pos) => {
+                let line = &rest[..pos];
+                let after = &rest[pos..];
+                let skip = if after.starts_with("\r\n") { 2 } else { 1 };
+                (line, &after[skip..])
+            }
+            None => (rest, ""),
+        };
+        rest = next_rest;
+        line_no += 1;
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut tokens = line.split_ascii_whitespace();
+        let kw = tokens.next().unwrap_or("");
+        match state {
+            State::Outside => {
+                if kw.eq_ignore_ascii_case("solid") {
+                    saw_solid = true;
+                    state = State::InSolid;
+                } else {
+                    return Err(Error::io(format!(
+                        "invalid ASCII STL at line {line_no}: expected 'solid', got '{kw}'"
+                    )));
+                }
+            }
+            State::InSolid => {
+                if kw.eq_ignore_ascii_case("facet") {
+                    if let Some(next_kw) = tokens.next() {
+                        if !next_kw.eq_ignore_ascii_case("normal") {
+                            return Err(Error::io(format!(
+                                "invalid ASCII STL at line {line_no}: expected 'facet normal', got 'facet {next_kw}'"
+                            )));
+                        }
+                        for axis in 0..3 {
+                            let tok = tokens.next().ok_or_else(|| {
+                                Error::io(format!(
+                                    "invalid ASCII STL at line {line_no}: incomplete facet normal (expected 3 coordinates)"
+                                ))
+                            })?;
+                            let val: f64 = tok.parse().map_err(|_| {
+                                Error::io(format!(
+                                    "invalid ASCII STL at line {line_no}: invalid facet normal coordinate #{}: '{tok}'",
+                                    axis + 1
+                                ))
+                            })?;
+                            if !val.is_finite() {
+                                return Err(Error::io(format!(
+                                    "invalid ASCII STL at line {line_no}: non-finite facet normal coordinate"
+                                )));
+                            }
+                        }
+                        if let Some(extra) = tokens.next() {
+                            return Err(Error::io(format!(
+                                "invalid ASCII STL at line {line_no}: unexpected token '{extra}' after facet normal"
+                            )));
+                        }
+                    }
+                    state = State::InFacet;
+                } else if kw.eq_ignore_ascii_case("endsolid") {
+                    state = State::Outside;
+                } else {
+                    return Err(Error::io(format!(
+                        "invalid ASCII STL at line {line_no}: expected 'facet' or 'endsolid', got '{kw}'"
+                    )));
+                }
+            }
+            State::InFacet => {
+                let second = tokens.next().unwrap_or("");
+                if kw.eq_ignore_ascii_case("outer")
+                    && second.eq_ignore_ascii_case("loop")
+                    && tokens.next().is_none()
+                {
+                    vert_idx = 0;
+                    state = State::InLoop;
+                } else {
+                    return Err(Error::io(format!(
+                        "invalid ASCII STL at line {line_no}: expected 'outer loop', got '{line}'"
+                    )));
+                }
+            }
+            State::InLoop => {
+                if kw.eq_ignore_ascii_case("vertex") {
+                    if vert_idx >= 3 {
+                        return Err(Error::io(format!(
+                            "invalid ASCII STL at line {line_no}: facet loop has more than 3 vertices"
+                        )));
+                    }
+                    let mut p = [0.0_f64; 3];
+                    for (axis, slot) in p.iter_mut().enumerate() {
+                        let tok = tokens.next().ok_or_else(|| {
+                            Error::io(format!(
+                                "invalid ASCII STL at line {line_no}: incomplete vertex (expected 3 coordinates)"
+                            ))
+                        })?;
+                        let val: f64 = tok.parse().map_err(|_| {
+                            Error::io(format!(
+                                "invalid ASCII STL at line {line_no}: invalid vertex coordinate #{}: '{tok}'",
+                                axis + 1
+                            ))
+                        })?;
+                        if !val.is_finite() {
+                            return Err(Error::io(format!(
+                                "invalid STL coordinate at line {line_no} (non-finite float)"
+                            )));
+                        }
+                        *slot = val;
+                    }
+                    if let Some(extra) = tokens.next() {
+                        return Err(Error::io(format!(
+                            "invalid ASCII STL at line {line_no}: unexpected token '{extra}' after vertex coordinates"
+                        )));
+                    }
+                    cur_verts[vert_idx] = p;
+                    vert_idx += 1;
+                } else if kw.eq_ignore_ascii_case("endloop") && tokens.next().is_none() {
+                    if vert_idx != 3 {
+                        return Err(Error::io(format!(
+                            "invalid ASCII STL at line {line_no}: expected 3 vertices in facet loop, got {vert_idx}"
+                        )));
+                    }
+                    state = State::AfterLoop;
+                } else {
+                    return Err(Error::io(format!(
+                        "invalid ASCII STL at line {line_no}: expected 'vertex' or 'endloop', got '{kw}'"
+                    )));
+                }
+            }
+            State::AfterLoop => {
+                if kw.eq_ignore_ascii_case("endfacet") && tokens.next().is_none() {
+                    total_facets += 1;
+                    if total_facets <= max_triangles {
+                        facets.push(cur_verts);
+                    }
+                    state = State::InSolid;
+                } else {
+                    return Err(Error::io(format!(
+                        "invalid ASCII STL at line {line_no}: expected 'endfacet', got '{line}'"
+                    )));
+                }
+            }
+        }
+    }
+
+    if !saw_solid || state != State::Outside {
+        return Err(Error::io(
+            "unexpected end of ASCII STL (missing 'endsolid', 'endfacet', or 'endloop')",
+        ));
+    }
+    check_triangle_count(total_facets, max_triangles)?;
+    Ok(facets)
+}
+
+/// Parse binary or ASCII STL bytes into triangle facets (`[[f64; 3]; 3]` in mm),
+/// disambiguating `"solid "`-prefixed binary headers cleanly and enforcing
+/// `4..=max_triangles`.
+pub(crate) fn parse_stl_facets(bytes: &[u8], max_triangles: usize) -> Result<Vec<[[f64; 3]; 3]>> {
+    if max_triangles == 0 {
+        return Err(Error::usage(
+            "maximum STL triangle limit must be a positive integer (>= 1)",
+        ));
+    }
+    if bytes.is_empty() {
+        return Err(Error::io("empty STL file"));
+    }
+    let exact_binary = if bytes.len() >= 84 {
+        let n = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize;
+        n.checked_mul(50)
+            .and_then(|v| v.checked_add(84))
+            .is_some_and(|exp| {
+                bytes.len() == exp || (bytes.len() > exp && bytes[exp..].iter().all(|&b| b == 0))
+            })
+    } else {
+        false
+    };
+    if let Some(text) = as_ascii_stl(bytes, exact_binary) {
+        return parse_ascii_stl(text, max_triangles);
+    }
+    parse_binary_stl(bytes, max_triangles)
+}
+
+/// An STL mesh (binary or ASCII) loaded directly into a `springrep` B-rep for
+/// inspection, measurement, slicing, rendering, auditing, and geometric diffing
+/// without writing a wrapper `.part` file (#300).
+pub struct LoadedStl {
+    name: String,
+    measurements: crate::ir::Measurements,
+    faces: usize,
+    triangles: usize,
+    warnings: Vec<String>,
+    raw_defects: Vec<crate::AuditWarning>,
+    solid: Brep,
+}
+
+impl std::fmt::Debug for LoadedStl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoadedStl")
+            .field("name", &self.name)
+            .field("triangles", &self.triangles)
+            .field("faces", &self.faces)
+            .field("measurements", &self.measurements)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Load a binary or ASCII STL payload directly into a [`LoadedStl`] B-rep using
+/// `PARTUP_MAX_STL_TRIANGLES` (when set) or [`DEFAULT_MAX_STL_TRIANGLES`].
+pub fn load_stl(bytes: &[u8], name: &str) -> Result<LoadedStl> {
+    let max_triangles = resolve_max_stl_triangles(None)?;
+    load_stl_with_options(bytes, name, &StlLoadOptions { max_triangles })
+}
+
+/// Load a binary or ASCII STL payload directly into a [`LoadedStl`] B-rep with
+/// explicit [`StlLoadOptions`].
+pub fn load_stl_with_options(
+    bytes: &[u8],
+    name: &str,
+    options: &StlLoadOptions,
+) -> Result<LoadedStl> {
+    let facets = parse_stl_facets(bytes, options.max_triangles)?;
+    let triangles = facets.len();
+    let (solid, warnings, raw_defects) = crate::step::mesh_brep_from_facets(&facets)?;
+    let measurements = crate::inspect::brep_measurements(&solid)?;
+    let faces = solid.face_count();
+    Ok(LoadedStl {
+        name: name.to_owned(),
+        measurements,
+        faces,
+        triangles,
+        warnings,
+        raw_defects,
+        solid,
+    })
+}
+
+/// Audit a binary or ASCII STL payload directly, returning a structured [`AuditReport`]
+/// even when the mesh is open, non-manifold, or inside-out and cannot form a closed solid.
+pub fn audit_stl(bytes: &[u8], options: &AuditOptions) -> Result<AuditReport> {
+    let max_triangles = resolve_max_stl_triangles(None)?;
+    audit_stl_with_options(bytes, &StlLoadOptions { max_triangles }, options)
+}
+
+/// Audit a binary or ASCII STL payload directly with explicit [`StlLoadOptions`]
+/// and [`AuditOptions`].
+pub fn audit_stl_with_options(
+    bytes: &[u8],
+    load_options: &StlLoadOptions,
+    audit_options: &AuditOptions,
+) -> Result<AuditReport> {
+    let facets = parse_stl_facets(bytes, load_options.max_triangles)?;
+    match crate::step::mesh_brep_direct_only(&facets) {
+        Ok(solid) => Ok(crate::audit::audit_brep_with_lazy_step(
+            &solid,
+            None,
+            None,
+            || None,
+            false,
+            audit_options,
+        )),
+        Err(direct_err) => {
+            let warnings = crate::audit::analyze_raw_facets_warnings(&facets, Some(&direct_err));
+            Ok(AuditReport {
+                passed: false,
+                solid_valid: false,
+                solids: 0,
+                faces: facets.len(),
+                topology: TopologySummary::default(),
+                min_wall: None,
+                warnings,
+            })
+        }
+    }
+}
+
+impl LoadedStl {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn measurements(&self) -> &crate::ir::Measurements {
+        &self.measurements
+    }
+
+    pub fn faces(&self) -> usize {
+        self.faces
+    }
+
+    pub fn triangles(&self) -> usize {
+        self.triangles
+    }
+
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// Approximate in-memory heap footprint of the loaded B-rep solid in bytes.
+    pub fn approx_heap_bytes(&self) -> usize {
+        let faces = self.solid.face_ids().count();
+        let edges = self.solid.edge_ids().count();
+        let verts = self.solid.vertex_ids().count();
+        faces
+            .saturating_mul(1024)
+            .saturating_add(edges.saturating_mul(256))
+            .saturating_add(verts.saturating_mul(128))
+    }
+
+    /// Tessellate once for repeated views of this solid.
+    pub fn prepare_preview(&self) -> Result<crate::Preview> {
+        crate::render::tessellate_body_with_fallback(&self.solid)
+    }
+
+    /// Export binary STL at default watertight tessellation quality.
+    pub fn export_stl(&self) -> Result<StlExport> {
+        export_brep_stl(&self.solid, &self.name, &StlOptions::default())
+    }
+
+    /// Export binary or ASCII STL with custom tessellation options.
+    pub fn export_stl_with(&self, options: &StlOptions) -> Result<StlExport> {
+        export_brep_stl(&self.solid, &self.name, options)
+    }
+
+    pub fn render_png_with(&self, options: &RenderOptions) -> Result<Vec<u8>> {
+        crate::render::render_with(&self.solid, options)
+    }
+
+    pub fn render_png_report(&self, options: &RenderOptions) -> Result<RenderOutput> {
+        crate::render::render_report(&self.solid, options)
+    }
+
+    pub fn slice_profile(&self, axis: ClipAxis, count: usize) -> Result<Vec<CrossSection>> {
+        crate::render::slice_profile(&self.solid, axis, count)
+    }
+
+    pub fn slice_profile_report(
+        &self,
+        axis: ClipAxis,
+        count: usize,
+    ) -> Result<(Vec<CrossSection>, Vec<String>)> {
+        crate::render::slice_profile_report(&self.solid, axis, count)
+    }
+
+    pub fn inspect(&self, options: &InspectOptions) -> InspectReport {
+        crate::inspect::inspect_brep(&self.solid, options)
+    }
+
+    /// Run an exact, read-only point-to-edge / point-to-face distance query
+    /// over the loaded STL B-rep solid without authoring snap tolerances (#274).
+    pub fn exact_distance(
+        &self,
+        point: [f64; 3],
+        radius_mm: f64,
+        kind: DistanceKind,
+    ) -> DistanceQueryReport {
+        crate::distance::query_exact_distance(&self.solid, point, radius_mm, kind)
+    }
+
+    /// Compute exact Euler-Poincaré topology (`genus`, `voids`, `shells`, `per_solid`).
+    pub fn topology(&self) -> TopologySummary {
+        crate::audit::topology_of(&self.solid)
+    }
+
+    /// Audit the loaded STL B-rep solid for validity, thin walls, slivers, and mesh gaps.
+    pub fn audit(&self, options: &AuditOptions) -> AuditReport {
+        if !self.raw_defects.is_empty() {
+            return AuditReport {
+                passed: false,
+                solid_valid: false,
+                solids: 0,
+                faces: self.triangles,
+                topology: TopologySummary::default(),
+                min_wall: None,
+                warnings: self.raw_defects.clone(),
+            };
+        }
+        crate::audit::audit_brep_with_lazy_step(&self.solid, None, None, || None, false, options)
+    }
+
+    pub(crate) fn solid(&self) -> &Brep {
+        &self.solid
+    }
+}
 
 /// Options controlling direct STL mesh export.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -356,5 +921,229 @@ mod tests {
         let blank_text = std::str::from_utf8(&ascii_blank.bytes).unwrap();
         assert!(blank_text.starts_with("solid part\n"));
         assert!(blank_text.ends_with("endsolid part\n"));
+    }
+
+    fn tet_binary_and_ascii() -> (Vec<u8>, Vec<u8>) {
+        let verts = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(10.0, 0.0, 0.0),
+            Vec3::new(0.0, 10.0, 0.0),
+            Vec3::new(0.0, 0.0, 10.0),
+        ];
+        let tris = vec![[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]];
+        let bin = encode_stl(&verts, &tris, "Tet", false, &[]).unwrap().bytes;
+        let asc = encode_stl(&verts, &tris, "Tet", true, &[]).unwrap().bytes;
+        (bin, asc)
+    }
+
+    #[test]
+    fn parse_and_load_binary_ascii_solid_header_and_trailing_nul() {
+        let (bin, asc) = tet_binary_and_ascii();
+        let expected_vol = 10.0 * 10.0 * 10.0 / 6.0;
+
+        let loaded_bin = load_stl(&bin, "tet_bin").unwrap();
+        let loaded_asc = load_stl(&asc, "tet_asc").unwrap();
+        assert_eq!(loaded_bin.triangles(), 4);
+        assert_eq!(loaded_asc.triangles(), 4);
+        assert_eq!(loaded_bin.faces(), 4);
+        assert_eq!(loaded_asc.faces(), 4);
+        assert!((loaded_bin.measurements().volume - expected_vol).abs() < 1e-4);
+        assert!((loaded_asc.measurements().volume - expected_vol).abs() < 1e-4);
+        assert_eq!(
+            loaded_bin.measurements().bbox_min,
+            loaded_asc.measurements().bbox_min
+        );
+        assert_eq!(
+            loaded_bin.measurements().bbox_max,
+            loaded_asc.measurements().bbox_max
+        );
+
+        // Classic hazard: binary STL whose 80-byte header begins with "solid " (NUL-padded AND space-padded).
+        let mut solid_nul = bin.clone();
+        solid_nul[..12].copy_from_slice(b"solid tricky");
+        let parsed_nul = parse_stl_facets(&solid_nul, DEFAULT_MAX_STL_TRIANGLES).unwrap();
+        assert_eq!(parsed_nul.len(), 4);
+
+        let mut solid_spaces = bin.clone();
+        solid_spaces[..80].fill(b' ');
+        solid_spaces[..12].copy_from_slice(b"solid tricky");
+        let parsed_spaces = parse_stl_facets(&solid_spaces, DEFAULT_MAX_STL_TRIANGLES).unwrap();
+        assert_eq!(parsed_spaces.len(), 4);
+
+        // Binary STL with trailing NUL padding parses cleanly.
+        let mut padded = bin.clone();
+        padded.extend_from_slice(&[0u8; 4]);
+        assert_eq!(
+            parse_stl_facets(&padded, DEFAULT_MAX_STL_TRIANGLES)
+                .unwrap()
+                .len(),
+            4
+        );
+
+        // ASCII STL with UTF-8 BOM, CRLF, and uppercase keywords parses cleanly.
+        let upper_crlf = format!(
+            "\u{feff}{}",
+            std::str::from_utf8(&asc)
+                .unwrap()
+                .to_ascii_uppercase()
+                .replace('\n', "\r\n")
+        );
+        let parsed_upper =
+            parse_stl_facets(upper_crlf.as_bytes(), DEFAULT_MAX_STL_TRIANGLES).unwrap();
+        assert_eq!(parsed_upper.len(), 4);
+    }
+
+    #[test]
+    fn parse_stl_errors_and_triangle_limits_are_explicit() {
+        let (bin, asc) = tet_binary_and_ascii();
+
+        // Empty file.
+        assert!(
+            parse_stl_facets(&[], DEFAULT_MAX_STL_TRIANGLES)
+                .unwrap_err()
+                .message()
+                .contains("empty STL")
+        );
+
+        // Short binary file (< 84 bytes).
+        let short_err = parse_stl_facets(&[0u8; 40], DEFAULT_MAX_STL_TRIANGLES)
+            .unwrap_err()
+            .message()
+            .to_owned();
+        assert!(
+            short_err.contains("40 bytes") && short_err.contains("84 bytes"),
+            "unexpected short error: {short_err}"
+        );
+
+        // Truncated binary STL reports declared triangles, expected bytes, and actual bytes.
+        let mut trunc = bin[..180].to_vec();
+        trunc[80..84].copy_from_slice(&12u32.to_le_bytes());
+        let trunc_err = parse_stl_facets(&trunc, DEFAULT_MAX_STL_TRIANGLES)
+            .unwrap_err()
+            .message()
+            .to_owned();
+        assert!(
+            trunc_err.contains("12 triangles")
+                && trunc_err.contains("684 bytes")
+                && trunc_err.contains("180 bytes"),
+            "unexpected truncated error: {trunc_err}"
+        );
+
+        // Corrupt u32::MAX header fails on byte length without attempting allocation.
+        let mut bomb = vec![0u8; 100];
+        bomb[80..84].copy_from_slice(&u32::MAX.to_le_bytes());
+        let bomb_err = parse_stl_facets(&bomb, DEFAULT_MAX_STL_TRIANGLES)
+            .unwrap_err()
+            .message()
+            .to_owned();
+        assert!(
+            bomb_err.contains("invalid binary STL byte length"),
+            "unexpected bomb error: {bomb_err}"
+        );
+
+        // < 4 triangles (binary & ASCII).
+        let mut two_tris = vec![0u8; 84 + 2 * 50];
+        two_tris[80..84].copy_from_slice(&2u32.to_le_bytes());
+        let small_bin_err = parse_stl_facets(&two_tris, DEFAULT_MAX_STL_TRIANGLES)
+            .unwrap_err()
+            .message()
+            .to_owned();
+        assert!(
+            small_bin_err.contains("2 triangle(s)") && small_bin_err.contains("at least 4"),
+            "unexpected <4 binary error: {small_bin_err}"
+        );
+
+        let empty_asc = b"solid empty\nendsolid empty\n";
+        let small_asc_err = parse_stl_facets(empty_asc, DEFAULT_MAX_STL_TRIANGLES)
+            .unwrap_err()
+            .message()
+            .to_owned();
+        assert!(
+            small_asc_err.contains("0 triangle(s)") && small_asc_err.contains("at least 4"),
+            "unexpected <4 ascii error: {small_asc_err}"
+        );
+
+        // > max_triangles reports both actual count and limit on binary & ASCII.
+        let bin_lim_err = parse_stl_facets(&bin, 3).unwrap_err().message().to_owned();
+        assert!(
+            bin_lim_err.contains("4 triangles")
+                && bin_lim_err.contains("limit of 3")
+                && bin_lim_err.contains("PARTUP_MAX_STL_TRIANGLES"),
+            "unexpected binary limit error: {bin_lim_err}"
+        );
+        let asc_lim_err = parse_stl_facets(&asc, 3).unwrap_err().message().to_owned();
+        assert!(
+            asc_lim_err.contains("4 triangles")
+                && asc_lim_err.contains("limit of 3")
+                && asc_lim_err.contains("PARTUP_MAX_STL_TRIANGLES"),
+            "unexpected ascii limit error: {asc_lim_err}"
+        );
+
+        // > 200,000 triangles (200,004) succeeds with default limit and fails cleanly with lower cap.
+        let big_n: u32 = 200_004;
+        let mut big = vec![0u8; 84 + 50 * big_n as usize];
+        big[..16].copy_from_slice(b"big binary mesh ");
+        big[80..84].copy_from_slice(&big_n.to_le_bytes());
+        let parsed_big = parse_stl_facets(&big, DEFAULT_MAX_STL_TRIANGLES).unwrap();
+        assert_eq!(parsed_big.len(), 200_004);
+        let big_cap_err = parse_stl_facets(&big, 100)
+            .unwrap_err()
+            .message()
+            .to_owned();
+        assert!(
+            big_cap_err.contains("200004") && big_cap_err.contains("100"),
+            "unexpected big cap error: {big_cap_err}"
+        );
+
+        // Non-finite binary coordinate rejected.
+        let mut nan_bin = bin.clone();
+        nan_bin[84 + 12..84 + 16].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(
+            parse_stl_facets(&nan_bin, DEFAULT_MAX_STL_TRIANGLES)
+                .unwrap_err()
+                .message()
+                .contains("non-finite")
+        );
+
+        // Malformed ASCII rejected with line diagnostic.
+        let bad_asc = b"solid bad\n  facet normal 0 0 1\n    outer loop\n      vertex 0 0 0\n      vertex 1 0 0\n    endloop\n  endfacet\nendsolid bad\n";
+        let bad_asc_err = parse_stl_facets(bad_asc, DEFAULT_MAX_STL_TRIANGLES)
+            .unwrap_err()
+            .message()
+            .to_owned();
+        assert!(
+            bad_asc_err.contains("expected 3 vertices"),
+            "unexpected bad ascii error: {bad_asc_err}"
+        );
+
+        // Truncated/malformed ASCII STL hits ASCII parser diagnostics rather than binary byte-length error.
+        let unclosed_asc = b"solid foo\n";
+        let unclosed_err = parse_stl_facets(unclosed_asc, DEFAULT_MAX_STL_TRIANGLES)
+            .unwrap_err()
+            .message()
+            .to_owned();
+        assert!(
+            unclosed_err.contains("ASCII STL"),
+            "expected ASCII STL error for 'solid foo\\n', got: {unclosed_err}"
+        );
+
+        let bogus_line_asc = b"solid foo\n  bogus_keyword 1 2 3\nendsolid foo\n";
+        let bogus_err = parse_stl_facets(bogus_line_asc, DEFAULT_MAX_STL_TRIANGLES)
+            .unwrap_err()
+            .message()
+            .to_owned();
+        assert!(
+            bogus_err.contains("ASCII STL at line 2"),
+            "expected ASCII line-2 error, got: {bogus_err}"
+        );
+
+        // approx_heap_bytes scales with B-rep topology rather than raw binary bytes.
+        let loaded = load_stl(&bin, "tet").unwrap();
+        assert!(
+            loaded.approx_heap_bytes() >= loaded.faces() * 1024,
+            "approx_heap_bytes {} too small for {} faces",
+            loaded.approx_heap_bytes(),
+            loaded.faces()
+        );
     }
 }

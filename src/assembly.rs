@@ -59,6 +59,9 @@ pub struct AssemblyOptions {
     pub sweep_steps: Option<usize>,
     /// Optional maximum byte size for imported STEP, STL, and SVG files (`None` = unlimited).
     pub max_import_bytes: Option<u64>,
+    /// Optional maximum triangle count for imported STL files (`None` = `PARTUP_MAX_STL_TRIANGLES`
+    /// or [`crate::DEFAULT_MAX_STL_TRIANGLES`]).
+    pub max_stl_triangles: Option<usize>,
 }
 
 /// Component relationships declared by the author, including nested instances.
@@ -2519,6 +2522,7 @@ struct Loader<'a> {
     stack: BTreeSet<PathBuf>,
     remaining: usize,
     max_import_bytes: Option<u64>,
+    max_stl_triangles: Option<usize>,
 }
 impl Loader<'_> {
     fn load(&mut self, u: &Use) -> Result<Instance> {
@@ -2556,7 +2560,11 @@ impl Loader<'_> {
             inst
         } else {
             let part = crate::parse(&text).map_err(|e| e.in_file(&u.file, &text))?;
-            let compiled = compile_component(&part, &u.params, &path, self.max_import_bytes)
+            let compile_opts = crate::CompileOptions {
+                max_import_bytes: self.max_import_bytes,
+                max_stl_triangles: self.max_stl_triangles,
+            };
+            let compiled = compile_component(&part, &u.params, &path, compile_opts)
                 .map_err(|e| e.in_file(&u.file, &text))?;
             let has_component_pmi = !compiled.model().pmi.is_empty();
             let (m, solid) = compiled.into_parts();
@@ -2829,6 +2837,7 @@ pub fn compile_assembly_with_options(
 ) -> Result<Assembly> {
     let asm_opts = AssemblyOptions {
         max_import_bytes: options.max_import_bytes,
+        max_stl_triangles: options.max_stl_triangles,
         ..Default::default()
     };
     compile_assembly_pose(source, path, overrides, &asm_opts)
@@ -2866,6 +2875,7 @@ pub fn compile_assembly_report_with_options(
 ) -> Result<Assembly> {
     let asm_opts = AssemblyOptions {
         max_import_bytes: options.max_import_bytes,
+        max_stl_triangles: options.max_stl_triangles,
         ..Default::default()
     };
     compile_assembly_pose_report(source, path, overrides, &asm_opts)
@@ -2919,6 +2929,7 @@ fn compile_assembly_inner(
         stack,
         remaining: 128,
         max_import_bytes: options.max_import_bytes,
+        max_stl_triangles: options.max_stl_triangles,
     };
     let prepared = loader.prepare(plan)?;
     let (

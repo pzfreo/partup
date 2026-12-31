@@ -44,7 +44,7 @@ fn aabb_distance_to_point(bb: &Aabb, p: Vec3) -> f64 {
     dx.hypot(dy).hypot(dz)
 }
 
-fn brep_measurements(solid: &Brep) -> Result<crate::ir::Measurements> {
+pub(crate) fn brep_measurements(solid: &Brep) -> Result<crate::ir::Measurements> {
     let bb = measure::bbox(solid);
     let bmin = arr(bb.min);
     let bmax = arr(bb.max);
@@ -1519,6 +1519,7 @@ pub enum SolidRef<'a> {
     Part(&'a crate::Compiled),
     Assembly(&'a crate::Assembly),
     Step(&'a LoadedStep),
+    Stl(&'a crate::LoadedStl),
 }
 
 impl<'a> SolidRef<'a> {
@@ -1527,6 +1528,7 @@ impl<'a> SolidRef<'a> {
             Self::Part(c) => c.solid(),
             Self::Assembly(a) => a.solid(),
             Self::Step(s) => s.solid(),
+            Self::Stl(s) => s.solid(),
         }
     }
 }

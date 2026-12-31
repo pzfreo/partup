@@ -941,6 +941,17 @@ pub(super) fn sample(m: &Model) -> StepResult<Brep> {
     grid.resolve_saddles();
     surface(grid.lo, grid.size, grid.h, grid.v, true)
 }
+
+/// Reconstruct a closed B-rep solid from raw triangle facets via voxel
+/// winding-number rasterization when direct mesh-to-B-rep conversion fails.
+pub(crate) fn reconstruct_mesh(facets: &[[P; 3]]) -> StepResult<Brep> {
+    let mut grid = raster(facets)?;
+    for v in &mut grid.v {
+        *v = v.clamp(-grid.h * 2., grid.h * 2.);
+    }
+    grid.resolve_saddles();
+    surface(grid.lo, grid.size, grid.h, grid.v, true)
+}
 // Watertight 2D point-in-triangle test via symbolic perturbation p -> p + (ε, ε²).
 // Canonicalizing each edge by endpoint order guarantees exact anti-symmetry across
 // shared edges even with floating-point rounding.
@@ -961,12 +972,63 @@ fn edge_positive_ccw(p: [f64; 2], u: [f64; 2], v: [f64; 2]) -> bool {
     pos ^ flipped
 }
 
-fn contains_xz(p: [f64; 2], a: [f64; 2], b: [f64; 2], c: [f64; 2], det: f64) -> bool {
+fn contains_2d(p: [f64; 2], a: [f64; 2], b: [f64; 2], c: [f64; 2], det: f64) -> bool {
     let (v0, v1, v2) = if det > 0. { (a, b, c) } else { (a, c, b) };
     edge_positive_ccw(p, v0, v1) && edge_positive_ccw(p, v1, v2) && edge_positive_ccw(p, v2, v0)
 }
 
-// Scan Y crossings of the projected triangles using nonzero winding.
+// Verify ray-crossing winding closure along an arbitrary projection plane `(ax_u, ax_v)`
+// so missing walls parallel to the primary Y-ray axis (e.g. missing ±X or ±Z faces) are
+// rejected just as reliably as missing ±Y faces.
+fn verify_axis_winding_closure(
+    g: &Grid,
+    facets: &[[P; 3]],
+    ax_u: usize,
+    ax_v: usize,
+) -> StepResult<()> {
+    let nu = g.size[ax_u];
+    let nv = g.size[ax_v];
+    let h = g.h;
+    let mut sums = vec![0i32; nu * nv];
+    for &[a, b, c] in facets {
+        let det =
+            (b[ax_u] - a[ax_u]) * (c[ax_v] - a[ax_v]) - (c[ax_u] - a[ax_u]) * (b[ax_v] - a[ax_v]);
+        if !det.is_finite() || det.abs() < 1e-14 {
+            continue;
+        }
+        let sign = det.signum() as i32;
+        let pa = [a[ax_u], a[ax_v]];
+        let pb = [b[ax_u], b[ax_v]];
+        let pc = [c[ax_u], c[ax_v]];
+        let u_range = g.range(
+            ax_u,
+            a[ax_u].min(b[ax_u]).min(c[ax_u]),
+            a[ax_u].max(b[ax_u]).max(c[ax_u]),
+        );
+        let v_range = g.range(
+            ax_v,
+            a[ax_v].min(b[ax_v]).min(c[ax_v]),
+            a[ax_v].max(b[ax_v]).max(c[ax_v]),
+        );
+        for iv in v_range {
+            let pv = g.lo[ax_v] + iv as f64 * h;
+            let row = nu * iv;
+            for iu in u_range.clone() {
+                let pu = g.lo[ax_u] + iu as f64 * h;
+                if contains_2d([pu, pv], pa, pb, pc, det) {
+                    sums[iu + row] += sign;
+                }
+            }
+        }
+    }
+    if sums.iter().any(|&s| s != 0) {
+        return Err("open STL winding".into());
+    }
+    Ok(())
+}
+
+// Scan Y crossings of the projected triangles using nonzero winding, verifying
+// axis-symmetric winding closure across all 3 coordinate axes (X, Y, and Z).
 fn raster(facets: &[[P; 3]]) -> StepResult<Grid> {
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
@@ -983,6 +1045,10 @@ fn raster(facets: &[[P; 3]]) -> StepResult<Grid> {
     };
     let h = (vector(hi) - vector(lo)).norm() / RASTER_STEPS;
     let mut g = Grid::new(lo, hi, h)?;
+    // Check X-ray (YZ projection) and Z-ray (XY projection) winding closure before building
+    // the Y-ray signed-distance field so missing faces on any axis fail symmetrically.
+    verify_axis_winding_closure(&g, facets, 1, 2)?;
+    verify_axis_winding_closure(&g, facets, 0, 1)?;
     let [nx, ny, nz] = g.size;
     let mut rays = vec![vec![]; nx * nz];
     for &[a, b, c] in facets {
@@ -998,7 +1064,7 @@ fn raster(facets: &[[P; 3]]) -> StepResult<Grid> {
             let pz = g.lo[2] + z as f64 * h;
             for x in range(0) {
                 let px = g.lo[0] + x as f64 * h;
-                if contains_xz([px, pz], pa, pb, pc, det) {
+                if contains_2d([px, pz], pa, pb, pc, det) {
                     let dx = px - a[0];
                     let dz = pz - a[2];
                     let t = (dx * (c[2] - a[2]) - dz * (c[0] - a[0])) / det;
@@ -1123,13 +1189,13 @@ mod tests {
         // Every interior point on the shared diagonal belongs to exactly one triangle.
         for k in 1..10 {
             let p = [k as f64, k as f64];
-            let hits = usize::from(contains_xz(p, t1.0, t1.1, t1.2, det1))
-                + usize::from(contains_xz(p, t2.0, t2.1, t2.2, det2));
+            let hits = usize::from(contains_2d(p, t1.0, t1.1, t1.2, det1))
+                + usize::from(contains_2d(p, t2.0, t2.1, t2.2, det2));
             assert_eq!(hits, 1, "shared diagonal point {p:?} hit {hits} triangles");
         }
         // Origin vertex (0,0) belongs to exactly one triangle (perturbed into (+eps, +eps^2) -> t1).
-        let origin_hits = usize::from(contains_xz([0., 0.], t1.0, t1.1, t1.2, det1))
-            + usize::from(contains_xz([0., 0.], t2.0, t2.1, t2.2, det2));
+        let origin_hits = usize::from(contains_2d([0., 0.], t1.0, t1.1, t1.2, det1))
+            + usize::from(contains_2d([0., 0.], t2.0, t2.1, t2.2, det2));
         assert_eq!(origin_hits, 1);
     }
 

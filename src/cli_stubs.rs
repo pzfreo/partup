@@ -559,7 +559,10 @@ pub(crate) fn run_new_stubs(
             "expected a Partdown assembly (.asm) file for --stubs",
         ));
     }
-    let opts = CompileOptions { max_import_bytes };
+    let opts = CompileOptions {
+        max_import_bytes,
+        ..Default::default()
+    };
     let contract = partup::inspect_assembly_contract(
         &source,
         asm_path,
@@ -854,7 +857,10 @@ pub(crate) fn op_scaffold_stubs(params: &Value, max_import_bytes: Option<u64>) -
         &anchor,
         &overrides,
         &BTreeMap::new(),
-        CompileOptions { max_import_bytes },
+        CompileOptions {
+            max_import_bytes,
+            ..Default::default()
+        },
     ) {
         Ok(c) => c,
         Err(e) => {

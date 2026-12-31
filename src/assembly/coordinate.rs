@@ -927,6 +927,7 @@ struct CachedLoader<'a> {
     stack: BTreeSet<PathBuf>,
     remaining: usize,
     max_import_bytes: Option<u64>,
+    max_stl_triangles: Option<usize>,
     component_overrides: &'a BTreeMap<String, ComponentOverride>,
     used_overrides: BTreeSet<String>,
     cache: &'a mut ComponentCache,
@@ -1065,15 +1066,17 @@ impl CachedLoader<'_> {
                 e.in_file(&u.file, &text)
             })?;
             let has_deps = part_has_sibling_deps(&part);
-            let compiled =
-                compile_component(&part, &u.params, &virtual_path, self.max_import_bytes).map_err(
-                    |e| {
-                        if !overridden {
-                            self.stack.remove(&virtual_path);
-                        }
-                        e.in_file(&u.file, &text)
-                    },
-                )?;
+            let compile_opts = CompileOptions {
+                max_import_bytes: self.max_import_bytes,
+                max_stl_triangles: self.max_stl_triangles,
+            };
+            let compiled = compile_component(&part, &u.params, &virtual_path, compile_opts)
+                .map_err(|e| {
+                    if !overridden {
+                        self.stack.remove(&virtual_path);
+                    }
+                    e.in_file(&u.file, &text)
+                })?;
             let has_component_pmi = !compiled.model().pmi.is_empty();
             let (m, solid) = compiled.into_parts();
             let color = m
@@ -1140,6 +1143,7 @@ impl CachedLoader<'_> {
             stack: self.stack.clone(),
             remaining: self.remaining,
             max_import_bytes: self.max_import_bytes,
+            max_stl_triangles: self.max_stl_triangles,
         };
         let inst = inner.solve(plan)?;
         self.remaining = inner.remaining;
@@ -1255,6 +1259,7 @@ pub fn integrate_assembly(
 ) -> Result<AssemblyIntegrationReport> {
     let asm_options = AssemblyOptions {
         max_import_bytes: options.max_import_bytes,
+        max_stl_triangles: options.max_stl_triangles,
         ..Default::default()
     };
     integrate_assembly_with_options(
@@ -1347,6 +1352,7 @@ fn integrate_assembly_inner(
         stack,
         remaining: 128,
         max_import_bytes: asm_options.max_import_bytes,
+        max_stl_triangles: asm_options.max_stl_triangles,
         component_overrides,
         used_overrides: BTreeSet::new(),
         cache,

@@ -228,6 +228,7 @@ fn svg_import_enforces_security_limits_and_diagnostics() {
         &part_path,
         CompileOptions {
             max_import_bytes: Some(16),
+            ..Default::default()
         },
     )
     .unwrap_err()
