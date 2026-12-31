@@ -1265,8 +1265,10 @@ impl SessionEngine {
                     }
                     if verify_step {
                         let verify_path = output_step.as_deref().unwrap_or(display_path);
-                        let (ok, rep, errs) =
-                            verify_exported_step(verify_path, data.as_bytes(), &model.name);
+                        let (ok, rep, errs) = verify_exported_step(
+                            verify_path,
+                            compiled.verify_step_roundtrip(data.as_bytes()),
+                        );
                         valid_step = Some(ok);
                         step_audit_report = rep;
                         verify_errors = errs;
@@ -1571,8 +1573,10 @@ impl SessionEngine {
                     }
                     if verify_step {
                         let verify_path = output_step.as_deref().unwrap_or(display_path);
-                        let (ok, rep, errs) =
-                            verify_exported_step(verify_path, data.as_bytes(), &assembly.name);
+                        let (ok, rep, errs) = verify_exported_step(
+                            verify_path,
+                            assembly.verify_step_roundtrip(data.as_bytes()),
+                        );
                         valid_step = Some(ok);
                         step_audit_report = rep;
                         verify_errors = errs;

@@ -918,8 +918,7 @@ fn execute_watch_cycle(
                                 if o.verify {
                                     let (ok, _, errs) = verify_exported_step(
                                         out_path,
-                                        step_data.as_bytes(),
-                                        &a.name,
+                                        a.verify_step_roundtrip(step_data.as_bytes()),
                                     );
                                     valid_step = Some(ok);
                                     verify_errors = errs;
@@ -1201,8 +1200,8 @@ fn execute_watch_cycle(
                                                 if o.verify {
                                                     let (ok, _, errs) = verify_exported_step(
                                                         out_path,
-                                                        data.as_bytes(),
-                                                        &model.name,
+                                                        compiled
+                                                            .verify_step_roundtrip(data.as_bytes()),
                                                     );
                                                     valid_step = Some(ok);
                                                     verify_errors = errs;

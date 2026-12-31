@@ -109,7 +109,7 @@ fn metrics_of(brep: &Brep) -> Option<HealMetrics> {
     if !bmin.iter().all(|v| v.is_finite()) || !bmax.iter().all(|v| v.is_finite()) {
         return None;
     }
-    let solids = brep.solid_ids().count();
+    let solids = crate::audit::outer_solid_count(brep);
     let vol = if solids > 0 {
         let v = measure::volume(brep);
         if v.is_finite() { v } else { 0.0 }
@@ -806,6 +806,68 @@ pub fn verify_step_roundtrip(
     Ok((clean, report, metrics))
 }
 
+/// Verify exported STEP bytes against the built B-rep solid:
+/// 1. Round-trips the STEP bytes via [`verify_step_roundtrip`].
+/// 2. Audits the built B-rep itself for B-rep validity, self-crossings, and mesh
+///    manifoldness (so non-manifold built solids that STEP splits into separate
+///    `MANIFOLD_SOLID_BREP`s on export cannot slip past `--verify`).
+/// 3. Compares `(solids, voids)` topology between the built B-rep and the STEP
+///    read-back, failing with `step_topology_drift` if STEP export/read-back changes
+///    either count.
+pub(crate) fn verify_brep_step_roundtrip(
+    built: &Brep,
+    bytes: &[u8],
+    name: &str,
+) -> Result<(bool, AuditReport, Option<HealMetrics>)> {
+    let (rt_clean, mut report, metrics) = verify_step_roundtrip(bytes, name)?;
+    let v_opts = validity_audit_options();
+    let built_report = audit_brep_with_lazy_step(built, None, Some(bytes), || None, false, &v_opts);
+
+    if !built_report.solid_valid {
+        report.solid_valid = false;
+        report.passed = false;
+    }
+    for w in built_report.warnings {
+        if !report
+            .warnings
+            .iter()
+            .any(|existing| existing.code == w.code && existing.message == w.message)
+        {
+            if w.severity == AuditSeverity::Error {
+                report.solid_valid = false;
+            }
+            report.passed = false;
+            report.warnings.push(w);
+        }
+    }
+
+    let built_topo = &built_report.topology;
+    let readback_topo = &report.topology;
+    if built_topo.solids != readback_topo.solids || built_topo.voids != readback_topo.voids {
+        report.warnings.push(AuditWarning {
+            code: "step_topology_drift".into(),
+            severity: AuditSeverity::Error,
+            message: format!(
+                "STEP round-trip changed topology: built solid has {} solid(s), {} void(s) but STEP read-back has {} solid(s), {} void(s)",
+                built_topo.solids, built_topo.voids, readback_topo.solids, readback_topo.voids
+            ),
+            count: Some(1),
+            measured_mm: None,
+            threshold_mm: None,
+            location_mm: None,
+            bbox_mm: None,
+            faces: Vec::new(),
+            edges: Vec::new(),
+            feature: None,
+        });
+        report.solid_valid = false;
+        report.passed = false;
+    }
+
+    let clean = rt_clean && report.solid_valid && !report.has_errors();
+    Ok((clean, report, metrics))
+}
+
 /// Run the opt-in multi-pass STEP healing pipeline on raw STEP bytes and verify
 /// the resulting AP214 STEP via round-trip readback + full audit.
 pub fn heal_step(bytes: &[u8], name: &str, options: &HealOptions) -> Result<HealReport> {
@@ -900,8 +962,8 @@ pub fn heal_step(bytes: &[u8], name: &str, options: &HealOptions) -> Result<Heal
 
     let input_solid_count = strict_brep
         .as_ref()
-        .map(|b| b.solid_ids().count())
-        .or_else(|| pass1_brep.as_ref().map(|b| b.solid_ids().count()))
+        .map(crate::audit::outer_solid_count)
+        .or_else(|| pass1_brep.as_ref().map(crate::audit::outer_solid_count))
         .unwrap_or(0)
         .max(raw_solid_entities);
 

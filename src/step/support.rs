@@ -778,6 +778,7 @@ pub(crate) fn inspect_with(
         });
     } else if !m.following.is_empty()
         || m.first.motion != Motion::Linear
+        || crate::audit::outer_solid_count(&b) != 1
         || matches!(
             m.first.section,
             Section::InsetEllipse(..)
@@ -797,7 +798,7 @@ pub(crate) fn inspect_with(
             bbox_max: array(bb.max),
             centroid: array(mass.centre),
             volume: mass.volume,
-            solids: b.solid_ids().count(),
+            solids: crate::audit::outer_solid_count(&b),
             diameters: Vec::new(),
         });
     }

@@ -224,6 +224,16 @@ impl Compiled {
         )
     }
 
+    /// Verify exported STEP bytes against this compiled solid by auditing both
+    /// the built B-rep and the STEP round-trip read-back and checking that
+    /// `(solids, voids)` topology is preserved across export.
+    pub fn verify_step_roundtrip(
+        &self,
+        bytes: &[u8],
+    ) -> Result<(bool, AuditReport, Option<HealMetrics>)> {
+        heal::verify_brep_step_roundtrip(&self.solid, bytes, &self.model.name)
+    }
+
     /// Survey recognized manufacturing features, repeated patterns, and AP242 PMI
     /// in plain engineering terms.
     #[cfg(feature = "survey")]

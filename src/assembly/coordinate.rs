@@ -1998,7 +1998,7 @@ fn integrate_assembly_inner(
         bbox_max: arr(bb.max),
         volume: mass.volume,
         centroid: arr(mass.centre),
-        solids: solid.solid_ids().count(),
+        solids: crate::audit::outer_solid_count(&solid),
         diameters: vec![],
     };
     if !mass.volume.is_finite() || mass.volume <= 0. {
