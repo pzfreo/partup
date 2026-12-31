@@ -175,7 +175,7 @@ dependencies = [
 
 [[package]]
 name = "partup"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "base64",
  "crc32fast",
@@ -188,11 +188,11 @@ dependencies = [
 
 [[package]]
 name = "partup-ir"
-version = "0.2.29"
+version = "0.2.30"
 
 [[package]]
 name = "partup-wasm"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "console_error_panic_hook",
  "partup",

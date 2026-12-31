@@ -1,5 +1,15 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.30
+
+Patch release from main through ea8acf5. See CHANGELOG.md for multi-pose assemblies, kinematic sweeps, hierarchical AP214 STEP assembly export, colour-coded & `--explode` renders, `--stubs`/`--wrap` scaffolding, mechanical fit/gear `audit` & density-weighted mass/CoM, and `docs mechanisms` (`#311`–`#316`, `#318`, PR `#321`), largest-first `inspect` sorting and `--min-radius`/`--min-area`/`--sense` filters (`#309`, PR `#319`), and split-seam sphere STEP export loop/pcurve ordering (`pzfreo/springrep@ca0cf98e`, PR `#320`). The 0.3.0 milestone remains separate.
+
+## Split-seam sphere STEP export loop start & `SEAM_CURVE` pcurve ordering (PR #320, post-0.2.29)
+
+- **Pole-omitted `EDGE_LOOP` start rotation & `SEAM_CURVE` ordering (`pzfreo/springrep@ca0cf98e`, `pzfreo/springrep#1`, PR `#320`)**:
+  - Rotated non-slit `EDGE_LOOP`s containing degenerate pole edges in `springrep::step::write::Writer::face` to start immediately after a degenerate edge so multi-segment meridian seams never emit a mid-seam figure-8 sub-loop, and ordered `SEAM_CURVE` pcurves consistently forward (`!reversed`) then reversed (`reversed`) in `Writer::edge`.
+  - Updated `Cargo.toml`, `Cargo.lock`, `web/wasm/Cargo.toml`, and `web/wasm/Cargo.lock` to `ca0cf98e11ca9e8d19b8db58181db71f0618e6e2` and added clean-room regression test `issue309_merged_hemisphere_sphere_seam_loop_starts_at_pole` in `tests/step_roundtrip_and_offset_perf.rs`.
+
 ## Largest-first `inspect` sorting and radius/area/sense filters (#309, post-0.2.29)
 
 - **Largest-first surface ordering & frustum cone radius (`src/inspect.rs`, `#309`)**:
