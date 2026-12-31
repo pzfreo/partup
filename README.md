@@ -7,7 +7,7 @@
 [![Live Playground](https://img.shields.io/badge/playground-try%20in%20browser-0ea5e9)](https://pzfreo.github.io/partup/playground/)
 [![Licence](https://img.shields.io/badge/licence-Apache--2.0-blue)](https://github.com/pzfreo/partup/blob/main/LICENSE)
 
-[**Live Playground**](https://pzfreo.github.io/partup/playground/) · [**Documentation**](https://pzfreo.github.io/partup/) · [Partdown 2 Reference](https://pzfreo.github.io/partup/partdown-2/reference/) · [Partdown 3 Preview](https://github.com/pzfreo/partup/blob/main/docs/guide/partdown-3/index.md) · [Printable PDF](https://pzfreo.github.io/partup/partdown-2/partdown-2.pdf) · [124 Examples (ZIP)](https://pzfreo.github.io/partup/partdown-2/reference/examples.zip)
+[**Live Playground**](https://pzfreo.github.io/partup/playground/) · [**Documentation**](https://pzfreo.github.io/partup/) · [Adoption](https://pzfreo.github.io/partup/adoption/) · [Partdown 2 Reference](https://pzfreo.github.io/partup/partdown-2/reference/) · [Partdown 3 Preview](https://github.com/pzfreo/partup/blob/main/docs/guide/partdown-3/index.md) · [Printable PDF](https://pzfreo.github.io/partup/partdown-2/partdown-2.pdf) · [124 Examples (ZIP)](https://pzfreo.github.io/partup/partdown-2/reference/examples.zip)
 
 ---
 
