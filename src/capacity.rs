@@ -1020,13 +1020,13 @@ pub(crate) fn measure_capacity(
     let mut volume_mm3 = 0.0;
     for k in 0..slices.len() {
         let weight = stations[k].1;
-        for i in 0..slices[k].voids.len() {
+        for (i, void) in slices[k].voids.iter().enumerate() {
             let id = offsets[k] + i;
             let root = dsu.find(id);
             let is_open = open_up.get(&root).copied().unwrap_or(false);
             let is_leaking = leaks_down.get(&root).copied().unwrap_or(false);
             if is_open && !is_leaking {
-                volume_mm3 += weight * slices[k].voids[i].net_area;
+                volume_mm3 += weight * void.net_area;
             }
         }
     }

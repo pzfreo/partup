@@ -105,7 +105,7 @@ pub(super) fn apply_thread(
 
     let alpha = angle_rad_opt.unwrap_or(std::f64::consts::FRAC_PI_3);
     let tan_half = (alpha * 0.5).tan();
-    let depth = depth_opt.unwrap_or_else(|| 5.0 * pitch / (16.0 * tan_half));
+    let depth = depth_opt.unwrap_or(5.0 * pitch / (16.0 * tan_half));
     let w_root = root_opt
         .unwrap_or_else(|| (0.94 * pitch - 2.0 * depth * tan_half).clamp(0.0, 0.125 * pitch));
     let w_open = w_root + 2.0 * depth * tan_half;

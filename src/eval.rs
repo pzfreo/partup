@@ -1463,7 +1463,7 @@ fn history<'a, 'c>(
                     };
                     let alpha = angle_rad.unwrap_or(std::f64::consts::FRAC_PI_3);
                     let tan_half = (alpha * 0.5).tan();
-                    let d = depth_mm.unwrap_or_else(|| 5. * pitch_mm / (16. * tan_half));
+                    let d = depth_mm.unwrap_or(5. * pitch_mm / (16. * tan_half));
                     let w_root = root_mm.unwrap_or_else(|| {
                         (0.94 * pitch_mm - 2. * d * tan_half).clamp(0.0, 0.125 * pitch_mm)
                     });
