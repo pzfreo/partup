@@ -811,9 +811,9 @@ pub fn verify_step_roundtrip(
 /// 2. Audits the built B-rep itself for B-rep validity, self-crossings, and mesh
 ///    manifoldness (so non-manifold built solids that STEP splits into separate
 ///    `MANIFOLD_SOLID_BREP`s on export cannot slip past `--verify`).
-/// 3. Compares `(solids, voids)` topology between the built B-rep and the STEP
-///    read-back, failing with `step_topology_drift` if STEP export/read-back changes
-///    either count.
+/// 3. Compares `(solids, voids)` topology and solid volume between the built B-rep
+///    and the STEP read-back, failing with `step_topology_drift` or
+///    `step_roundtrip_volume_drift` if STEP export/read-back changes either.
 pub(crate) fn verify_brep_step_roundtrip(
     built: &Brep,
     bytes: &[u8],
@@ -866,6 +866,45 @@ pub(crate) fn verify_brep_step_roundtrip(
         });
         report.solid_valid = false;
         report.passed = false;
+    }
+
+    let built_solids = crate::audit::outer_solid_count(built);
+    if built_solids > 0
+        && let Some(ref m) = metrics
+    {
+        let exp_vol = measure::volume(built);
+        let vol_drifted = exp_vol.is_finite()
+            && exp_vol > 1e-9
+            && (!m.volume_mm3.is_finite() || {
+                let diff = (m.volume_mm3 - exp_vol).abs();
+                let rel = diff / exp_vol;
+                rel > 1e-3 && diff > 1e-6
+            });
+        if m.solids == 0 || vol_drifted {
+            let rel_pct = if exp_vol.is_finite() && exp_vol > 1e-9 && m.volume_mm3.is_finite() {
+                ((m.volume_mm3 - exp_vol).abs() / exp_vol) * 100.0
+            } else {
+                100.0
+            };
+            report.warnings.push(AuditWarning {
+                code: "step_roundtrip_volume_drift".into(),
+                severity: AuditSeverity::Error,
+                message: format!(
+                    "exported STEP round-trip volume {:.6} mm^3 drifted {:.3}% from built {:.6} mm^3 (solids={})",
+                    m.volume_mm3, rel_pct, exp_vol, m.solids,
+                ),
+                count: Some(1),
+                measured_mm: None,
+                threshold_mm: None,
+                location_mm: None,
+                bbox_mm: None,
+                faces: Vec::new(),
+                edges: Vec::new(),
+                feature: None,
+            });
+            report.solid_valid = false;
+            report.passed = false;
+        }
     }
 
     let clean = rt_clean && report.solid_valid && !report.has_errors();
@@ -1386,6 +1425,70 @@ mod tests {
             }),
             "expected fatal step_roundtrip_healed error: {:?}",
             rep_gap.warnings
+        );
+    }
+
+    #[test]
+    fn verify_brep_step_roundtrip_catches_volume_drift_and_micro_solids() {
+        let build = |w: f64, d: f64, h: f64| {
+            crate::compile(
+                &crate::parse(&format!(
+                    r#"partdown 2 part "B" {{ sketch s on xy {{ p = rect({w}, {d}) }} b = extrude(s, {h}) }}"#
+                ))
+                .unwrap(),
+                &Default::default(),
+            )
+            .unwrap()
+        };
+
+        // 1. Drifted-volume box (20x10x6 built vs 20x10x8 STEP bytes) must fail with
+        //    `step_roundtrip_volume_drift` (AuditSeverity::Error).
+        let built_box = build(20.0, 10.0, 6.0);
+        let drifted_step = build(20.0, 10.0, 8.0).export_step().unwrap();
+        let (clean, rep, _) = built_box
+            .verify_step_roundtrip(drifted_step.as_bytes())
+            .unwrap();
+        assert!(!clean);
+        assert!(!rep.solid_valid);
+        assert!(!rep.passed);
+        assert!(
+            rep.warnings.iter().any(|w| {
+                w.code == "step_roundtrip_volume_drift" && w.severity == AuditSeverity::Error
+            }),
+            "expected fatal step_roundtrip_volume_drift: {:?}",
+            rep.warnings
+        );
+
+        // 2. Micro-solid (~0.08^3 = 5.12e-4 mm^3) verified against a half-volume box STEP
+        //    must still trigger `step_roundtrip_volume_drift` (diff = 2.56e-4 > 1e-6).
+        let micro_built = build(0.08, 0.08, 0.08);
+        let micro_half_step = build(0.08, 0.08, 0.04).export_step().unwrap();
+        let (clean_m, rep_m, _) = micro_built
+            .verify_step_roundtrip(micro_half_step.as_bytes())
+            .unwrap();
+        assert!(!clean_m);
+        assert!(!rep_m.solid_valid);
+        assert!(!rep_m.passed);
+        assert!(
+            rep_m.warnings.iter().any(|w| {
+                w.code == "step_roundtrip_volume_drift" && w.severity == AuditSeverity::Error
+            }),
+            "expected fatal step_roundtrip_volume_drift on micro-solid: {:?}",
+            rep_m.warnings
+        );
+
+        // 3. Empty / zero-solid Brep (`built_solids == 0`) must NOT falsely trigger
+        //    `step_roundtrip_volume_drift`.
+        let empty = Brep::new();
+        let (_, rep_e, _) =
+            verify_brep_step_roundtrip(&empty, drifted_step.as_bytes(), "empty").unwrap();
+        assert!(
+            !rep_e
+                .warnings
+                .iter()
+                .any(|w| w.code == "step_roundtrip_volume_drift"),
+            "zero-solid Brep must not emit step_roundtrip_volume_drift: {:?}",
+            rep_e.warnings
         );
     }
 }

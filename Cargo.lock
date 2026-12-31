@@ -535,7 +535,7 @@ dependencies = [
 [[package]]
 name = "springrep"
 version = "2.6.1"
-source = "git+https://github.com/pzfreo/springrep.git?rev=ca0cf98e11ca9e8d19b8db58181db71f0618e6e2#ca0cf98e11ca9e8d19b8db58181db71f0618e6e2"
+source = "git+https://github.com/pzfreo/springrep.git?rev=05910738209b4f56aebe435c3594dcfe805b24ad#05910738209b4f56aebe435c3594dcfe805b24ad"
 
 [[package]]
 name = "step-io"

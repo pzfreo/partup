@@ -1,5 +1,16 @@
 # PartUp and partdown-conformance handover
 
+## Upstream `springrep` sync (`14a5cd5`), PR `#1153`, and `#310` B-spline boss STEP round-trip hardening (post-0.2.30)
+
+- **Upstream `springrep` Bucket A PR (`springcraft-ai/springrep#1153` @ `5908ccc` on `upstream/main@14a5cd5`)**:
+  - Submitted `[step] Start pole-omitted STEP loops at a pole and order SEAM_CURVE pcurves consistently` cleanly atop `upstream/main` (`14a5cd5`) with an Unreleased `CHANGELOG.md` entry and full 7-item `## Provenance` checklist; verified `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo test --locked --lib step` (233/233 passing).
+- **Rebased fork onto `upstream/main@14a5cd5` (`pzfreo/springrep@05910738` on `partup-main`)**:
+  - Dropped `bd60582` (which omitted under-covering spline `PCURVE`s on STEP write) in favor of upstream `#1137` (`eb7b7e7`), integrated `PCurve::Rational` into `trim_pcurve_spline` + `projected_coedge_uvs` refit fallback and `Brep::uv_between` (with homogeneous rational sub-range trimming unit test), deduplicated hunks already merged in `#1139` (`ea69854`) and `#1141` (`a510569`), fixed `sub_edge_gap` split-piece pcurve evaluation (`allow_remap: false` in `file_distance` + `step_pcurve_variants` for non-NURBS faces), added an unanchored `fitted(...)` fallback in `step::write::pcurve`, and preserved remaining fork healing/export capabilities (`a24fd2f`, `e3462fa`, `b4a774c`, `e0dfdff`, `Tolerated::face_origin` remapping, unified `pcurve_gaps`, `ca0cf98`).
+- **`#310` root-cause investigation, STEP round-trip volume guard, and clean-room regression (`src/heal.rs`, `tests/step_roundtrip_and_offset_perf.rs`)**:
+  - Added `step_roundtrip_volume_drift` error checking directly inside `heal::verify_brep_step_roundtrip` (`rel > 1e-3 && diff > 1e-6`, or `m.solids == 0` when `built_solids > 0`) so `Compiled::verify_step_roundtrip` / `Assembly::verify_step_roundtrip` catch round-trip volume jumps (including micro-solids) across CLI `--verify`, `--watch --verify`, and `session`/`mcp` `verify_step: true` while keeping CLI layers thin.
+  - Added unit test `heal::tests::verify_brep_step_roundtrip_catches_volume_drift_and_micro_solids`, updated `regression_290_under_covering_pcurve_is_omitted_on_step_write` to assert `B_SPLINE_SURFACE` `PCURVE` completeness under `#1137` refitting, and added `issue310_bspline_boss_plug_drafted_ext_and_bore_fillet_roundtrips_watertight` covering exact, tolerant, and flush-grazing imported B-spline boss stocks across `assert_all_bspline_faces_have_pcurves`, `compiled.verify_step_roundtrip`, `partup::load_step`, and `haecceity::step::read_step` (`0` open edges, `0` skipped/empty face meshes, matching face count, `< 0.01%` volume error).
+  - Pinned `springrep` to `pzfreo/springrep@05910738209b4f56aebe435c3594dcfe805b24ad` across `Cargo.toml`, `Cargo.lock`, `web/wasm/Cargo.toml`, and `web/wasm/Cargo.lock`.
+
 ## `build --verify` built-solid manifoldness, outer-shell vs void counting, and automated GitHub Releases (#307, #308, post-0.2.30)
 
 - **Outer-shell vs void topology counting (`src/audit.rs`, `src/step/support.rs`, `src/inspect.rs`, `src/assembly.rs`, `src/assembly/coordinate.rs`, `src/heal.rs`, `#307`)**:
