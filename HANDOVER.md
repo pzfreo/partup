@@ -1,5 +1,17 @@
 # PartUp and partdown-conformance handover
 
+## Direct `.stl` input, unified binary/ASCII STL parser, and configurable triangle limits (#300, post-0.2.31)
+
+- **Unified binary/ASCII STL parser & `LoadedStl` API (`src/stl.rs`, `src/step.rs`, `src/step/sculpt.rs`, `src/inspect.rs`, `src/lib.rs`, `src/eval/imports.rs`, `src/eval.rs`, `src/parser.rs`, `src/assembly.rs`, `src/assembly/coordinate.rs`)**:
+  - Replaced the hardcoded `4..=200000` binary-only STL check in `eval::imports::stl` with a shared binary/ASCII STL parser (`stl::parse_stl_facets`) that cleanly disambiguates `"solid "`-prefixed binary headers (`84 + 50 * n` length check with trailing `\0` padding tolerance and overflow-safe `checked_mul`/`checked_add`), supports both binary and ASCII STL inside `.part` `import("*.stl")` as well as direct CLI/library loading, and separates byte-length errors, `< 4` closed-solid errors, and triangle-cap errors (reporting both actual count and limit).
+  - Raised the default maximum STL triangle limit to `DEFAULT_MAX_STL_TRIANGLES = 5_000_000`, configurable via `StlLoadOptions { max_triangles }`, `CompileOptions.max_stl_triangles`, `AssemblyOptions.max_stl_triangles`, `PARTUP_MAX_STL_TRIANGLES`, and `--max-triangles N`.
+  - Added public `LoadedStl`, `load_stl`, `load_stl_with_options`, `StlLoadOptions`, and `SolidRef::Stl` sharing `step::mesh_brep_from_facets` (direct `springrep::mesh::solid` with `sculpt::reconstruct_mesh` fallback) so `partup info part.stl --json [--slices ...]` produces the exact same B-rep, measurements, topology, and slice cross-sections as a `.part` wrapper doing `import("part.stl")`.
+- **CLI, watch, `session`/`mcp`, and shell completions (`src/main.rs`, `src/cli_watch.rs`, `src/cli_session.rs`, `src/cli_mcp.rs`, `src/cli_completions.rs`, `README.md`)**:
+  - Wired direct `.stl` (case-insensitive) across `info`, `render` (including `--watch`), `audit`, `inspect` (including `--exact`, `--near`, `--info`, `--audit`), `diff` (using geometric `diff_solids` / `render_diff_report` without calling `quiddity` ranked STEP diffing on STL inputs), and `session`/`mcp` `inspect` & `diff` (with LRU asset caching).
+  - Added explicit `E_UNSUPPORTED` diagnostics for `partup survey part.stl` (human & `--json`/`--compact`) and `session`/`mcp` `inspect(..., survey: true)` on `.stl` files, plus clean `E_INPUT`/`E_USAGE` diagnostics for incompatible commands (`check`, `build`, `heal`, `inspect --contract`) and flags (`--set`, `--pose`).
+  - Extended Bash, Zsh, Fish, and PowerShell completions with `.stl` file patterns for `info`, `render`, `audit`, `inspect`, and `diff` (keeping `survey` and `heal` unchanged) and `--max-triangles` across all 4 shells.
+- **Verification**: Added unit tests in `src/stl.rs` and clean-room integration suite `tests/stl_input.rs` covering binary/ASCII `info --slices` parity with `.part` wrappers, `202,800`-triangle (`> 200,000`) binary STL with `"solid "` header and limit overrides, `survey` `E_UNSUPPORTED`, `render`/`audit`/`inspect`/`diff`, `session`/`mcp`, and shell completions.
+
 ## PartUp 0.2.31
 
 Patch release from main through 5840db7. See CHANGELOG.md for `springrep` sync onto `upstream/main@14a5cd5` (`pzfreo/springrep@05910738`), B-spline `PCURVE` refitting and `step_roundtrip_volume_drift` verification (`#310`, PR `#324`), built-solid manifold & topology-parity checks in `--verify` plus outer-shell vs void counting (`#307`, PR `#323`), and automated GitHub Releases on `v*` tags (`#308`, PR `#323`). The 0.3.0 milestone remains separate.

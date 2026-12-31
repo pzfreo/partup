@@ -1851,10 +1851,12 @@ fn history<'a, 'c>(
                         ));
                     }
                     let max_import_bytes = loader.as_deref().and_then(|l| l.max_import_bytes);
+                    let max_stl_triangles = loader.as_deref().and_then(|l| l.max_stl_triangles);
                     let facets = imports::stl(
                         root.ok_or_else(|| Error::model("mesh requires path"))?,
                         path,
                         max_import_bytes,
+                        max_stl_triangles,
                     )?;
                     first = Some(SweepFeature {
                         feature: name.clone(),

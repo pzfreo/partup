@@ -65,26 +65,26 @@ fn help(cmd: &str) -> Result<(), String> {
             "Usage: partup check FILE [--pose NAME|all] [-w|--watch] [--min-wall MM] [--max-solids N] [--audit] [--min-fillet MM] [--json] [--compact] [--set NAME=VALUE]...\n\nBuild the model in memory, evaluate all declared and CLI checks, and print dimensions in mm. No file is written.\n  --pose NAME|all      Activate a declared assembly pose, or `all` to verify default + every declared pose\n  -w, --watch          Watch input (and imported files) and incrementally rebuild on save\n  --min-wall MM        Require minimum wall thickness >= MM\n  --max-solids N       Require at most N disconnected solids\n  --audit              Also run geometric quality audit and include warnings\n  --min-fillet MM      Minimum fillet radius threshold when --audit is set (default 0.15)\n  --compact            With --json, emit token-lean structured output"
         ),
         "audit" => println!(
-            "Usage: partup audit FILE [--pose NAME] [--min-wall MM] [--min-fillet MM] [--max-solids N] [--strict] [--json] [--compact] [--set NAME=VALUE]...\n\nAudit a .part, .asm, or .step solid for B-rep/mesh validity, thin walls, tiny/suspect fillets, sliver faces, vanished finishes, and assembly mechanical fits/gears.\n  --pose NAME          Activate a declared assembly pose (.asm only)\n  --min-wall MM        Warn when minimum wall thickness < MM (default 0.8; 0 disables)\n  --min-fillet MM      Warn when fillet/blend radius < MM (default 0.15; 0 disables)\n  --max-solids N       Warn when solid count exceeds N (default 1)\n  --strict             Exit non-zero if any audit warning or check failure is found\n  --compact            With --json, emit token-lean structured output"
+            "Usage: partup audit FILE [--pose NAME] [--min-wall MM] [--min-fillet MM] [--max-solids N] [--strict] [--json] [--compact] [--set NAME=VALUE]...\n\nAudit a .part, .asm, .step, or .stl solid for B-rep/mesh validity, thin walls, tiny/suspect fillets, sliver faces, vanished finishes, and assembly mechanical fits/gears.\n  --pose NAME          Activate a declared assembly pose (.asm only)\n  --min-wall MM        Warn when minimum wall thickness < MM (default 0.8; 0 disables)\n  --min-fillet MM      Warn when fillet/blend radius < MM (default 0.15; 0 disables)\n  --max-solids N       Warn when solid count exceeds N (default 1)\n  --strict             Exit non-zero if any audit warning or check failure is found\n  --compact            With --json, emit token-lean structured output"
         ),
         "heal" => println!(
             "Usage: partup heal INPUT.step -o OUTPUT.step [--force] [--json] [--compact] [--tolerance MM] [--max-move MM] [--strict] [--max-import-bytes N]\n\nRun opt-in geometric/topological STEP repair passes, write a healed AP214 STEP file, and report before/after audit results.\n  -o, --output PATH      Destination path for the healed AP214 STEP file (required)\n  --force                Replace an existing regular output file after success\n  --tolerance MM         Initial sewing tolerance for open-shell fallback (default 0.001 mm)\n  --max-move MM          Maximum allowed geometric displacement in mm (default 0.5 mm)\n  --strict               Exit non-zero if post-export round-trip audit still finds fatal defects\n  --compact              With --json, emit token-lean structured output"
         ),
         "render" => println!(
-            "Usage: partup render FILE [-o OUTPUT.png] [--out VIEW:PATH]... [--pose NAME] [-w|--watch] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--line-art] [--grid] [--mm-per-px VAL] [--explode FACTOR] [--info] [--audit [--min-wall MM] [--min-fillet MM] [--max-solids N]] [--json] [--compact] [--force] [--set NAME=VALUE]...\n\nWrite one or more 768 × 768 orthographic previews for a .part, .asm, or .step file from a single tessellation pass. Use --force to replace existing outputs.\n  --out VIEW:PATH      Additional multi-view output (repeatable; VIEW accepts any --view preset or `lineart`)\n  --pose NAME          Activate a declared assembly pose (.asm only)\n  -w, --watch          Watch input (and imported files) and overwrite output PNG on every save\n  --view VIEW          Camera preset: iso (default), iso-back, iso-bottom, front, back, right, left, top, bottom, sheet\n  --clip SPEC          Section half-space clip [+-]x|y|z[=<mm>] (repeatable; defaults to keeping <= offset)\n  --focus X,Y,Z        Frame tightly around [X,Y,Z] within --radius R (with ~15% padding)\n  --radius R           Half-extent radius in mm for --focus (positive)\n  --box X0,Y0,Z0,X1,Y1,Z1\n                       Frame tightly around an explicit 3D bounding box (with ~15% padding)\n  --edges / --no-edges Show or hide visible B-rep feature-edge overlays (default on for orthographic/sheet/line-art/hidden-lines views)\n  --hidden-lines       Draw occluded B-rep feature edges as dashed hidden lines\n  --line-art           White-background technical line-art mode (silhouettes and feature edges without shaded fill)\n  --grid               Draw calibrated world-space orthographic grid and scale bar\n  --mm-per-px VAL      Lock exact orthographic scale in mm per output pixel (and draw scale bar)\n  --explode FACTOR     Visual exploded-view separation factor for assemblies in 0..=10 (rendered PNGs only)\n  --info               Include resolved dimensions, bounding box, volume, and topology summary\n  --audit              Also run geometric quality audit on the loaded solid\n  --compact            With --json, emit token-lean structured output"
+            "Usage: partup render FILE [-o OUTPUT.png] [--out VIEW:PATH]... [--pose NAME] [-w|--watch] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--line-art] [--grid] [--mm-per-px VAL] [--explode FACTOR] [--info] [--audit [--min-wall MM] [--min-fillet MM] [--max-solids N]] [--json] [--compact] [--force] [--set NAME=VALUE]...\n\nWrite one or more 768 × 768 orthographic previews for a .part, .asm, .step, or .stl file from a single tessellation pass. Use --force to replace existing outputs.\n  --out VIEW:PATH      Additional multi-view output (repeatable; VIEW accepts any --view preset or `lineart`)\n  --pose NAME          Activate a declared assembly pose (.asm only)\n  -w, --watch          Watch input (and imported files) and overwrite output PNG on every save\n  --view VIEW          Camera preset: iso (default), iso-back, iso-bottom, front, back, right, left, top, bottom, sheet\n  --clip SPEC          Section half-space clip [+-]x|y|z[=<mm>] (repeatable; defaults to keeping <= offset)\n  --focus X,Y,Z        Frame tightly around [X,Y,Z] within --radius R (with ~15% padding)\n  --radius R           Half-extent radius in mm for --focus (positive)\n  --box X0,Y0,Z0,X1,Y1,Z1\n                       Frame tightly around an explicit 3D bounding box (with ~15% padding)\n  --edges / --no-edges Show or hide visible B-rep feature-edge overlays (default on for orthographic/sheet/line-art/hidden-lines views)\n  --hidden-lines       Draw occluded B-rep feature edges as dashed hidden lines\n  --line-art           White-background technical line-art mode (silhouettes and feature edges without shaded fill)\n  --grid               Draw calibrated world-space orthographic grid and scale bar\n  --mm-per-px VAL      Lock exact orthographic scale in mm per output pixel (and draw scale bar)\n  --explode FACTOR     Visual exploded-view separation factor for assemblies in 0..=10 (rendered PNGs only)\n  --info               Include resolved dimensions, bounding box, volume, and topology summary\n  --audit              Also run geometric quality audit on the loaded solid\n  --compact            With --json, emit token-lean structured output"
         ),
         "info" => println!(
-            "Usage: partup info FILE [--pose NAME] [--slices AXIS[:COUNT]] [--set NAME=VALUE]... [--json] [--compact]\n\nShow the resolved dimensions, bounding box, volume, mass & center of mass (when material density is declared), solid count, parameters, ranges, and assembly poses for a .part, .asm, or .step file.\n  --pose NAME            Activate a declared assembly pose (.asm only)\n  --slices AXIS[:COUNT]  Sample cross-section areas along x, y, or z (default {} stations)\n  --json                 Emit machine-readable output.\n  --compact              With --json, emit token-lean structured output.",
+            "Usage: partup info FILE [--pose NAME] [--slices AXIS[:COUNT]] [--set NAME=VALUE]... [--json] [--compact]\n\nShow the resolved dimensions, bounding box, volume, mass & center of mass (when material density is declared), solid count, parameters, ranges, and assembly poses for a .part, .asm, .step, or .stl file.\n  --pose NAME            Activate a declared assembly pose (.asm only)\n  --slices AXIS[:COUNT]  Sample cross-section areas along x, y, or z (default {} stations)\n  --json                 Emit machine-readable output.\n  --compact              With --json, emit token-lean structured output.",
             partup::DEFAULT_SLICE_COUNT
         ),
         "inspect" => println!(
-            "Usage: partup inspect FILE [--pose NAME] [--planes] [--cylinders] [--cones] [--tori] [--edges] [--stacks] [--blends] [--cavities] [--contract] [--exact [--edges] [--faces]] [--near X,Y,Z --radius R] [--min-radius MM] [--min-area MM2] [--sense concave|convex] [--limit N] [--info] [--audit [--min-wall MM] [--min-fillet MM] [--max-solids N]] [--set NAME=VALUE]... [--json] [--compact]\n\nSummarize analytic B-rep surfaces, edges, and structural geometry (planes, cylinders, cones, tori, edges, coaxial stacks, blend chains, cavity pairings) for a .step, .part, or .asm file, extract an assembly's interface contract, or run an exact trimmed point-to-edge/face distance query.\n  --pose NAME          Activate a declared assembly pose (.asm only)\n  --planes             Include grouped planar faces\n  --cylinders          Include cylindrical faces (sorted largest radius first) with axial span and convex/concave sense\n  --cones              Include conical faces (sorted largest radius first)\n  --tori               Include toroidal faces (sorted largest minor radius first)\n  --edges              Include B-rep feature edges (or restrict --exact to edges)\n  --faces              With --exact, restrict exact distance query to trimmed faces\n  --exact              Exact read-only trimmed point-to-edge/face distance query (requires --near and --radius)\n  --stacks             Include coaxial stepped-bore and shaft stacks\n  --blends             Include tangent constant-radius fillet/round chains\n  --cavities           Include boss/wall over interior pocket/cavity pairings\n  --contract           Extract an assembly's published/required frames, parameters, joints, poses, and check contract without building 3D geometry\n  --near X,Y,Z         Filter and sort faces/edges/structures within --radius R of [X,Y,Z]\n  --radius R           Search radius in mm (requires --near; 0 allowed)\n  --min-radius MM      Keep only cylinders/cones/tori/stacks/blends with radius >= MM (minor radius for tori)\n  --min-area MM2       Keep only planes/cylinders/cones/tori with area >= MM2\n  --sense KIND         Keep only curved analytic faces/stacks/blends with sense 'concave' or 'convex'\n  --limit N            Maximum items returned per list (0 = unlimited; default 50 with --compact without --near)\n  --info               Include full bounding box, volume, centroid, mass, and topology summary\n  --audit              Also run geometric quality audit on the loaded solid\n  --compact            With --json, emit token-lean structured output"
+            "Usage: partup inspect FILE [--pose NAME] [--planes] [--cylinders] [--cones] [--tori] [--edges] [--stacks] [--blends] [--cavities] [--contract] [--exact [--edges] [--faces]] [--near X,Y,Z --radius R] [--min-radius MM] [--min-area MM2] [--sense concave|convex] [--limit N] [--info] [--audit [--min-wall MM] [--min-fillet MM] [--max-solids N]] [--set NAME=VALUE]... [--json] [--compact]\n\nSummarize analytic B-rep surfaces, edges, and structural geometry (planes, cylinders, cones, tori, edges, coaxial stacks, blend chains, cavity pairings) for a .step, .stl, .part, or .asm file, extract an assembly's interface contract, or run an exact trimmed point-to-edge/face distance query.\n  --pose NAME          Activate a declared assembly pose (.asm only)\n  --planes             Include grouped planar faces\n  --cylinders          Include cylindrical faces (sorted largest radius first) with axial span and convex/concave sense\n  --cones              Include conical faces (sorted largest radius first)\n  --tori               Include toroidal faces (sorted largest minor radius first)\n  --edges              Include B-rep feature edges (or restrict --exact to edges)\n  --faces              With --exact, restrict exact distance query to trimmed faces\n  --exact              Exact read-only trimmed point-to-edge/face distance query (requires --near and --radius)\n  --stacks             Include coaxial stepped-bore and shaft stacks\n  --blends             Include tangent constant-radius fillet/round chains\n  --cavities           Include boss/wall over interior pocket/cavity pairings\n  --contract           Extract an assembly's published/required frames, parameters, joints, poses, and check contract without building 3D geometry\n  --near X,Y,Z         Filter and sort faces/edges/structures within --radius R of [X,Y,Z]\n  --radius R           Search radius in mm (requires --near; 0 allowed)\n  --min-radius MM      Keep only cylinders/cones/tori/stacks/blends with radius >= MM (minor radius for tori)\n  --min-area MM2       Keep only planes/cylinders/cones/tori with area >= MM2\n  --sense KIND         Keep only curved analytic faces/stacks/blends with sense 'concave' or 'convex'\n  --limit N            Maximum items returned per list (0 = unlimited; default 50 with --compact without --near)\n  --info               Include full bounding box, volume, centroid, mass, and topology summary\n  --audit              Also run geometric quality audit on the loaded solid\n  --compact            With --json, emit token-lean structured output"
         ),
         "survey" => println!(
-            "Usage: partup survey FILE [--part N] [--limit N] [--set NAME=VALUE]... [--json] [--compact]\n\nRecognize holes, bosses, pockets, slots, fillets, chamfers, repeated patterns and AP242 semantic PMI in plain terms for a .step, .part, or .asm file.\n  --part N             Select 0-based part definition in a multi-part STEP file\n  --limit N            Maximum features/patterns returned (0 = unlimited; default 50 with --compact)\n  --compact            With --json, emit token-lean structured output"
+            "Usage: partup survey FILE [--part N] [--limit N] [--set NAME=VALUE]... [--json] [--compact]\n\nRecognize holes, bosses, pockets, slots, fillets, chamfers, repeated patterns and AP242 semantic PMI in plain terms for a .step, .part, or .asm file (not yet supported for .stl meshes).\n  --part N             Select 0-based part definition in a multi-part STEP file\n  --limit N            Maximum features/patterns returned (0 = unlimited; default 50 with --compact)\n  --compact            With --json, emit token-lean structured output"
         ),
         "diff" => println!(
-            "Usage: partup diff FILE_A FILE_B [--render OUTPUT.png] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--grid] [--mm-per-px VAL] [--force] [--limit N] [--set NAME=VALUE]... [--json] [--compact]\n\nCompare volume, bounding box, analytic surfaces, ranked feature/spatial differences (largest first), and AP242 PMI between two .step, .part, or .asm files.\n  --render PATH        Write a visual geometric diff PNG (unchanged gray, added green, removed red)\n  --view VIEW          Camera preset for --render (default: iso; supports sheet, front, top, right, etc.)\n  --clip SPEC          Section clip for --render (repeatable)\n  --focus X,Y,Z        Close-up focus center for --render (requires --radius R)\n  --radius R           Half-extent radius in mm for --focus\n  --box X0,Y0,Z0,X1,Y1,Z1\n                       Close-up 3D bounding box for --render\n  --edges / --no-edges Toggle B-rep feature-edge overlay for --render\n  --hidden-lines       Draw occluded B-rep feature edges as dashed hidden lines in --render\n  --grid               Draw calibrated orthographic grid and scale bar in --render\n  --mm-per-px VAL      Lock exact orthographic scale in mm/px for --render\n  --force              Replace an existing regular --render output file\n  --limit N            Maximum surface/ranked differences returned (0 = unlimited; default 10 with --compact)\n  --compact            With --json, emit token-lean structured output"
+            "Usage: partup diff FILE_A FILE_B [--render OUTPUT.png] [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--grid] [--mm-per-px VAL] [--force] [--limit N] [--set NAME=VALUE]... [--json] [--compact]\n\nCompare volume, bounding box, analytic surfaces, ranked feature/spatial differences (largest first), and AP242 PMI between two .step, .stl, .part, or .asm files.\n  --render PATH        Write a visual geometric diff PNG (unchanged gray, added green, removed red)\n  --view VIEW          Camera preset for --render (default: iso; supports sheet, front, top, right, etc.)\n  --clip SPEC          Section clip for --render (repeatable)\n  --focus X,Y,Z        Close-up focus center for --render (requires --radius R)\n  --radius R           Half-extent radius in mm for --focus\n  --box X0,Y0,Z0,X1,Y1,Z1\n                       Close-up 3D bounding box for --render\n  --edges / --no-edges Toggle B-rep feature-edge overlay for --render\n  --hidden-lines       Draw occluded B-rep feature edges as dashed hidden lines in --render\n  --grid               Draw calibrated orthographic grid and scale bar in --render\n  --mm-per-px VAL      Lock exact orthographic scale in mm/px for --render\n  --force              Replace an existing regular --render output file\n  --limit N            Maximum surface/ranked differences returned (0 = unlimited; default 10 with --compact)\n  --compact            With --json, emit token-lean structured output"
         ),
         "build" => println!(
             "Usage: partup build FILE [--pose NAME] [-w|--watch] [--json] [--compact] [--force] [-o OUTPUT] [--format step|stl] [--stl OUTPUT.stl] [--mesh-tol MM] [--ascii] [--verify] [--audit [--min-wall MM] [--min-fillet MM] [--max-solids N]] [--info] [--render OUTPUT.png] [--out VIEW:PATH]... [--view VIEW] [--clip SPEC]... [--focus X,Y,Z --radius R | --box X0,Y0,Z0,X1,Y1,Z1] [--edges | --no-edges] [--hidden-lines] [--line-art] [--grid] [--mm-per-px VAL] [--explode FACTOR] [--max-import-bytes N] [--set NAME=VALUE]... [--ap242] [--no-uuids | --uuid-namespace UUID]\n\n  -o, --output PATH      Write STEP or STL to PATH (default: FILE with .step or .stl extension)\n  --pose NAME            Activate a declared assembly pose (.asm only)\n  --format step|stl      Output format (auto-selected as stl when -o ends in .stl)\n  --stl PATH             Also write STL to PATH alongside STEP in a single pass\n  --mesh-tol MM          Chordal deflection tolerance in mm for STL export (positive)\n  --ascii                Emit ASCII STL instead of binary STL\n  -w, --watch            Watch input (and imported files) and rebuild output on every save\n  --verify               Round-trip readback and strict B-rep/mesh validity audit of the exported STEP\n  --audit                Also run geometric quality audit on the built B-rep\n  --info                 Include structured geometry summary in output\n  --render PATH          Also write a PNG preview from the same built B-rep\n  --out VIEW:PATH        Additional multi-view PNG preview from the same tessellation (repeatable; supports `lineart`)\n  --view VIEW            Camera preset for --render\n  --clip SPEC            Section clip for --render (repeatable)\n  --focus X,Y,Z          Close-up focus center for --render (requires --radius R)\n  --radius R             Half-extent radius in mm for --focus\n  --box X0,Y0,Z0,X1,Y1,Z1\n                         Close-up 3D bounding box for --render\n  --edges / --no-edges   Toggle B-rep feature-edge overlay for --render\n  --hidden-lines         Draw occluded B-rep feature edges as dashed hidden lines in --render\n  --line-art             White-background technical line-art mode for --render\n  --grid                 Draw calibrated orthographic grid and scale bar in --render\n  --mm-per-px VAL        Lock exact orthographic scale in mm/px for --render\n  --explode FACTOR       Visual exploded-view separation factor for assembly --render/--out (0..=10; never mutates STEP/STL)\n  --ap242                Request AP242 even without manufacturing data\n  --no-uuids             Omit stable AP242 identifiers\n  --uuid-namespace UUID  Use this part namespace and select AP242\n  --compact              With --json, emit token-lean structured output\n\nUse --force to replace an existing output after success. Geometry defaults to AP214 STEP; -o *.stl or --format stl writes binary STL.\nPMI selects AP242 for STEP. Assembly files export an AP214 STEP assembly hierarchy at the active pose."
@@ -103,19 +103,22 @@ fn help(cmd: &str) -> Result<(), String> {
         }
         "mcp" => {
             println!(
-                "Usage: partup mcp [--max-cache-mb N] [--max-import-bytes N]\n\nRun a native zero-dependency stdio MCP server exposing build_verify_render, inspect, diff, docs, crop_image, assembly_contract, assembly_integrate, and scaffold_stubs over JSON-RPC 2.0 with persistent in-memory incremental B-rep, component, and STEP caches.\n  --max-cache-mb N       Maximum in-memory cache budget in MiB (default 64)\n  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (unlimited by default)"
+                "Usage: partup mcp [--max-cache-mb N] [--max-import-bytes N] [--max-triangles N]\n\nRun a native zero-dependency stdio MCP server exposing build_verify_render, inspect, diff, docs, crop_image, assembly_contract, assembly_integrate, and scaffold_stubs over JSON-RPC 2.0 with persistent in-memory incremental B-rep, component, and STEP/STL caches.\n  --max-cache-mb N       Maximum in-memory cache budget in MiB (default 64)\n  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (unlimited by default)\n  --max-triangles N      Optional maximum triangle count for STL files (default {})",
+                partup::DEFAULT_MAX_STL_TRIANGLES
             );
             return Ok(());
         }
         "session" => {
             println!(
-                "Usage: partup session [--socket PATH] [--max-cache-mb N] [--max-import-bytes N]\n\nRun a persistent newline-delimited JSON session over stdin/stdout (operations: build_verify_render, inspect, diff, docs, crop_image, revisions, assembly_contract, assembly_integrate, scaffold_stubs, status, clear_cache, shutdown). Pass --socket PATH to forward requests to a running `partup daemon`.\n  --socket PATH          Forward JSONL requests to a running daemon Unix socket\n  --max-cache-mb N       Maximum in-memory cache budget in MiB (default 64; local stdio mode only)\n  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (local stdio mode only)"
+                "Usage: partup session [--socket PATH] [--max-cache-mb N] [--max-import-bytes N] [--max-triangles N]\n\nRun a persistent newline-delimited JSON session over stdin/stdout (operations: build_verify_render, inspect, diff, docs, crop_image, revisions, assembly_contract, assembly_integrate, scaffold_stubs, status, clear_cache, shutdown). Pass --socket PATH to forward requests to a running `partup daemon`.\n  --socket PATH          Forward JSONL requests to a running daemon Unix socket\n  --max-cache-mb N       Maximum in-memory cache budget in MiB (default 64; local stdio mode only)\n  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (local stdio mode only)\n  --max-triangles N      Optional maximum triangle count for STL files (default {}; local stdio mode only)",
+                partup::DEFAULT_MAX_STL_TRIANGLES
             );
             return Ok(());
         }
         "daemon" => {
             println!(
-                "Usage: partup daemon [--socket PATH] [--idle-secs N] [--max-cache-mb N] [--max-import-bytes N]\n\nRun a persistent local Unix-socket daemon serving the same JSONL protocol as `partup session` while keeping incremental B-rep and STEP caches warm across separate CLI calls.\n  --socket PATH          Unix socket path (default: private per-user runtime/temp socket)\n  --idle-secs N          Exit automatically after N idle seconds (default 900)\n  --max-cache-mb N       Maximum in-memory cache budget in MiB (default 64)\n  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (unlimited by default)"
+                "Usage: partup daemon [--socket PATH] [--idle-secs N] [--max-cache-mb N] [--max-import-bytes N] [--max-triangles N]\n\nRun a persistent local Unix-socket daemon serving the same JSONL protocol as `partup session` while keeping incremental B-rep and STEP/STL caches warm across separate CLI calls.\n  --socket PATH          Unix socket path (default: private per-user runtime/temp socket)\n  --idle-secs N          Exit automatically after N idle seconds (default 900)\n  --max-cache-mb N       Maximum in-memory cache budget in MiB (default 64)\n  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (unlimited by default)\n  --max-triangles N      Optional maximum triangle count for STL files (default {})",
+                partup::DEFAULT_MAX_STL_TRIANGLES
             );
             return Ok(());
         }
@@ -135,7 +138,8 @@ fn help(cmd: &str) -> Result<(), String> {
         println!("  --json                 Write one JSON result with warnings and located errors");
     }
     println!(
-        "  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (unlimited by default)\n  --set NAME=VALUE       Override a parameter. Repeat for multiple values.\n                         Lengths use mm, angles use degrees, and masses use grams."
+        "  --max-import-bytes N   Optional maximum byte size for imported STEP/STL files (unlimited by default)\n  --max-triangles N      Optional maximum triangle count for STL files (default {}; or PARTUP_MAX_STL_TRIANGLES)\n  --set NAME=VALUE       Override a parameter. Repeat for multiple values.\n                         Lengths use mm, angles use degrees, and masses use grams.",
+        partup::DEFAULT_MAX_STL_TRIANGLES
     );
     Ok(())
 }
@@ -238,6 +242,7 @@ pub(crate) struct Options {
     pub(crate) heal_tolerance: Option<f64>,
     pub(crate) heal_max_move: Option<f64>,
     pub(crate) max_import_bytes: Option<u64>,
+    pub(crate) max_triangles: Option<usize>,
     pub(crate) max_cache_mb: Option<usize>,
     pub(crate) socket: Option<PathBuf>,
     pub(crate) idle_secs: Option<u64>,
@@ -736,6 +741,24 @@ fn options() -> Result<CliOutcome, String> {
                     })?;
                 o.max_import_bytes = Some(n);
             }
+            "--max-triangles"
+                if !matches!(
+                    o.cmd.as_str(),
+                    "completions" | "example" | "docs" | "new" | "heal"
+                ) && o.max_triangles.is_none() =>
+            {
+                let value = take_val("expected positive triangle count after --max-triangles")?;
+                let spec = value.to_str().ok_or("invalid --max-triangles value")?;
+                let n = spec
+                    .trim()
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&n| n >= 1)
+                    .ok_or_else(|| {
+                        format!("expected positive integer after --max-triangles, got '{spec}'")
+                    })?;
+                o.max_triangles = Some(n);
+            }
             "--min-wall"
                 if matches!(
                     o.cmd.as_str(),
@@ -1004,10 +1027,12 @@ fn options() -> Result<CliOutcome, String> {
         }
         if o.cmd == "session"
             && o.socket.is_some()
-            && (o.max_cache_mb.is_some() || o.max_import_bytes.is_some())
+            && (o.max_cache_mb.is_some()
+                || o.max_import_bytes.is_some()
+                || o.max_triangles.is_some())
         {
             return Err(
-                "--max-cache-mb and --max-import-bytes apply to the daemon, not `partup session --socket`"
+                "--max-cache-mb, --max-import-bytes, and --max-triangles apply to the daemon, not `partup session --socket`"
                     .into(),
             );
         }
@@ -1182,20 +1207,22 @@ fn options() -> Result<CliOutcome, String> {
             o.cmd
         ));
     }
-    if o.pose.is_some() && is_step_path(&o.input) {
+    if o.pose.is_some() && (is_step_path(&o.input) || is_stl_path(&o.input)) {
         return Err("--pose requires an assembly (.asm) input".into());
     }
     if matches!(
         o.cmd.as_str(),
         "info" | "render" | "inspect" | "survey" | "audit"
-    ) && is_step_path(&o.input)
+    ) && (is_step_path(&o.input) || is_stl_path(&o.input))
         && !o.overrides.is_empty()
     {
         return Err("--set overrides require a .part or .asm input".into());
     }
     if o.cmd == "diff"
-        && is_step_path(&o.input)
-        && o.input_b.as_ref().is_some_and(|p| is_step_path(p))
+        && (is_step_path(&o.input) || is_stl_path(&o.input))
+        && o.input_b
+            .as_ref()
+            .is_some_and(|p| is_step_path(p) || is_stl_path(p))
         && !o.overrides.is_empty()
     {
         return Err("--set overrides require at least one .part or .asm input".into());
@@ -1340,6 +1367,7 @@ impl Options {
                 check_all_poses: true,
                 sweep_steps: None,
                 max_import_bytes: self.max_import_bytes,
+                max_stl_triangles: self.max_triangles,
             }
         } else {
             partup::AssemblyOptions {
@@ -1347,6 +1375,7 @@ impl Options {
                 check_all_poses: false,
                 sweep_steps: None,
                 max_import_bytes: self.max_import_bytes,
+                max_stl_triangles: self.max_triangles,
             }
         }
     }
@@ -2888,6 +2917,7 @@ enum LoadedInput {
     Part(std::sync::Arc<partup::Compiled>),
     Assembly(Box<partup::Assembly>),
     Step(Box<partup::LoadedStep>),
+    Stl(Box<partup::LoadedStl>),
 }
 
 impl LoadedInput {
@@ -2896,6 +2926,7 @@ impl LoadedInput {
             Self::Part(c) => partup::SolidRef::Part(c),
             Self::Assembly(a) => partup::SolidRef::Assembly(a),
             Self::Step(s) => partup::SolidRef::Step(s),
+            Self::Stl(s) => partup::SolidRef::Stl(s),
         }
     }
 
@@ -2904,6 +2935,7 @@ impl LoadedInput {
             Self::Part(c) => &c.model().name,
             Self::Assembly(a) => &a.name,
             Self::Step(s) => s.name(),
+            Self::Stl(s) => s.name(),
         }
     }
 
@@ -2912,6 +2944,7 @@ impl LoadedInput {
             Self::Part(c) => c.model().measurements(),
             Self::Assembly(a) => a.measurements.clone(),
             Self::Step(s) => s.measurements().clone(),
+            Self::Stl(s) => s.measurements().clone(),
         }
     }
 
@@ -2922,7 +2955,7 @@ impl LoadedInput {
                 mass_from_model(model, model.measurements().volume)
             }
             Self::Assembly(a) => mass_from_assembly(a),
-            Self::Step(_) => MassInfo::default(),
+            Self::Step(_) | Self::Stl(_) => MassInfo::default(),
         }
     }
 
@@ -2931,6 +2964,7 @@ impl LoadedInput {
             Self::Part(c) => c.model().topology.face_count,
             Self::Assembly(a) => a.faces,
             Self::Step(s) => s.faces(),
+            Self::Stl(s) => s.faces(),
         }
     }
 
@@ -2939,6 +2973,7 @@ impl LoadedInput {
             Self::Part(c) => c.topology(),
             Self::Assembly(a) => a.topology(),
             Self::Step(s) => s.topology(),
+            Self::Stl(s) => s.topology(),
         }
     }
 
@@ -2951,6 +2986,7 @@ impl LoadedInput {
             Self::Part(c) => c.audit(options),
             Self::Assembly(a) => a.audit(options),
             Self::Step(s) => s.audit(options),
+            Self::Stl(s) => s.audit(options),
         }
     }
 
@@ -2959,6 +2995,7 @@ impl LoadedInput {
             Self::Part(c) => c.inspect(options),
             Self::Assembly(a) => a.inspect(options),
             Self::Step(s) => s.inspect(options),
+            Self::Stl(s) => s.inspect(options),
         }
     }
 
@@ -2972,21 +3009,24 @@ impl LoadedInput {
             Self::Part(c) => c.exact_distance(point, radius_mm, kind),
             Self::Assembly(a) => a.exact_distance(point, radius_mm, kind),
             Self::Step(s) => s.exact_distance(point, radius_mm, kind),
+            Self::Stl(s) => s.exact_distance(point, radius_mm, kind),
         }
     }
 
     #[cfg(feature = "survey")]
-    fn step_bytes(&self) -> partup::Result<Vec<u8>> {
+    fn step_bytes(&self) -> Option<partup::Result<Vec<u8>>> {
         match self {
-            Self::Part(c) => Ok(c.export_step()?.into_bytes()),
-            Self::Assembly(a) => Ok(a.export_step()?.into_bytes()),
-            Self::Step(s) => Ok(s.raw_step().to_vec()),
+            Self::Part(c) => Some(c.export_step().map(String::into_bytes)),
+            Self::Assembly(a) => Some(a.export_step().map(String::into_bytes)),
+            Self::Step(s) => Some(Ok(s.raw_step().to_vec())),
+            Self::Stl(_) => None,
         }
     }
 }
 
-pub(crate) fn read_step_file(
+fn read_cad_file(
     path: &Path,
+    label: &str,
     max_import_bytes: Option<u64>,
 ) -> Result<Vec<u8>, Failure> {
     if let Some(limit) = max_import_bytes {
@@ -2998,7 +3038,7 @@ pub(crate) fn read_step_file(
                 path,
                 "E_INPUT",
                 format!(
-                    "STEP file '{}' is {meta_len} bytes (exceeds --max-import-bytes limit of {limit} bytes)",
+                    "{label} file '{}' is {meta_len} bytes (exceeds --max-import-bytes limit of {limit} bytes)",
                     path.display()
                 ),
             ));
@@ -3013,7 +3053,7 @@ pub(crate) fn read_step_file(
                 path,
                 "E_INPUT",
                 format!(
-                    "STEP file '{}' is >{limit} bytes (exceeds --max-import-bytes limit of {limit} bytes)",
+                    "{label} file '{}' is >{limit} bytes (exceeds --max-import-bytes limit of {limit} bytes)",
                     path.display()
                 ),
             ));
@@ -3021,6 +3061,37 @@ pub(crate) fn read_step_file(
         return Ok(buf);
     }
     fs::read(path).map_err(|e| diagnostic(path, "E_INPUT", e))
+}
+
+pub(crate) fn read_step_file(
+    path: &Path,
+    max_import_bytes: Option<u64>,
+) -> Result<Vec<u8>, Failure> {
+    read_cad_file(path, "STEP", max_import_bytes)
+}
+
+pub(crate) fn read_stl_file(
+    path: &Path,
+    max_import_bytes: Option<u64>,
+) -> Result<Vec<u8>, Failure> {
+    read_cad_file(path, "STL", max_import_bytes)
+}
+
+pub(crate) fn load_stl_cli(
+    bytes: &[u8],
+    name: &str,
+    max_triangles: Option<usize>,
+) -> partup::Result<partup::LoadedStl> {
+    match max_triangles {
+        Some(limit) => partup::load_stl_with_options(
+            bytes,
+            name,
+            &partup::StlLoadOptions {
+                max_triangles: limit,
+            },
+        ),
+        None => partup::load_stl(bytes, name),
+    }
 }
 
 fn load_any(
@@ -3053,6 +3124,23 @@ fn load_any(
         }
         return Ok(LoadedInput::Step(Box::new(loaded)));
     }
+    if is_stl_path(path) {
+        if pose.is_some() {
+            return Err(diagnostic(
+                path,
+                "E_USAGE",
+                "--pose is only supported for assembly (.asm) files",
+            ));
+        }
+        let bytes = read_stl_file(path, compile_opts.max_import_bytes)?;
+        let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("stl");
+        let loaded = load_stl_cli(&bytes, name, compile_opts.max_stl_triangles)
+            .map_err(|e| diagnostic(path, "E_MODEL", e))?;
+        for w in loaded.warnings() {
+            emit_warn(w);
+        }
+        return Ok(LoadedInput::Stl(Box::new(loaded)));
+    }
     let source = fs::read_to_string(path).map_err(|e| diagnostic(path, "E_INPUT", e))?;
     let doc = partup::document_header(&source)
         .map_err(|e| diagnostics::syntax(path, &source, &e, false))?;
@@ -3063,6 +3151,7 @@ fn load_any(
             check_all_poses: false,
             sweep_steps: None,
             max_import_bytes: compile_opts.max_import_bytes,
+            max_stl_triangles: compile_opts.max_stl_triangles,
         };
         let a =
             partup::compile_assembly_pose(&source, path, overrides, &asm_opts).map_err(geometry)?;
@@ -3173,6 +3262,7 @@ pub(crate) fn verify_exported_step(
 fn run(o: &Options) -> Result<bool, Failure> {
     let compile_opts = partup::CompileOptions {
         max_import_bytes: o.max_import_bytes,
+        max_stl_triangles: o.max_triangles,
     };
     if o.cmd == "heal" {
         let out_path = o.output.as_ref().unwrap();
@@ -3197,22 +3287,16 @@ fn run(o: &Options) -> Result<bool, Failure> {
     }
     if o.cmd == "audit" {
         let mut load_warnings = Vec::new();
-        if is_step_path(&o.input) {
+        if is_step_path(&o.input) || is_stl_path(&o.input) {
             let ao = audit_options_from(o, false);
-            let bytes = read_step_file(&o.input, o.max_import_bytes)?;
-            let name = o
-                .input
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("step");
-            let loaded =
-                partup::load_step(&bytes, name).map_err(|e| diagnostic(&o.input, "E_MODEL", e))?;
-            for w in loaded.warnings() {
-                if !o.json {
-                    eprintln!("warning: {w}");
-                }
-                load_warnings.push(w.clone());
-            }
+            let loaded = load_any(
+                &o.input,
+                &o.overrides,
+                compile_opts,
+                None,
+                &mut load_warnings,
+                o.json,
+            )?;
             let report = loaded.audit(&ao);
             return Ok(cli_audit::print_audit(&cli_audit::AuditView {
                 file: &o.input,
@@ -3287,6 +3371,16 @@ fn run(o: &Options) -> Result<bool, Failure> {
         }));
     }
     if o.cmd == "survey" {
+        if is_stl_path(&o.input) {
+            return Err(diagnostic(
+                &o.input,
+                "E_UNSUPPORTED",
+                format!(
+                    "survey is not yet supported for STL mesh files ('{}'); use 'partup info' or 'partup inspect' instead",
+                    o.input.display()
+                ),
+            ));
+        }
         #[cfg(not(feature = "survey"))]
         {
             return Err(diagnostic(
@@ -3318,7 +3412,18 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 )?;
                 let bytes = loaded
                     .step_bytes()
-                    .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?;
+                    .transpose()
+                    .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?
+                    .ok_or_else(|| {
+                        diagnostic(
+                            &o.input,
+                            "E_UNSUPPORTED",
+                            format!(
+                                "survey is not yet supported for '{}'; use 'partup info' or 'partup inspect' instead",
+                                o.input.display()
+                            ),
+                        )
+                    })?;
                 partup::survey_step_bytes_part(&bytes, loaded.name(), o.part_index)
                     .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?
             };
@@ -3366,7 +3471,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
         }
         #[cfg(feature = "survey")]
         let ranked = match (a.step_bytes(), b.step_bytes()) {
-            (Ok(sa), Ok(sb)) => match partup::diff_step_bytes_ranked(&sa, &sb) {
+            (Some(Ok(sa)), Some(Ok(sb))) => match partup::diff_step_bytes_ranked(&sa, &sb) {
                 Ok(r) => Some(r),
                 Err(e) => {
                     let msg = format!("ranked feature diff skipped: {e}");
@@ -3377,7 +3482,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
                     None
                 }
             },
-            (Err(e), _) | (_, Err(e)) => {
+            (Some(Err(e)), _) | (_, Some(Err(e))) => {
                 let msg = format!("ranked feature diff skipped: {e}");
                 if !o.json {
                     eprintln!("warning: {msg}");
@@ -3385,6 +3490,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 warnings.push(msg);
                 None
             }
+            (None, _) | (_, None) => None,
         };
         print_diff(&DiffView {
             file_a: &o.input,
@@ -3402,7 +3508,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
     }
     if o.cmd == "inspect" {
         if o.inspect_contract {
-            if is_step_path(&o.input) {
+            if is_step_path(&o.input) || is_stl_path(&o.input) {
                 return Err(diagnostic(
                     &o.input,
                     "E_INPUT",
@@ -3615,6 +3721,16 @@ fn run(o: &Options) -> Result<bool, Failure> {
             ),
         ));
     }
+    if is_stl_path(&o.input) && !matches!(o.cmd.as_str(), "info" | "render") {
+        return Err(diagnostic(
+            &o.input,
+            "E_INPUT",
+            format!(
+                "direct STL input is supported for info, inspect, audit, render, and diff (not {})",
+                o.cmd
+            ),
+        ));
+    }
     let ro = o.render_options();
     let mut primary_output = if o.cmd == "build" {
         o.output
@@ -3689,25 +3805,51 @@ fn run(o: &Options) -> Result<bool, Failure> {
             Ok(preview_warn_count)
         };
 
-    if is_step_path(&o.input) {
-        let bytes = read_step_file(&o.input, o.max_import_bytes)?;
-        let step_name = o
-            .input
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("step");
-        let loaded =
-            partup::load_step(&bytes, step_name).map_err(|e| diagnostic(&o.input, "E_MODEL", e))?;
-        for w in loaded.warnings() {
-            warn(w);
+    if is_step_path(&o.input) || is_stl_path(&o.input) {
+        enum DirectAsset {
+            Step(partup::LoadedStep),
+            Stl(partup::LoadedStl),
         }
-        let g = loaded.measurements().clone();
-        let topology = loaded.topology();
+        let asset = if is_stl_path(&o.input) {
+            let bytes = read_stl_file(&o.input, o.max_import_bytes)?;
+            let stl_name = o
+                .input
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("stl");
+            let loaded = load_stl_cli(&bytes, stl_name, o.max_triangles)
+                .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?;
+            for w in loaded.warnings() {
+                warn(w);
+            }
+            DirectAsset::Stl(loaded)
+        } else {
+            let bytes = read_step_file(&o.input, o.max_import_bytes)?;
+            let step_name = o
+                .input
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("step");
+            let loaded = partup::load_step(&bytes, step_name)
+                .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?;
+            for w in loaded.warnings() {
+                warn(w);
+            }
+            DirectAsset::Step(loaded)
+        };
+        let (asset_name, g, asset_faces, topology) = match &asset {
+            DirectAsset::Step(l) => (l.name(), l.measurements().clone(), l.faces(), l.topology()),
+            DirectAsset::Stl(l) => (l.name(), l.measurements().clone(), l.faces(), l.topology()),
+        };
         if o.cmd == "info" {
             let sliced = o
                 .slices
                 .map(|(axis, count)| {
-                    loaded.slice_profile_report(axis, count).map(|(s, sw)| {
+                    let res = match &asset {
+                        DirectAsset::Step(l) => l.slice_profile_report(axis, count),
+                        DirectAsset::Stl(l) => l.slice_profile_report(axis, count),
+                    };
+                    res.map(|(s, sw)| {
                         for w in sw {
                             warn(&w);
                         }
@@ -3718,10 +3860,10 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 .map_err(|e| diagnostic(&o.input, "E_MODEL", e))?;
             info(InfoReport {
                 version: None,
-                name: loaded.name(),
+                name: asset_name,
                 measurements: &g,
                 mass: MassInfo::default(),
-                faces: loaded.faces(),
+                faces: asset_faces,
                 topology: &topology,
                 parameters: &[],
                 poses: None,
@@ -3734,13 +3876,23 @@ fn run(o: &Options) -> Result<bool, Failure> {
             return Ok(true);
         }
         if !render_targets.is_empty() {
-            let preview = loaded.prepare_preview().map_err(render_err)?;
+            let preview = match &asset {
+                DirectAsset::Step(l) => l.prepare_preview(),
+                DirectAsset::Stl(l) => l.prepare_preview(),
+            }
+            .map_err(render_err)?;
             stage_views(&preview, &mut render_targets, &mut warn)?;
             for (_, _, pending, _) in render_targets.drain(..) {
                 pending.commit()?;
             }
         }
-        let audit_report = o.audit.then(|| loaded.audit(&audit_options_from(o, false)));
+        let audit_report = o.audit.then(|| {
+            let ao = audit_options_from(o, false);
+            match &asset {
+                DirectAsset::Step(l) => l.audit(&ao),
+                DirectAsset::Stl(l) => l.audit(&ao),
+            }
+        });
         let rendered_list: Vec<(String, PathBuf)> = {
             let mut list = Vec::new();
             if let Some(p) = &o.output {
@@ -3757,13 +3909,13 @@ fn run(o: &Options) -> Result<bool, Failure> {
                     "ok": true,
                     "command": o.cmd,
                     "file": o.input.to_string_lossy(),
-                    "name": loaded.name(),
+                    "name": asset_name,
                     "dimensions_mm": g.dimensions,
                     "bbox_min_mm": g.bbox_min,
                     "bbox_max_mm": g.bbox_max,
                     "volume_mm3": g.volume,
                     "solids": g.solids,
-                    "faces": loaded.faces(),
+                    "faces": asset_faces,
                     "topology": cli_audit::topology_compact_json(&topology),
                     "output": o.output.as_ref().map(|p| p.to_string_lossy()),
                     "view": ro.view.as_str(),
@@ -3777,14 +3929,14 @@ fn run(o: &Options) -> Result<bool, Failure> {
                     "command": o.cmd,
                     "file": o.input.to_string_lossy(),
                     "partdown_version": null,
-                    "name": loaded.name(),
+                    "name": asset_name,
                     "dimensions_mm": g.dimensions,
                     "bbox_min_mm": g.bbox_min,
                     "bbox_max_mm": g.bbox_max,
                     "centroid_mm": g.centroid,
                     "volume_mm3": g.volume,
                     "solids": g.solids,
-                    "faces": loaded.faces(),
+                    "faces": asset_faces,
                     "topology": cli_audit::topology_json(&topology),
                     "output": o.output.as_ref().map(|p| p.to_string_lossy()),
                     "view": ro.view.as_str(),
@@ -3820,10 +3972,10 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 map.insert(
                     "info".into(),
                     info_summary_json(
-                        loaded.name(),
+                        asset_name,
                         &g,
                         MassInfo::default(),
-                        loaded.faces(),
+                        asset_faces,
                         &topology,
                         o.compact,
                     ),
@@ -4768,12 +4920,16 @@ fn main() -> ExitCode {
             .map(|mb| mb.saturating_mul(1024 * 1024))
             .unwrap_or(partup::DEFAULT_MAX_BYTES);
         let res = match o.cmd.as_str() {
-            "mcp" => cli_mcp::run_mcp_stdio(max_cache_bytes, o.max_import_bytes),
+            "mcp" => cli_mcp::run_mcp_stdio(max_cache_bytes, o.max_import_bytes, o.max_triangles),
             "session" => {
                 if let Some(sock) = &o.socket {
                     cli_session::run_unix_client(sock)
                 } else {
-                    cli_session::run_stdio_session(max_cache_bytes, o.max_import_bytes)
+                    cli_session::run_stdio_session(
+                        max_cache_bytes,
+                        o.max_import_bytes,
+                        o.max_triangles,
+                    )
                 }
             }
             "daemon" => {
@@ -4782,7 +4938,13 @@ fn main() -> ExitCode {
                     .clone()
                     .unwrap_or_else(cli_session::default_daemon_socket_path);
                 let idle_secs = o.idle_secs.unwrap_or(900);
-                cli_session::run_unix_daemon(&sock, idle_secs, max_cache_bytes, o.max_import_bytes)
+                cli_session::run_unix_daemon(
+                    &sock,
+                    idle_secs,
+                    max_cache_bytes,
+                    o.max_import_bytes,
+                    o.max_triangles,
+                )
             }
             _ => unreachable!(),
         };

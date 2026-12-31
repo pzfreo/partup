@@ -202,7 +202,7 @@ fn tool_definitions() -> Value {
                     "description": "Zero or more diagnostic PNG views rendered from one shared tessellation.",
                     "items": render_item_schema.clone()
                 },
-                "diff_against": { "type": "string", "description": "Optional reference .step or .part path to diff against." },
+                "diff_against": { "type": "string", "description": "Optional reference .step, .stl, or .part path to diff against." },
                 "diff_against_result": { "type": "string", "description": "Optional immutable revision ID (e.g. 'rev-1' or 'last_good') to diff against in memory." },
                 "diff_render": { "type": "object", "description": "Optional visual diff render spec (same fields as renders[])." },
                 "compact": { "type": "boolean", "default": true, "description": "Emit token-lean structured JSON." },
@@ -212,14 +212,14 @@ fn tool_definitions() -> Value {
     });
     let inspect = json!({
         "name": "inspect",
-        "description": "Inspect analytic B-rep surfaces (planes, cylinders, cones, tori), B-rep feature edges (midpoints, endpoints, lengths, curve kinds, radii, dihedral angles, sharp/smooth), structural summaries (coaxial stacks, blend chains, cavity pairings), optional cross-section slice profiles, and optional feature/PMI survey on a cached .step, .part, or .asm file.",
+        "description": "Inspect analytic B-rep surfaces (planes, cylinders, cones, tori), B-rep feature edges (midpoints, endpoints, lengths, curve kinds, radii, dihedral angles, sharp/smooth), structural summaries (coaxial stacks, blend chains, cavity pairings), optional cross-section slice profiles, and optional feature/PMI survey on a cached .step, .stl, .part, or .asm file.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "session_id": { "type": "string", "description": "Optional session identifier (default 'default') used when resolving 'last_good'." },
                 "result_id": { "type": "string", "description": "Optional immutable revision ID (e.g. 'rev-1' or 'last_good') to inspect directly in memory." },
                 "include_source": { "type": "boolean", "default": false, "description": "When inspecting a stored 'result_id', include its original Partdown source." },
-                "path": { "type": "string", "description": "Path to a .step, .stp, .part, or .asm file." },
+                "path": { "type": "string", "description": "Path to a .step, .stp, .stl, .part, or .asm file." },
                 "source": { "type": "string", "description": "Optional inline Partdown 2/3 source." },
                 "base_dir": { "type": "string", "description": "Optional directory for sibling imports when inspecting inline 'source'." },
                 "overrides": { "type": "object", "additionalProperties": { "type": "number" } },
@@ -249,14 +249,14 @@ fn tool_definitions() -> Value {
     });
     let diff = json!({
         "name": "diff",
-        "description": "Compare two .step, .part, .asm files or immutable revision IDs (reusing cached builds), reporting volume/bbox/face/solid deltas, changed region bbox, added/removed surfaces, ranked feature/spatial/PMI differences (largest first), and optional visual diff PNG.",
+        "description": "Compare two .step, .stl, .part, .asm files or immutable revision IDs (reusing cached builds), reporting volume/bbox/face/solid deltas, changed region bbox, added/removed surfaces, ranked feature/spatial/PMI differences (largest first, skipped for .stl meshes), and optional visual diff PNG.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "session_id": { "type": "string", "description": "Optional session identifier (default 'default') for resolving 'last_good'." },
-                "a": { "type": "string", "description": "Baseline .step, .part, or .asm path." },
+                "a": { "type": "string", "description": "Baseline .step, .stl, .part, or .asm path." },
                 "a_result_id": { "type": "string", "description": "Baseline immutable revision ID (e.g. 'rev-1' or 'last_good')." },
-                "b": { "type": "string", "description": "Candidate .step, .part, or .asm path." },
+                "b": { "type": "string", "description": "Candidate .step, .stl, .part, or .asm path." },
                 "b_result_id": { "type": "string", "description": "Candidate immutable revision ID (e.g. 'rev-2' or 'last_good')." },
                 "overrides": { "type": "object", "additionalProperties": { "type": "number" } },
                 "render": { "type": "object", "description": "Optional visual diff render spec (view, output, inline_base64, clips, focus/radius/box, edges, hidden_lines, grid, mm_per_px, force)." },
@@ -588,8 +588,12 @@ fn handle_mcp_request(engine: &mut SessionEngine, raw: &str) -> Option<Value> {
 }
 
 /// Run the native stdio MCP server (`partup mcp`).
-pub fn run_mcp_stdio(max_cache_bytes: usize, max_import_bytes: Option<u64>) -> Result<(), String> {
-    let mut engine = SessionEngine::new(max_cache_bytes, max_import_bytes);
+pub fn run_mcp_stdio(
+    max_cache_bytes: usize,
+    max_import_bytes: Option<u64>,
+    max_stl_triangles: Option<usize>,
+) -> Result<(), String> {
+    let mut engine = SessionEngine::new(max_cache_bytes, max_import_bytes, max_stl_triangles);
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = BufReader::new(stdin.lock());

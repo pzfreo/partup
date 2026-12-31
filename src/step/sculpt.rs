@@ -941,6 +941,17 @@ pub(super) fn sample(m: &Model) -> StepResult<Brep> {
     grid.resolve_saddles();
     surface(grid.lo, grid.size, grid.h, grid.v, true)
 }
+
+/// Reconstruct a closed B-rep solid from raw triangle facets via voxel
+/// winding-number rasterization when direct mesh-to-B-rep conversion fails.
+pub(crate) fn reconstruct_mesh(facets: &[[P; 3]]) -> StepResult<Brep> {
+    let mut grid = raster(facets)?;
+    for v in &mut grid.v {
+        *v = v.clamp(-grid.h * 2., grid.h * 2.);
+    }
+    grid.resolve_saddles();
+    surface(grid.lo, grid.size, grid.h, grid.v, true)
+}
 // Watertight 2D point-in-triangle test via symbolic perturbation p -> p + (ε, ε²).
 // Canonicalizing each edge by endpoint order guarantees exact anti-symmetry across
 // shared edges even with floating-point rounding.

@@ -7,6 +7,9 @@ use std::{collections::BTreeSet, fs, path::Path};
 pub struct CompileOptions {
     /// Optional maximum byte size for imported STEP, STL, and SVG files (`None` = unlimited).
     pub max_import_bytes: Option<u64>,
+    /// Optional maximum triangle count for imported STL files (`None` = `PARTUP_MAX_STL_TRIANGLES`
+    /// or [`crate::DEFAULT_MAX_STL_TRIANGLES`]).
+    pub max_stl_triangles: Option<usize>,
 }
 
 /// Resolve declarations in sibling .part files relative to the root design.
@@ -35,7 +38,7 @@ pub fn compile_at_with_options(
         &numeric_overrides(overrides),
         source,
         true,
-        options.max_import_bytes,
+        options,
         None,
     )
 }
@@ -63,7 +66,7 @@ pub fn compile_at_report_with_options(
         &numeric_overrides(overrides),
         source,
         false,
-        options.max_import_bytes,
+        options,
         None,
     )
 }
@@ -80,7 +83,7 @@ pub(crate) fn compile_at_with_cache(
         &numeric_overrides(overrides),
         source,
         true,
-        None,
+        CompileOptions::default(),
         Some(cache),
     );
     cache.ensure_finished();
@@ -109,7 +112,7 @@ pub(crate) fn compile_at_report_with_cache_options(
         &numeric_overrides(overrides),
         source,
         false,
-        options.max_import_bytes,
+        options,
         Some(cache),
     );
     cache.ensure_finished();
@@ -120,9 +123,9 @@ pub(crate) fn compile_component(
     part: &Part,
     overrides: &Overrides,
     source: &Path,
-    max_import_bytes: Option<u64>,
+    options: CompileOptions,
 ) -> Result<crate::Compiled> {
-    compile_component_inner(part, overrides, source, true, max_import_bytes, None)
+    compile_component_inner(part, overrides, source, true, options, None)
 }
 
 const MAX_DEPENDENCY_DEPTH: usize = 16;
@@ -159,7 +162,7 @@ fn compile_component_inner(
     overrides: &Overrides,
     source: &Path,
     enforce_checks: bool,
-    max_import_bytes: Option<u64>,
+    options: CompileOptions,
     incremental: Option<&mut crate::cache::IncrementalCache>,
 ) -> Result<crate::Compiled> {
     let has_formula_svg = part.bindings.iter().any(
@@ -235,7 +238,8 @@ fn compile_component_inner(
         root: &root,
         stack,
         remaining: MAX_SIBLING_READS,
-        max_import_bytes,
+        max_import_bytes: options.max_import_bytes,
+        max_stl_triangles: options.max_stl_triangles,
     };
     loader.compiled_inner(part, overrides, enforce_checks, incremental, false)
 }
@@ -290,6 +294,7 @@ pub(super) struct Loader<'a> {
     stack: BTreeSet<std::path::PathBuf>,
     remaining: usize,
     pub(super) max_import_bytes: Option<u64>,
+    pub(super) max_stl_triangles: Option<usize>,
 }
 impl Loader<'_> {
     fn open(&mut self, file: &str) -> Result<(std::path::PathBuf, String)> {
@@ -415,9 +420,14 @@ impl Loader<'_> {
     }
 }
 
-pub(super) fn stl(root: &Path, file: &str, max_bytes: Option<u64>) -> Result<Vec<[[f64; 3]; 3]>> {
+pub(super) fn stl(
+    root: &Path,
+    file: &str,
+    max_bytes: Option<u64>,
+    max_stl_triangles: Option<usize>,
+) -> Result<Vec<[[f64; 3]; 3]>> {
     use base64::Engine;
-    if !validate_sibling_name(file, &[".stl"]) {
+    if !validate_sibling_name(file, &[".stl", ".STL"]) {
         return Err(Error::io("expected sibling STL file"));
     }
     let (path, encoded) =
@@ -429,31 +439,8 @@ pub(super) fn stl(root: &Path, file: &str, max_bytes: Option<u64>) -> Result<Vec
             .decode(data)
             .map_err(|e| Error::io(e.to_string()))?;
     }
-    let n = u32::from_le_bytes(
-        data.get(80..84)
-            .ok_or_else(|| Error::io("short STL"))?
-            .try_into()
-            .unwrap(),
-    ) as usize;
-    if !(4..=200000).contains(&n) || data.len() != 84 + 50 * n {
-        return Err(Error::io("invalid binary STL length"));
-    }
-    let mut facets = Vec::with_capacity(n);
-    for record in data[84..].as_chunks::<50>().0 {
-        let mut facet = [[0.; 3]; 3];
-        for (x, bytes) in facet
-            .iter_mut()
-            .flatten()
-            .zip(record[12..48].as_chunks::<4>().0)
-        {
-            *x = f32::from_le_bytes(*bytes) as f64;
-            if !x.is_finite() {
-                return Err(Error::io("invalid STL coordinate"));
-            }
-        }
-        facets.push(facet);
-    }
-    Ok(facets)
+    let limit = crate::stl::resolve_max_stl_triangles(max_stl_triangles)?;
+    crate::stl::parse_stl_facets(&data, limit)
 }
 
 pub(super) fn step_file(

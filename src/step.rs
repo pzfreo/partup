@@ -1085,16 +1085,7 @@ fn sweep_with(
         return wrapped(model, target.ok_or("missing spherical stock")?, key);
     }
     if let Motion::Mesh(facets) = &model.motion {
-        let points = facets
-            .iter()
-            .flatten()
-            .copied()
-            .map(vector)
-            .collect::<Vec<_>>();
-        let triangles = (0..facets.len() as u32)
-            .map(|i| [3 * i, 3 * i + 1, 3 * i + 2])
-            .collect::<Vec<_>>();
-        return Ok(springrep::mesh::solid(&points, &triangles)?);
+        return mesh_solid_direct(facets);
     }
     if let Motion::Imported(m) = &model.motion {
         return imported_with(m, &model.feature, siblings);
@@ -2509,6 +2500,45 @@ fn can_continue_empty_after(next: Option<&Operation>, allow_empty: bool) -> bool
         }
         None => allow_empty,
         _ => false,
+    }
+}
+
+fn mesh_solid_direct(facets: &[[[f64; 3]; 3]]) -> StepResult<Brep> {
+    let vert_count = facets
+        .len()
+        .checked_mul(3)
+        .filter(|&n| n <= u32::MAX as usize)
+        .ok_or("STL mesh vertex count exceeds 32-bit index limit")?;
+    let mut points = Vec::with_capacity(vert_count);
+    let mut triangles = Vec::with_capacity(facets.len());
+    for (i, facet) in facets.iter().enumerate() {
+        let base = (i * 3) as u32;
+        points.push(vector(facet[0]));
+        points.push(vector(facet[1]));
+        points.push(vector(facet[2]));
+        triangles.push([base, base + 1, base + 2]);
+    }
+    Ok(springrep::mesh::solid(&points, &triangles)?)
+}
+
+pub(crate) fn mesh_brep_from_facets(
+    facets: &[[[f64; 3]; 3]],
+) -> crate::Result<(Brep, Vec<String>)> {
+    match mesh_solid_direct(facets) {
+        Ok(brep) => Ok((brep, Vec::new())),
+        Err(direct_err) => {
+            let brep = sculpt::reconstruct_mesh(facets).map_err(|reconstruct_err| {
+                Error::model(format!(
+                    "failed to build solid from STL mesh: {direct_err}; voxel reconstruction fallback also failed: {reconstruct_err}"
+                ))
+            })?;
+            Ok((
+                brep,
+                vec![format!(
+                    "STL mesh was reconstructed via voxel fallback after direct B-rep conversion failed ({direct_err})"
+                )],
+            ))
+        }
     }
 }
 
