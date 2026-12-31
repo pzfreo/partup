@@ -427,6 +427,10 @@ fn issue308_extract_changelog_script_and_workflow() {
         before_publish.matches("tools/extract_changelog.py").count() >= 2,
         "wheel and sdist must both validate CHANGELOG.md before publish-pypi"
     );
+    assert!(
+        !before_publish.contains("> /dev/null"),
+        "cross-platform wheel/sdist changelog check must not rely on POSIX /dev/null redirection"
+    );
 
     // Run python3 extractor tests; skip gracefully only if python3 is not installed.
     let run_py = |args: &[&str]| -> Option<std::process::Output> {
