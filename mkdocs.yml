@@ -7,6 +7,7 @@ docs_dir: docs/guide
 strict: true
 nav:
   - Language versions: index.md
+  - Adoption: adoption.md
   - Partdown 2:
       - Start here: partdown-2/index.md
       - Values and sketches: partdown-2/sketches.md

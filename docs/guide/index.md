@@ -33,3 +33,5 @@ partup build jig.part -o jig.step --render jig.png --view sheet
 ```
 
 See the [example library](https://github.com/pzfreo/partup/tree/main/examples) for parts you can adapt.
+
+See [Adoption and ecosystem](adoption.md) for public projects built with or inspired by PartUp.
