@@ -47,6 +47,6 @@ These are articles and catalogue entries, not independent benchmark results or e
 
 ## Using PartUp in your own project?
 
-We would like to hear what you are building. [Open an issue](https://github.com/pzfreo/partup/issues/new) or [suggest an addition to this page](https://github.com/pzfreo/partup/edit/main/docs/guide/adoption.md) with a public link, a short description of the workflow and the PartUp version you used. Please share only material you are comfortable making public.
+We would like to hear what you are building. To add your project to this page, [raise a pull request](https://github.com/pzfreo/partup/edit/main/docs/guide/adoption.md) with a public link, a short description of the workflow and the PartUp version you used. If you prefer, [open an issue](https://github.com/pzfreo/partup/issues/new) and tell us about it. Please share only material you are comfortable making public.
 
 Last reviewed: 31 December 2026.
