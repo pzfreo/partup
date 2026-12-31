@@ -101,7 +101,7 @@ Run `partup <command> --help` for full options. All inspection and build command
 | | `build` | Export AP214/AP242 STEP (including hierarchical AP214 assembly STEP with per-instance placements & `COLOUR_RGB`) and/or watertight binary/ASCII STL (`--pose NAME`, `-o *.stl`, `--format stl`, `--stl PATH`, `--mesh-tol`, `--ascii`), with optional `--verify`, single-pass `--render` (`--explode`), and `--watch` |
 | | `render` | Headless 768×768 PNG previews (`--pose NAME`, `--explode FACTOR`, per-component assembly colours, `--view sheet\|iso\|front\|...`, `--clip`, `--focus`, `--line-art`, `--grid`, `--watch`) |
 | **Inspect & Verify** | `info` | Dimensions, bounding box, volume, mass & density-weighted assembly center of mass, Euler-Poincaré topology, parameters, declared assembly poses (`--pose NAME`), and `--slices` cross-sections |
-| | `inspect` | Analytic B-rep surfaces (`--planes`, `--cylinders`, `--cones`, `--tori`), `--edges`, `--stacks`, `--blends`, `--cavities`, `--exact` distances, `--pose NAME`, and assembly `--contract` |
+| | `inspect` | Analytic B-rep surfaces (`--planes`, `--cylinders`, `--cones`, `--tori`, sorted largest-first), `--min-radius`/`--min-area`/`--sense` filters, `--edges`, `--stacks`, `--blends`, `--cavities`, `--exact` distances, `--pose NAME`, and assembly `--contract` |
 | | `survey` | Manufacturing feature & pattern recognition (holes, bosses, pockets, slots, fillets) + AP242 PMI via `quiddity` & `haecceity` |
 | | `audit` | Check B-rep/mesh validity, thin walls, tiny/suspect fillets, slivers, open shells, vanished finishes, and assembly moving-joint clearances & coupled gear meshes (`--pose NAME`, `--strict`) |
 | | `heal` | Opt-in multi-pass STEP repair guarded by `--max-move` with before/after round-trip audit |

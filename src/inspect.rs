@@ -274,6 +274,17 @@ impl LoadedStep {
     }
 }
 
+/// Parse a surface curvature sense filter (`"concave"` or `"convex"`).
+pub fn parse_surface_sense(raw: &str) -> std::result::Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "concave" => Ok("concave"),
+        "convex" => Ok("convex"),
+        other => Err(format!(
+            "expected 'concave' or 'convex' for sense filter (concave = internal bore/fillet, convex = external boss/round), got '{other}'"
+        )),
+    }
+}
+
 /// Filters for `partup inspect`.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct InspectOptions {
@@ -287,10 +298,16 @@ pub struct InspectOptions {
     pub edges: bool,
     /// Optional spatial sphere filter `(center_mm, radius_mm)`.
     pub near: Option<([f64; 3], f64)>,
+    /// Optional minimum radius filter in mm for cylinders, cones, and tori (minor radius).
+    pub min_radius_mm: Option<f64>,
+    /// Optional minimum surface area filter in mm^2 for grouped planes and analytic faces.
+    pub min_area_mm2: Option<f64>,
+    /// Optional curvature sense filter (`"concave"` or `"convex"`) for curved analytic faces.
+    pub sense: Option<&'static str>,
 }
 
 impl InspectOptions {
-    fn include_all(&self) -> bool {
+    pub fn include_all(&self) -> bool {
         !self.planes
             && !self.cylinders
             && !self.cones
@@ -302,7 +319,7 @@ impl InspectOptions {
     }
 
     pub fn wants_planes(&self) -> bool {
-        self.include_all() || self.planes
+        self.planes || (self.include_all() && self.min_radius_mm.is_none() && self.sense.is_none())
     }
 
     pub fn wants_cylinders(&self) -> bool {
@@ -318,15 +335,19 @@ impl InspectOptions {
     }
 
     pub fn wants_stacks(&self) -> bool {
-        self.include_all() || self.stacks
+        self.stacks || (self.include_all() && self.min_area_mm2.is_none())
     }
 
     pub fn wants_blends(&self) -> bool {
-        self.include_all() || self.blends
+        self.blends || (self.include_all() && self.min_area_mm2.is_none())
     }
 
     pub fn wants_cavities(&self) -> bool {
-        self.include_all() || self.cavities
+        self.cavities
+            || (self.include_all()
+                && self.min_radius_mm.is_none()
+                && self.min_area_mm2.is_none()
+                && self.sense.is_none())
     }
 
     pub fn wants_edges(&self) -> bool {
@@ -513,7 +534,7 @@ pub(crate) fn inspect_brep(body: &Brep, options: &InspectOptions) -> InspectRepo
     let mut counts = SurfaceCounts::default();
     let mut planes: Vec<PlaneGroup> = Vec::new();
     let mut cylinders: Vec<CylinderInfo> = Vec::new();
-    let mut cones: Vec<ConeInfo> = Vec::new();
+    let mut cones: Vec<(f64, ConeInfo)> = Vec::new();
     let mut tori: Vec<TorusInfo> = Vec::new();
 
     for (face_idx, face_id) in body.face_ids().enumerate() {
@@ -568,7 +589,11 @@ pub(crate) fn inspect_brep(body: &Brep, options: &InspectOptions) -> InspectRepo
             }
             Surface::Cylinder(c) => {
                 counts.cylinders += 1;
-                if options.wants_cylinders() {
+                if options.wants_cylinders()
+                    && options.min_radius_mm.is_none_or(|r| c.radius >= r - 1e-9)
+                    && options.min_area_mm2.is_none_or(|a| area_mm2 >= a - 1e-9)
+                    && options.sense.is_none_or(|s| sense == s)
+                {
                     let axis_v = canonical_axis(c.frame.z);
                     let (t0, t1) = measure::face_extent(body, face_id, axis_v);
                     let base = c.frame.origin - axis_v * c.frame.origin.dot(axis_v);
@@ -591,23 +616,48 @@ pub(crate) fn inspect_brep(body: &Brep, options: &InspectOptions) -> InspectRepo
                 if options.wants_cones() {
                     let axis_v = c.frame.z.unit().unwrap_or(c.frame.z);
                     let (t0, t1) = measure::face_extent(body, face_id, axis_v);
-                    cones.push(ConeInfo {
-                        face_id: face_idx,
-                        origin_mm: arr(c.frame.origin).map(clean_zero),
-                        axis: arr(axis_v).map(clean_zero),
-                        radius_mm: c.radius,
-                        half_angle_deg: c.half_angle.to_degrees(),
-                        axial_span_mm: [clean_zero(t0), clean_zero(t1)],
-                        area_mm2,
-                        bbox_min_mm: bmin,
-                        bbox_max_mm: bmax,
-                        sense,
-                    });
+                    let t_orig = c.frame.origin.dot(axis_v);
+                    let tan_a = c.half_angle.tan();
+                    let max_r = if t0.is_finite()
+                        && t1.is_finite()
+                        && t_orig.is_finite()
+                        && tan_a.is_finite()
+                    {
+                        let r0 = (c.radius + (t0 - t_orig) * tan_a).abs();
+                        let r1 = (c.radius + (t1 - t_orig) * tan_a).abs();
+                        r0.max(r1)
+                    } else {
+                        c.radius
+                    };
+                    if options.min_radius_mm.is_none_or(|r| max_r >= r - 1e-9)
+                        && options.min_area_mm2.is_none_or(|a| area_mm2 >= a - 1e-9)
+                        && options.sense.is_none_or(|s| sense == s)
+                    {
+                        cones.push((
+                            max_r,
+                            ConeInfo {
+                                face_id: face_idx,
+                                origin_mm: arr(c.frame.origin).map(clean_zero),
+                                axis: arr(axis_v).map(clean_zero),
+                                radius_mm: c.radius,
+                                half_angle_deg: c.half_angle.to_degrees(),
+                                axial_span_mm: [clean_zero(t0), clean_zero(t1)],
+                                area_mm2,
+                                bbox_min_mm: bmin,
+                                bbox_max_mm: bmax,
+                                sense,
+                            },
+                        ));
+                    }
                 }
             }
             Surface::Torus(t) => {
                 counts.tori += 1;
-                if options.wants_tori() {
+                if options.wants_tori()
+                    && options.min_radius_mm.is_none_or(|r| t.minor >= r - 1e-9)
+                    && options.min_area_mm2.is_none_or(|a| area_mm2 >= a - 1e-9)
+                    && options.sense.is_none_or(|s| sense == s)
+                {
                     let axis_v = canonical_axis(t.frame.z);
                     let (t0, t1) = measure::face_extent(body, face_id, axis_v);
                     tori.push(TorusInfo {
@@ -633,6 +683,9 @@ pub(crate) fn inspect_brep(body: &Brep, options: &InspectOptions) -> InspectRepo
         }
     }
 
+    if let Some(min_area) = options.min_area_mm2 {
+        planes.retain(|g| g.total_area_mm2 >= min_area - 1e-9);
+    }
     planes.sort_by(|a, b| {
         a.normal[2]
             .total_cmp(&b.normal[2])
@@ -640,32 +693,53 @@ pub(crate) fn inspect_brep(body: &Brep, options: &InspectOptions) -> InspectRepo
             .then_with(|| a.normal[0].total_cmp(&b.normal[0]))
             .then_with(|| a.offset_mm.total_cmp(&b.offset_mm))
     });
+    // Sort cylinders, cones, and tori largest-first so functional bores/bosses are
+    // never pushed past `--compact` truncation caps by small cosmetic fillets.
     cylinders.sort_by(|a, b| {
-        a.radius_mm
-            .total_cmp(&b.radius_mm)
+        b.radius_mm
+            .total_cmp(&a.radius_mm)
+            .then_with(|| b.area_mm2.total_cmp(&a.area_mm2))
             .then_with(|| a.center_mm[0].total_cmp(&b.center_mm[0]))
             .then_with(|| a.center_mm[1].total_cmp(&b.center_mm[1]))
             .then_with(|| a.center_mm[2].total_cmp(&b.center_mm[2]))
-    });
-    cones.sort_by(|a, b| {
-        a.radius_mm
-            .total_cmp(&b.radius_mm)
             .then_with(|| a.face_id.cmp(&b.face_id))
     });
+    cones.sort_by(|(ra, a), (rb, b)| {
+        rb.total_cmp(ra)
+            .then_with(|| b.area_mm2.total_cmp(&a.area_mm2))
+            .then_with(|| a.face_id.cmp(&b.face_id))
+    });
+    let cones: Vec<ConeInfo> = cones.into_iter().map(|(_, info)| info).collect();
     tori.sort_by(|a, b| {
-        a.minor_radius_mm
-            .total_cmp(&b.minor_radius_mm)
-            .then_with(|| a.major_radius_mm.total_cmp(&b.major_radius_mm))
+        b.minor_radius_mm
+            .total_cmp(&a.minor_radius_mm)
+            .then_with(|| b.major_radius_mm.total_cmp(&a.major_radius_mm))
+            .then_with(|| b.area_mm2.total_cmp(&a.area_mm2))
             .then_with(|| a.face_id.cmp(&b.face_id))
     });
 
-    let analysis = crate::brep_analysis::analyze_brep(
+    let mut analysis = crate::brep_analysis::analyze_brep(
         body,
         options.wants_stacks(),
         options.wants_blends(),
         options.wants_cavities(),
         options.near,
     );
+    if options.min_radius_mm.is_some() || options.sense.is_some() {
+        analysis.coaxial_stacks.retain(|stack| {
+            stack.segments.iter().any(|seg| {
+                let seg_r = 0.5 * seg.diameter_mm[0].max(seg.diameter_mm[1]);
+                options.min_radius_mm.is_none_or(|r| seg_r >= r - 1e-9)
+                    && options.sense.is_none_or(|s| seg.sense == s)
+            })
+        });
+        analysis.blend_chains.retain(|chain| {
+            options
+                .min_radius_mm
+                .is_none_or(|r| chain.radius_mm >= r - 1e-9)
+                && options.sense.is_none_or(|s| chain.sense == s)
+        });
+    }
     let (total_edges, edges) = inspect_edges(body, options.wants_edges(), options.near);
 
     InspectReport {
@@ -1599,6 +1673,36 @@ part "Fixture" {
         let near_cyls = near_boss.cylinders.as_ref().unwrap();
         assert!(near_cyls.iter().any(|c| (c.radius_mm - 4.0).abs() < 1e-4));
         assert!(!near_cyls.iter().any(|c| (c.radius_mm - 3.0).abs() < 1e-4));
+
+        // Cylinders are sorted largest radius first (R4 boss ahead of R3 bore).
+        let all_cyls = report.cylinders.as_ref().unwrap();
+        assert!(
+            all_cyls
+                .windows(2)
+                .all(|w| w[0].radius_mm >= w[1].radius_mm)
+        );
+        assert!((all_cyls[0].radius_mm - 4.0).abs() < 1e-4);
+
+        // --min-radius / --sense / --min-area filters.
+        let big_concave = compiled.inspect(&InspectOptions {
+            cylinders: true,
+            min_radius_mm: Some(2.5),
+            sense: Some("concave"),
+            ..Default::default()
+        });
+        let bc = big_concave.cylinders.as_ref().unwrap();
+        assert_eq!(bc.len(), 1);
+        assert!((bc[0].radius_mm - 3.0).abs() < 1e-4);
+        assert_eq!(bc[0].sense, "concave");
+
+        let large_planes = compiled.inspect(&InspectOptions {
+            planes: true,
+            min_area_mm2: Some(500.0),
+            ..Default::default()
+        });
+        let lp = large_planes.planes.as_ref().unwrap();
+        assert!(!lp.is_empty());
+        assert!(lp.iter().all(|p| p.total_area_mm2 >= 500.0 - 1e-9));
     }
 
     #[test]
@@ -1680,5 +1784,189 @@ part "ConeDown" {
             ..Default::default()
         });
         assert_eq!(nan_near.matched_faces, 0);
+    }
+
+    #[test]
+    fn inspect_apex_origin_cone_frustum_and_default_section_filtering() {
+        // Clean-room minimal AP214 STEP with two conical frustums:
+        // - Solid 1: apex-origin CONICAL_SURFACE (radius = 0.0 at origin (0,0,0),
+        //   semi_angle = atan(0.5) = 0.4636476090008061 rad), trimmed at z = 8 (r = 4) .. z = 16 (r = 8).
+        // - Solid 2: smaller R1.5 chamfer cone at x = 30 (radius = 1.5 at z = 0,
+        //   axis -Z, semi_angle = pi/4, trimmed at z = 0 (r = 1.5) .. z = 0.5 (r = 1.0)).
+        let cones_step = r#"ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('clean-room apex-origin cone frustum and R1.5 chamfer cone'),'2;1');
+FILE_NAME('cones.step','2026-01-01T00:00:00',(''),(''),'','partup-test','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;
+DATA;
+#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#2=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#3=(NAMED_UNIT(*)SOLID_ANGLE_UNIT()SI_UNIT($,.STERADIAN.));
+#4=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-4),#1,'tol','');
+#5=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#4))GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2,#3))REPRESENTATION_CONTEXT('3D',''));
+#10=CARTESIAN_POINT('',(0.,0.,0.));
+#11=CARTESIAN_POINT('',(0.,0.,8.));
+#12=CARTESIAN_POINT('',(0.,0.,16.));
+#13=DIRECTION('',(0.,0.,1.));
+#14=DIRECTION('',(1.,0.,0.));
+#15=DIRECTION('',(0.,0.,-1.));
+#16=AXIS2_PLACEMENT_3D('',#10,#13,#14);
+#17=AXIS2_PLACEMENT_3D('',#11,#13,#14);
+#18=AXIS2_PLACEMENT_3D('',#12,#13,#14);
+#19=AXIS2_PLACEMENT_3D('',#11,#15,#14);
+#20=CARTESIAN_POINT('',(4.,0.,8.));
+#21=CARTESIAN_POINT('',(8.,0.,16.));
+#22=VERTEX_POINT('',#20);
+#23=VERTEX_POINT('',#21);
+#24=DIRECTION('',(0.4472135954999579,0.,0.8944271909999159));
+#25=VECTOR('',#24,1.);
+#26=LINE('',#20,#25);
+#30=CONICAL_SURFACE('',#16,0.,0.4636476090008061);
+#31=PLANE('',#19);
+#32=PLANE('',#18);
+#40=CIRCLE('',#17,4.);
+#41=CIRCLE('',#18,8.);
+#60=EDGE_CURVE('',#22,#22,#40,.T.);
+#61=EDGE_CURVE('',#23,#23,#41,.T.);
+#62=EDGE_CURVE('',#22,#23,#26,.T.);
+#70=ORIENTED_EDGE('',*,*,#60,.T.);
+#71=ORIENTED_EDGE('',*,*,#62,.T.);
+#72=ORIENTED_EDGE('',*,*,#61,.F.);
+#73=ORIENTED_EDGE('',*,*,#62,.F.);
+#74=EDGE_LOOP('',(#70,#71,#72,#73));
+#75=FACE_OUTER_BOUND('',#74,.T.);
+#76=ADVANCED_FACE('apex_frustum',(#75),#30,.T.);
+#80=ORIENTED_EDGE('',*,*,#60,.F.);
+#81=EDGE_LOOP('',(#80));
+#82=FACE_OUTER_BOUND('',#81,.T.);
+#83=ADVANCED_FACE('apex_bot',(#82),#31,.T.);
+#84=ORIENTED_EDGE('',*,*,#61,.T.);
+#85=EDGE_LOOP('',(#84));
+#86=FACE_OUTER_BOUND('',#85,.T.);
+#87=ADVANCED_FACE('apex_top',(#86),#32,.T.);
+#90=CLOSED_SHELL('',(#76,#83,#87));
+#91=MANIFOLD_SOLID_BREP('apex_cone',#90);
+#110=CARTESIAN_POINT('',(30.,0.,0.));
+#111=CARTESIAN_POINT('',(30.,0.,0.5));
+#116=AXIS2_PLACEMENT_3D('',#110,#15,#14);
+#117=AXIS2_PLACEMENT_3D('',#110,#13,#14);
+#118=AXIS2_PLACEMENT_3D('',#111,#13,#14);
+#120=CARTESIAN_POINT('',(31.5,0.,0.));
+#121=CARTESIAN_POINT('',(31.,0.,0.5));
+#122=VERTEX_POINT('',#120);
+#123=VERTEX_POINT('',#121);
+#124=DIRECTION('',(-0.7071067811865475,0.,0.7071067811865475));
+#125=VECTOR('',#124,1.);
+#126=LINE('',#120,#125);
+#130=CONICAL_SURFACE('',#116,1.5,0.7853981633974483);
+#131=PLANE('',#116);
+#132=PLANE('',#118);
+#140=CIRCLE('',#117,1.5);
+#141=CIRCLE('',#118,1.);
+#160=EDGE_CURVE('',#122,#122,#140,.T.);
+#161=EDGE_CURVE('',#123,#123,#141,.T.);
+#162=EDGE_CURVE('',#122,#123,#126,.T.);
+#170=ORIENTED_EDGE('',*,*,#160,.T.);
+#171=ORIENTED_EDGE('',*,*,#162,.T.);
+#172=ORIENTED_EDGE('',*,*,#161,.F.);
+#173=ORIENTED_EDGE('',*,*,#162,.F.);
+#174=EDGE_LOOP('',(#170,#171,#172,#173));
+#175=FACE_OUTER_BOUND('',#174,.T.);
+#176=ADVANCED_FACE('small_chamfer',(#175),#130,.T.);
+#180=ORIENTED_EDGE('',*,*,#160,.F.);
+#181=EDGE_LOOP('',(#180));
+#182=FACE_OUTER_BOUND('',#181,.T.);
+#183=ADVANCED_FACE('small_bot',(#182),#131,.T.);
+#184=ORIENTED_EDGE('',*,*,#161,.T.);
+#185=EDGE_LOOP('',(#184));
+#186=FACE_OUTER_BOUND('',#185,.T.);
+#187=ADVANCED_FACE('small_top',(#186),#132,.T.);
+#190=CLOSED_SHELL('',(#176,#183,#187));
+#191=MANIFOLD_SOLID_BREP('small_cone',#190);
+#200=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#91,#191),#5);
+ENDSEC;
+END-ISO-10303-21;
+"#;
+        let loaded = load_step(cones_step.as_bytes(), "cones.step").unwrap();
+
+        // Both cones appear; the apex-origin frustum (radius_mm = 0.0, trimmed max_r = 8.0)
+        // must rank ahead of the R1.5 chamfer cone.
+        let all = loaded.inspect(&InspectOptions {
+            cones: true,
+            ..Default::default()
+        });
+        let cone_list = all.cones.as_ref().unwrap();
+        assert_eq!(cone_list.len(), 2);
+        assert!(cone_list[0].radius_mm.abs() < 1e-6);
+        assert!((cone_list[1].radius_mm - 1.5).abs() < 1e-4);
+
+        // min_radius_mm = 3.0 keeps the apex-origin frustum (r = 4..8) and excludes R1.5.
+        let filtered = loaded.inspect(&InspectOptions {
+            cones: true,
+            min_radius_mm: Some(3.0),
+            ..Default::default()
+        });
+        let big_cones = filtered.cones.as_ref().unwrap();
+        assert_eq!(big_cones.len(), 1);
+        assert!(big_cones[0].radius_mm.abs() < 1e-6);
+
+        // Default section selection omits planes & cavities when min_radius_mm/sense are active,
+        // and omits stacks/blends/cavities when min_area_mm2 is active.
+        let rad_opts = InspectOptions {
+            min_radius_mm: Some(5.0),
+            sense: Some("concave"),
+            ..Default::default()
+        };
+        assert!(!rad_opts.wants_planes());
+        assert!(!rad_opts.wants_cavities());
+        assert!(rad_opts.wants_cylinders());
+        assert!(rad_opts.wants_stacks());
+        assert!(rad_opts.wants_blends());
+
+        let area_opts = InspectOptions {
+            min_area_mm2: Some(100.0),
+            ..Default::default()
+        };
+        assert!(area_opts.wants_planes());
+        assert!(area_opts.wants_cylinders());
+        assert!(!area_opts.wants_stacks());
+        assert!(!area_opts.wants_blends());
+        assert!(!area_opts.wants_cavities());
+
+        // Blend chains and coaxial stacks are filtered by min_radius_mm and sense.
+        let part_src = r#"partdown 2
+part "FilletedStep" {
+  sketch s0 on xy { r = rect(40, 40) }
+  body = extrude(s0, 14)
+  f = fillet(edges(body.top), 1)
+  step_small = hole(body.top, at: [-10, 0], d: 2, counterbore_d: 4, counterbore_depth: 2)
+  step_big = hole(body.top, at: [8, 0], d: 10, counterbore_d: 14, counterbore_depth: 3)
+}"#;
+        let compiled = compile(&parse(part_src).unwrap(), &BTreeMap::new()).unwrap();
+        let unfiltered = compiled.inspect(&InspectOptions::default());
+        assert!(!unfiltered.blend_chains.as_ref().unwrap().is_empty());
+        assert!(unfiltered.coaxial_stacks.as_ref().unwrap().len() >= 2);
+
+        let filtered_default = compiled.inspect(&InspectOptions {
+            min_radius_mm: Some(5.0),
+            sense: Some("concave"),
+            ..Default::default()
+        });
+        assert!(filtered_default.planes.is_none());
+        assert!(filtered_default.cavity_pairings.is_none());
+        assert!(
+            filtered_default.blend_chains.as_ref().unwrap().is_empty(),
+            "R1 convex fillet chains must be filtered out"
+        );
+        let stacks = filtered_default.coaxial_stacks.as_ref().unwrap();
+        assert_eq!(
+            stacks.len(),
+            1,
+            "only the large D10/D14 concave stepped bore should survive: {stacks:?}"
+        );
+
+        let err = super::parse_surface_sense("bogus").unwrap_err();
+        assert!(err.contains("concave = internal bore/fillet, convex = external boss/round"));
     }
 }

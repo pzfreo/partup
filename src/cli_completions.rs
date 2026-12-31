@@ -12,6 +12,8 @@ pub const SHELLS: &[&str] = &["bash", "zsh", "fish", "powershell"];
 
 pub const BUILD_FORMATS: &[&str] = &["step", "stl"];
 
+pub const SENSES: &[&str] = &["concave", "convex"];
+
 pub const VIEWS: &[&str] = &[
     "iso",
     "iso-back",
@@ -52,6 +54,7 @@ pub enum ValueKind {
     Path,
     View,
     Format,
+    Sense,
     Example,
     ParamSet,
     Pose,
@@ -503,6 +506,24 @@ const INSPECT_FLAGS: &[FlagSpec] = &[
         description: "Filter geometry near X,Y,Z (requires --radius)",
     },
     FLAG_RADIUS,
+    FlagSpec {
+        long: "--min-radius",
+        short: None,
+        value: ValueKind::Number,
+        description: "Keep only cylinders/cones/tori/stacks/blends with radius >= MM (minor radius for tori)",
+    },
+    FlagSpec {
+        long: "--min-area",
+        short: None,
+        value: ValueKind::Number,
+        description: "Keep only planes/cylinders/cones/tori with area >= MM2",
+    },
+    FlagSpec {
+        long: "--sense",
+        short: None,
+        value: ValueKind::Sense,
+        description: "Keep only curved analytic faces/stacks/blends with sense concave or convex",
+    },
     FLAG_LIMIT,
     FLAG_INFO,
     FLAG_AUDIT,
@@ -808,6 +829,7 @@ fn generate_bash(examples: &[&str], docs_topics: &[&str]) -> String {
     let cmds = command_names().collect::<Vec<_>>().join(" ");
     let views = VIEWS.join(" ");
     let formats = BUILD_FORMATS.join(" ");
+    let senses = SENSES.join(" ");
     let exs = examples.join(" ");
     let topics = docs_topics.join(" ");
     let shells = SHELLS.join(" ");
@@ -884,6 +906,10 @@ fn generate_bash(examples: &[&str], docs_topics: &[&str]) -> String {
                      COMPREPLY=( $(compgen -W \"{formats}\" -- \"$cur\") )\n\
                      return 0\n\
                      ;;\n\
+                 --sense)\n\
+                     COMPREPLY=( $(compgen -W \"{senses}\" -- \"$cur\") )\n\
+                     return 0\n\
+                     ;;\n\
                  --from)\n\
                      COMPREPLY=( $(compgen -W \"{exs}\" -- \"$cur\") )\n\
                      return 0\n\
@@ -923,7 +949,7 @@ fn generate_bash(examples: &[&str], docs_topics: &[&str]) -> String {
                      _partup_complete_files all \"$cur\"\n\
                      return 0\n\
                      ;;\n\
-                 --mesh-tol|--clip|--focus|--radius|--box|--mm-per-px|--slices|--near|--limit|--out|--part|--min-wall|--min-fillet|--max-solids|--tolerance|--max-move|--max-import-bytes|--max-cache-mb|--idle-secs|--uuid-namespace)\n\
+                 --mesh-tol|--clip|--focus|--radius|--box|--mm-per-px|--explode|--slices|--near|--min-radius|--min-area|--limit|--out|--part|--min-wall|--min-fillet|--max-solids|--tolerance|--max-move|--max-import-bytes|--max-cache-mb|--idle-secs|--uuid-namespace)\n\
                      COMPREPLY=()\n\
                      return 0\n\
                      ;;\n\
@@ -1013,6 +1039,7 @@ fn generate_zsh(examples: &[&str], docs_topics: &[&str]) -> String {
     let mut s = String::new();
     let views = VIEWS.join(" ");
     let formats = BUILD_FORMATS.join(" ");
+    let senses = SENSES.join(" ");
     let exs = examples.join(" ");
     let topics = docs_topics.join(" ");
     let shells = SHELLS.join(" ");
@@ -1146,6 +1173,7 @@ fn generate_zsh(examples: &[&str], docs_topics: &[&str]) -> String {
                 ValueKind::Path => ":file:_files".to_owned(),
                 ValueKind::View => format!(":view:({views})"),
                 ValueKind::Format => format!(":format:({formats})"),
+                ValueKind::Sense => format!(":sense:({senses})"),
                 ValueKind::Example => format!(":example:({exs})"),
                 ValueKind::ParamSet => ":param:_partup_params".to_owned(),
                 ValueKind::Pose => ":pose:_partup_poses".to_owned(),
@@ -1229,6 +1257,7 @@ fn generate_fish(examples: &[&str], docs_topics: &[&str]) -> String {
     let mut s = String::new();
     let views = VIEWS.join(" ");
     let formats = BUILD_FORMATS.join(" ");
+    let senses = SENSES.join(" ");
     let exs = examples.join(" ");
     let topics = docs_topics.join(" ");
     let shells = SHELLS.join(" ");
@@ -1328,6 +1357,7 @@ fn generate_fish(examples: &[&str], docs_topics: &[&str]) -> String {
                 ValueKind::Path => " -r -F".to_owned(),
                 ValueKind::View => format!(" -x -a '{views}'"),
                 ValueKind::Format => format!(" -x -a '{formats}'"),
+                ValueKind::Sense => format!(" -x -a '{senses}'"),
                 ValueKind::Example => format!(" -x -a '{exs}'"),
                 ValueKind::ParamSet => " -x -a '(__partup_complete_params)'".to_owned(),
                 ValueKind::Pose => " -x -a '(__partup_complete_poses)'".to_owned(),
@@ -1356,6 +1386,11 @@ fn generate_powershell(examples: &[&str], docs_topics: &[&str]) -> String {
     let formats = BUILD_FORMATS
         .iter()
         .map(|f| format!("'{f}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let senses = SENSES
+        .iter()
+        .map(|v| format!("'{v}'"))
         .collect::<Vec<_>>()
         .join(", ");
     let exs = examples
@@ -1433,6 +1468,12 @@ fn generate_powershell(examples: &[&str], docs_topics: &[&str]) -> String {
              if ($prev -eq '--format') {{\n\
                  @({formats}) | Where-Object {{ $_ -like \"$wordToComplete*\" }} | ForEach-Object {{\n\
                      [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', \"Output format $_\")\n\
+                 }}\n\
+                 return\n\
+             }}\n\
+             if ($prev -eq '--sense') {{\n\
+                 @({senses}) | Where-Object {{ $_ -like \"$wordToComplete*\" }} | ForEach-Object {{\n\
+                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', \"Surface sense $_\")\n\
                  }}\n\
                  return\n\
              }}\n\

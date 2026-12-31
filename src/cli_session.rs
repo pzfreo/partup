@@ -2169,6 +2169,38 @@ impl SessionEngine {
                 Err(e) => return usage_error("inspect", e),
             },
             near: None,
+            min_radius_mm: match obj.get("min_radius_mm").filter(|v| !v.is_null()) {
+                Some(v) => match v.as_f64().filter(|n| n.is_finite() && *n >= 0.0) {
+                    Some(n) => Some(if n == 0.0 { 0.0 } else { n }),
+                    None => {
+                        return usage_error(
+                            "inspect",
+                            "'min_radius_mm' must be a non-negative finite number",
+                        );
+                    }
+                },
+                None => None,
+            },
+            min_area_mm2: match obj.get("min_area_mm2").filter(|v| !v.is_null()) {
+                Some(v) => match v.as_f64().filter(|n| n.is_finite() && *n >= 0.0) {
+                    Some(n) => Some(if n == 0.0 { 0.0 } else { n }),
+                    None => {
+                        return usage_error(
+                            "inspect",
+                            "'min_area_mm2' must be a non-negative finite number",
+                        );
+                    }
+                },
+                None => None,
+            },
+            sense: match parse_opt_str(obj, "sense") {
+                Ok(Some(raw)) => match partup::parse_surface_sense(raw) {
+                    Ok(s) => Some(s),
+                    Err(e) => return usage_error("inspect", e),
+                },
+                Ok(None) => None,
+                Err(e) => return usage_error("inspect", e),
+            },
         };
         let want_exact = match parse_opt_bool(obj, "exact") {
             Ok(v) => v.unwrap_or(false),
@@ -2202,12 +2234,44 @@ impl SessionEngine {
                 || inspect_opts.tori
                 || inspect_opts.stacks
                 || inspect_opts.blends
-                || inspect_opts.cavities)
+                || inspect_opts.cavities
+                || inspect_opts.min_radius_mm.is_some()
+                || inspect_opts.min_area_mm2.is_some()
+                || inspect_opts.sense.is_some())
         {
             return usage_error(
                 "inspect",
-                "'exact': true cannot be combined with summary filters ('planes', 'cylinders', 'cones', 'tori', 'stacks', 'blends', 'cavities')",
+                "'exact': true cannot be combined with summary filters ('planes', 'cylinders', 'cones', 'tori', 'stacks', 'blends', 'cavities', 'min_radius_mm', 'min_area_mm2', 'sense')",
             );
+        }
+        if !inspect_opts.include_all() {
+            let has_radius_or_sense_section = inspect_opts.cylinders
+                || inspect_opts.cones
+                || inspect_opts.tori
+                || inspect_opts.stacks
+                || inspect_opts.blends;
+            if inspect_opts.min_radius_mm.is_some() && !has_radius_or_sense_section {
+                return usage_error(
+                    "inspect",
+                    "'min_radius_mm' requires 'cylinders', 'cones', 'tori', 'stacks', or 'blends' (or omit section flags)",
+                );
+            }
+            if inspect_opts.sense.is_some() && !has_radius_or_sense_section {
+                return usage_error(
+                    "inspect",
+                    "'sense' requires 'cylinders', 'cones', 'tori', 'stacks', or 'blends' (or omit section flags)",
+                );
+            }
+            let has_area_section = inspect_opts.planes
+                || inspect_opts.cylinders
+                || inspect_opts.cones
+                || inspect_opts.tori;
+            if inspect_opts.min_area_mm2.is_some() && !has_area_section {
+                return usage_error(
+                    "inspect",
+                    "'min_area_mm2' requires 'planes', 'cylinders', 'cones', or 'tori' (or omit section flags)",
+                );
+            }
         }
         let near_val = obj.get("near").filter(|v| !v.is_null());
         let radius_val = obj.get("radius").filter(|v| !v.is_null());
