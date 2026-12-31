@@ -2087,3 +2087,181 @@ END-ISO-10303-21;
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn issue309_merged_hemisphere_sphere_seam_loop_starts_at_pole() {
+    let dir = temp_dir("issue309_sphere_seam");
+    // Clean-room two-hemisphere sphere (R = 8) on one SPHERICAL_SURFACE whose meridian seams
+    // are exact rational quadratic quarter-circles meeting at (8, 0, 0) on the equator.
+    // Cutting a small bore on -X merges the two co-spherical hemispheres into one sphere face
+    // with a two-segment pole-to-pole meridian seam and an inner hole bound.
+    let step_text = r#"ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('two hemisphere sphere with split meridian seam'),'2;1');
+FILE_NAME('hemi.step','2026-01-01T00:00:00',(''),(''),'','','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;
+DATA;
+#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#2=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#3=(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT());
+#4=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-06),#1,'','');
+#5=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#4))GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2,#3))REPRESENTATION_CONTEXT('3D',''));
+#10=CARTESIAN_POINT('',(0.,0.,0.));
+#11=DIRECTION('',(0.,0.,1.));
+#12=DIRECTION('',(1.,0.,0.));
+#13=AXIS2_PLACEMENT_3D('',#10,#11,#12);
+#14=SPHERICAL_SURFACE('',#13,8.);
+#15=CIRCLE('',#13,8.);
+#20=CARTESIAN_POINT('',(8.,0.,0.));
+#21=CARTESIAN_POINT('',(0.,0.,8.));
+#22=CARTESIAN_POINT('',(0.,0.,-8.));
+#23=CARTESIAN_POINT('',(8.,0.,8.));
+#24=CARTESIAN_POINT('',(8.,0.,-8.));
+#25=VERTEX_POINT('',#20);
+#26=VERTEX_POINT('',#21);
+#27=VERTEX_POINT('',#22);
+#28=(BOUNDED_CURVE()B_SPLINE_CURVE(2,(#20,#23,#21),.UNSPECIFIED.,.F.,.F.)B_SPLINE_CURVE_WITH_KNOTS((3,3),(0.,1.),.PIECEWISE_BEZIER_KNOTS.)CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((1.,0.7071067811865476,1.))REPRESENTATION_ITEM(''));
+#29=(BOUNDED_CURVE()B_SPLINE_CURVE(2,(#22,#24,#20),.UNSPECIFIED.,.F.,.F.)B_SPLINE_CURVE_WITH_KNOTS((3,3),(0.,1.),.PIECEWISE_BEZIER_KNOTS.)CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((1.,0.7071067811865476,1.))REPRESENTATION_ITEM(''));
+#30=EDGE_CURVE('',#25,#25,#15,.T.);
+#31=EDGE_CURVE('',#25,#26,#28,.T.);
+#32=EDGE_CURVE('',#27,#25,#29,.T.);
+#40=ORIENTED_EDGE('',*,*,#30,.T.);
+#41=ORIENTED_EDGE('',*,*,#31,.T.);
+#42=ORIENTED_EDGE('',*,*,#31,.F.);
+#43=EDGE_LOOP('',(#40,#41,#42));
+#44=FACE_OUTER_BOUND('',#43,.T.);
+#45=ADVANCED_FACE('north',(#44),#14,.T.);
+#50=ORIENTED_EDGE('',*,*,#30,.F.);
+#51=ORIENTED_EDGE('',*,*,#32,.F.);
+#52=ORIENTED_EDGE('',*,*,#32,.T.);
+#53=EDGE_LOOP('',(#50,#51,#52));
+#54=FACE_OUTER_BOUND('',#53,.T.);
+#55=ADVANCED_FACE('south',(#54),#14,.T.);
+#60=CLOSED_SHELL('',(#45,#55));
+#61=MANIFOLD_SOLID_BREP('two_hemi_sphere',#60);
+#62=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#61),#5);
+ENDSEC;
+END-ISO-10303-21;
+"#;
+    fs::write(dir.join("hemi.step"), step_text).unwrap();
+
+    // Cut a small circular pocket on the -X equator (far from the +X seam at u = 0).
+    let part_src = r#"partdown 2
+part "EditedSphere" {
+  stock = import("hemi.step")
+  sketch bore on place(origin: [-10, 0, 0], z: [-1, 0, 0], x: [0, 1, 0]) {
+    c = circle(r: 2)
+  }
+  p = cut(bore, depth: 5)
+}
+"#;
+    let compiled = compile_src_at(part_src, &dir).expect("compile edited two-hemisphere sphere");
+    let out_step = compiled.export_step().expect("export STEP");
+
+    // Verify STEP re-imports cleanly and meshes watertight.
+    let reimported = step::read_part(out_step.as_bytes(), "out").expect("re-import exported STEP");
+    assert!(
+        springrep::check::check(&reimported).is_empty(),
+        "re-imported STEP failed check"
+    );
+    let m = mesh::tessellate(&reimported, &MeshOptions::new(0.2, 0.2)).expect("tessellate");
+    for s in reimported.solid_ids() {
+        assert!(mesh::report(&reimported, &m, s).watertight());
+    }
+
+    // Parse exported STEP entities to check that any spherical seam-only EDGE_LOOP with multiple
+    // seam segments starts at a pole (never consecutive uses of the same EDGE_CURVE at index 0..1).
+    let mut ents: BTreeMap<usize, String> = BTreeMap::new();
+    for line in out_step.lines() {
+        if let Some(rest) = line.strip_prefix('#')
+            && let Some((id_s, body)) = rest.split_once('=')
+            && let Ok(id) = id_s.parse::<usize>()
+        {
+            ents.insert(id, body.trim_end_matches(';').to_string());
+        }
+    }
+    let parse_refs = |s: &str| -> Vec<usize> {
+        let mut out = Vec::new();
+        let bytes = s.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'#' {
+                let start = i + 1;
+                i = start;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                if i > start {
+                    out.push(s[start..i].parse().unwrap());
+                }
+            } else {
+                i += 1;
+            }
+        }
+        out
+    };
+
+    let mut checked_sphere_seam_loop = false;
+    for body in ents.values() {
+        if !body.starts_with("ADVANCED_FACE(") {
+            continue;
+        }
+        let refs = parse_refs(body);
+        let Some(&surf_id) = refs.last() else {
+            continue;
+        };
+        if !ents
+            .get(&surf_id)
+            .is_some_and(|s| s.starts_with("SPHERICAL_SURFACE("))
+        {
+            continue;
+        }
+        for &bound_id in &refs[..refs.len() - 1] {
+            let bound = ents.get(&bound_id).unwrap();
+            let loop_id = parse_refs(bound)[0];
+            let el = ents.get(&loop_id).unwrap();
+            let oes = parse_refs(el);
+            let mut ecs = Vec::new();
+            let mut all_seam = !oes.is_empty();
+            for oe_id in oes {
+                let oe = ents.get(&oe_id).unwrap();
+                let ec_id = parse_refs(oe)[0];
+                let ec = ents.get(&ec_id).unwrap();
+                let geom_id = *parse_refs(ec).last().unwrap();
+                if !ents
+                    .get(&geom_id)
+                    .is_some_and(|g| g.starts_with("SEAM_CURVE("))
+                {
+                    all_seam = false;
+                }
+                ecs.push(ec_id);
+            }
+            if all_seam && ecs.len() >= 4 {
+                checked_sphere_seam_loop = true;
+                assert_ne!(
+                    ecs[0], ecs[1],
+                    "sphere seam EDGE_LOOP wrapped mid-seam instead of starting at a pole: {ecs:?}"
+                );
+                assert_eq!(
+                    ecs[0],
+                    ecs[ecs.len() - 1],
+                    "expected pole-to-pole then return seam sequence: {ecs:?}"
+                );
+            }
+        }
+    }
+    assert!(
+        checked_sphere_seam_loop,
+        "expected merged two-hemisphere sphere to emit a multi-segment seam EDGE_LOOP:\n{}",
+        out_step
+            .lines()
+            .filter(|l| l.contains("ADVANCED_FACE")
+                || l.contains("EDGE_LOOP")
+                || l.contains("SEAM_CURVE"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
