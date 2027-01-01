@@ -51,7 +51,11 @@ fn ensure_binding_available(name: &str, env: &Env, special: &Special<'_>) -> Res
     Ok(())
 }
 
-fn collection_selection(expr: &Expr, env: &Env) -> bool {
+fn pair_formula_call(expr: &Expr, special: &Special<'_>) -> bool {
+    matches!(&expr.kind, ExprKind::Call(name, _) if matches!(special.formulas.get(name), Some((_, Profile::Point(_), _))))
+}
+
+fn collection_selection(expr: &Expr, env: &Env, special: &Special<'_>) -> bool {
     match &expr.kind {
         ExprKind::Reference(source) => {
             !env.contains_key(source) && env.contains_key(&format!("{source}.$0"))
@@ -63,7 +67,7 @@ fn collection_selection(expr: &Expr, env: &Env) -> bool {
                 ExprKind::Pair(_) | ExprKind::Triple(_) | ExprKind::List(_)
             )
         }),
-        _ => false,
+        _ => pair_formula_call(expr, special),
     }
 }
 
@@ -168,6 +172,17 @@ fn bind_special<'a>(
             for (j, (axis, value)) in values.into_iter().enumerate() {
                 env.insert(format!("{name}.{axis}"), value);
                 env.insert(format!("{name}.${j}"), value);
+            }
+        }
+        ExprKind::Call(formula, args) if pair_formula_call(expr, special) => {
+            let component = |axis| {
+                call(&format!("{formula}.{axis}"), args, env)
+                    .map_err(|error| error.with_byte(expr.span.start))
+            };
+            let values = [component("x")?, component("y")?];
+            for (i, (axis, value)) in ["x", "y"].iter().zip(values).enumerate() {
+                env.insert(format!("{name}.{axis}"), value);
+                env.insert(format!("{name}.${i}"), value);
             }
         }
         ExprKind::Function(params, body) => env.define(name, params, body),
@@ -415,7 +430,7 @@ fn bindings_with_guards<'a>(
             env.mass_g = Some(declared_mass(&b.value, &env)?);
             continue;
         }
-        let collection_binding = collection_selection(&b.value, &env);
+        let collection_binding = collection_selection(&b.value, &env, &special);
         if (ordered_scope || collection_binding)
             && imports[..count].iter().any(|import| import.alias == b.name)
         {
@@ -2705,7 +2720,7 @@ fn history<'a, 'c>(
                     );
                 }
                 Statement::Let(id, expr) => {
-                    if edge_bindings.contains_key(id) || imported_alias(id) || (part.qualified_placement_members.iter().any(|(alias, _)| alias == id) && tools.contains_key(id)) || (collection_selection(expr, env) && part.imports.iter().any(|import| &import.alias == id)) {
+                    if edge_bindings.contains_key(id) || imported_alias(id) || (part.qualified_placement_members.iter().any(|(alias, _)| alias == id) && tools.contains_key(id)) || (collection_selection(expr, env, &special) && part.imports.iter().any(|import| &import.alias == id)) {
                         return Err(Error::model(format!("duplicate binding {id}")).with_byte(expr.span.start));
                     }
                     if !bind_special(id, expr, env, &mut special)? {
