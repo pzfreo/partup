@@ -205,7 +205,7 @@ fn bezier_d1(p: &[Vec2; 4], t: f64) -> Vec2 {
     (p[1] - p[0]) * (3. * s * s) + (p[2] - p[1]) * (6. * s * t) + (p[3] - p[2]) * (3. * t * t)
 }
 
-fn bezier_split(p: &[Vec2; 4]) -> ([Vec2; 4], [Vec2; 4]) {
+pub(super) fn bezier_split(p: &[Vec2; 4]) -> ([Vec2; 4], [Vec2; 4]) {
     let m01 = (p[0] + p[1]) * 0.5;
     let m12 = (p[1] + p[2]) * 0.5;
     let m23 = (p[2] + p[3]) * 0.5;
