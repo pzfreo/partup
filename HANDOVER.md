@@ -2255,3 +2255,52 @@ diagnostics. Full locked default tests continue. Blind packets are ready
 for independent dual review.
 
 Both fresh independent exact model `gpt-6.3-astra` reviewers `/root/review_mirror_color_a1` and `/root/review_mirror_color_b1` returned PASS. A independently verified 19 pinned source rows, direct mirror operand identity and lack of author STEP face-color evidence. B independently verified seven original strict parts and two assemblies, source/reflected-child pixel colors, caps, explicit precedence and located malformed/indirect/missing targets, with the STEP appearance omission warning retained. Existing tangent-identical and merged coplanar whole-surviving face behavior documented separately. Full locked tests continuing; exact required Tier1 fully complete. Frozen release SHA c68edf751a3ad469cdb0ef429d5949c4a155394cc53c99a9bb017a1669bd2f8f and code-only diff SHA 0892256ab486e1baf326966290f69316786b75bd7642a967b5a9354f9c53abdd. Sixteen additional checks, 13 matching part/finger geometry comparisons with 3 assembly shape/recognition flags retained. Ready for separate isolated acceptance.
+
+### Wall-audit planar target prefilter (isolated checkpoint)
+
+Base de44f7d, dedicated target. Original notched plate wall analytic test
+passes before source edits and afterwards. Original rectangular plate
+search oracle test passes after edits, verifying the prefilter rejects
+only unsuccessful exact target queries and rejects over 500 of 1080
+probes. Candidate retains original global face lookup for surviving
+queries. First locked release built successfully. Roomplate STEP audit
+base and candidate timing/JSON processes launched in external
+`audit-wall-performance-track-results`, against the same existing STEP
+as implementation validation only. Source diff remains uncommitted.
+Further work: review the planar bound proof (especially exact closure,
+roundoff, spatial edge and pcurve independence), compare full JSON,
+verify actual speed, complete provenance and Tier 1 checks, then prepare
+fresh independent reviews. No accepted result yet.
+
+The simpler exact projection-distance-only prefilter was isolated and
+benchmarked. Its complete roomplate audit JSON is byte-identical to the
+preliminary bounded candidate, with comparable runtime (11.83 s vs 11.70 s).
+The extra bounds logic has been removed entirely. The independent baseline
+full audit remains in progress. Proceed with the projection-only change.
+
+Projection-only Tier 1 locked format, all-target strict Clippy, 113 library
+and 28 affected integration tests passed. Frozen final release SHA-256
+`c08db5e3d7878bda2217c01099babba5277f9a8a263b786542068788a8757047`.
+Five original analytic fixture reports (notched plate, translated non-XY
+V3 plate, tiny plate, tube, hole-to-plane web) are byte-identical between
+base and final. Baseline roomplate audit 101.83 seconds elapsed/88.48 CPU,
+projection-only preliminary release 11.83/11.41 seconds; exact complete
+reports equal byte-for-byte. Final release rerun and eligible 4970-row
+sweep running. Independent review packets contain base handover and
+code-only diff SHA-256
+`c49c62a132042a0a5cc60f98a4bcf57c2c604e41a4b6104ecbf9c537ffe9712c`.
+No commit pending dual review.
+
+Final release roomplate exact JSON comparison passed (17.24 seconds elapsed
+under concurrent sweep, 13.64 seconds CPU). Eligible 4970-row raw sweep
+4141 passes, 802 failures, 25 gone, 2 timeouts; one former failure was
+reconciled by sequential base and candidate reruns at the original 25-second
+threshold (19.79/19.48 s, identical original failure diagnostic). Final 4141
+pass, 803 fail, 25 gone, 1 unchanged timeout, no regression or measured
+geometry/mass drift. Full check JSON comparison had one unrelated capacity
+check last-bit variation (1e-11 mm3); five repetitions per binary show
+overlapping values on base and candidate and identical check verdict and
+detail. All raw and repeat records retained externally. Full locked tests
+continuing. Tier 1 gates complete, ready for separate dual fresh reviews.
+
+Both fresh independent exact model `gpt-6.3-astra` reviewers `/root/review_audit_wall_a1` and `/root/review_audit_wall_b1` returned PASS. A independently verified that rejection computes the same planar projection distance and retains global face selection, exact domain, tie, material and measurement checks. B exercised ten original strict parts and one assembly, exact complete old/new audit JSON/diagnostics, including the .03125 mm witness; comb median runtime 77→51 ms. Exact roomplate complete audit JSON equality and substantial measured acceleration recorded above; existing tolerance and output metrics preserved. Frozen reviewed release `c08db5e3d7878bda2217c01099babba5277f9a8a263b786542068788a8757047`, exact matched 4970-row sweep with no check gains/regressions/drift. Accepted independent performance prerequisite for expensive strict faceted verification. No source or geometry interpretation change.
