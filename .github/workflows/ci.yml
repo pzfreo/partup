@@ -150,6 +150,41 @@ jobs:
         timeout-minutes: 20
         run: python3 tools/compatibility.py --cache ~/.cache/partup-corpus
 
+  occt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install headless OpenCASCADE system & Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1 libx11-6 libfontconfig1
+          python3 -m pip install --upgrade pip --only-binary=:all: "cadquery-ocp-novtk>=7.8,<8.1"
+          python3 -c "import OCP.STEPControl, OCP.BRepMesh"
+      - name: Build optimized partup binary
+        run: cargo +stable build --release --locked --bin partup
+      - name: Cache pinned public STEP editing inputs
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/partup-occt-corpus
+          key: partup-occt-corpus-${{ hashFiles('tools/test_occt_step_roundtrip.py') }}
+          restore-keys: partup-occt-corpus-
+      - name: Verify OpenCASCADE B-rep & watertight mesh round-trip gate
+        timeout-minutes: 15
+        run: |
+          python3 -B tools/test_occt_step_roundtrip.py \
+            --partup target/release/partup \
+            --controls \
+            --public-corpus \
+            --cache ~/.cache/partup-occt-corpus \
+            --jobs 4
+
   wasm:
     runs-on: ubuntu-latest
     steps:

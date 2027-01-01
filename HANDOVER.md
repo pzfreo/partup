@@ -1,5 +1,15 @@
 # PartUp and partdown-conformance handover
 
+## OpenCASCADE STEP preservation hardening and permanent `occt` CI gate (post-0.2.33)
+
+- **OpenCASCADE-safe STEP preservation in `springrep` (`src/step/{heal,topology,tests}.rs`)**:
+  - Updated `topology::built` under `preserve(true)` to run `try_preserve(true, ...)` directly (instead of returning early from `try_preserve(false)`) so local boundary defect repairs (`zip_crossed_face_tips` for inverted UV bowties and `collapse_degenerate_strip_faces` for zero-area two-edge needle strips) always execute while leaving clean edges untouched, and passed `preserve: false` to `assemble` on the exact-heal fallback (`tolerated: None`).
+  - Added `pcurve_face_cap` in `heal::pcurve_gaps` / `sub_edge_gap` and restricted non-`Nurbs` `preserve` lifting in `step_pcurve_variants_for` to `PCurve::Rational` and `PCurve::Affine` so polynomial `PCurve::Spline` approximations or inaccurate 2D trims on analytic surfaces (`Plane`, `Cylinder`, `Cone`, `Sphere`, `Torus`) are projected cleanly and never inflate file-wide `UNCERTAINTY_MEASURE_WITH_UNIT`.
+  - Added `preserve_tolerance_cap(stated)` in `heal::tolerate_with` so files declaring an explicit coarse uncertainty (`>= 1e-2 mm`, such as `0.01` or `0.02 mm`) refit and warn on single out-of-spec outlier edges rather than inflating global STEP uncertainty across the whole solid, while files with nominal fine headers (`< 1e-2 mm`, such as `1e-7` or `2e-4`) retain up to `MAX_HEAL` (`0.05 mm`). Added clean-room unit tests `preserve_read_drops_inaccurate_analytic_pcurve_without_inflating_uncertainty` and `preserve_read_refits_single_out_of_spec_edge_above_coarse_stated_uncertainty`.
+- **Permanent OpenCASCADE (`OCP`) STEP regression gate (`tools/test_occt_step_roundtrip.py`, `.github/workflows/ci.yml`)**:
+  - Added independent stdlib + `OCP` validation suite `tools/test_occt_step_roundtrip.py` (compatible with both OCP 7.x and 8.x) checking bundled PartUp examples, untouched freeform NURBS edge/`PCURVE`/vertex preservation across zero-edit passthrough and selective edits, sloppy analytic-surface `PCURVE` uncertainty bounding, split-seam spheres, and SHA-256-verified 32-solid public ODC-BY STEP passthrough (27-cell welded 2-manifold watertightness, fine-deflection face triangulation, bounded meshing wall time, and volume conservation).
+  - Wired `occt` job into `.github/workflows/ci.yml` with cached `~/.cache/partup-occt-corpus` so every PR and `main` push enforces OpenCASCADE STEP round-trip validity.
+
 ## PartUp 0.2.33
 
 Patch release from main through fdc7558. See CHANGELOG.md for untouched imported STEP face/3D-curve/`PCURVE`/vertex preservation and located forced-refit warnings (`pzfreo/springrep@3a534722`, PR `#348`), plus IR/STEP/assembly render shading, `--color-by-solid`, `--cutout` 3/4 & 7/8 wedge cutaways, `topology.per_solid` telemetry & opposite-normal air-cut hints, and intra-solid/assembly `partup audit --assembly` (`#333`–`#336`, PR `#339`). The 0.3.0 milestone remains separate.
