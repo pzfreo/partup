@@ -1646,3 +1646,141 @@ triangles, face counts, and four assembly placements. 39 of 41 changed
 parts passed optional strict builds; two heavy optional audits timed out
 and standard builds plus exact shape equivalence passed. No newly passing
 parts in this mathematical ownership repair.
+
+### Angular-speed quantity (isolated candidate)
+
+The four exact publisher blobs and licence notices were verified. All use
+Partdown 3 rate declarations and none has a reference to its rate identifier
+outside the declaration in the pinned Partdown tree. There is no standalone publisher STEP pair, but the co-published robot
+assembly has the default native servo product, linked in PROVENANCE. The
+original ratio-driven rectangle test reproduces
+`unknown binding s` on the accepted source; after editing, all four original
+integration tests pass. Evaluation distinguishes angle/time from angle,
+length, mass and ratio, stores degrees per second, and preserves scalar rate
+bindings in part IR and structured output. Shared parameter forms and V2
+support are inferred; no dynamics or separate time-unit syntax is added.
+Tier 1 and the exact-row corpus sweep remain pending.
+
+Tier 1 formatting, strict locked all-target Clippy, 108 library tests and 85
+affected integration tests passed. Frozen executable SHA-256
+`e5b2505168558e89260a8578253baeedcff5cc092333b954f4e00cad4fcd72f2`.
+All four targeted parts pass and produce their expected named rate in both
+check and info JSON. All four strict STEP builds passed. The corresponding
+publisher servo product has identical solid count, bounding box to roundoff,
+and maximum surface deviation 8.88e-16 mm; volume delta 2.14e-7 mm³. Its
+face count differs by one because two coplanar publisher regions appear as
+one candidate region. The complete diff flags a changed face partition;
+this finding is retained explicitly rather than counted as an unchanged
+publisher comparison. Further independent shape verification is pending.
+The 4,970-row sweep is running with a durable JSONL journal in the external
+angular-speed track results, and the exact code-only diff and blind review
+packets have been prepared. No commit, merge or push.
+
+The external servo face correspondence inspection confirms that both publisher
+faces share one straight edge traversed oppositely on the same oriented plane.
+Deleting the shared edge and combining two consecutive sub-arcs on the same
+circle yields the candidate's 12-segment outer boundary. Corresponding line
+and arc ends, circle centers, radii and sense agree to roundoff. The observed
+region therefore differs by partition only. The full diff's changed verdict
+and its volume delta remain recorded; this is an implementation validation,
+not language evidence.
+
+Final eligible corpus sweep completed on exactly the 4,970 accepted baseline
+rows: 4,041 pass, 903 fail, 25 gone and one unchanged timeout. Four new passes,
+zero pass regressions and zero exact telemetry drift. The four new passes are
+exactly the four previously strict-verified targeted parts. The co-published
+servo product's local coplanar boundary equivalence is documented externally;
+three other parts have no matching publisher STEP. Fresh blind review packets
+are ready, with the unchanged candidate hash above. No commit or merge.
+
+Round 2 responds to an independently reproduced compatibility ambiguity:
+compact angle division by an existing scalar named `s` was valid before the
+compound suffix. The parser now preserves both complete precedence-tier
+readings and resolves them in the actual lexical environment. It therefore
+preserves ordinary division and zero-division errors, including captured
+formula parameters, member/index references and legacy angle ranges. Without
+an in-scope scalar divisor the literal remains angular rate. The original
+legacy-precedence test failed round 1 and passes round 2, together with the
+six other integration controls. Round 2 Tier 1 is running.
+
+Round 2 format, strict Clippy, 108 library and 88 affected integration tests
+passed. The original precedence probe evaluates to the independently derived
+108 mm³ on both the accepted V2/V3 executable and round 2. The local release
+wrapper stalled, so the release was rebuilt with an empty per-command
+`RUSTC_WRAPPER`; it completed in 47.45 seconds. Frozen binary SHA-256
+`990d1d8c230d49997702085ac304b0e8ab06b90bd9f42a5b28fb660e8a1839f4`.
+All four publisher roots pass and all four targeted strict STEP builds pass.
+Servo native-product metrics and complete diff report geometry/partition
+classification are equal to round 1. Fresh review packets and the 4,970-row
+sweep journal are in the external round2 directory.
+
+Round 2 final 4,970-row eligible sweep reconciles to 4,041 pass, 903 fail,
+25 gone and one unchanged timeout. The raw sweep had one additional timeout
+on a previously passing expensive geometry case; an isolated retry passed
+at 11.40 seconds, retaining exact prior measurements. Both raw and reconciled
+reports are retained. There are four new passes, zero regressions and zero
+exact telemetry drift. The 21 additional directly affected public physical
+units/physics/epic integration tests also passed. The fresh review packets,
+code-only diff and frozen release hash are unchanged. No commit or merge.
+
+Round 3 reproduces two independent CLI integration failures before editing.
+Generated stubs containing a parameter named `s` could interpret later rate
+literals as legacy division. Part shell completions displayed only the rate
+branch of an ambiguous expression without a lexical environment. Stub
+scaffolding now emits explicitly typed canonical numeric rate defaults for
+both versions, preserving the numeric precision and independence from other
+parameter names or order. Part completion omits ambiguous expression values
+and bounds while retaining the declared type and label. The two original
+CLI controls fail on round 2 and pass on round 3, along with all seven other
+angular controls. Tier 1 is running.
+
+Round 3 completed. Formatting, strict all-target Clippy, 108 library and
+131 affected integration tests passed, including CLI stubs and completions.
+Release binary SHA-256
+`df737310e6a4ff999e005fdefea8c700fa170cc51cf9d95ac5088a2c860f346a`.
+The full 4,970-row eligible sweep yielded 4,041 pass, 903 fail, 25 gone and
+one unchanged timeout, with four new passes and zero regressions or exact
+telemetry drift. All four strict STEP builds and structured rate reports pass.
+Servo publisher metrics and diff classification remain identical to round 2,
+including the documented local face-partition discrepancy. Both fresh blind
+review packets and exact code-only diff are retained externally. No commit
+or merge.
+
+Round 4 reproduces prior inch-suffix range lookahead with a leading bound
+identifier or callable named `in` and an ambiguous compact rate later in the
+expression. Round 3 hid that lexical head inside the ambiguity node. The
+parser now traverses binary expressions and both-readings nodes through a
+shared leading-expression inspection, also used for scalar/profile formula
+lookahead. Original value and callable range tests independently reproduce
+the error and now preserve the 11 mm default, 10 mm lower bound and 220 mm³
+box. Unbound-rate bounds and repeated inch separators for inferred types or
+nonmatching callable arity are covered. The round-four verification follows.
+
+Round 4 formatting, locked all-target Clippy, 108 library and 133 affected
+integration tests passed. Accepted executable independently confirms both
+legacy bound controls at default 11 mm, lower bound 10 mm and volume
+220 mm³. Frozen release SHA-256
+`008f5c5c06036a73801f0205112a99586b8cb353eee59bb82ec2aa23ab2f4f7c`.
+All four publisher-target checks and information reports passed. The final
+4,970-row sweep and strict verification/publisher comparison are running
+with durable external round4 results. Both blind reviewer packets and exact
+code-only diff are prepared. No commit or merge.
+
+Round 4 final exact eligible sweep completed: 4,041 pass, 903 fail, 25 gone,
+one unchanged timeout, four new passes, zero regressions and zero exact
+telemetry drift. No timing retry was needed. All four new passes have strict
+STEP builds and correct unit-bearing JSON reports. The servo's publisher
+metrics and complete region/diff analysis are identical to round 3, retaining
+the previously documented face-partition difference. The frozen binary and
+fresh blind review packets were verified unchanged. No commit or merge.
+
+Accepted after four fresh independent review rounds with the exact Astra
+model `gpt-6.3-astra`: A1, A2 and A3 BLOCK with corresponding B PASS;
+`/root/review_angular_a4` and `/root/review_angular_b4` both PASS. A verified
+four pinned source/terms, lexical/range/callable behavior, generated stubs,
+completion handling, IR and the evidence documentation. B independently
+verified both versions, hand-derived strict geometry, scope, ranges,
+overrides, stubs and completion. An existing wrong-dimension cross-file
+override can report a null span; this is unchanged. The user authorized
+additional rounds. The exact accepted release SHA-256 remains
+`008f5c5c06036a73801f0205112a99586b8cb353eee59bb82ec2aa23ab2f4f7c`.

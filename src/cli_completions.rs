@@ -1646,6 +1646,9 @@ fn format_simple_expr(expr: &partup::ast::Expr) -> Option<String> {
     match &expr.kind {
         ExprKind::Number(n) => Some(format!("{n}")),
         ExprKind::Quantity(n, unit) => Some(format!("{n} {unit:?}").to_ascii_lowercase()),
+        // The parser retains both readings; part completions have no evaluated
+        // lexical environment, so treat this as any other unresolved expression.
+        ExprKind::RateOrDivision { .. } => None,
         ExprKind::Negate(inner) => format_simple_expr(inner).map(|s| format!("-{s}")),
         _ => None,
     }

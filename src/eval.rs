@@ -3984,6 +3984,26 @@ fn history<'a, 'c>(
         }
     }
     let mut metadata = part.metadata.clone();
+    // Preserve local scalar rate declarations as evaluated metadata. Imported
+    // bindings and temporary sketch values stay in their existing scope.
+    let binding_names = part
+        .bindings
+        .iter()
+        .filter_map(|b| matches!(b.kind, BindingKind::Let).then_some(b.name.as_str()))
+        .chain(part.history.iter().filter_map(|statement| match statement {
+            Statement::Let(name, _) => Some(name.as_str()),
+            _ => None,
+        }));
+    for name in binding_names {
+        if let Some(rate) = env
+            .get(name)
+            .and_then(|value| value.angular_speed_deg_per_s())
+        {
+            metadata
+                .angular_speeds_deg_per_s
+                .insert(name.to_owned(), rate);
+        }
+    }
     for (frame_idx, frame) in part.frames.iter().enumerate() {
         let frame_span = part.frame_spans.get(frame_idx).copied();
         let Placement::Track(id) = &frame.definition else {

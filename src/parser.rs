@@ -13,6 +13,8 @@ use crate::{Error, Result};
 pub(crate) struct Reader<'a> {
     version: LanguageVersion,
     nodes: usize,
+    rate_suffixes: usize,
+    legacy_rate_division: bool,
     parameter_default: Option<bool>,
     in_binding: Option<InBinding>,
     formulas: std::collections::BTreeMap<String, usize>,
@@ -35,11 +37,7 @@ impl InBinding {
     }
 
     fn accepts(self, expr: &Expr) -> bool {
-        let mut first = expr;
-        while let ExprKind::Binary(left, _, _) = &first.kind {
-            first = left;
-        }
-        match (self, &first.kind) {
+        match (self, &leading_expr(expr).kind) {
             (Self::Value, ExprKind::Reference(name)) => name == "in" || name.starts_with("in."),
             (Self::Function(arity), ExprKind::Call(name, args)) => {
                 name == "in" && args.len() == arity
@@ -49,11 +47,24 @@ impl InBinding {
     }
 }
 
+// Lookahead examines the leading source operand, independently of evaluation.
+// Both readings of a compact rate share that operand; either can represent it.
+fn leading_expr(mut expr: &Expr) -> &Expr {
+    loop {
+        expr = match &expr.kind {
+            ExprKind::Binary(left, _, _) => left,
+            ExprKind::RateOrDivision { rate, division } => division.as_ref().unwrap_or(rate),
+            _ => return expr,
+        };
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Snapshot<'a> {
     rest: &'a str,
     nodes: usize,
     context_len: usize,
+    rate_suffixes: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -62,12 +73,14 @@ impl<'a> Reader<'a> {
             rest: self.rest,
             nodes: self.nodes,
             context_len: self.context.len(),
+            rate_suffixes: self.rate_suffixes,
         }
     }
 
     pub(super) fn restore(&mut self, snap: Snapshot<'a>) {
         self.rest = snap.rest;
         self.nodes = snap.nodes;
+        self.rate_suffixes = snap.rate_suffixes;
         self.context.truncate(snap.context_len);
     }
 
@@ -99,6 +112,8 @@ impl<'a> Reader<'a> {
             rest: source,
             version: LanguageVersion::V2,
             nodes: 0,
+            rate_suffixes: 0,
+            legacy_rate_division: false,
             parameter_default: None,
             in_binding: None,
             formulas: Default::default(),
@@ -306,14 +321,9 @@ impl<'a> Reader<'a> {
                 let expr = r.expr()?;
                 // Reject profile `round(shape, r)` (2+ args) while allowing scalar `round(x)`
                 // and parameters named `round` (`formula(round, is: round + 1)`).
-                fn is_profile_round_head(e: &Expr) -> bool {
-                    match &e.kind {
-                        ExprKind::Call(n, a) if n == "round" => a.len() != 1,
-                        ExprKind::Binary(lhs, _, _) => is_profile_round_head(lhs),
-                        _ => false,
-                    }
-                }
-                if head == Some("round") && is_profile_round_head(&expr) {
+                if head == Some("round")
+                    && matches!(&leading_expr(&expr).kind, ExprKind::Call(n, a) if n == "round" && a.len() != 1)
+                {
                     return Err(r.error("expected profile round"));
                 }
                 r.expect(")")?;
@@ -387,6 +397,27 @@ impl<'a> Reader<'a> {
         true
     }
 
+    fn take_rate_unit(&mut self) -> bool {
+        if self.legacy_rate_division {
+            return false;
+        }
+        let before = self.snapshot();
+        if !self.take_unit("deg/s") {
+            return false;
+        }
+        // Qualified or indexed identifiers belong to the legacy expression.
+        let qualified = self.rest.starts_with('.') && !self.rest.starts_with("..");
+        let after = self.snapshot();
+        self.skip();
+        let continued_reference = self.rest.starts_with(['[', '(']);
+        self.restore(after);
+        if qualified || continued_reference {
+            self.restore(before);
+            return false;
+        }
+        self.rate_suffixes += 1;
+        true
+    }
     pub(super) fn take_inch_unit(&mut self) -> bool {
         if self.version != LanguageVersion::V3 {
             return false;
@@ -595,6 +626,39 @@ impl<'a> Reader<'a> {
         self.expr()
     }
     fn binary(&mut self, min: u8, depth: usize) -> Result<Expr> {
+        if min != 0 || self.legacy_rate_division {
+            return self.binary_inner(min, depth);
+        }
+        let before = self.snapshot();
+        let rate = self.binary_inner(min, depth)?;
+        if self.rate_suffixes == before.rate_suffixes {
+            return Ok(rate);
+        }
+        // Preserve the old parse of the whole precedence tier. A bound
+        // divisor may change association (e.g. a / 90deg/s), and nested
+        // expression scopes already carry their own alternatives.
+        let after = self.snapshot();
+        self.restore(before);
+        self.legacy_rate_division = true;
+        let division = self.binary_inner(min, depth).and_then(|division| {
+            if self.rest.len() == after.rest.len() {
+                Ok(Box::new(division))
+            } else {
+                Err(self.error("unexpected continuation of compact degree division"))
+            }
+        });
+        self.legacy_rate_division = false;
+        self.restore(after);
+        self.rate_suffixes = before.rate_suffixes;
+        Ok(Expr {
+            span: rate.span.clone(),
+            kind: ExprKind::RateOrDivision {
+                rate: Box::new(rate),
+                division,
+            },
+        })
+    }
+    fn binary_inner(&mut self, min: u8, depth: usize) -> Result<Expr> {
         if depth == 0 {
             self.nodes = 0;
         }
@@ -663,6 +727,8 @@ impl<'a> Reader<'a> {
                 Some(Unit::Cm)
             } else if self.take_unit("m") {
                 Some(Unit::Metre)
+            } else if self.take_rate_unit() {
+                Some(Unit::DegreePerSecond)
             } else if self.take_unit("deg") {
                 Some(Unit::Degree)
             } else if self.take_unit("rad") {
@@ -783,10 +849,16 @@ fn literal_unit(e: &Expr) -> Option<Unit> {
     match &e.kind {
         ExprKind::Quantity(_, u) => Some(*u),
         ExprKind::Negate(inner) => literal_unit(inner),
+        ExprKind::RateOrDivision { rate, .. } => literal_unit(rate),
         _ => None,
     }
 }
 fn apply_unit_to_bare_literal(e: &mut Expr, unit: Unit) {
+    // Degrees per second are canonical; a bare lower bound already acquires
+    // the declared type. The compact upper expression may be legacy division.
+    if unit == Unit::DegreePerSecond {
+        return;
+    }
     match &mut e.kind {
         ExprKind::Number(n) => e.kind = ExprKind::Quantity(*n, unit),
         ExprKind::Negate(inner) => apply_unit_to_bare_literal(inner, unit),
@@ -816,6 +888,7 @@ pub(crate) fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> 
         Some(match r.ident()? {
             "length" => ParameterType::Length,
             "angle" => ParameterType::Angle,
+            "angular_speed" => ParameterType::AngularSpeed,
             "count" => ParameterType::Count,
             "ratio" => ParameterType::Ratio,
             "mass" => ParameterType::Mass,
@@ -840,7 +913,7 @@ pub(crate) fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> 
             .ok_or_else(|| {
                 r.error_at(
                     value.span.start,
-                    "cannot infer parameter type: use an explicit type or a literal with a length, angle, mass, or volume unit",
+                    "cannot infer parameter type: use an explicit type or a literal with a length, angle, angular speed, mass, or volume unit",
                 )
             })?;
         let range = if r.take("in") {

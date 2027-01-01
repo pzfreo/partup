@@ -568,6 +568,11 @@ pub enum ExprKind {
     Points(Vec<Coord>),
     Number(f64),
     Quantity(f64, Unit),
+    /// Both parses of a compact deg/s expression, resolved in scalar scope.
+    RateOrDivision {
+        rate: Box<Expr>,
+        division: crate::Result<Box<Expr>>,
+    },
     Call(String, Vec<Expr>),
     Select(Vec<Expr>, std::sync::Arc<Expr>),
     Pair(Box<[Expr; 2]>),
@@ -622,6 +627,7 @@ pub enum Unit {
     Ml,
     Litre,
     Degree,
+    DegreePerSecond,
     Radian,
     Gram,
     Kilogram,

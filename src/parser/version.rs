@@ -69,8 +69,12 @@ impl LanguageVersion {
 
     pub(super) fn inferred_parameter(self, value: &Expr) -> Option<ParameterType> {
         let mut expr = value;
-        while let ExprKind::Negate(inner) = &expr.kind {
-            expr = inner;
+        loop {
+            expr = match &expr.kind {
+                ExprKind::Negate(inner) => inner,
+                ExprKind::RateOrDivision { rate, .. } => rate,
+                _ => break,
+            };
         }
         match (self, &expr.kind) {
             (Self::V3, ExprKind::Quantity(_, Unit::Mm | Unit::Cm | Unit::Metre | Unit::Inch)) => {
@@ -78,6 +82,9 @@ impl LanguageVersion {
             }
             (Self::V3, ExprKind::Quantity(_, Unit::Degree | Unit::Radian)) => {
                 Some(ParameterType::Angle)
+            }
+            (Self::V3, ExprKind::Quantity(_, Unit::DegreePerSecond)) => {
+                Some(ParameterType::AngularSpeed)
             }
             (Self::V3, ExprKind::Quantity(_, Unit::Gram | Unit::Kilogram)) => {
                 Some(ParameterType::Mass)

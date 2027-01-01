@@ -2,16 +2,18 @@
 use crate::{Error, Result, ast::*, ir::ParameterType};
 use std::collections::BTreeMap;
 
-type Dimension = [i32; 4];
-const LENGTH: Dimension = [1, 0, 0, 0];
-const VOLUME: Dimension = [3, 0, 0, 0];
-const ANGLE: Dimension = [0, 1, 0, 0];
-const MASS: Dimension = [0, 0, 1, 0];
-const FORCE: Dimension = [0, 0, 0, 1];
-const TORQUE: Dimension = [1, 0, 0, 1];
-const LINEAR_STIFFNESS: Dimension = [-1, 0, 0, 1];
-const ANGULAR_STIFFNESS: Dimension = [1, -1, 0, 1];
-const SCALAR: Dimension = [0, 0, 0, 0];
+// Dimension powers: length, angle, mass, force, time.
+type Dimension = [i32; 5];
+const LENGTH: Dimension = [1, 0, 0, 0, 0];
+const VOLUME: Dimension = [3, 0, 0, 0, 0];
+const ANGLE: Dimension = [0, 1, 0, 0, 0];
+const ANGULAR_SPEED: Dimension = [0, 1, 0, 0, -1];
+const MASS: Dimension = [0, 0, 1, 0, 0];
+const FORCE: Dimension = [0, 0, 0, 1, 0];
+const TORQUE: Dimension = [1, 0, 0, 1, 0];
+const LINEAR_STIFFNESS: Dimension = [-1, 0, 0, 1, 0];
+const ANGULAR_STIFFNESS: Dimension = [1, -1, 0, 1, 0];
+const SCALAR: Dimension = [0, 0, 0, 0, 0];
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Value {
     n: f64,
@@ -46,6 +48,10 @@ impl Value {
     pub(crate) fn canonical_key(self) -> String {
         let n = if self.n == 0.0 { 0.0 } else { self.n };
         format!("{n:?}|{:?}|{:?}|{}", self.dim, self.alternate, self.pitch)
+    }
+
+    pub(super) fn angular_speed_deg_per_s(self) -> Option<f64> {
+        (self.dim == Some(ANGULAR_SPEED)).then_some(self.n)
     }
 
     pub(crate) fn as_f64(self) -> f64 {
@@ -119,6 +125,7 @@ impl Value {
             Some(LENGTH) => (ParameterType::Length, self.n, true),
             Some(VOLUME) => (ParameterType::Volume, self.n, true),
             Some(ANGLE) => (ParameterType::Angle, self.n, true),
+            Some(ANGULAR_SPEED) => (ParameterType::AngularSpeed, self.n, true),
             Some(MASS) => (ParameterType::Mass, self.n, true),
             Some(SCALAR) => {
                 if self.n.fract() == 0.0 && self.n.abs() <= 9_007_199_254_740_991.0 {
@@ -206,7 +213,7 @@ fn compatible(x: Value, y: Value) -> Result<Option<Dimension>> {
 }
 fn combine(a: Dimension, b: Dimension, divide: bool) -> Result<Dimension> {
     let mut d = SCALAR;
-    for i in 0..4 {
+    for i in 0..d.len() {
         d[i] = if divide {
             a[i].checked_sub(b[i])
         } else {
@@ -403,6 +410,14 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value> {
             alternate: None,
             dim: None,
         },
+        ExprKind::RateOrDivision { rate, division } => {
+            let expression = if env.contains_key("s") {
+                division.as_ref().map_err(Clone::clone)?
+            } else {
+                rate
+            };
+            eval(expression, env)?
+        }
         ExprKind::Quantity(n, u) => {
             let (n, d) = match u {
                 Unit::Mm => (*n, LENGTH),
@@ -413,6 +428,7 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value> {
                 Unit::Cm3 | Unit::Ml => (n * 1000., VOLUME),
                 Unit::Litre => (n * 1_000_000., VOLUME),
                 Unit::Degree => (*n, ANGLE),
+                Unit::DegreePerSecond => (*n, ANGULAR_SPEED),
                 Unit::Radian => (n.to_degrees(), ANGLE),
                 Unit::Gram => (*n, MASS),
                 Unit::Kilogram => (n * 1000., MASS),
@@ -511,6 +527,7 @@ pub(super) fn parameter(n: f64, kind: ParameterType) -> Result<Value> {
         ParameterType::Length => LENGTH,
         ParameterType::Volume => VOLUME,
         ParameterType::Angle => ANGLE,
+        ParameterType::AngularSpeed => ANGULAR_SPEED,
         ParameterType::Mass => MASS,
         _ => SCALAR,
     };

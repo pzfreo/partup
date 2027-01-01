@@ -1590,6 +1590,7 @@ struct InfoReport<'a> {
     measurements: &'a Measurements,
     mass: MassInfo,
     procurement: Option<serde_json::Value>,
+    angular_speeds_deg_per_s: Option<&'a BTreeMap<String, f64>>,
     faces: usize,
     topology: &'a partup::TopologySummary,
     parameters: &'a [Parameter],
@@ -1672,6 +1673,12 @@ fn info(r: InfoReport<'_>) {
                 .unwrap()
                 .insert("procurement".into(), procurement);
         }
+        if let Some(rates) = r.angular_speeds_deg_per_s.filter(|rates| !rates.is_empty()) {
+            payload
+                .as_object_mut()
+                .unwrap()
+                .insert("angular_speeds_deg_per_s".into(), json!(rates));
+        }
         if let Some(poses) = r.poses {
             payload
                 .as_object_mut()
@@ -1744,6 +1751,11 @@ fn info(r: InfoReport<'_>) {
                 "  {:>8.3}   {:>10.3}   {:.3} × {:.3}",
                 s.station_mm, s.area_mm2, s.extents_mm[0], s.extents_mm[1]
             );
+        }
+    }
+    if let Some(rates) = r.angular_speeds_deg_per_s {
+        for (name, rate) in rates {
+            println!("  {name} = {rate} deg/s");
         }
     }
     if !r.parameters.is_empty() {
@@ -4008,6 +4020,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 measurements: &g,
                 mass: MassInfo::default(),
                 procurement: None,
+                angular_speeds_deg_per_s: None,
                 faces: asset_faces,
                 topology: &topology,
                 parameters: &[],
@@ -4201,6 +4214,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
     let stl_opts = o.stl_options();
 
     let mut procurement = None;
+    let mut angular_speeds_deg_per_s = BTreeMap::new();
     let (name, g, mass, faces, version, topology) = if doc.kind == partup::DocumentKind::Assembly {
         if ap242 {
             return Err(diagnostic(
@@ -4270,6 +4284,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 measurements: &a.measurements,
                 mass: mass_from_assembly(&a),
                 procurement: None,
+                angular_speeds_deg_per_s: None,
                 faces: a.faces,
                 topology: &topology,
                 parameters: &a.parameters,
@@ -4467,6 +4482,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
         };
         let model = compiled.model();
         procurement = procurement_json(&model.metadata);
+        angular_speeds_deg_per_s = model.metadata.angular_speeds_deg_per_s.clone();
         for w in compiled.warnings() {
             warn(&diagnostics::format_warning(&o.input, &source, w));
         }
@@ -4522,6 +4538,7 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 measurements: &measurements,
                 mass,
                 procurement: procurement_json(&model.metadata),
+                angular_speeds_deg_per_s: Some(&model.metadata.angular_speeds_deg_per_s),
                 faces: model.topology.face_count,
                 topology: &topology,
                 parameters: &model.parameters,
@@ -4743,6 +4760,12 @@ fn run(o: &Options) -> Result<bool, Failure> {
         };
         let map = payload.as_object_mut().unwrap();
         insert_mass_json(map, mass);
+        if !angular_speeds_deg_per_s.is_empty() {
+            map.insert(
+                "angular_speeds_deg_per_s".into(),
+                json!(angular_speeds_deg_per_s),
+            );
+        }
         if let Some(procurement) = procurement {
             map.insert("procurement".into(), procurement);
         }
