@@ -261,7 +261,12 @@ impl Reader<'_> {
                         key.push('.');
                         let role = self.ident()?;
                         key.push_str(role);
-                        if role == "side" && self.take("(") {
+                        if self.take(".") {
+                            self.expect("sides")?;
+                            key.push_str(".sides");
+                            color_side_spans
+                                .insert((m.targeted_colors.len(), targets.len()), target_start);
+                        } else if role == "side" && self.take("(") {
                             let first = self.ident()?;
                             key.push('(');
                             key.push_str(first);

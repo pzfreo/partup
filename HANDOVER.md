@@ -2226,3 +2226,66 @@ code-only diff SHA-256
 Separate blind reviewer packets ready externally. No commit or integration.
 
 Round 2 both fresh independent exact model `gpt-6.3-astra` reviewers `/root/review_color_a2` and `/root/review_color_b2` returned PASS. A independently confirmed unique source-qualified side identity, source-only color semantics and absence of author-published face styles. B verified independently calculated face and geometry identity, RGB and rendered pixels, assembly use and malformed/ambiguous diagnostics, including the explicit STEP appearance omission warning. Round 1 both BLOCK on ambiguity and exact lexical index/qualified-name cases, corrected in R2 with original controls. Exact accepted isolated code and release above; all required Tier1 checks passed. No commits or integration before dual PASS.
+
+
+### Explicit mirror descendant side colors (isolated candidate)
+
+The 13 pinned publisher source blobs establish direct mirror/source child/side
+target spelling; the publisher STEP aggregate carries only solid styles.
+An original two-child disjoint box test reproduced the unsupported syntax
+before source changes. The candidate retains ordinary mirror face names
+and direct operand side provenance, validates the named direct child and
+surviving side group, and resolves the preview appearance explicitly.
+Original V2/V3 geometry and malformed target controls pass. Color
+inheritance and arbitrary nested paths remain unresolved. Tier 1 pending.
+
+Initial Tier 1 passed locked format, strict all-target Clippy, 111 library
+tests and seven affected integration suites (80 tests). Four original
+integration tests include explicit child metadata, located malformed and
+removed-child failures, cache recompilation, render change and strict
+STEP. The original non-XY preview control verifies exactly the four
+reflected side faces, their source-role identity and RGB, with no cap or
+sibling appearance. Frozen release SHA-256
+`c68edf751a3ad469cdb0ef429d5949c4a155394cc53c99a9bb017a1669bd2f8f`.
+Blind packet code diff SHA-256
+`0892256ab486e1baf326966290f69316786b75bd7642a967b5a9354f9c53abdd`.
+
+Targeted sweep gained 16 of 19 failing entries: 12 strictly verified
+parts and four assemblies with successful build, source and STEP info.
+The foot and its dependent leg and main assemblies reach the existing
+offset-swallowing-arc unsupported diagnostic. Five previews inspected.
+All 16 new rows retain located STEP appearance omission warnings.
+
+Publisher aggregate STEP blob `172bd51700c60efa09a5b7b41dea97a84910cc23`
+was split into unchanged exact native product graphs externally. The
+stand uses the main assembly drop override calculated from 8 degrees
+(2234.3044920319735 mm), the default finger segment is the lower ring
+finger (7 inches, inner 0), and left arm assembly uses the published
+18-degree elbow override. All 12 parts have equal solid and face counts,
+roundoff-scale bounds differences, and at most 1.6e-13 mm sampled surface
+deviation. All 12 feature analysis verdicts are unchanged; three raw
+diff flags reflect absolute volume differences of 0.00011–0.00020 mm³.
+Finger assembly diff is unchanged. Hand and arm have equal per-solid
+bounds and faces (49 and 66 solids), max sampled surface deviations
+below 3.6e-8 mm, and feature-recognition change flags. Display stand
+has identical occurrence transforms up to roundoff and equal per-solid
+bounds/faces, while the assembly diff flags 53.021916 mm deviation
+at the Ball socket. Isolated Ball socket source strict export is
+byte-identical between accepted and candidate binaries and has the
+same publisher diff flag. The latter three assembly diff flags remain
+recorded separately from the 13 matching part/finger geometries.
+No publisher face color witness and no compiler output used as language
+evidence. Raw 4,970-row sweep has 4,140 pass, 801 fail, 25 gone and four
+timeouts, +16 new passes and no exact telemetry drift. One prior pass
+and two prior failures timed out; sequential reconciliation ongoing.
+No commit or integration.
+
+The exact eligible sweep is now reconciled at the original 25-second
+limit: 4,141 pass, 803 fail, 25 gone, one unchanged timeout, +16 new
+passes, zero prior-pass regressions and zero exact telemetry drift.
+Sequential accepted/candidate checks restored the prior drop-ship plate
+pass and the prior humanoid/Dragonfly failure outcomes with identical
+diagnostics. Full locked default tests continue. Blind packets are ready
+for independent dual review.
+
+Both fresh independent exact model `gpt-6.3-astra` reviewers `/root/review_mirror_color_a1` and `/root/review_mirror_color_b1` returned PASS. A independently verified 19 pinned source rows, direct mirror operand identity and lack of author STEP face-color evidence. B independently verified seven original strict parts and two assemblies, source/reflected-child pixel colors, caps, explicit precedence and located malformed/indirect/missing targets, with the STEP appearance omission warning retained. Existing tangent-identical and merged coplanar whole-surviving face behavior documented separately. Full locked tests continuing; exact required Tier1 fully complete. Frozen release SHA c68edf751a3ad469cdb0ef429d5949c4a155394cc53c99a9bb017a1669bd2f8f and code-only diff SHA 0892256ab486e1baf326966290f69316786b75bd7642a967b5a9354f9c53abdd. Sixteen additional checks, 13 matching part/finger geometry comparisons with 3 assembly shape/recognition flags retained. Ready for separate isolated acceptance.

@@ -1616,7 +1616,17 @@ pub(crate) fn resolve_model_colors(model: &crate::Model, body: &Brep) -> Resolve
             continue;
         };
         for (target_idx, key) in targets.iter().enumerate() {
-            if let Some((feature, role)) = key.split_once('.') {
+            if let Some(feature) = key.strip_suffix(".sides").filter(|path| path.contains('.')) {
+                let target = crate::ir::FaceTarget::Named {
+                    feature: feature.to_owned(),
+                    role: "sides".to_owned(),
+                };
+                if let Ok(fids) = crate::step::select::resolve_face_set_for_render(body, &target) {
+                    for fid in fids {
+                        face_map.insert(fid, rgb);
+                    }
+                }
+            } else if let Some((feature, role)) = key.split_once('.') {
                 if let Some(labels) = model
                     .metadata
                     .color_side_labels
@@ -4967,6 +4977,38 @@ fn encode_rgb(width: usize, height: usize, pixels: &[[u8; 3]]) -> std::io::Resul
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mirror_descendant_color_selects_only_reflected_source_sides() {
+        for version in [2, 3] {
+            let source = format!(
+                r##"partdown {version} part "Distinct reflection colors" {{
+                sketch s on yz {{ p=rect(4,2,center:[6,3]) }}
+                primary=extrude(s, 3)
+                sketch t on yz {{ p=rect(5,2,center:[15,3]) }}
+                sibling=extrude(t, 2)
+                other=mirror(primary + sibling,across:xz)
+                color other.primary.sides "#ff0000"
+            }}"##
+            );
+            let part =
+                crate::compile(&crate::parse(&source).unwrap(), &Default::default()).unwrap();
+            let colors = super::resolve_model_colors(part.model(), part.solid());
+            assert_eq!(colors.face_colors.len(), 4);
+            for (id, rgb) in colors.face_colors {
+                assert_eq!(rgb, [1., 0., 0.]);
+                let face = part.solid().face(id);
+                assert!(
+                    face.names.iter().any(|n| n.feature == "other.primary"
+                        && !matches!(n.face.as_str(), "start" | "end"))
+                );
+                let bbox = springrep::measure::face_bbox(part.solid(), id);
+                assert!(bbox.max.y < 0.);
+                assert!(bbox.min.y >= -8. - 1e-8);
+            }
+            part.prepare_preview().unwrap();
+        }
+    }
+
     #[test]
     fn indexed_side_color_selects_only_original_right_face() {
         let source = r##"partdown 3 part "Side style" {

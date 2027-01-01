@@ -32,6 +32,7 @@ pub struct Part {
     pub metadata: crate::ir::Metadata,
     /// Unevaluated `com` declaration; resolved into `Model::metadata.center_of_mass_mm` during evaluation.
     pub center_of_mass: Option<Box<[Expr; 3]>>,
+    /// Source locations for indexed and direct mirror descendant side selectors.
     pub color_side_spans: std::collections::BTreeMap<(usize, usize), usize>,
     pub color_points: std::collections::BTreeMap<(usize, usize), [Expr; 3]>,
     pub frames: Vec<FrameDecl>,
