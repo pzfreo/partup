@@ -1170,3 +1170,7 @@ scope and fallback behavior.
 ### Three-coordinate formula returns (2027-01-01)
 
 Partdown 2 and 3 accept a formula body consisting of three coordinate expressions and positional calls in existing triple contexts, including explicit placement origins, world hole lists and sampled point grids. Each component uses the earlier captured numeric environment and caller-evaluated arguments, as with existing planar point formulas. The consuming feature enforces length or direction dimensions. A three-coordinate formula fails in planar-only coordinate contexts. General tuple expressions, vector arithmetic and new sewing forms remain unsupported. See [pinned source evidence](../PROVENANCE.md#three-coordinate-formula-returns-2027-01-01).
+
+### Angular plot bounds
+
+In Partdown 2 and the shared Partdown 3 evaluator, `plot` accepts ratio or angle bounds and retains that dimension in the sample variable, including when passed to a formula. Untyped bounds take the context of the other bound. Explicitly incompatible dimensions fail at the bound. Inclusive interpolation, count limits and ordering requirements depend on the existing planar, grid or sewn-rail consumer. V2 planar angular bounds are independently observed in the [pinned sources](../PROVENANCE.md#angle-valued-plot-bounds-2027-01-01); the other consumers reuse the same dimensional rule.

@@ -180,22 +180,21 @@ fn bind_special<'a>(
         }
         ExprKind::PlotGrid(axes, point) => {
             let [(row, outer), (column, inner)] = axes.as_ref();
-            fn stations(e: &[Expr; 3], env: &Env) -> Result<Vec<f64>> {
-                let a = scalar(&e[0], env)?;
-                let b = scalar(&e[1], env)?;
+            fn stations(e: &[Expr; 3], env: &Env) -> Result<Vec<Value>> {
+                let (a, b, kind) = plot_bounds(&e[0], &e[1], env)?;
                 let n = typed(&e[2], env, ParameterType::Count)? as usize;
                 if !(2..=8192).contains(&n) || a == b {
                     return Err(Error::model("invalid plot grid range"));
                 }
-                Ok((0..n)
-                    .map(|i| a + (b - a) * i as f64 / (n - 1) as f64)
-                    .collect())
+                (0..n)
+                    .map(|i| parameter(a + (b - a) * i as f64 / (n - 1) as f64, kind))
+                    .collect()
             }
             let values = stations(outer, env)?;
             let mut rows: Vec<Vec<[f64; 3]>> = Vec::new();
             let mut scope = env.clone();
             for v in &values {
-                scope.insert(row.clone(), parameter(*v, ParameterType::Ratio)?);
+                scope.insert(row.clone(), *v);
                 let columns = stations(inner, &scope)?;
                 if columns.len() * values.len() > 16384
                     || rows.first().is_some_and(|r| r.len() != columns.len())
@@ -205,7 +204,7 @@ fn bind_special<'a>(
                 let mut local = scope.clone();
                 let mut points = Vec::new();
                 for u in columns {
-                    local.insert(column.clone(), parameter(u, ParameterType::Ratio)?);
+                    local.insert(column.clone(), u);
                     points.push(xyz(point, &local)?);
                 }
                 rows.push(points);
@@ -2211,8 +2210,7 @@ fn history<'a, 'c>(
                         for (k, v) in params.iter().zip(args) {
                             local.insert(k.clone(), eval(v, env)?);
                         }
-                        let a = scalar(&range[0], &local)?;
-                        let b = scalar(&range[1], &local)?;
+                        let (a, b, kind) = plot_bounds(&range[0], &range[1], &local)?;
                         let n = typed(&range[2], &local, ParameterType::Count)? as usize;
                         if !(4..=512).contains(&n) || a >= b {
                             return Err(Error::model("invalid plot range"));
@@ -2220,7 +2218,7 @@ fn history<'a, 'c>(
                         (0..n)
                             .map(|i| {
                                 let t = a + (b - a) * i as f64 / (n - 1) as f64;
-                                local.insert(var.clone(), parameter(t, ParameterType::Ratio)?);
+                                local.insert(var.clone(), parameter(t, kind)?);
                                 xyz(point, &local)
                             })
                             .collect()

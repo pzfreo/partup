@@ -2569,15 +2569,13 @@ impl SketchEval<'_> {
             }
             Plot(var, range, point) => {
                 let [a, b, n] = range.as_ref();
-                let (a, b, n) = (scalar(a, self.env)?, scalar(b, self.env)?, self.count(n)?);
+                let (a, b, kind) = plot_bounds(a, b, self.env)?;
+                let n = self.count(n)?;
                 let mut local = self.env.clone();
                 for i in 0..n {
                     local.insert(
                         var.clone(),
-                        parameter(
-                            a + (b - a) * i as f64 / (n - 1).max(1) as f64,
-                            ParameterType::Ratio,
-                        )?,
+                        parameter(a + (b - a) * i as f64 / (n - 1).max(1) as f64, kind)?,
                     );
                     add(V::new(
                         length(&point[0], &local)?,
