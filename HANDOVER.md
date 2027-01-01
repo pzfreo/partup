@@ -1522,3 +1522,38 @@ missing-later-sibling diagnostic can precede a failed guard, and an ordinary
 duplicate local `let` can lack a byte span with or without a guard. Located
 alias collisions are preserved. All round 3 gates above passed. Exact release
 SHA-256 `0b15a68ce1b29fc7fa1dd84957abe0cbc09d5499d16ac82d60de543dfd459377`.
+
+### Scalar ceiling (isolated candidate)
+
+All three pinned publisher blobs and their applicable notices were reviewed.
+The screen STEP contains 39 predicted native plane azimuths, matching upward
+rounding of its positive dimensionless ratio. Original Partdown 2 and 3
+rectangle and invalid-input tests reproduced the missing function before
+implementation and pass after adding ceiling alongside the existing floor
+dispatch. Validation and independent review are pending.
+
+Formatting, strict locked Clippy, 108 library tests and 53 affected integration
+tests passed. The frozen release executable and blind review packets are in
+external `ceil-track-results`. Targeted implementation checks find one new
+passing part, with a strict verified STEP build, and three other inputs now
+reach separate diagnostics. The 4,970-row corpus sweep and publisher product
+comparison are external; the sweep journal is durable and final reconciliation
+is pending. Independent reviewers have not yet run.
+
+The final exact-row sweep against the accepted through-gear baseline completed
+with 4,018 pass, 926 fail, 25 gone and one known prior timeout. There is one
+new pass, zero regressions and zero exact geometry telemetry drift. The new
+screen part passes strict STEP verification and matches its native publisher
+product in solid count, face count and bounding box. The full diff reports
+unchanged, maximum surface deviation 2.27e−14 mm, volume delta −2.80e−10 mm³.
+The executable SHA-256 is
+`4ec8023d6674e60bb0f10e2065f193a499526b348ce61cfb3482fa72f51b8c0f`.
+The blind review code packet and executable hash were rechecked unchanged.
+
+Accepted after two fresh independent reviewers (`gpt-6.3-astra`),
+`/root/review_ceil_a1` PASS and `/root/review_ceil_b1` PASS. A confirmed the
+pinned source/STEP interpretation and the mathematical rule, with V2 support
+inferred from the shared evaluator. B exercised 22 novel valid probes, strict
+math checks, two assembly reports and 38 invalid spans across both versions
+and extreme scales. The frozen executable and final corpus results above
+are unchanged. Full locked workspace suite remains a shared Tier 2 gate.
