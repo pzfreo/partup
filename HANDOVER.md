@@ -1595,3 +1595,54 @@ spans including both versions, mirrored placements, scales and assembly use.
 The six new passes, zero regressions and zero geometry drift stand, with
 frozen release SHA-256
 `4aaedd3f8426ddb1c008097cdaab4f1f55ac0cfa23062fbc06f73f7d4e68dd02`.
+
+
+### Sampled material and void shell ownership (review pending)
+
+The prior rectangular CSG candidate remains rejected after both independent
+third-round precision blockers, archived externally and restored. This group
+starts from the accepted translation commit. Four original sampled sphere and
+cavity topology controls reproduced incorrect single-solid, zero-void counts.
+Extracted the existing raw STL indexed manifold/edge component stage and applied
+it to original sampled f64 indices; retained raw preprocessing, single-shell
+build and fallback behavior. A separate positive sheet is a solid, a negative
+sheet is an inward cavity attached to its containing positive shell. Sampled
+cavity topology and signed volume are explicitly checked. Four original
+pre-edit failures now pass, including STEP readback. An additional independent
+corner-only diagonal capsule reproduces the old nonmanifold surface on strict
+build; the indexed manifold check gives a located sampling-detail diagnostic.
+Corrected one old compiler paired-sphere count from one to two by the
+independent 6 mm air gap, and added STEP count. All previous volume, dimensions,
+gap and slab expectations/tolerances are retained. The broader sampling
+coverage and thin-cutter precision defects remain independent active repair
+work. A new original index-only tetrahedron pair reproduced a hidden point pinch at a shared geometric origin; cross-sheet vertex coincidence at the existing nominal tolerance is now diagnosed before distinct B-reps are built. The separated control retains both solids. Full Tier 1 and blinded independent review pending.
+
+
+The programme owner explicitly authorizes additional fresh independent
+review rounds beyond three when actionable defects remain. Every review
+still requires both exact fresh Astra reviewers to PASS, with all Tier 1
+gates and original test/provenance rules intact. Preserved rejected patches
+are available for active correction; no blocked revision is accepted.
+
+Accepted after fresh independent exact `gpt-6.3-astra` A and B PASS
+(`/root/review_mesh_a1`, `/root/review_mesh_b1`). A independently
+verified all 45 exact publisher source blobs and absence of STEP,
+oriented-sheet mathematics, old compiler count correction, independent
+test originality and existing tolerances. B independently checked eleven
+strict valid builds including nested material islands and voids, both
+versions, rotations, scales and assembly centroid, eight malformed
+controls and the raw STL positive and negative sheet cases. Continuous
+under-resolution and arbitrary triangle intersections are outside this
+sheet ownership group; the nominal cross-component guard checks coincident
+mesh vertices. Next active correction is station field coverage and
+certified combined sampling topology.
+
+Frozen final executable SHA-256
+`7bc991b91b9e886395b2854a801641eaea7d1414ce20f9f65c9aa956a85f825e`.
+Full eligible geometry sweep including prior baseline timeouts reconciled
+4,037 pass, 907 fail, 16 timeout, 25 gone; zero regressions/new passes.
+All 45 corrected prior-pass paths have exactly unchanged 514,154 oriented
+triangles, face counts, and four assembly placements. 39 of 41 changed
+parts passed optional strict builds; two heavy optional audits timed out
+and standard builds plus exact shape equivalence passed. No newly passing
+parts in this mathematical ownership repair.

@@ -2923,6 +2923,45 @@ fn mesh_solid_direct_outcome(facets: &[[[f64; 3]; 3]]) -> DirectMeshOutcome {
         );
     }
 
+    let components = match mesh_components(welded_pos.len(), &clean_tris) {
+        Ok(components) => components,
+        Err(message) => return DirectMeshOutcome::NeedsFallback(message),
+    };
+    // Fast path: single closed oriented 2-manifold sheet.
+    if components.len() == 1 {
+        let (vol, _, _) = mesh_component_stats(&welded_pos, &clean_tris, &components[0]);
+        if vol < -1e-12 {
+            return DirectMeshOutcome::Rejected("STL mesh component is turned inside out".into());
+        }
+        if vol <= 1e-12 {
+            return DirectMeshOutcome::Rejected("STL mesh component has near-zero volume".into());
+        }
+        let mut points = Vec::with_capacity(vert_count);
+        let mut triangles = Vec::with_capacity(facets.len());
+        for (i, facet) in facets.iter().enumerate() {
+            let base = (i * 3) as u32;
+            points.push(vector(facet[0]));
+            points.push(vector(facet[1]));
+            points.push(vector(facet[2]));
+            triangles.push([base, base + 1, base + 2]);
+        }
+        return match springrep::mesh::solid(&points, &triangles) {
+            Ok(b) => DirectMeshOutcome::Built(Box::new(b)),
+            Err(e) => DirectMeshOutcome::NeedsFallback(e.to_string()),
+        };
+    }
+
+    build_mesh_components(&welded_pos, &clean_tris, components, false)
+}
+
+// A closed indexed surface consists of edge-connected, consistently oriented
+// sheets. A disconnected fan at a vertex is not a manifold surface. The raw
+// STL converter supplies its welded indices; sampled surfaces supply their
+// existing indices directly.
+fn mesh_components(
+    vertex_count: usize,
+    clean_tris: &[[usize; 3]],
+) -> std::result::Result<Vec<Vec<usize>>, String> {
     #[derive(Clone, Copy)]
     struct EdgeSlot {
         t0: usize,
@@ -2974,7 +3013,7 @@ fn mesh_solid_direct_outcome(facets: &[[[f64; 3]; 3]]) -> DirectMeshOutcome {
         }
     }
     if open_edges > 0 || non_manifold_edges > 0 || inconsistent_edges > 0 {
-        return DirectMeshOutcome::NeedsFallback(format!(
+        return Err(format!(
             "STL mesh is not a closed oriented 2-manifold ({open_edges} open edge(s), {non_manifold_edges} non-manifold edge(s), {inconsistent_edges} inconsistently oriented edge(s))"
         ));
     }
@@ -2982,8 +3021,8 @@ fn mesh_solid_direct_outcome(facets: &[[[f64; 3]; 3]]) -> DirectMeshOutcome {
     // Verify each welded vertex has a single connected 1-ring triangle fan so
     // vertex-pinched shells (sharing a vertex but zero edges) are not silently split
     // into separate solids that hide `non_manifold_mesh_vertices`.
-    let mut vert_deg = vec![0usize; welded_pos.len()];
-    let mut seed_tri = vec![usize::MAX; welded_pos.len()];
+    let mut vert_deg = vec![0usize; vertex_count];
+    let mut seed_tri = vec![usize::MAX; vertex_count];
     for (ti, &[a, b, c]) in clean_tris.iter().enumerate() {
         for v in [a, b, c] {
             vert_deg[v] += 1;
@@ -3024,7 +3063,7 @@ fn mesh_solid_direct_outcome(facets: &[[[f64; 3]; 3]]) -> DirectMeshOutcome {
         }
     }
     if non_manifold_verts > 0 {
-        return DirectMeshOutcome::NeedsFallback(format!(
+        return Err(format!(
             "STL mesh has {non_manifold_verts} non-manifold vertex/vertices with >1 disconnected triangle fan"
         ));
     }
@@ -3058,49 +3097,41 @@ fn mesh_solid_direct_outcome(facets: &[[[f64; 3]; 3]]) -> DirectMeshOutcome {
         components.push(tris);
     }
 
-    let component_stats = |tris: &[usize]| -> (f64, Vec3, Vec3) {
-        let p_ref = welded_pos[clean_tris[tris[0]][0]];
-        let mut vol6 = 0.0_f64;
-        let mut bmin = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
-        let mut bmax = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for &ti in tris {
-            let [a, b, c] = clean_tris[ti];
-            let pa = welded_pos[a];
-            let pb = welded_pos[b];
-            let pc = welded_pos[c];
-            for p in [pa, pb, pc] {
-                bmin = Vec3::new(bmin.x.min(p.x), bmin.y.min(p.y), bmin.z.min(p.z));
-                bmax = Vec3::new(bmax.x.max(p.x), bmax.y.max(p.y), bmax.z.max(p.z));
-            }
-            vol6 += (pa - p_ref).dot((pb - p_ref).cross(pc - p_ref));
-        }
-        (vol6 / 6.0, bmin, bmax)
-    };
+    Ok(components)
+}
 
-    // Fast path: single closed oriented 2-manifold sheet.
-    if components.len() == 1 {
-        let (vol, _, _) = component_stats(&components[0]);
-        if vol < -1e-12 {
-            return DirectMeshOutcome::Rejected("STL mesh component is turned inside out".into());
+fn mesh_component_stats(
+    welded_pos: &[Vec3],
+    clean_tris: &[[usize; 3]],
+    tris: &[usize],
+) -> (f64, Vec3, Vec3) {
+    let p_ref = welded_pos[clean_tris[tris[0]][0]];
+    let mut vol6 = 0.0_f64;
+    let mut bmin = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let mut bmax = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for &ti in tris {
+        let [a, b, c] = clean_tris[ti];
+        let pa = welded_pos[a];
+        let pb = welded_pos[b];
+        let pc = welded_pos[c];
+        for p in [pa, pb, pc] {
+            bmin = Vec3::new(bmin.x.min(p.x), bmin.y.min(p.y), bmin.z.min(p.z));
+            bmax = Vec3::new(bmax.x.max(p.x), bmax.y.max(p.y), bmax.z.max(p.z));
         }
-        if vol <= 1e-12 {
-            return DirectMeshOutcome::Rejected("STL mesh component has near-zero volume".into());
-        }
-        let mut points = Vec::with_capacity(vert_count);
-        let mut triangles = Vec::with_capacity(facets.len());
-        for (i, facet) in facets.iter().enumerate() {
-            let base = (i * 3) as u32;
-            points.push(vector(facet[0]));
-            points.push(vector(facet[1]));
-            points.push(vector(facet[2]));
-            triangles.push([base, base + 1, base + 2]);
-        }
-        return match springrep::mesh::solid(&points, &triangles) {
-            Ok(b) => DirectMeshOutcome::Built(Box::new(b)),
-            Err(e) => DirectMeshOutcome::NeedsFallback(e.to_string()),
-        };
+        vol6 += (pa - p_ref).dot((pb - p_ref).cross(pc - p_ref));
     }
+    (vol6 / 6.0, bmin, bmax)
+}
 
+// Preserve the established raw STL recovery and volume tolerance. For a
+// compiler-generated sampled surface, a cavity must attach as a distinct
+// enclosed shell and retain its signed volume.
+fn build_mesh_components(
+    welded_pos: &[Vec3],
+    clean_tris: &[[usize; 3]],
+    components: Vec<Vec<usize>>,
+    sampled: bool,
+) -> DirectMeshOutcome {
     // Multi-component path: separate exterior solids (V > 0) and interior void cavities (V < 0).
     struct CompInfo {
         tris: Vec<usize>,
@@ -3111,8 +3142,12 @@ fn mesh_solid_direct_outcome(facets: &[[[f64; 3]; 3]]) -> DirectMeshOutcome {
     let mut outers: Vec<CompInfo> = Vec::new();
     let mut voids: Vec<CompInfo> = Vec::new();
     for tris in components {
-        let (vol, bmin, bmax) = component_stats(&tris);
-        if vol.abs() <= 1e-12 {
+        let (vol, bmin, bmax) = mesh_component_stats(welded_pos, clean_tris, &tris);
+        if if sampled {
+            !vol.is_finite() || vol == 0.
+        } else {
+            vol.abs() <= 1e-12
+        } {
             return DirectMeshOutcome::Rejected("STL mesh component has near-zero volume".into());
         }
         let info = CompInfo {
@@ -3131,6 +3166,14 @@ fn mesh_solid_direct_outcome(facets: &[[[f64; 3]; 3]]) -> DirectMeshOutcome {
         return DirectMeshOutcome::Rejected("STL mesh component is turned inside out".into());
     }
 
+    let outer_count = outers.len();
+    let void_count = voids.len();
+    let signed_volume = outers.iter().chain(&voids).map(|c| c.vol).sum::<f64>();
+    let absolute_volume = outers
+        .iter()
+        .chain(&voids)
+        .map(|c| c.vol.abs())
+        .sum::<f64>();
     // Sort exteriors smallest-volume first so each void attaches to its tightest enclosing body.
     outers.sort_by(|a, b| a.vol.total_cmp(&b.vol));
 
@@ -3142,7 +3185,7 @@ fn mesh_solid_direct_outcome(facets: &[[[f64; 3]; 3]]) -> DirectMeshOutcome {
     }
     let mut built_outers: Vec<BuiltOuter> = Vec::with_capacity(outers.len());
     for outer in &outers {
-        match build_component_mesh_solid(&welded_pos, &outer.tris, &clean_tris, false) {
+        match build_component_mesh_solid(welded_pos, &outer.tris, clean_tris, false) {
             Ok(brep) => built_outers.push(BuiltOuter {
                 brep,
                 bmin: outer.bmin,
@@ -3166,7 +3209,7 @@ fn mesh_solid_direct_outcome(facets: &[[[f64; 3]; 3]]) -> DirectMeshOutcome {
     for void_comp in &voids {
         let void_abs_vol = void_comp.vol.abs();
         let void_brep =
-            match build_component_mesh_solid(&welded_pos, &void_comp.tris, &clean_tris, true) {
+            match build_component_mesh_solid(welded_pos, &void_comp.tris, clean_tris, true) {
                 Ok(b) => b,
                 Err(e) => return DirectMeshOutcome::NeedsFallback(e.to_string()),
             };
@@ -3183,7 +3226,18 @@ fn mesh_solid_direct_outcome(facets: &[[[f64; 3]; 3]]) -> DirectMeshOutcome {
                 Ok(diff) => {
                     let vol_after = measure::volume(&diff);
                     let removed = vol_before - vol_after;
-                    if (removed - void_abs_vol).abs() <= 1e-2 * void_abs_vol.max(1e-3) {
+                    let valid = if sampled {
+                        let before = crate::audit::topology_of(&outer.brep);
+                        let after = crate::audit::topology_of(&diff);
+                        let tolerance = 1e-8 * void_abs_vol + 128. * f64::EPSILON * vol_before;
+                        (removed - void_abs_vol).abs() <= tolerance
+                            && after.solids == before.solids
+                            && after.shells == before.shells + 1
+                            && after.voids == before.voids + 1
+                    } else {
+                        (removed - void_abs_vol).abs() <= 1e-2 * void_abs_vol.max(1e-3)
+                    };
+                    if valid {
                         outer.brep = diff;
                         outer.vol = vol_after;
                         attached = true;
@@ -3217,7 +3271,102 @@ fn mesh_solid_direct_outcome(facets: &[[[f64; 3]; 3]]) -> DirectMeshOutcome {
             issues[0]
         ));
     }
+    if sampled {
+        let topology = crate::audit::topology_of(&combined);
+        if topology.solids != outer_count
+            || topology.voids != void_count
+            || topology.shells != outer_count + void_count
+            || (measure::volume(&combined) - signed_volume).abs() > 1e-8 * absolute_volume
+        {
+            return DirectMeshOutcome::Rejected(
+                "sampled mesh lost a material or void shell".into(),
+            );
+        }
+    }
     DirectMeshOutcome::Built(Box::new(combined))
+}
+
+// The original whole-mesh builder welds coincident coordinates at LINEAR.
+// Distinct component indices must not conceal a physical point pinch when
+// those sheets are now constructed in separate B-reps.
+fn sampled_components_touch(
+    points: &[Vec3],
+    triangles: &[[usize; 3]],
+    components: &[Vec<usize>],
+) -> bool {
+    use std::collections::HashMap;
+    let mut owners = vec![usize::MAX; points.len()];
+    for (owner, component) in components.iter().enumerate() {
+        for &face in component {
+            for index in triangles[face] {
+                owners[index] = owner;
+            }
+        }
+    }
+    let tolerance = springrep::tol::LINEAR;
+    let cell = |value: f64| (value / tolerance).floor() as i64;
+    let mut cells = HashMap::<[i64; 3], Vec<usize>>::new();
+    for (index, (&point, &owner)) in points.iter().zip(&owners).enumerate() {
+        if owner == usize::MAX {
+            continue;
+        }
+        let key = [cell(point.x), cell(point.y), cell(point.z)];
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let (Some(x), Some(y), Some(z)) = (
+                        key[0].checked_add(dx),
+                        key[1].checked_add(dy),
+                        key[2].checked_add(dz),
+                    ) else {
+                        continue;
+                    };
+                    if cells.get(&[x, y, z]).is_some_and(|indices| {
+                        indices.iter().any(|&other| {
+                            owners[other] != owner && (point - points[other]).norm() <= tolerance
+                        })
+                    }) {
+                        return true;
+                    }
+                }
+            }
+        }
+        cells.entry(key).or_default().push(index);
+    }
+    false
+}
+
+fn sampled_mesh_solid(points: &[Vec3], triangles: &[[u32; 3]]) -> StepResult<Brep> {
+    let indexed: Vec<_> = triangles.iter().map(|t| t.map(|i| i as usize)).collect();
+    if indexed.is_empty() {
+        return Err("sampled sculpt mesh has no boundary triangles".into());
+    }
+    let mut components = mesh_components(points.len(), &indexed).map_err(|message| {
+        StepError::from(format!(
+            "unresolved sampled boundary at this sampling detail: {}",
+            message.replace("STL mesh", "sampled sculpt mesh")
+        ))
+    })?;
+    if components.len() == 1 {
+        // Preserve the original indexed single-shell conversion.
+        return Ok(springrep::mesh::solid(points, triangles)?);
+    }
+    if sampled_components_touch(points, &indexed, &components) {
+        return Err(
+            "unresolved contact between sampled boundary sheets at this sampling detail".into(),
+        );
+    }
+    // Preserve face order within each sampled component rather than using
+    // breadth-first traversal order.
+    for component in &mut components {
+        component.sort_unstable();
+    }
+    match build_mesh_components(points, &indexed, components, true) {
+        DirectMeshOutcome::Built(brep) => Ok(*brep),
+        DirectMeshOutcome::Rejected(message) | DirectMeshOutcome::NeedsFallback(message) => {
+            Err(message.replace("STL", "sampled sculpt mesh").into())
+        }
+    }
 }
 
 fn mesh_solid_direct(facets: &[[[f64; 3]; 3]]) -> StepResult<Brep> {
@@ -5638,5 +5787,45 @@ mod rail_tests {
             (hull.max.z - hull.min.z) < 4.0,
             "trimmed spherical cap hull blew up to full sphere: {hull:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod sampled_mesh_tests {
+    use super::{Vec3, sampled_mesh_solid};
+
+    #[test]
+    fn separate_indices_cannot_hide_a_geometrically_pinched_boundary() {
+        let points = [
+            Vec3::ZERO,
+            Vec3::X,
+            Vec3::Y,
+            Vec3::Z,
+            Vec3::ZERO,
+            -Vec3::X,
+            -Vec3::Y,
+            -Vec3::Z,
+        ];
+        // Two outward tetrahedra in opposite octants. Their independent
+        // vertex indices refer to the same physical origin, a point-only
+        // material contact with two disconnected surface fans.
+        let faces = [
+            [0, 2, 1],
+            [0, 1, 3],
+            [0, 3, 2],
+            [1, 2, 3],
+            [4, 5, 6],
+            [4, 7, 5],
+            [4, 6, 7],
+            [5, 7, 6],
+        ];
+        assert!(sampled_mesh_solid(&points, &faces).is_err());
+        // A translation gives a true positive separation and two solids.
+        let mut separated = points;
+        for p in &mut separated[4..] {
+            *p -= Vec3::X * 0.1;
+        }
+        let solid = sampled_mesh_solid(&separated, &faces).unwrap();
+        assert_eq!(solid.solid_ids().count(), 2);
     }
 }
