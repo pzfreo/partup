@@ -162,7 +162,9 @@ pub(super) fn resolve_brush(
     }
     *budget -= 1;
     let b = match item {
-        SculptItem::Cut(..) => return Err(Error::model("cuts require the outer sculpt list")),
+        SculptItem::Cut(..) | SculptItem::SharpCut(..) => {
+            return Err(Error::model("cuts require the outer sculpt list"));
+        }
         SculptItem::Slab(slab) => {
             let g = slab_geometry(slab, env, formulas, svg_files)?;
             return Ok(crate::ir::Brush {

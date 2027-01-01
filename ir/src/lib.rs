@@ -250,6 +250,7 @@ pub enum SculptOp {
         blend: f64,
     },
     Cut(Vec<BoxTool>, f64),
+    SharpCut(Brush),
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct BrushSlab {

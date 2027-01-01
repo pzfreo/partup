@@ -455,6 +455,7 @@ fn sculpt_item_has_import(item: &crate::ast::SculptItem) -> bool {
             .iter()
             .any(|(_, p)| profile_has_import(p)),
         SculptItem::Group(items, _, _, _) => items.iter().any(sculpt_item_has_import),
+        SculptItem::SharpCut(item, _) => sculpt_item_has_import(item),
         _ => false,
     }
 }

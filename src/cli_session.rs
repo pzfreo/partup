@@ -4302,6 +4302,7 @@ fn collect_sculpt_imports(item: &partup::ast::SculptItem, out: &mut BTreeSet<(St
                 collect_sculpt_imports(sub, out);
             }
         }
+        SculptItem::SharpCut(item, _) => collect_sculpt_imports(item, out),
         _ => {}
     }
 }

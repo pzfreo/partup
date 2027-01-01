@@ -1564,6 +1564,13 @@ fn parse_tracking_declarations(
                             let Some(detail) = detail else {
                                 return Err(r.error("missing sculpt detail"));
                             };
+                            if blend.is_none()
+                                && brushes
+                                    .iter()
+                                    .any(|item| matches!(item, SculptItem::SharpCut(_, None)))
+                            {
+                                return Err(r.error("omitted single-brush cut blend requires an explicit zero sculpt blend"));
+                            }
                             let blend = blend.unwrap_or_else(|| Expr {
                                 span: r.offset()..r.offset(),
                                 kind: ExprKind::Number(0.),

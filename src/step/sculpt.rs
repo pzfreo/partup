@@ -3,6 +3,7 @@
 use super::*;
 use crate::ir::{BoxTool, Plane, SculptOp};
 use springrep::profile::region::Region;
+mod sharp_cut;
 mod spline_region;
 
 enum SculptShape {
@@ -862,26 +863,69 @@ impl Grid {
     }
 }
 pub(super) fn sample(m: &Model) -> StepResult<Brep> {
+    sample_with_detail(m, None)
+}
+
+fn sample_with_detail(m: &Model, retry_detail: Option<(f64, u8)>) -> StepResult<Brep> {
+    let retry_count = retry_detail.map_or(0, |(_, count)| count);
+    let has_sharp = matches!(&m.first.motion, Motion::Limbs(ops, _, _) if ops.iter().any(|op| matches!(op, SculptOp::SharpCut(_))));
     if m.hole.is_some() {
         return Err("unsupported sampled hole".into());
     }
     let mut additions = BTreeMap::new();
     let mut grid = match &m.first.motion {
         Motion::Limbs(ops, h, round) => {
+            let requested = retry_detail.map_or(*h, |(detail, _)| detail).min(*h);
+            let seed_preview = if has_sharp {
+                round
+                    .map(|r| {
+                        SlabField::new(
+                            &m.first.section,
+                            m.first.plane,
+                            m.first.height,
+                            r,
+                            0.,
+                            requested,
+                        )
+                    })
+                    .transpose()?
+            } else {
+                None
+            };
+            let sharp_stock = if ops.iter().all(|op| matches!(op, SculptOp::SharpCut(_))) {
+                seed_preview.as_ref().and_then(sharp_cut::rectangular_stock)
+            } else {
+                None
+            };
+            let detail = if has_sharp {
+                sharp_cut::sampling_detail(ops, requested, seed_preview.as_ref(), sharp_stock)?
+            } else {
+                requested
+            };
             let mut a = [f64::INFINITY; 3];
             let mut c = [f64::NEG_INFINITY; 3];
             let seed = round
-                .map(|r| SlabField::new(&m.first.section, m.first.plane, m.first.height, r, 0., *h))
+                .map(|r| {
+                    SlabField::new(
+                        &m.first.section,
+                        m.first.plane,
+                        m.first.height,
+                        r,
+                        0.,
+                        detail,
+                    )
+                })
                 .transpose()?;
             if let Some(s) = &seed {
                 s.extend(&mut a, &mut c);
             }
             let mut slabs = Vec::new();
             let mut brushes = Vec::new();
+            let mut cutters = Vec::new();
             for op in ops {
                 match op {
                     SculptOp::Paint(b) => {
-                        let prepared = Prepared::new(b, *h)?;
+                        let prepared = Prepared::new(b, detail)?;
                         let (l, u) = bounds(&prepared);
                         brushes.push(prepared);
                         for k in 0..3 {
@@ -896,11 +940,13 @@ pub(super) fn sample(m: &Model) -> StepResult<Brep> {
                         radius,
                         blend,
                     } => {
-                        let slab = SlabField::new(section, *plane, *height, *radius, *blend, *h)?;
+                        let slab =
+                            SlabField::new(section, *plane, *height, *radius, *blend, detail)?;
                         slab.extend(&mut a, &mut c);
                         slabs.push(slab);
                     }
                     SculptOp::Cut(..) => {}
+                    SculptOp::SharpCut(b) => cutters.push(Prepared::new(b, detail)?),
                     _ => return Err("unsupported sculpt operation".into()),
                 }
             }
@@ -913,7 +959,7 @@ pub(super) fn sample(m: &Model) -> StepResult<Brep> {
                     && f.support.is_none()
                 {
                     let mut field =
-                        SlabField::new(&f.section, f.plane, f.height.abs(), 0., 0., *h)?;
+                        SlabField::new(&f.section, f.plane, f.height.abs(), 0., 0., detail)?;
                     field.middle = f.plane.world([0., 0.], f.base + f.height / 2.)[field.axes[2]];
                     field.extend(&mut a, &mut c);
                     additions.insert(i, field);
@@ -935,22 +981,64 @@ pub(super) fn sample(m: &Model) -> StepResult<Brep> {
                     _ => {}
                 }
             }
-            let mut grid = Grid::new(a, c, *h)?;
+            let mut grid = Grid::new(a, c, detail)?;
+            let mut active = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
             if let Some(s) = seed {
+                if has_sharp {
+                    s.extend(&mut active.0, &mut active.1);
+                }
                 s.paint(&mut grid)?;
             }
             let mut fields = slabs.into_iter();
             let mut brushes = brushes.into_iter();
+            let mut cutters = cutters.into_iter();
+            let mut prior_cuts = Vec::new();
+            let stock_sphere = sharp_cut::stock_sphere(ops, round.is_some());
             for op in ops {
                 match op {
                     SculptOp::Paint(_) => {
-                        grid.paint(&brushes.next().ok_or("missing brush field")?, max_blend)?
+                        let brush = brushes.next().ok_or("missing brush field")?;
+                        if has_sharp {
+                            sharp_cut::extend_material(
+                                &mut active,
+                                bounds(&brush),
+                                sharp_cut::brush_blend_bound(brush.source),
+                            );
+                            prior_cuts.clear();
+                        }
+                        grid.paint(&brush, max_blend)?;
                     }
-                    SculptOp::Slab { .. } => fields
-                        .next()
-                        .ok_or("missing slab field")?
-                        .paint(&mut grid)?,
+                    SculptOp::Slab { .. } => {
+                        let slab = fields.next().ok_or("missing slab field")?;
+                        if has_sharp {
+                            let mut range = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+                            slab.extend(&mut range.0, &mut range.1);
+                            sharp_cut::extend_material(&mut active, range, slab.blend);
+                            prior_cuts.clear();
+                        }
+                        slab.paint(&mut grid)?;
+                    }
                     SculptOp::Cut(tools, blend) => grid.subtract_boxes(tools, *blend),
+                    SculptOp::SharpCut(b) => {
+                        let cutter = cutters.next().ok_or("missing sharp cut field")?;
+                        if !sharp_cut::disjoint_sphere(stock_sphere, b)
+                            && !prior_cuts
+                                .iter()
+                                .any(|&previous| sharp_cut::dominated(previous, b))
+                        {
+                            if let Err(err) = grid.subtract_sharp(&cutter, max_blend, active) {
+                                if retry_count < 2 {
+                                    return sample_with_detail(
+                                        m,
+                                        Some((detail / 2., retry_count + 1)),
+                                    )
+                                    .or(Err(err));
+                                }
+                                return Err(err);
+                            }
+                            prior_cuts.push(b);
+                        }
+                    }
                     _ => return Err("unsupported sculpt operation".into()),
                 }
             }
@@ -970,7 +1058,15 @@ pub(super) fn sample(m: &Model) -> StepResult<Brep> {
         *v = v.clamp(-grid.h * 2., grid.h * 2.);
     }
     grid.resolve_saddles();
-    surface(grid.lo, grid.size, grid.h, grid.v, true)
+    let spacing = grid.h;
+    let result = surface(grid.lo, grid.size, spacing, grid.v, true);
+    if result.is_err() && has_sharp && retry_count < 2 {
+        // Up to two bounded finer retries are confined to the new explicit sharp
+        // cutting path. If it cannot be represented, retain the located
+        // original failure rather than exporting an unresolved boundary.
+        return sample_with_detail(m, Some((spacing / 2., retry_count + 1))).or(result);
+    }
+    result
 }
 
 /// Reconstruct a closed B-rep solid from raw triangle facets via voxel
