@@ -364,8 +364,11 @@ pub struct SweepFeature {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct DrillPattern {
-    /// Interior world point selecting a single cap fragment before drilling.
+    /// Interior world point selecting the cap or plane before drilling.
     pub witness: Option<[f64; 3]>,
+    /// An unqualified feature or floor witness may select coplanar fragments
+    /// owned by that same feature. Named directional witnesses select one face.
+    pub coplanar_witness: bool,
     /// Explicit entry plane for local centres, otherwise use the named cap.
     pub placement: Option<Frame>,
     pub name: String,

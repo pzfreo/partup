@@ -2394,7 +2394,12 @@ pub fn parse(source: &str) -> Result<Part> {
                         } else {
                             String::new()
                         };
-                        let witness = if matches!(
+                        let witness = if role == "near" {
+                            r.expect("(")?;
+                            let point = r.triple()?;
+                            r.expect(")")?;
+                            Some(point)
+                        } else if matches!(
                             role.as_str(),
                             "top"
                                 | "bottom"
@@ -2404,6 +2409,7 @@ pub fn parse(source: &str) -> Result<Part> {
                                 | "left"
                                 | "front"
                                 | "back"
+                                | "floor"
                         ) && r.take(".")
                         {
                             r.expect("near")?;

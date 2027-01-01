@@ -1339,3 +1339,17 @@ Clippy and the full locked test suite passed. The publisher comparisons verify
 placements on 57 newly passing assemblies. Six have unchanged full-shape diffs;
 51 retain full-shape differences for later investigation. Keep these separate
 from compiler check passes.
+
+### Direct planar hole witnesses (review accepted)
+
+Original failing tests established direct feature and blind linear floor `near`
+parsing. Their witness selects an entry plane on the current stock; all pattern
+centres must lie on coplanar, same-normal faces owned by the selected feature or
+cut floor. Named directional witnesses keep their existing one-fragment rule.
+Five publisher STEP files contain ten matching product shapes. R107a and
+PROVENANCE record the observed semantics and limits. New original fixtures
+check independent volumes, bboxes, principal face coordinates, STEP readback
+and located invalid-input diagnostics. Both fresh independent Astra reviewers
+passed. All seven newly passing source parts with publisher STEP matches,
+including the appropriate reflected variants, compare unchanged. A separately
+reproduced tangent-hole Boolean topology defect remains in the kernel queue.

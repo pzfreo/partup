@@ -2564,7 +2564,7 @@ fn history<'a, 'c>(
                             return Ok(());
                         }
                         (support.feature.clone(), Plane::Xy, 0., true, Some(frame))
-                    } else if needs_topology_support(support, &features) {
+                    } else if support.role == "near" || needs_topology_support(support, &features) {
                         let (key, plane, w, top) = support_position(
                             support,
                             first.as_ref(),
@@ -2636,6 +2636,8 @@ fn history<'a, 'c>(
                     }
                     following.push(Operation::Drill(DrillPattern {
                         witness: witness_pt,
+                        coplanar_witness: witness.is_some()
+                            && matches!(support.role.as_str(), "near" | "floor"),
                         name: name.clone(),
                         support: key,
                         plane,
@@ -4216,6 +4218,7 @@ fn resolve(
                     }
                     following.push(Operation::Drill(DrillPattern {
                         witness: None,
+                        coplanar_witness: false,
                         name: hole.name.clone(),
                         support: key,
                         plane,
