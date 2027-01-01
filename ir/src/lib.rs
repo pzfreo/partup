@@ -712,6 +712,8 @@ pub struct SizeFit {
     pub name: String,
     pub feature: String,
     pub role: String,
+    /// Optional interior surface witness in world millimetres.
+    pub witness: Option<[f64; 3]>,
     pub class: String,
     pub diameter: f64,
     pub internal: bool,
@@ -730,6 +732,8 @@ pub struct SizeDeviation {
     pub name: String,
     pub feature: String,
     pub role: String,
+    /// Optional interior surface witness in world millimetres.
+    pub witness: Option<[f64; 3]>,
     pub diameter: f64,
     pub plus: f64,
     pub minus: f64,

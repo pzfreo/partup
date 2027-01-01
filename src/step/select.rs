@@ -839,3 +839,85 @@ pub(super) fn require_stops(b: &Brep, selected: &BTreeSet<EdgeId>, fillet: bool)
     }
     Ok(())
 }
+
+/// Resolve an interior, feature-scoped size witness against the final stock.
+pub(crate) fn size_witness(
+    solid: &Brep,
+    name: &str,
+    feature: &str,
+    role: &str,
+    point: [f64; 3],
+) -> crate::Result<(FaceId, f64, bool)> {
+    let target = FaceTarget::Near {
+        feature: feature.to_owned(),
+        point,
+    };
+    let id = resolve_face_id(solid, name, &target, "")?;
+    if role != "near" && !matching_named_faces(solid, feature, role).any(|f| f == id) {
+        return Err(Error::model(format!(
+            "{name}: selected face does not match {feature}.{role}"
+        )));
+    }
+    let face = solid.face(id);
+    let Surface::Cylinder(c) = &face.surface else {
+        return Err(Error::model(format!(
+            "{name}: size witness requires a cylindrical face"
+        )));
+    };
+    Ok((id, 2. * c.radius, face.reversed))
+}
+
+pub(crate) fn size_cylinder_faces<'a>(
+    solid: &'a Brep,
+    feature: &'a str,
+    diameter: f64,
+    internal: bool,
+) -> impl Iterator<Item = FaceId> + 'a {
+    solid.face_ids().filter(move |&id| {
+        let face = solid.face(id);
+        face.names.iter().any(|n| n.feature == feature && !matches!(n.face.as_str(), "start" | "end"))
+            && matches!(&face.surface, Surface::Cylinder(c) if (2. * c.radius - diameter).abs() <= 1e-6 && face.reversed == internal)
+    })
+}
+
+/// All surviving named wall fragments of a straight circular subtraction must
+/// still lie on the original cutter cylinder. A later edit may have changed
+/// their shape, radius or axis, making a single unqualified dimension ambiguous.
+pub(crate) fn straight_size_wall_group(
+    solid: &Brep,
+    name: &str,
+    feature: &str,
+    role: &str,
+    diameter: f64,
+    axis: [[f64; 3]; 2],
+) -> crate::Result<()> {
+    let origin = vector(axis[0]);
+    let direction = (vector(axis[1]) - origin)
+        .unit()
+        .ok_or_else(|| Error::model("invalid size cutter axis"))?;
+    let mut faces = matching_named_faces(solid, feature, role).peekable();
+    if faces.peek().is_none() {
+        return Err(Error::model(format!(
+            "{name}: no surviving cylindrical face for {feature}.{role}"
+        )));
+    }
+    for id in faces {
+        let face = solid.face(id);
+        let Surface::Cylinder(c) = &face.surface else {
+            return Err(Error::model(format!(
+                "{name}: size wall group contains a noncylindrical face"
+            )));
+        };
+        let displacement = c.frame.origin - origin;
+        if !face.reversed
+            || (2. * c.radius - diameter).abs() > 1e-6
+            || direction.cross(c.frame.z).norm() > 1e-9
+            || direction.cross(displacement).norm() > 1e-6
+        {
+            return Err(Error::model(format!(
+                "{name}: size wall group must share one internal cylinder"
+            )));
+        }
+    }
+    Ok(())
+}

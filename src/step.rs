@@ -5463,7 +5463,12 @@ pub(crate) fn export_ap242_from(
 ) -> crate::Result<String> {
     #[cfg(feature = "ap242")]
     {
-        crate::ap242::convert(model, spring_step_from(model, body, false)?, policy)
+        let tagged = crate::ap242::tagged_size_body(model, body)?;
+        crate::ap242::convert(
+            model,
+            spring_step_from(model, tagged.as_ref().unwrap_or(body), false)?,
+            policy,
+        )
     }
     #[cfg(not(feature = "ap242"))]
     {

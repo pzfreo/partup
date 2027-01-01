@@ -586,6 +586,7 @@ pub struct Hole {
 pub struct Requirement {
     pub name: String,
     pub target: FaceRef,
+    pub witness: Option<Box<[Expr; 3]>>,
     pub kind: RequirementKind,
 }
 #[derive(Debug, PartialEq)]

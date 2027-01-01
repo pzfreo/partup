@@ -4074,10 +4074,10 @@ fn resolve(
     };
     let mut through = None;
     let mut single_bores = BTreeMap::<String, f64>::new();
-    let mut sweep_counts = BTreeMap::<&str, usize>::new();
+    let mut sweep_counts = BTreeMap::<String, usize>::new();
     for op in &following {
         if let Operation::Sweep(s) = op {
-            *sweep_counts.entry(s.feature.as_str()).or_default() += 1;
+            *sweep_counts.entry(s.feature.clone()).or_default() += 1;
         }
     }
     for op in &following {
@@ -4246,6 +4246,25 @@ fn resolve(
         }
     }
     let hole_name = through.as_ref().map(|h| &h.name);
+    let mut size_bores = single_bores.clone();
+    let mut straight_size_axes = BTreeMap::new();
+    for op in &following {
+        if let Operation::Sweep(s) = op
+            && s.op == Boolean::Cut
+            && sweep_counts.get(s.feature.as_str()) == Some(&1)
+            && let Motion::Tube {
+                points,
+                spline: false,
+                bend: None,
+                bore: None,
+            } = &s.motion
+            && points.len() == 2
+            && let Some(diameter) = single_circle_diameter(&s.section)
+        {
+            size_bores.insert(s.feature.clone(), diameter);
+            straight_size_axes.insert(s.feature.clone(), [points[0], points[1]]);
+        }
+    }
     let mut pmi = Requirements::default();
     let mut datum_spans = Vec::new();
     let mut fit_spans = Vec::new();
@@ -4253,6 +4272,7 @@ fn resolve(
     let mut flatness_spans = Vec::new();
     let mut position_span = None;
     let mut req_names = std::collections::BTreeSet::new();
+    let mut witnessed_sizes = Vec::new();
     for (req_idx, req) in part.requirements.iter().enumerate() {
         let req_span = part.requirement_spans.get(req_idx).copied();
         (|| -> Result<()> {
@@ -4260,6 +4280,10 @@ fn resolve(
                 return Err(Error::model(format!("duplicate requirement {}", req.name)));
             }
             let face = &req.target;
+            if let Some(point) = &req.witness {
+                witnessed_sizes.push((req, xyz(point, &env)?, req_span));
+                return Ok(());
+            }
             let resolve_cap = |kind_label: &str| -> Result<Cap> {
                 match face.role.as_str() {
                     "top" => Ok(Cap::Top),
@@ -4313,7 +4337,7 @@ fn resolve(
                                 .any(|d| d.feature == face.feature && d.internal == internal)
                     };
                     if matches!(face.role.as_str(), "wall" | "walls")
-                        && let Some(&diameter) = single_bores.get(&face.feature)
+                        && let Some(&diameter) = size_bores.get(&face.feature)
                     {
                         if has_dup_size(true) {
                             return Err(Error::model(format!(
@@ -4337,6 +4361,7 @@ fn resolve(
                             name: req.name.clone(),
                             feature: face.feature.clone(),
                             role: face.role.clone(),
+                            witness: None,
                             class: class.clone(),
                             diameter,
                             internal: true,
@@ -4361,6 +4386,7 @@ fn resolve(
                             name: req.name.clone(),
                             feature: face.feature.clone(),
                             role: face.role.clone(),
+                            witness: None,
                             class: class.clone(),
                             diameter,
                             internal: false,
@@ -4397,7 +4423,7 @@ fn resolve(
                                 .any(|d| d.feature == face.feature && d.internal == internal)
                     };
                     if matches!(face.role.as_str(), "wall" | "walls")
-                        && let Some(&diameter) = single_bores.get(&face.feature)
+                        && let Some(&diameter) = size_bores.get(&face.feature)
                     {
                         if has_dup_size(true) {
                             return Err(Error::model(format!(
@@ -4409,6 +4435,7 @@ fn resolve(
                             name: req.name.clone(),
                             feature: face.feature.clone(),
                             role: face.role.clone(),
+                            witness: None,
                             diameter,
                             plus: plus_mm,
                             minus: minus_mm,
@@ -4428,6 +4455,7 @@ fn resolve(
                             name: req.name.clone(),
                             feature: face.feature.clone(),
                             role: face.role.clone(),
+                            witness: None,
                             diameter,
                             plus: plus_mm,
                             minus: minus_mm,
@@ -4717,6 +4745,17 @@ fn resolve(
         }
     }
     for (fit, &span) in model.pmi.fits.iter().zip(&fit_spans) {
+        if let Some(&axis) = straight_size_axes.get(&fit.feature) {
+            crate::step::select::straight_size_wall_group(
+                &solid,
+                &fit.name,
+                &fit.feature,
+                &fit.role,
+                fit.diameter,
+                axis,
+            )
+            .map_err(|e| e.with_byte_opt(span))?;
+        }
         if !crate::step::has_surviving_cylinder(&solid, &fit.feature, fit.diameter, fit.internal) {
             return Err(Error::model(format!(
                 "{}: no surviving cylindrical face for {}.{}",
@@ -4726,6 +4765,17 @@ fn resolve(
         }
     }
     for (dev, &span) in model.pmi.size_deviations.iter().zip(&dev_spans) {
+        if let Some(&axis) = straight_size_axes.get(&dev.feature) {
+            crate::step::select::straight_size_wall_group(
+                &solid,
+                &dev.name,
+                &dev.feature,
+                &dev.role,
+                dev.diameter,
+                axis,
+            )
+            .map_err(|e| e.with_byte_opt(span))?;
+        }
         if !crate::step::has_surviving_cylinder(&solid, &dev.feature, dev.diameter, dev.internal) {
             return Err(Error::model(format!(
                 "{}: no surviving cylindrical face for {}.{}",
@@ -4733,6 +4783,63 @@ fn resolve(
             ))
             .with_byte_opt(span));
         }
+    }
+    let mut seen_size_faces = BTreeSet::new();
+    if !witnessed_sizes.is_empty() {
+        for (feature, diameter, internal) in model
+            .pmi
+            .fits
+            .iter()
+            .map(|f| (f.feature.as_str(), f.diameter, f.internal))
+            .chain(
+                model
+                    .pmi
+                    .size_deviations
+                    .iter()
+                    .map(|d| (d.feature.as_str(), d.diameter, d.internal)),
+            )
+        {
+            seen_size_faces.extend(crate::step::select::size_cylinder_faces(
+                &solid, feature, diameter, internal,
+            ));
+        }
+    }
+    for (req, point, span) in witnessed_sizes {
+        (|| -> Result<()> {
+            let feature = &req.target.feature;
+            let role = &req.target.role;
+            let (id, diameter, internal) = crate::step::select::size_witness(&solid, &req.name, feature, role, point)?;
+            if !seen_size_faces.insert(id) {
+                return Err(Error::model(format!("{}: duplicate size fit on {}.{}", req.name, feature, role)));
+            }
+            match &req.kind {
+                RequirementKind::Fit(class) => {
+                    let Some(hole_class) = parse_iso286_fit(class) else {
+                        return Err(Error::model(format!("{}: unsupported ISO 286 fit class {class:?}", req.name)));
+                    };
+                    if hole_class != internal {
+                        return Err(Error::model(format!("{}: fit class {class:?} has wrong case for selected cylindrical face", req.name)));
+                    }
+                    model.pmi.fits.push(SizeFit {
+                        name: req.name.clone(), feature: feature.clone(), role: role.clone(), witness: Some(point),
+                        class: class.clone(), diameter, internal,
+                    });
+                }
+                RequirementKind::PlusMinus { plus, minus } => {
+                    let plus = length(plus, &env)?;
+                    let minus = length(minus, &env)?;
+                    if !plus.is_finite() || !minus.is_finite() || plus < 0. || minus < 0. || plus + minus <= 0. {
+                        return Err(Error::model(format!("{}: plus/minus size tolerance requires non-negative plus and minus with positive band", req.name)));
+                    }
+                    model.pmi.size_deviations.push(SizeDeviation {
+                        name: req.name.clone(), feature: feature.clone(), role: role.clone(), witness: Some(point),
+                        diameter, internal, plus, minus,
+                    });
+                }
+                _ => return Err(Error::model("unsupported size witness requirement")),
+            }
+            Ok(())
+        })().map_err(|e| e.with_byte_opt(span))?;
     }
     for (flat, &span) in model.pmi.flatness.iter().zip(&flatness_spans) {
         let role = match flat.cap {
