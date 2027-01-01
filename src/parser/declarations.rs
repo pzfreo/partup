@@ -346,6 +346,14 @@ impl Reader<'_> {
         self.expect("]")?;
         Ok(entries)
     }
+    pub(super) fn unindexed_triple(&mut self) -> Result<Box<[Expr; 3]>> {
+        let point = self.triple()?;
+        self.skip();
+        if self.rest.starts_with('[') {
+            return Err(self.error("expected unindexed triple"));
+        }
+        Ok(point)
+    }
     pub(super) fn triple(&mut self) -> Result<Box<[Expr; 3]>> {
         self.skip();
         if !self.rest.starts_with('[') {

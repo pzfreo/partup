@@ -1088,8 +1088,7 @@ physical dimension, with compatibility checked across the list as for scalar
 literal-list selection. Initializers evaluate all entries before exposing the
 list binding. Gram and kilogram suffixes in mass expressions retain the legacy
 whitespace and line-comment handling. Existing numeric coordinate access
-retains its interpretation. This rule covers scalar lists only; nested dynamically indexed
-point lists and vector arithmetic are separate unsupported cases. Non-mass,
+retains its interpretation. The later list-selection extension below also covers selected coordinate rows. Non-mass,
 non-finite, nonpositive or malformed mass expressions return located errors.
 
 See the [pinned publisher evidence and limits](../PROVENANCE.md#calculated-mass-and-scalar-list-selections-2027-01-01).
@@ -1120,3 +1119,7 @@ non-scalar members and ambiguous indexed component overrides are
 unsupported. Pathless pose inspection has no sibling file context.
 See the 18 pinned source pairs in PROVENANCE.md; no publisher STEP pairing
 is claimed for this lexical rule.
+
+## Dynamic and nested list selection
+
+Partdown 2 and 3 accept count expressions in named scalar-list indices. A coordinate component can contain its own scalar-list selection. In Partdown 3, a literal list of scalar rows may select a row for a binding, a declared point list may select a point or a point component, and explicit planar placement alternatives may have different lengths. A sibling scalar-list alias preserves the selected import instance’s evaluated components. Negative, fractional, dimensioned and out-of-range indices fail. Signed zero is the first index. Literal list alternatives evaluate atomically and must have compatible dimensions in corresponding components. Named dynamic point selection uses the same dimensional checks. Newly supported explicit planar placement alternatives validate each choice before selecting a pattern; the existing named-pattern choice resolves only the selected pattern. Ordinary comments and whitespace can separate any collection expression from its index. Imported namespace collisions fail with a located duplicate-binding diagnostic. The existing literal coordinate access convention remains available. Vector arithmetic and arbitrary vector-valued formula results remain outside this subset. See the [pinned source evidence](../PROVENANCE.md#dynamic-and-nested-list-selection-2027-01-01).

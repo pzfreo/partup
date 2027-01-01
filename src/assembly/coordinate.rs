@@ -438,7 +438,9 @@ fn transform_has_import(tr: &crate::ast::Transform) -> bool {
     use crate::ast::Transform;
     match tr {
         Transform::Spread { field, .. } => profile_has_import(field),
-        Transform::Choice(list, _) => list.iter().any(transform_has_import),
+        Transform::Choice(list, _) | Transform::LiteralChoice(list, _) => {
+            list.iter().any(transform_has_import)
+        }
         Transform::Mirrored(inner, _) => transform_has_import(inner),
         _ => false,
     }
@@ -463,6 +465,7 @@ fn expr_has_import(expr: &crate::ast::Expr) -> bool {
         ExprKind::Formula(_, p) => profile_has_import(p),
         ExprKind::Pattern(tr) => transform_has_import(tr),
         ExprKind::Function(_, inner) => expr_has_import(inner),
+        ExprKind::IndexComponent(_, index, axis) => expr_has_import(index) || expr_has_import(axis),
         ExprKind::Negate(inner) | ExprKind::Index(_, inner) => expr_has_import(inner),
         ExprKind::List(items) | ExprKind::Call(_, items) => items.iter().any(expr_has_import),
         ExprKind::Select(items, idx) => items.iter().any(expr_has_import) || expr_has_import(idx),
