@@ -2426,3 +2426,26 @@ Both fresh independent exact model `gpt-6.3-astra` reviewers `/root/review_ring_
 ### Explicit additive mirror operand lists — review acceptance
 
 Both fresh independent exact model `gpt-6.3-astra` reviewers `/root/review_mirror_list_a1` and `/root/review_mirror_list_b1` returned PASS. A independently verified both Apache-licensed pinned source roots and additive list/reflective geometry. B independently derived and verified twenty novel strict parts and two assemblies and 32 malformed inputs, comparing the existing additive sum syntax and documenting unchanged prior tangent limitations. Four additional permitted public checks pass required build/readback, source-only, no publisher STEP. Exact frozen binary SHA bf4190691bb0930378a076e31d520096c555d5cff8deb60fe00cee885f76cb0c. Ready for isolated acceptance and combined gates.
+
+### Angular plot bounds (isolated checkpoint)
+
+The original both-version cardinal-station formula/repeat test reproduced
+`expected Ratio` with explicit angular bounds before source edits. The test
+now passes strict STEP readback, volume and bounding box, with an incompatible
+length control. Shared numeric bound selection preserves ratio and angle
+sample dimensions across planar patterns, nested grids and sewn formula
+plots, keeping each path's count and interpolation rules. More original
+controls, provenance and Tier 1 gates remain pending. No commit.
+
+Three both-version original groups now pass strict STEP validation: four
+cardinal formula-driven repeat stations, nested angular axes on a rectangular
+sheet (byte-identical to the legacy ratio grid), and a triangular sewn
+through-hole. Mismatched length bounds and angular counts fail. Pinned
+publisher source blobs independently checked against both cited revisions.
+Docs and README updated. Locked fmt and all-target strict Clippy passed;
+lib, targeted integration suites and release build are running. Exact
+eligible sweep runner prepared from vector integrated baseline identities.
+
+Final exact eligible sweep resumed from the durable journal by coordinator and completed 4,970 rows: 4,148 pass, 796 fail, one unchanged timeout, 25 gone; zero gains, prior-pass regressions or exact measured drift. Three source locator rows advance beyond the originally unsupported ratio-only plotting construct: Cycloidal disc now diagnoses a smooth endpoint needing line/arc neighbour, Eclipse rim and its containing assembly diagnose incompatible dimensions within the subsequent rim-radius formula. The latter involves contextual dimensional arithmetic and is not established by the plot-bound evidence. No new matched public designs; independently evidenced narrow plot prerequisite with original strict controls only. Complete affected test suite resumed and passed. Frozen release SHA 6ac75f6f248fee72d4ce2f28d6f36fcf32c911c32764eb22fe7b019d7833b289. Source-only; no exact publisher geometry counterpart available. Fresh independent review pending.
+
+Both fresh independent exact model `gpt-6.3-astra` reviewers `/root/review_angle_plot_a1` and `/root/review_angle_plot_b1` returned PASS. A independently verified the precise inclusive V2 angular ranges and source-based sampling math. B independently derived and strictly verified 24 original geometry/readback cases and 24 invalid controls, including original ratio paths and unchanged old null-span ratio diagnostics. Exact code/test diff SHA 6ced870d2aaeca412d48a130a064488170be86aa48118d798ed21186701ce320. Accepted prerequisite has no additional public check passes yet; the three independently evidenced source locator rows advance to distinct downstream spline smooth endpoint or mixed-dimension arithmetic diagnostics. Ready for separate isolated acceptance and combined gates.

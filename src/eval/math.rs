@@ -714,6 +714,26 @@ pub(super) fn declared_mass(e: &Expr, env: &Env) -> Result<f64> {
 pub(super) fn length(e: &Expr, env: &Env) -> Result<f64> {
     typed(e, env, ParameterType::Length)
 }
+// Plot parameters are either ratios or angles. Bare bounds acquire the
+// other bound's context; explicitly incompatible quantities remain errors.
+pub(super) fn plot_bounds(a: &Expr, b: &Expr, env: &Env) -> Result<(f64, f64, ParameterType)> {
+    let start = eval(a, env)?;
+    let end = eval(b, env)?;
+    let kind = if start.dim == Some(ANGLE) || end.dim == Some(ANGLE) {
+        ParameterType::Angle
+    } else {
+        ParameterType::Ratio
+    };
+    Ok((
+        start
+            .for_kind(kind)
+            .map_err(|err| err.with_byte(a.span.start))?,
+        end.for_kind(kind)
+            .map_err(|err| err.with_byte(b.span.start))?,
+        kind,
+    ))
+}
+
 pub(super) fn scalar(e: &Expr, env: &Env) -> Result<f64> {
     typed(e, env, ParameterType::Ratio)
 }
