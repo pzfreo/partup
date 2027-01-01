@@ -4,6 +4,7 @@
 pub enum ParameterType {
     Length,
     Angle,
+    AngularSpeed,
     Count,
     Ratio,
     Mass,
@@ -15,6 +16,7 @@ impl ParameterType {
         match self {
             Self::Length => "Length",
             Self::Angle => "Angle",
+            Self::AngularSpeed => "AngularSpeed",
             Self::Count => "Count",
             Self::Ratio => "Ratio",
             Self::Mass => "Mass",
@@ -40,6 +42,8 @@ pub struct CircularTrack {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Metadata {
     pub tracks: std::collections::BTreeMap<String, CircularTrack>,
+    /// Named scalar angular-rate bindings in degrees per second.
+    pub angular_speeds_deg_per_s: std::collections::BTreeMap<String, f64>,
     /// Direct text profiles indexed by sketch and profile, with their face and literal.
     pub lettering: std::collections::BTreeMap<String, (String, String)>,
     /// Declared internal thread by feature. The solid contains the pilot only.

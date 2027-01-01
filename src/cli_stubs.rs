@@ -200,6 +200,11 @@ fn format_param_decl(version: LanguageVersion, name: &str, p: &MergedParam) -> S
         (LanguageVersion::V2, ParameterType::Angle) => {
             format!("  param {name}: angle = {val} deg")
         }
+        (_, ParameterType::AngularSpeed) => {
+            // A canonical numeric default is unambiguous even when a generated
+            // parameter named s is earlier in the stub. Preserve rate precision.
+            format!("  param {name}: angular_speed = {}", p.value)
+        }
         (LanguageVersion::V3, ParameterType::Mass) => format!("  param {name} = {val} g"),
         (LanguageVersion::V2, ParameterType::Mass) => format!("  param {name}: mass = {val} g"),
         (LanguageVersion::V3, ParameterType::Volume) => format!("  param {name} = {val} mm3"),
