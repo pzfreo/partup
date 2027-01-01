@@ -2041,11 +2041,19 @@ fn parse_tracking_declarations(
                     }
                     "spin" | "repeat" | "mirror" => {
                         let mut inputs = vec![];
+                        let list = op == "mirror" && r.take("[");
                         loop {
-                            inputs.push(r.ident()?.to_owned());
-                            if !r.take("+") {
+                            let input = r.ident()?.to_owned();
+                            if list && inputs.contains(&input) {
+                                return Err(r.error("duplicate mirror list operand"));
+                            }
+                            inputs.push(input);
+                            if !r.take(if list { "," } else { "+" }) {
                                 break;
                             }
+                        }
+                        if list {
+                            r.expect("]")?;
                         }
                         if op != "mirror" {
                             r.expect(",")?;
@@ -2136,6 +2144,7 @@ fn parse_tracking_declarations(
                                 name,
                                 inputs,
                                 plane,
+                                list,
                             });
                         }
                     }

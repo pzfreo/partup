@@ -503,6 +503,7 @@ pub enum Statement {
         name: String,
         inputs: Vec<String>,
         plane: crate::ir::Plane,
+        list: bool,
     },
     FaceOffset {
         name: String,
