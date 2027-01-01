@@ -2879,7 +2879,9 @@ impl SketchEval<'_> {
                 ellipse_biarc_region(center, [self.positive(w)? / 2., self.positive(h)? / 2.])
             }
             Profile::Plot { .. } => Err(Error::model("plot requires sew")),
-            Profile::Point(_) => Err(Error::model("point formula needs a vertex context")),
+            Profile::Point(_) | Profile::WorldPoint(_) => {
+                Err(Error::model("point formula needs a vertex context"))
+            }
             Profile::Offset(p, d) => offset(child(p)?, length(d, self.env)?),
             Profile::Round(p, r) => {
                 let radius = self.positive(r)?;

@@ -2312,3 +2312,47 @@ Both fresh independent exact model `gpt-6.3-astra` reviewers `/root/review_audit
 ### Qualified imported planar placement declarations — review acceptance
 
 Both fresh independent exact model `gpt-6.3-astra` reviewers `/root/review_qualified_placement_a4` and `/root/review_qualified_placement_b4` returned PASS on round 4. A verified eleven independently pinned consumer/provider pairs and five parameter-matched publisher STEP products, including declaration-only supported scope. B derived and strictly verified six original parts and an assembly in both versions, exercised dimension, malformed, alias and forward-reference cases. Existing cycle null-span diagnostic and legacy header alias allowance are unchanged follow-ups. A passed each previous round, while B's concrete declaration-only validation or scalar-only visibility blocks were reproduced independently and corrected before final fresh review. Owner explicitly authorized continued fixable review rounds. The existing calculated-mass test changes the prior parse-error expectation to parse success for newly supported qualified point placement; all sibling-import mass and malformed-member assertions are retained. Exact code/test diff SHA 4a5104850fdb6d19873c360429e734857022a23b51682140d325ff20add0aa9c and frozen binary SHA a1098d172ffb3b816eb5d99a3dc70bf1a2656b40685c2a643dc5bfb35082a2ac. Five additional checks, all strict and matched publisher geometry unchanged. Ready for isolated acceptance and combined gates.
+
+
+### Three-coordinate formula returns (isolated candidate)
+
+Original V2/V3 controls fail on the third coordinate before editing and now pass strict STEP volume/bounds for drilled plates and non-XY placed prisms. Three-coordinate formula bodies reuse the existing point component function evaluation and caller/capture semantics. Located malformed arity/dimension checks and sampled grid equivalence pass. Source-only evidence is pinned for five publisher designs. Aggregate STEP identity does not yet establish exact parameter correspondence. Tier 1 pending.
+
+Checkpoint: locked formatting, strict all-target Clippy and 113 library tests
+passed. Four original groups pass in both language versions; initial two
+actual pre-edit Cargo controls failed at the tuple declaration. Affected
+integration suites and release build are continuing in the external
+vector-formula-track-results directory. Exact eligible sweep is queued
+behind the frozen executable and uses the same 190 exclusions and 4,970
+rows as audit-wall-performance-track-results/sweep-reconciled.json. No
+commit or push. Strict builds, publisher comparisons and review remain pending.
+
+Frozen release SHA-256 `8b35b2739a97d0cd464f27542758b1294ce6fc0a6d72f3a1f44514b38d3960ea`.
+Affected integration suites passed. All five root source blobs independently
+verified at pinned commits. Targeted seven entries yield two gains (left
+housing and left drive assembly); both strict build/readback verification
+passed. The exact 4,970-row sweep is running in session 87647 with
+resumable JSONL journal; reached 1,000 entries. Publisher aggregate blob
+`4600a81fb0de149b21862ec35b7305c4de6cebba` at the pinned humanoid revision;
+variant isolation and preview inspection pending. No commit.
+
+Final exact eligible sweep agrees with base row identities and unchanged timeout:
+4,143 pass, 801 fail, 25 gone, one timeout; +2, zero prior-pass regressions,
+zero exact telemetry drift. No timeout reconciliation needed. Both new corpus
+entries passed required builds, and all three publisher comparisons passed
+build/readback. Parameter correspondence independently established through
+pinned assembly occurrence paths and overrides. Default housing exactly
+matches publisher native product #51934 by `diff unchanged`: one solid,
+165 faces, 0.0000162 mm³ volume delta and 3.01e-8 mm sampled deviation.
+Pitch/abduct native variants #199006/#199356 each have equal 83 solids,
+volume difference below 2.3e-5 mm³, bbox differences below 5.6e-10 mm,
+and maximum deviation 3.5e-8 mm. Both assembly comparisons retain `changed`
+feature-recognition/face-count flags (seven fewer faces), so only the
+housing counts as fully matching. Housing and both assembly previews
+inspected. All artifacts and blind packets are external. Frozen release
+SHA `8b35b2739a97d0cd464f27542758b1294ce6fc0a6d72f3a1f44514b38d3960ea`;
+code-only diff SHA `bb84ddc8a698d825a107b59bfd79cd6765ec8b1f5c4011727e0b130d5aaa2439`.
+Full locked default suite continuing. Ready for fresh independent dual
+review. No commit or push.
+
+Both fresh independent exact model `gpt-6.3-astra` reviewers `/root/review_vector_formula_a1` and `/root/review_vector_formula_b1` returned PASS. A verified five pinned source blobs and four independently evaluated formula hole centers against the native default housing cylinders. Documented source/publisher pairing now lists all four calls and exact verified default variant. B strictly verified seven independent original parts and an assembly, twelve invalid/version controls, and literal-versus-formula equivalence for pre-existing tangent/overlap behavior. Exact reviewed code unchanged. Two corpus check gains, one full publisher housing match and two assembly face-partition flags retained. Ready for sequential isolated acceptance.

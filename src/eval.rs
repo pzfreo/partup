@@ -243,10 +243,13 @@ fn bind_special<'a>(
             }
         }
         ExprKind::Formula(args, body) => {
-            if let Profile::Point(p) = body.as_ref() {
-                for (axis, e) in ["x", "y"].iter().zip(p) {
-                    env.define(&format!("{name}.{axis}"), args, e);
-                }
+            let components = match body.as_ref() {
+                Profile::Point(p) => p.as_slice(),
+                Profile::WorldPoint(p) => p.as_slice(),
+                _ => &[],
+            };
+            for (axis, e) in ["x", "y", "z"].iter().zip(components) {
+                env.define(&format!("{name}.{axis}"), args, e);
             }
             special
                 .formulas

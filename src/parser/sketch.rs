@@ -56,21 +56,10 @@ impl Reader<'_> {
             let start = self.offset();
             let mut name = self.ident()?.to_string();
             if self.formulas.contains_key(&name) && self.take("(") {
-                let mut args = vec![];
-                if !self.take(")") {
-                    loop {
-                        args.push(self.expr()?);
-                        if !self.take(",") {
-                            break;
-                        }
-                    }
-                    self.expect(")")?;
+                if self.world_formulas.contains(&name) {
+                    return Err(self.error("expected two-coordinate point formula"));
                 }
-                let args = std::sync::Arc::new(args);
-                return Ok(Box::new(["x", "y"].map(|axis| Expr {
-                    span: start..self.offset(),
-                    kind: ExprKind::PointComponent(format!("{name}.{axis}"), args.clone()),
-                })));
+                return self.point_formula_components(&name, start, ["x", "y"]);
             }
             if self.take(".") {
                 name.push('.');
