@@ -9,8 +9,21 @@ impl Reader<'_> {
         self.expect(":")
     }
     pub(super) fn coord(&mut self) -> R<Coord> {
-        // Split an indexed list of points into two scalar selections with
-        // the same index. The expression parser bounds depth and list size.
+        // A coordinate pair may itself contain scalar list selections.
+        if let Some(pair) = self.try_parse(|r| {
+            r.expect("[")?;
+            let x = r.expr()?;
+            r.expect(",")?;
+            let y = r.expr()?;
+            r.expect("]")?;
+            r.skip();
+            if r.rest.starts_with('[') {
+                return Err(r.error("expected coordinate pair"));
+            }
+            Ok(Box::new([x, y]))
+        }) {
+            return Ok(pair);
+        }
         let saved = self.rest;
         let nested = self.take("[") && self.take("[");
         self.rest = saved;
@@ -64,12 +77,25 @@ impl Reader<'_> {
                 name.push_str(self.ident()?);
             }
             if self.take("[") {
-                let n = self.number()?;
-                if n.fract() != 0. || n > 1023. {
-                    return Err(self.error("invalid point index"));
-                }
+                let index = self.expr()?;
                 self.expect("]")?;
-                name.push_str(&format!(".{n}"));
+                if let ExprKind::Number(n) = index.kind {
+                    if n.fract() != 0. || n > 1023. {
+                        return Err(self.error("invalid point index"));
+                    }
+                    name.push_str(&format!(".{n}"));
+                } else {
+                    let span = start..self.offset();
+                    let index = std::sync::Arc::new(index);
+                    return Ok(Box::new([0., 1.].map(|axis| Expr {
+                        span: span.clone(),
+                        kind: ExprKind::IndexedCoordinate(
+                            name.clone(),
+                            index.clone(),
+                            axis as usize,
+                        ),
+                    })));
+                }
             }
             Ok(Box::new(["x", "y"].map(|axis| Expr {
                 span: start..self.offset(),
@@ -237,6 +263,27 @@ impl Reader<'_> {
     pub(super) fn placements(&mut self) -> R<Transform> {
         self.skip();
         let mark = self.snapshot();
+        if let Some(choice) = self.try_parse(|r| {
+            r.expect("[")?;
+            r.skip();
+            if !r.rest.starts_with('[') {
+                return Err(r.error("expected literal placement alternatives"));
+            }
+            let mut choices = vec![r.positions_item()?];
+            while r.take(",") {
+                if choices.len() >= 128 {
+                    return Err(r.error("pattern choice limit"));
+                }
+                choices.push(r.positions_item()?);
+            }
+            r.expect("]")?;
+            r.expect("[")?;
+            let index = r.expr()?;
+            r.expect("]")?;
+            Ok(Transform::LiteralChoice(choices, index))
+        }) {
+            return Ok(choice);
+        }
         if self.take("[") {
             self.skip();
             if !self.rest.starts_with('[') {

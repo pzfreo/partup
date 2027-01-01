@@ -51,14 +51,125 @@ fn ensure_binding_available(name: &str, env: &Env, special: &Special<'_>) -> Res
     Ok(())
 }
 
+fn collection_selection(expr: &Expr, env: &Env) -> bool {
+    match &expr.kind {
+        ExprKind::Reference(source) => {
+            !env.contains_key(source) && env.contains_key(&format!("{source}.$0"))
+        }
+        ExprKind::Index(source, _) => env.contains_key(&format!("{source}.0.x")),
+        ExprKind::Select(items, _) => items.iter().all(|item| {
+            matches!(
+                item.kind,
+                ExprKind::Pair(_) | ExprKind::Triple(_) | ExprKind::List(_)
+            )
+        }),
+        _ => false,
+    }
+}
+
 fn bind_special<'a>(
     name: &str,
     expr: &'a Expr,
     env: &mut Env,
     special: &mut Special<'a>,
 ) -> Result<bool> {
-    ensure_binding_available(name, env, special)?;
+    ensure_binding_available(name, env, special).map_err(|err| err.with_byte(expr.span.start))?;
     match &expr.kind {
+        ExprKind::Reference(source)
+            if !env.contains_key(source) && env.contains_key(&format!("{source}.$0")) =>
+        {
+            let target_prefix = format!("{name}.");
+            if env.values.keys().any(|key| key.starts_with(&target_prefix)) {
+                return Err(
+                    Error::model(format!("duplicate binding {name}")).with_byte(expr.span.start)
+                );
+            }
+            let prefix = format!("{source}.");
+            let values: Vec<_> = env
+                .values
+                .iter()
+                .filter_map(|(key, value)| {
+                    key.strip_prefix(&prefix)
+                        .map(|suffix| (format!("{name}.{suffix}"), *value))
+                })
+                .collect();
+            env.values.extend(values);
+        }
+        ExprKind::Select(items, index)
+            if items.iter().all(|item| {
+                matches!(
+                    item.kind,
+                    ExprKind::Pair(_) | ExprKind::Triple(_) | ExprKind::List(_)
+                )
+            }) =>
+        {
+            let i = typed(index, env, ParameterType::Count)?;
+            if i < 0. || i >= items.len() as f64 {
+                return Err(Error::model("index outside list").with_byte(expr.span.start));
+            }
+            let rows = items
+                .iter()
+                .map(|item| {
+                    let row: &[Expr] = match &item.kind {
+                        ExprKind::Pair(pair) => pair.as_slice(),
+                        ExprKind::Triple(triple) => triple.as_slice(),
+                        ExprKind::List(list) => list.as_slice(),
+                        _ => unreachable!(),
+                    };
+                    row.iter()
+                        .map(|component| eval(component, env))
+                        .collect::<Result<Vec<_>>>()
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let mut selected = rows[i as usize].clone();
+            let mut dimensions = Vec::new();
+            for row in &rows {
+                for (component, value) in row.iter().enumerate() {
+                    if let Some(previous) = dimensions.get_mut(component) {
+                        merge_selection_dimension(previous, *value, expr.span.start)?;
+                    } else {
+                        dimensions.push(*value);
+                    }
+                }
+            }
+            for (value, other) in selected.iter_mut().zip(dimensions) {
+                if rows.len() > 1 {
+                    merge_selection_dimension(value, other, expr.span.start)?;
+                }
+            }
+            for (j, value) in selected.into_iter().enumerate() {
+                let axis = match j {
+                    0 => "x".into(),
+                    1 => "y".into(),
+                    2 => "z".into(),
+                    _ => j.to_string(),
+                };
+                env.insert(format!("{name}.{axis}"), value);
+                env.insert(format!("{name}.${j}"), value);
+            }
+        }
+        ExprKind::Index(source, index) if env.contains_key(&format!("{source}.0.x")) => {
+            let i = typed(index, env, ParameterType::Count)?;
+            if i < 0. {
+                return Err(Error::model("index outside list").with_byte(expr.span.start));
+            }
+            let mut values = vec![];
+            for axis in ["x", "y", "z"] {
+                if env.contains_key(&format!("{source}.{}.{axis}", i as usize)) {
+                    values.push((
+                        axis,
+                        selected_point_component(env, source, i as usize, axis, expr.span.start)?,
+                    ));
+                }
+            }
+            if values.is_empty() {
+                return Err(Error::model("index outside list").with_byte(expr.span.start));
+            }
+            for (j, (axis, value)) in values.into_iter().enumerate() {
+                env.insert(format!("{name}.{axis}"), value);
+                env.insert(format!("{name}.${j}"), value);
+            }
+        }
         ExprKind::Function(params, body) => env.define(name, params, body),
         ExprKind::WorldPoints(pts) => {
             let values = pts
@@ -155,9 +266,13 @@ fn bind_special<'a>(
             }
         }
         ExprKind::Points(pts) => {
-            for (i, p) in pts.iter().enumerate() {
-                for (axis, e) in ["x", "y"].iter().zip(p.iter()) {
-                    env.insert(format!("{name}.{i}.{axis}"), eval(e, env)?);
+            let values = pts
+                .iter()
+                .map(|p| Ok([eval(&p[0], env)?, eval(&p[1], env)?]))
+                .collect::<Result<Vec<_>>>()?;
+            for (i, p) in values.into_iter().enumerate() {
+                for (axis, value) in ["x", "y"].iter().zip(p) {
+                    env.insert(format!("{name}.{i}.{axis}"), value);
                 }
             }
         }
@@ -298,7 +413,10 @@ fn bindings_with_guards<'a>(
             env.mass_g = Some(declared_mass(&b.value, &env)?);
             continue;
         }
-        if ordered_scope && imports[..count].iter().any(|import| import.alias == b.name) {
+        let collection_binding = collection_selection(&b.value, &env);
+        if (ordered_scope || collection_binding)
+            && imports[..count].iter().any(|import| import.alias == b.name)
+        {
             return Err(
                 Error::model(format!("duplicate binding {}", b.name)).with_byte(b.value.span.start)
             );
@@ -2561,7 +2679,7 @@ fn history<'a, 'c>(
                     );
                 }
                 Statement::Let(id, expr) => {
-                    if edge_bindings.contains_key(id) || imported_alias(id) {
+                    if edge_bindings.contains_key(id) || imported_alias(id) || (collection_selection(expr, env) && part.imports.iter().any(|import| &import.alias == id)) {
                         return Err(Error::model(format!("duplicate binding {id}")).with_byte(expr.span.start));
                     }
                     if !bind_special(id, expr, env, &mut special)? {

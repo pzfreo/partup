@@ -2526,6 +2526,20 @@ impl SketchEval<'_> {
             Ok(())
         };
         match t {
+            LiteralChoice(items, i) => {
+                let index = typed(i, self.env, ParameterType::Count)?;
+                if index < 0. || index >= items.len() as f64 {
+                    return Err(Error::model("invalid pattern index").with_byte(i.span.start));
+                }
+                let mut selected = Vec::new();
+                for (j, item) in items.iter().enumerate() {
+                    let points = self.positions_at(item, depth + 1)?;
+                    if j == index as usize {
+                        selected = points;
+                    }
+                }
+                return Ok(selected);
+            }
             Choice(items, i) => {
                 let index = typed(i, self.env, ParameterType::Count)?;
                 if index < 0. {

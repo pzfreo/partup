@@ -238,6 +238,7 @@ pub enum ArcSpec {
 #[derive(Debug, PartialEq)]
 pub enum Transform {
     Choice(Vec<Transform>, Expr),
+    LiteralChoice(Vec<Transform>, Expr),
     World(Vec<[Expr; 3]>),
     Named(String),
     Move(Coord),
@@ -597,6 +598,8 @@ pub enum ExprKind {
     Call(String, Vec<Expr>),
     Select(Vec<Expr>, std::sync::Arc<Expr>),
     Index(String, Box<Expr>),
+    IndexComponent(String, Box<Expr>, Box<Expr>),
+    IndexedCoordinate(String, std::sync::Arc<Expr>, usize),
     Pair(Box<[Expr; 2]>),
     Reference(String),
     Negate(Box<Expr>),

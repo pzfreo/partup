@@ -39,7 +39,12 @@ impl InBinding {
 
     fn accepts(self, expr: &Expr) -> bool {
         match (self, &leading_expr(expr).kind) {
-            (Self::Value, ExprKind::Reference(name)) => name == "in" || name.starts_with("in."),
+            (
+                Self::Value,
+                ExprKind::Reference(name)
+                | ExprKind::Index(name, _)
+                | ExprKind::IndexComponent(name, _, _),
+            ) => name == "in" || name.starts_with("in."),
             (Self::Function(arity), ExprKind::Call(name, args)) => {
                 name == "in" && args.len() == arity
             }
@@ -148,9 +153,27 @@ impl<'a> Reader<'a> {
     fn binding_value(&mut self, name: &str) -> Result<Expr> {
         let start = self.offset();
         let mark = self.snapshot();
+        self.skip();
+        if self.rest.starts_with('[')
+            && let Some(selected) = self.try_parse(|r| {
+            r.expect("[")?;
+            r.expect("[")?;
+            r.restore(mark);
+            let e = r.expr()?;
+            if matches!(&e.kind, ExprKind::Select(items, _) if items.iter().all(|item| matches!(item.kind, ExprKind::Pair(_) | ExprKind::Triple(_) | ExprKind::List(_)))) {
+                Ok(e)
+            } else {
+                Err(r.error("expected selected list"))
+            }
+        }) {
+            return Ok(selected);
+        }
         if self.take("[") && self.take("[") {
             self.skip();
-            if self.rest.starts_with('[') {
+            if self.rest.starts_with('[') && self.try_parse(|r| r.unindexed_triple()).is_some() {
+                self.restore(mark);
+                self.expect("[")?;
+                self.expect("[")?;
                 let mut rows = vec![];
                 let mut count = 0;
                 loop {
@@ -191,7 +214,7 @@ impl<'a> Reader<'a> {
             let inner = self.snapshot();
             if self.take("[") {
                 self.restore(inner);
-                if let Some(p) = self.try_parse(|r| r.triple()) {
+                if let Some(p) = self.try_parse(|r| r.unindexed_triple()) {
                     let mut points = vec![*p];
                     while self.take(",") {
                         if points.len() >= 1024 {
@@ -820,38 +843,17 @@ impl<'a> Reader<'a> {
                 if self.take("[") {
                     let index = self.binary(0, depth + 1)?;
                     self.expect("]")?;
-                    if let ExprKind::Number(n) = index.kind {
+                    if self.take("[") {
+                        let axis = self.binary(0, depth + 1)?;
+                        self.expect("]")?;
+                        ExprKind::IndexComponent(id, Box::new(index), Box::new(axis))
+                    } else if let ExprKind::Number(n) = index.kind {
                         if n.fract() != 0. || n > 1023. {
                             return Err(self.error("invalid point index"));
                         }
-                        if self.take("[") {
-                            let axis = self.number()?;
-                            self.expect("]")?;
-                            if axis.fract() != 0. || axis > 1023. {
-                                return Err(self.error("invalid coordinate index"));
-                            }
-                            let field = match axis as usize {
-                                0 => "x".into(),
-                                1 => "y".into(),
-                                2 => "z".into(),
-                                _ => axis.to_string(),
-                            };
-                            ExprKind::Reference(format!("{id}.{n}.{field}"))
-                        } else if id.contains('.') && self.version == LanguageVersion::V3 {
-                            ExprKind::Index(id, Box::new(index))
-                        } else {
-                            let field = match n as usize {
-                                0 => "x".into(),
-                                1 => "y".into(),
-                                2 => "z".into(),
-                                _ => (n as usize).to_string(),
-                            };
-                            ExprKind::Reference(format!("{id}.{field}"))
-                        }
-                    } else if self.version == LanguageVersion::V3 {
                         ExprKind::Index(id, Box::new(index))
                     } else {
-                        return Err(self.error("expected unsigned decimal"));
+                        ExprKind::Index(id, Box::new(index))
                     }
                 } else {
                     self.rest = end;

@@ -244,6 +244,38 @@ fn compatible(x: Value, y: Value) -> Result<Option<Dimension>> {
     }
     Ok(x.dim.or(y.dim))
 }
+pub(super) fn merge_selection_dimension(
+    value: &mut Value,
+    other: Value,
+    byte: usize,
+) -> Result<()> {
+    value.dim = compatible(*value, other).map_err(|err| err.with_byte(byte))?;
+    value.alternate = None;
+    value.pitch = false;
+    Ok(())
+}
+pub(super) fn selected_point_component(
+    env: &Env,
+    name: &str,
+    row: usize,
+    field: &str,
+    byte: usize,
+) -> Result<Value> {
+    let mut value = *env
+        .get(&format!("{name}.{row}.{field}"))
+        .ok_or_else(|| Error::model("index outside list").with_byte(byte))?;
+    for other in 0.. {
+        if !env.contains_key(&format!("{name}.{other}.x")) {
+            break;
+        }
+        if other != row
+            && let Some(alternative) = env.get(&format!("{name}.{other}.{field}"))
+        {
+            merge_selection_dimension(&mut value, *alternative, byte)?;
+        }
+    }
+    Ok(value)
+}
 fn combine(a: Dimension, b: Dimension, divide: bool) -> Result<Dimension> {
     let mut d = SCALAR;
     for i in 0..d.len() {
@@ -517,6 +549,57 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value> {
                 selected.pitch = false;
             }
             selected
+        }
+        ExprKind::IndexedCoordinate(name, index, axis) => {
+            let i = typed(index, env, ParameterType::Count)?;
+            if i < 0. {
+                return Err(err("index outside list"));
+            }
+            let field = ["x", "y"][*axis];
+            selected_point_component(env, name, i as usize, field, e.span.start)?
+        }
+        ExprKind::IndexComponent(name, index, axis) => {
+            let i = typed(index, env, ParameterType::Count)?;
+            let j = typed(axis, env, ParameterType::Count)?;
+            if i < 0. || j < 0. {
+                return Err(err("index outside list"));
+            }
+            let field = match j as usize {
+                0 => "x".into(),
+                1 => "y".into(),
+                2 => "z".into(),
+                _ => (j as usize).to_string(),
+            };
+            if matches!(index.kind, ExprKind::Number(_)) && matches!(axis.kind, ExprKind::Number(_))
+            {
+                *env.get(&format!("{name}.{}.{field}", i as usize))
+                    .ok_or_else(|| err("index outside list"))?
+            } else {
+                // Select the complete row before selecting its component.
+                let mut row = Vec::new();
+                for axis in ["x", "y", "z"] {
+                    if env.contains_key(&format!("{name}.{}.{axis}", i as usize)) {
+                        row.push(selected_point_component(
+                            env,
+                            name,
+                            i as usize,
+                            axis,
+                            e.span.start,
+                        )?);
+                    }
+                }
+                let mut value = *row
+                    .get(j as usize)
+                    .ok_or_else(|| err("index outside list"))?;
+                if !matches!(axis.kind, ExprKind::Number(_)) {
+                    for (component, other) in row.into_iter().enumerate() {
+                        if component != j as usize {
+                            merge_selection_dimension(&mut value, other, e.span.start)?;
+                        }
+                    }
+                }
+                value
+            }
         }
         ExprKind::Index(name, index) => {
             let i = typed(index, env, ParameterType::Count)?;
