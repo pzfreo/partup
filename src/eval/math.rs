@@ -186,6 +186,15 @@ impl Env {
     pub(super) fn insert(&mut self, key: String, v: Value) -> Option<Value> {
         self.values.insert(key, v)
     }
+    fn bind_formal(&mut self, name: &str, value: Value) {
+        let prefix = format!("{name}.");
+        self.values.retain(|key, _| !key.starts_with(&prefix));
+        self.functions
+            .retain(|key, _| key != name && !key.starts_with(&prefix));
+        self.component_scalars.remove(name);
+        self.plotted.remove(name);
+        self.insert(name.into(), value);
+    }
     pub(super) fn new() -> Self {
         Self::default()
     }
@@ -332,7 +341,7 @@ fn reserve_call(calls: &std::sync::atomic::AtomicUsize) -> bool {
     }
     false
 }
-fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value> {
+pub(super) fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value> {
     if let Some(f) = env.functions.get(name) {
         if f.params.len() != args.len() || env.depth >= 24 || !reserve_call(&env.calls) {
             return Err(Error::model(
@@ -342,7 +351,7 @@ fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value> {
         let mut local = f.captured.clone();
         local.depth = env.depth + 1;
         for (k, arg) in f.params.iter().zip(args) {
-            local.insert(k.clone(), eval(arg, env)?);
+            local.bind_formal(k, eval(arg, env)?);
         }
         return eval(&f.body, &local);
     }

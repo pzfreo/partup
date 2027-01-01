@@ -1174,3 +1174,9 @@ Partdown 2 and 3 accept a formula body consisting of three coordinate expression
 ### Angular plot bounds
 
 In Partdown 2 and the shared Partdown 3 evaluator, `plot` accepts ratio or angle bounds and retains that dimension in the sample variable, including when passed to a formula. Untyped bounds take the context of the other bound. Explicitly incompatible dimensions fail at the bound. Inclusive interpolation, count limits and ordering requirements depend on the existing planar, grid or sewn-rail consumer. V2 planar angular bounds are independently observed in the [pinned sources](../PROVENANCE.md#angle-valued-plot-bounds-2027-01-01); the other consumers reuse the same dimensional rule.
+
+### Named pair-valued formula results (2027-01-01)
+
+Partdown 2 and 3 support `let f = formula(a,b,is:[a+2 mm,b-1 mm])` followed by `let point = f(5 mm,4 mm)`. The resulting ordered coordinates are 7 mm and 3 mm, with the existing named-pair field and zero-based index access. Each component uses the captured numeric environment and caller-evaluated positional arguments. Both components are evaluated before insertion. The existing consuming feature checks dimensions. Unknown calls, incorrect arity, incompatible dimensions in arithmetic, invalid indices and duplicate pair declarations remain located errors. This extension is scoped to calls of existing two-coordinate formulas as complete `let` values. See the [pinned source evidence](../PROVENANCE.md#named-pair-valued-formula-results-2027-01-01).
+
+A scalar formal in the shared scalar-component call scope hides captured indexed and qualified members of the same name. The formal's ordinary scalar value remains available; attempts to use it as a captured pair produce located errors. This follows the local-formal convention for existing scalar formulas.
