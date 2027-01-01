@@ -54,13 +54,29 @@ pub struct Metadata {
     pub targeted_colors: Vec<(Vec<String>, String)>,
     pub center_of_mass_mm: Option<[f64; 3]>,
     pub mass_g: Option<f64>,
+    /// A purchased component or stock for the primary fabrication route.
     pub bought: bool,
+    /// True when bought stock is processed by the primary manufacturing route.
+    pub bought_stock: bool,
+    /// Literal procurement note, separate from the designation.
+    pub procurement_note: Option<String>,
     pub alternative_bought: bool,
     pub designation: Option<String>,
-    /// Primary route first, followed by alternatives in declaration order.
+    /// Primary fabrication route first (unless the component itself is bought),
+    /// followed by alternative fabrication routes in declaration order.
     pub routes: Vec<Route>,
     /// Part-level author warnings declared via `warning "..."`.
     pub warnings: Vec<String>,
+}
+impl Metadata {
+    /// Primary fabrication route, if fabrication is the primary procurement intent.
+    pub fn primary_route(&self) -> Option<&Route> {
+        if self.bought && !self.bought_stock {
+            None
+        } else {
+            self.routes.first()
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Material {

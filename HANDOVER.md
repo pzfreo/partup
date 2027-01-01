@@ -1363,3 +1363,58 @@ Second review round preserves the legacy range interpretation when an earlier bi
 Third-round controls preserve assignment identifiers across whitespace and comments and distinguish viable legacy typed ranges from untyped literal inference and invalid calls on scalar bindings.
 
 Accepted after three independent review rounds: gpt-6.3-astra A1/B1 and A2/B2 blocked legacy grammar edge cases, A3/B3 passed source, provenance, compatibility and independent executable checks. The final 17 newly passing sources all pass strict STEP verification; 21 publisher comparisons cover 16 sources. No corpus status regression or exact telemetry drift. Locked Tier 1 gates passed. Full locked suite remains a shared Tier 2 gate. Incomplete range inputs can report the missing separator at the next declaration.
+
+### Procurement declarations (isolated investigation)
+
+Verified the pinned public source revisions and publisher terms for purchased
+components and purchased stock with fabrication, including separate purchase
+and cut lists. Original rectangular controls are in `tests/procurement.rs`.
+The first test run is pending and no compiler change is made. Evidence and
+verification checkpoints remain in the external procurement track results.
+
+The pre-edit controls reproduced two failures and the prior procurement/invalid
+control passed. The candidate accepts the three evidenced V3 forms, preserves
+primary/alternative fabrication intent and literal notes in IR and part JSON,
+and emits a located STEP omission warning through part/assembly compilation.
+All four original procurement and six existing M4 tests passed. Release,
+strict Clippy, library and corpus verification are pending.
+
+The frozen release candidate passed formatting, strict locked Clippy, all 108
+library tests, and the 10 procurement and M4 controls. The 4,970-row sweep
+against accepted PMI yielded 18 new passes across three repositories, zero
+regressions and zero geometry telemetry drift. All 17 newly passing direct
+parts built with STEP verification, and their structured procurement metadata
+matched the pinned declarations. The newly passing dependent assembly also
+built successfully. No revision-matched publisher STEP pair was established
+for the affected products. Two dependent assemblies remain blocked by other
+diagnostics. Fresh independent review is pending.
+
+The first independent review pair identified an existing renderer assumption
+that the first listed route is primary even for a bought component with only
+alternative fabrication. An independently written failing colour control was
+reproduced before modification. The IR now supplies a shared primary-route
+accessor used by structured JSON and the renderer (including assembly component
+STEP styling). Original controls exercise V2 and V3, purchased components,
+quoted notes, fabricated stock, explicit colour precedence and assembly
+render/STEP colour. The second candidate is undergoing the repeated gates.
+
+The round-two candidate passed formatting, strict locked Clippy, all 108
+library tests, and 19 affected procurement/M4/renderer tests. The repeated
+4,970-row sweep retained 18 gains, with zero regressions and zero geometry
+telemetry drift after reconciling one timing-only timeout against both frozen
+binaries under a separate run. All 18 builds and 17 direct metadata checks
+passed. The pre-existing assembly timeout repeated on both binaries. Fresh
+review packets and checksums are saved in the external round-two results.
+The full locked suite was interrupted when a review slot was required, with
+499 tests passed in 57 completed suites and no failures recorded.
+
+Both fresh round-two independent Astra reviewers (`gpt-6.3-astra`) passed.
+The first round had A PASS and B BLOCK on the primary-route colour fallback;
+that finding is addressed by the independently reproduced control above.
+Round-two reviewer A verified the 17 pinned publisher sources and procurement
+metadata. Reversed acquisition/fabrication order and quoted stock notes remain
+unsupported. Reviewer B independently exercised 20 valid part forms, seven
+transformed assemblies, 13 invalid cases, JSON intent, PNG and AP214 colour,
+and located warnings and AP242 verification. No matched publisher STEP pair
+was established. Accepted executable SHA-256:
+`862e013c3762a58e99b205586d4f81a44e9836a298e03b5e8b080bb9884fc3c1`.

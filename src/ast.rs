@@ -57,6 +57,8 @@ pub struct Part {
     pub capacity_limits: Vec<(FaceTargetExpr, Expr, usize)>,
     /// Zero-based UTF-8 byte offset of each part-level `warning "..."` entry in `metadata.warnings`.
     pub warning_spans: Vec<usize>,
+    /// Byte offset of the purchased component, stock or alternative declaration.
+    pub procurement_span: Option<usize>,
 }
 #[derive(Debug, PartialEq)]
 pub struct Binding {

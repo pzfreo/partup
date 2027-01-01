@@ -208,6 +208,7 @@ impl Reader<'_> {
         points: &mut std::collections::BTreeMap<(usize, usize), [Expr; 3]>,
         com: &mut Option<Box<[Expr; 3]>>,
         warning_spans: &mut Vec<usize>,
+        procurement_span: &mut Option<usize>,
         stmt_start: usize,
     ) -> Result<bool> {
         if self.take("material") {
@@ -272,20 +273,42 @@ impl Reader<'_> {
             m.warnings.push(value);
             warning_spans.push(stmt_start);
         } else if self.take("bought") {
-            if m.bought || !m.routes.is_empty() {
-                return Err(self.error("conflicting procurement declarations"));
+            let v3 = self.version == crate::LanguageVersion::V3;
+            if m.bought
+                || m.alternative_bought
+                || (!m.routes.is_empty() && (!v3 || m.routes.len() != 1))
+            {
+                return Err(self.error_at(stmt_start, "conflicting procurement declarations"));
             }
             m.bought = true;
+            m.bought_stock = !m.routes.is_empty();
+            self.skip();
+            if v3 && self.rest.starts_with('"') {
+                if m.bought_stock {
+                    return Err(self.error("procurement note on bought stock is unsupported"));
+                }
+                m.procurement_note = Some(self.string()?);
+            }
+            *procurement_span = Some(stmt_start);
         } else {
             let alternative = self.take("or");
             if !alternative && !self.take("made") {
                 return Ok(false);
             }
+            if !alternative && self.version == crate::LanguageVersion::V3 && self.take("bought") {
+                if m.bought || m.alternative_bought || !m.routes.is_empty() {
+                    return Err(self.error_at(stmt_start, "conflicting procurement declarations"));
+                }
+                m.bought = true;
+                *procurement_span = Some(stmt_start);
+                return Ok(true);
+            }
             if alternative && self.take("bought") {
                 if m.bought || m.alternative_bought || m.routes.is_empty() {
-                    return Err(self.error("invalid procurement alternative"));
+                    return Err(self.error_at(stmt_start, "invalid procurement alternative"));
                 }
                 m.alternative_bought = true;
+                *procurement_span = Some(stmt_start);
                 return Ok(true);
             }
             if alternative {
