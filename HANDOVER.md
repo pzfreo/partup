@@ -1784,3 +1784,289 @@ overrides, stubs and completion. An existing wrong-dimension cross-file
 override can report a null span; this is unchanged. The user authorized
 additional rounds. The exact accepted release SHA-256 remains
 `008f5c5c06036a73801f0205112a99586b8cb353eee59bb82ec2aa23ab2f4f7c`.
+
+### Calculated mass and named scalar-list selection (isolated candidate)
+
+The 21 exact publisher source roots and applicable notices establish mass
+metadata as an ordinary mass-dimensional expression. Revision-pinned transport
+helper declarations also establish count-valued selection of earlier sibling
+scalar lists, and the related gauge list establishes literal imported indices.
+Original pre-edit controls reproduced missing mass-expression parsing; new
+independent controls verify canonical grams, source-order visibility and
+parameter overrides, malformed indices and dimensions, IR/JSON, density
+priority, assembly roll-up and strict native STEP geometry. Literal mass
+retains its prior parsed metadata representation. See PROVENANCE and
+compatibility notes for the evidence and limits. Formatting, locked strict
+Clippy, 108 library tests, all seven original controls and the affected suites
+passed. The complete eligible 4,970-row candidate sweep has 4,065 passes, 879
+failures, 25 gone and one timeout, with 34 new passes and no status regression
+or exact telemetry drift. All 34 new builds passed, including the required
+strict part verification and assembly readback. Publisher comparisons and
+blind review remain external and pending.
+
+The frozen candidate SHA-256 is
+`1ba93f1a7a2e0d2d51298a83d7b68fb1ead9d83c7a1ce374d3a4006036af5aa1`.
+The complete new-pass build/readback gate covers 29 strict parts and five
+assemblies. Independent source arithmetic reconciles `check`, `build`, and
+`info` mass values for all 20 newly passing direct mass declarations and
+nine overridden cases. All corresponding mass metadata omission warnings
+and STEP readback behavior agree with existing declared-mass policy.
+The same-revision publisher comparisons cover 32 native part variants and
+nine native or mirrored assembly variants. All 41 comparison commands
+succeeded. Nineteen report unchanged, 22 retain existing geometry/PMI
+association flags. Native part products have identical solid and face
+counts with maximum measured surface deviation 1.78e−14 mm; nine motors
+and five Ender variants retain full-diff flags. Eight drive assembly variants
+have six fewer faces, equal solid counts and maximum measured surface
+deviation 1.58e−9 mm; the control box assembly is unchanged. All 27
+publisher-matched direct mass variants report independently computed grams.
+The monitor's four publisher product variants remain blocked by a separate
+body syntax diagnostic. Other new parts have no established revision-matched
+publisher product. Blind review packets are ready in external
+`calculated-mass-track-results`; no review or commit yet.
+
+Round 2 independently reproduced three review findings before source edits:
+late calculated mass must enforce source-ordered imported declaration scope,
+literal mass units must retain accepted newline/comment trivia, and scalar list
+initializers must evaluate before exposing any of their own components.
+The candidate now applies ordered preamble and transitive import scope to late
+mass, retains mass quantity trivia only in mass expressions, and evaluates
+list/pair/triple initializers atomically. Declaration-only imports also collect
+late calculated mass declarations where the body parses within the subset.
+All ten original tests pass; remaining round-two validation is pending.
+
+Round 2 additionally verifies the assignment-token boundary across trivia and
+ordered declaration-only sibling reads. All twelve original controls, 108
+library tests, affected integration tests, formatting, strict Clippy and the
+release build passed. The exact eligible corpus sweep repeats 4,065 passes,
+879 failures, 25 gone and one unchanged timeout, with the same 34 gains,
+zero regressions and zero telemetry drift. All 34 builds/readbacks, 41
+publisher variant comparisons, 20 direct default masses, nine overrides and
+27 publisher-matched mass declarations repeat the previous validation.
+Round 2 frozen executable SHA-256:
+`b2b17706c830a379253a39389272310cbcbb31618370e7c5a546f09ac41f440f`.
+The blind packets and verification artifacts are retained in the external
+`calculated-mass-track-results/round2` directory. Independent review pending.
+
+Round 3 independently reproduced both second-review findings before editing.
+Late scalar or parameter declarations now reject duplicate import aliases in
+the ordered declaration scope, with a located diagnostic. The declaration-only
+parser preserves syntax errors reached within a late mass declaration instead
+of falling back to earlier declarations. It retains the existing fallback for
+geometry outside the subset reached before late declarations. Fifteen original
+controls pass, including standalone/import parity and the unsupported-geometry
+fallback control. The remaining Tier 1 validation is pending.
+
+Round 3 Tier 1 gates completed. All fifteen original controls, affected tests,
+108 library tests, formatting, locked strict Clippy and release build passed.
+The exact eligible 4,970-row sweep repeats 4,065 passes, 879 failures, 25 gone
+and one unchanged timeout, with the same 34 gains, zero pass regressions and
+zero exact geometry or mass telemetry drift. All 34 builds/readbacks, 41
+publisher variant comparisons (19 unchanged and 22 retained flags), the 20
+direct default masses, nine overrides and 27 publisher-matched mass values
+repeat the previous validation. Candidate SHA-256:
+`093377e3530f0ea31fabca4676ad15d63bb250048cfa299e3bfcde57ddc19d64`.
+Fresh third-round blind review packets and verification results are in
+external `calculated-mass-track-results/round3`. No commit or push.
+
+### Calculated mass round 4 (user-authorized additional independent review)
+
+The rejected round-three patch and independently investigated declaration-prefix
+prerequisite remain preserved externally. An explicit user authorization allows
+an additional fresh review round. Original controls reproduce reached invalid
+late mass disappearing when later geometry is unsupported and a malformed
+closing delimiter losing the declaration. The shared parser now tracks the
+successfully parsed declaration prefix and retains it for sibling evaluation,
+including reached calculated mass and late parameter declarations. Invalid
+statement starts and trailing document input are reported, and the existing
+literal point-pair recovery still scans the unparsed suffix. Ordinary typed
+parameters always use scalar evaluation. The 16 original mass and seven
+prefix test groups pass, covering both versions, malformed continuation,
+scalar parameter defaults, and existing point visibility. The pinned drive
+assembly override bridge is recorded in provenance. Remaining Tier 1 gates
+and fresh independent reviews are pending in external round4 results.
+
+Round 4 Tier 1 completed: formatting, strict locked Clippy, 108 library tests,
+23 original and 86 affected existing tests, and release build passed. The
+release process initially stalled in the cache wrapper; per-command cache
+bypass completed the same locked target. Exact frozen binary SHA-256:
+`524c1273785323055373cf3fe3f273e7b90f9eb64036115f50d0e872d9bf683e`.
+The raw sweep had two extra timeouts under concurrent load. Sequential
+25-second base/candidate rechecks reconcile the fukuruma plates pass
+(14.15/13.68s) and humanoid main fail (0.23/16.65s, same candidate angle
+failure as round 3). The reconciled 4,970-row sweep repeats 4,065 passes,
+879 failures, 25 gone and one unchanged timeout, with the same 34 gains,
+zero regressions and zero exact telemetry drift. All 29 strict part and
+five assembly builds/readbacks, 41 publisher variants (19 unchanged and 22
+retained flags), 27 matched variant masses, 20 direct default masses and
+nine override masses passed again. Three real V2/V3 late parameter source
+checks retain exact base geometry and strict STEP verification.
+Review packets and raw/reconciled results are retained in external round4.
+No commit, merge or push; two fresh independent reviews are required.
+
+Round 5 independently reproduced both fourth-review syntax findings on the
+frozen candidate before source edits. Actual recognized statement keywords
+or a feature identifier followed by assignment now establish a valid statement
+leader, while stray unit suffix identifiers cannot trigger geometry fallback.
+Declaration-only closed headers require end-of-file after trivia. The original
+controls cover both language versions, separated/spaced invalid units and mixed
+mass arithmetic, prior fallback, malformed extra closing brace and valid
+header-only/assigned unsupported feature boundaries. Remaining Tier 1 gates
+and two new independent reviews pending in external round5 results.
+
+Round 5 Tier 1 completed. All 19 original mass and seven declaration-prefix
+controls, 86 affected existing tests, 108 library tests, formatting, locked
+strict Clippy and release build pass. The completed, resumed sweep journal
+contains each of the 4,970 exact eligible entries once. It repeats 4,065
+passes, 879 failures, 25 gone and one unchanged timeout, with the same 34
+gains, zero regressions and zero exact telemetry drift. All 29 strict part
+builds and five assembly builds/readbacks, 41 publisher variants (19
+unchanged and 22 retained flags), 27 matched mass variants, 20 direct
+default masses and nine overrides passed again. Three real V2/V3 reached
+late parameter source checks retain exact base geometry with strict STEP
+verification. Frozen candidate executable SHA-256:
+`e2f4e5ae6dcaccc4aca8aeadcf61684593a5faf1df8aac6c9cf4fa15afad7fdf`.
+Fresh blind review packets, base-only handover and code-only diff are in
+external round5. No commit, merge or push; two fresh independent reviews
+are required.
+
+Round 6 independently reproduced comment-dependent complete-body EOF validation
+and malformed assignment/let syntax after reached mass incorrectly falling
+back. The parser no longer gates full sibling parsing on raw keyword
+substrings. Reached mass and late parameter declarations enforce body syntax;
+explicit unsupported geometry errors retain their original public diagnostics
+and carry an internal fallback classification. Ordinary pre-existing header
+fallback remains available before a late declaration is reached when no mass
+has been declared. Original controls exercise valid and malformed geometry,
+let/import statements, complete trailing input with/without comments, earlier
+unsupported geometry, and genuine unknown operations/profiles. All 22 mass
+and seven declaration-prefix controls pass; final Tier 1 gates pending.
+
+The initial round-six sweep exposed one pass regression in the wall mount
+button's declaration-only surround dependency. Exact GPL-3.0 publisher
+sources establish a qualified imported row-pattern reference following a
+late parameter. The existing parser rejected the reference before resolving
+geometry. Original pre-edit controls reproduce the lost fallback. The
+parser now identifies the qualified placement reference as explicitly
+unsupported geometry while retaining the standalone located diagnostic and
+rejecting incomplete member syntax. See PROVENANCE for pinned evidence and
+limits. Final repeated verification is pending under external round6/final.
+
+Round 6 final Tier 1 completed. Formatting, strict locked Clippy, 108 library
+and all 30 original plus 86 affected existing integration tests pass. The
+qualified-placement syntax remains unsupported in geometry; the earlier
+wall-mount button pass is restored with exact telemetry and strict STEP.
+Sequential 25-second retries reconcile the fukuruma plates pass (base
+11.26s, candidate 11.51s) and humanoid main fail (base 0.19s, candidate
+14.18s with the same prior angle diagnostic). The exact reconciled eligible
+sweep is 4,065 passes, 879 failures, 25 gone and one unchanged timeout,
+same 34 gains, zero regressions and zero exact telemetry drift. All 29 strict
+parts and five assembly builds/readbacks, 41 publisher variants (19
+unchanged and 22 retained flags), 27 matched mass values, 20 direct defaults
+and nine overrides pass. Four published source controls including the
+restored button pass strict STEP and retain exact base geometry. The frozen
+final candidate SHA-256 is
+`895751e2531638fd94bf54d424fcff46a0f8d47ba3053a964dcd45a6b7051a9e`.
+Raw and reconciled results and fresh blind packets are retained under external
+round6/final; no commit, merge or push pending two independent reviews.
+
+Round 7 independently reproduced malformed first known operations after a
+mass declaration disappearing through sibling fallback. Header parsing is
+separated from the first stock-operation gate. Strict declaration-only state
+is set before the gate, and the shared body parser distinguishes actual
+unsupported first-operation forms from malformed known operations. The
+original first-stock restriction still applies to recognized operations and
+normal standalone/preamble entry points. Original controls cover both
+language versions, valid unknown first operation fallback, valid supported
+geometry and malformed or disallowed known initial operations. Remaining
+Tier 1 gates and independent review are pending in external round7 results.
+
+Round 7 Tier 1 completed. All 25 original mass and seven declaration-prefix
+controls, 89 affected existing tests (including feature-boundary checks),
+108 library tests, formatting, strict locked Clippy and release passed.
+The raw eligible sweep had one additional timing-only timeout on the humanoid
+main assembly. Sequential 25-second base/candidate rechecks failed as
+expected (0.30/20.19s, same prior candidate Angle diagnostic). The
+reconciled 4,970-row sweep repeats 4,065 passes, 879 failures, 25 gone and
+one unchanged timeout, same 34 gains, zero pass regressions and zero exact
+telemetry drift. All 29 strict part plus five assembly builds/readbacks,
+41 publisher-variant comparisons (19 unchanged and 22 retained flags), 27
+publisher-matched masses, 20 direct defaults, nine overrides and four real
+source prefix checks repeat successfully. Exact frozen binary SHA-256:
+`94b0b135dda6763121d2eadad4b87d34f7f598758a6dd502f04646c1f9fbb18c`.
+Fresh blind review packets, raw/reconciled results and base-only handover
+are retained in external round7. No commit, merge or push pending two new
+independent reviews.
+
+Round 8 independently reproduced omission of reached late scalar bindings
+when calculated mass was present only in the header. A shared ordered-scope
+predicate now covers header computed masses, late computed masses and scalar
+guards for both standalone and declaration-only evaluation. The parser
+retains reached late scalar lets through that scope, even before subsequent
+unsupported geometry, while preserving legacy ordinary sibling fallback.
+Duplicate local and alias diagnostics in this ordered evaluation are located.
+Original controls exercise V2/V3 late valid values, late local and alias
+collisions, invalid arithmetic, ordinary and guarded siblings, with and
+without a subsequent unsupported body. All 27 mass, seven prefix and 12
+scalar guard controls pass. Remaining Tier 1 and fresh review pending.
+
+Round 8 Tier 1 completed. All 27 original mass, seven declaration-prefix,
+89 affected existing integration tests, 108 library tests, formatting,
+strict locked Clippy and release passed. The exact 4,970-row eligible
+sweep repeats 4,065 passes, 879 failures, 25 gone and one unchanged timeout,
+with identical 34 gains, zero regressions and zero geometry or mass telemetry
+drift. All 29 strict part and five assembly builds/readbacks, 41 publisher
+variants (19 unchanged and 22 retained flags), 27 matched mass values, 20
+standard defaults and nine overrides pass again. Four real source controls
+retain exact base geometry with strict STEP success. Frozen candidate SHA-256:
+`826e2b9500d01b2ee3e4d0058fcebf210229c1549da2f0f116edc7c7b6611a99`.
+Fresh blind packets, source-only code diff and base-only handover are in
+external round8. No commit, merge or push pending two independent reviews.
+
+Round 9 independently reproduced a duplicate required extrusion height
+being misclassified as unsupported geometry in declaration-only fallback.
+The required height is now registered in the existing sweep option set,
+regardless of its positional or named form. A second height retains the
+ordinary duplicate-option syntax diagnostic, even when the second value
+is malformed. Genuine unknown options retain the existing unsupported-body
+classification. Original V2/V3 controls reproduce and verify this invariant,
+including prior valid forms and unknown-option fallback. The other currently
+marked option parsing branches do not share this required-height omission.
+All 28 mass and seven prefix original groups pass, with remaining Tier 1
+and fresh independent reviews pending in external round9.
+
+Round 9 Tier 1 completed. All 28 original mass and seven declaration-prefix
+controls, 89 affected integration tests, 108 library tests, formatting,
+strict locked Clippy and release passed. The exact 4,970-row corpus sweep
+repeats 4,065 passes, 879 failures, 25 gone and one unchanged timeout,
+with the same 34 gains, zero regressions and zero exact telemetry drift.
+All 29 strict parts and five assembly builds/readbacks, 41 publisher variants
+(19 unchanged and 22 retained flags), 27 matched variant mass values, 20
+standard defaults and nine overrides pass again. Four real source controls
+retain exact accepted base geometry with strict STEP. Frozen candidate SHA:
+`1cdb64c9ac70d8d8d8259a7e726f074488f25749a629aa7428a2c73a6cc9a556`.
+Fresh blind packets, verified code-only diff, base-only handover and binary
+are retained in external round9. No commit, merge or push pending two fresh
+independent reviews.
+
+### Calculated mass accepted after independent review (round 9)
+
+Exact review model `gpt-6.3-astra`, two fresh reviewers per round. Rounds 1–6
+both BLOCK: ordered late declarations, literal trivia, initialization scope,
+late alias conflicts, reached declaration errors, parsed-prefix fallback,
+malformed suffixes, EOF, actual statement classification and first-body
+stock gate. A parked prerequisite experiment addressed declaration-prefix
+reliability; its original tests and rejected first round are preserved
+externally. The user explicitly authorized further independent review rounds
+on reproducible fixable defects. Rounds 7 and 8 A BLOCK / B PASS on late
+scalar retention and duplicate required sweep height respectively. Round 9
+`/root/review_mass_a9` PASS and `/root/review_mass_b9` PASS with independent
+source arithmetic, strict part/assembly builds, density/metadata policy,
+source order, index and malformed diagnostic controls. The publisher source
+establishes declared mass; no standalone MASS_MEASURE STEP annotation was
+established. The prior 22 full-diff flags remain separately recorded from
+the 19 unchanged publisher variants. The accepted frozen release SHA-256 is
+`1cdb64c9ac70d8d8d8259a7e726f074488f25749a629aa7428a2c73a6cc9a556`.
+The final 4,970-row sweep has 34 gains, no regressions and zero exact telemetry
+drift. All gates and review artifacts are retained externally. Accepted for
+isolated-branch integration, no main merge or push performed by this track.

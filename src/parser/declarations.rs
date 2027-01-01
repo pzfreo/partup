@@ -202,6 +202,30 @@ impl Reader<'_> {
         }
         Ok(route)
     }
+    /// Literal mass remains available directly in parsed metadata. Calculated
+    /// mass is retained as a source-ordered expression for evaluation.
+    pub(super) fn mass_expression(&mut self, metadata: &mut Metadata) -> Result<Option<Expr>> {
+        self.mass_units = true;
+        let result = self.expr();
+        self.mass_units = false;
+        let value = result?;
+        let grams = match value.kind {
+            ExprKind::Quantity(n, Unit::Gram) => n,
+            ExprKind::Quantity(n, Unit::Kilogram) => n * 1000.,
+            ExprKind::Number(_) | ExprKind::Quantity(_, _) => {
+                return Err(self.error_at(value.span.start, "expected mass in g or kg"));
+            }
+            _ => return Ok(Some(value)),
+        };
+        if grams <= 0. {
+            return Err(self.error_at(value.span.start, "expected positive value"));
+        }
+        if !grams.is_finite() {
+            return Err(self.error_at(value.span.start, "mass overflow"));
+        }
+        self.set(&mut metadata.mass_g, grams)?;
+        Ok(None)
+    }
     pub(super) fn metadata(
         &mut self,
         m: &mut Metadata,
@@ -223,18 +247,6 @@ impl Reader<'_> {
         } else if self.take("com") {
             let values = self.triple()?;
             self.set(com, values)?;
-        } else if self.take("mass") {
-            let n = self.positive()?;
-            let g = if self.take("kg") {
-                n * 1000.
-            } else {
-                self.expect("g")?;
-                n
-            };
-            if !g.is_finite() {
-                return Err(self.error("mass overflow"));
-            }
-            self.set(&mut m.mass_g, g)?;
         } else if self.take("color") {
             self.skip();
             let mut targets = Vec::new();

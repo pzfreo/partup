@@ -22,7 +22,11 @@ impl Reader<'_> {
                         "xy" => crate::ir::Plane::Xy,
                         "yz" if !placed => crate::ir::Plane::Yz,
                         "xz" if !placed => crate::ir::Plane::Xz,
-                        _ => return Err(self.error("unsupported slab plane")),
+                        _ => {
+                            return Err(self
+                                .error("unsupported slab plane")
+                                .with_unsupported_body());
+                        }
                     });
                 }
                 "round" if radius.is_none() => radius = Some(self.expr()?),

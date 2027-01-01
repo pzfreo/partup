@@ -102,6 +102,7 @@ struct ErrorInner {
     message: String,
     nearest: Vec<SelectorCandidate>,
     hint: Option<String>,
+    unsupported_body: bool,
 }
 
 /// Structured error returned by fallible `partup` operations.
@@ -119,11 +120,23 @@ impl Error {
             message: message.into(),
             nearest: Vec::new(),
             hint: None,
+            unsupported_body: false,
         }))
     }
 
     pub fn syntax(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Syntax, message)
+    }
+
+    /// Preserve the established syntax diagnostic while identifying a body
+    /// construct the parser recognizes as outside the supported grammar.
+    pub(crate) fn with_unsupported_body(mut self) -> Self {
+        self.0.unsupported_body = true;
+        self
+    }
+
+    pub(crate) fn is_unsupported_body(&self) -> bool {
+        self.0.unsupported_body || self.kind() == ErrorKind::FeatureDisabled
     }
 
     pub fn model(message: impl Into<String>) -> Self {

@@ -37,12 +37,7 @@ struct Special<'a> {
     grids: BTreeMap<String, Vec<Vec<[f64; 3]>>>,
 }
 
-fn bind_special<'a>(
-    name: &str,
-    expr: &'a Expr,
-    env: &mut Env,
-    special: &mut Special<'a>,
-) -> Result<bool> {
+fn ensure_binding_available(name: &str, env: &Env, special: &Special<'_>) -> Result<()> {
     if env.defined(name)
         || env.contains_key(name)
         || env.contains_key(&format!("{name}.x"))
@@ -53,6 +48,16 @@ fn bind_special<'a>(
     {
         return Err(Error::model(format!("duplicate binding {name}")));
     }
+    Ok(())
+}
+
+fn bind_special<'a>(
+    name: &str,
+    expr: &'a Expr,
+    env: &mut Env,
+    special: &mut Special<'a>,
+) -> Result<bool> {
+    ensure_binding_available(name, env, special)?;
     match &expr.kind {
         ExprKind::Function(params, body) => env.define(name, params, body),
         ExprKind::WorldPoints(pts) => {
@@ -104,19 +109,26 @@ fn bind_special<'a>(
             special.grids.insert(name.into(), points);
         }
         ExprKind::List(items) => {
-            for (i, e) in items.iter().enumerate() {
+            let values = items
+                .iter()
+                .map(|e| eval(e, env))
+                .collect::<Result<Vec<_>>>()?;
+            for (i, value) in values.into_iter().enumerate() {
                 let field = match i {
                     0 => "x".into(),
                     1 => "y".into(),
                     2 => "z".into(),
                     _ => i.to_string(),
                 };
-                env.insert(format!("{name}.{field}"), eval(e, env)?);
+                env.insert(format!("{name}.{field}"), value);
+                env.insert(format!("{name}.${i}"), value);
             }
         }
         ExprKind::Triple(p) => {
-            for (k, e) in ["x", "y", "z"].iter().zip(p.iter()) {
-                env.insert(format!("{name}.{k}"), eval(e, env)?);
+            let values = p.iter().map(|e| eval(e, env)).collect::<Result<Vec<_>>>()?;
+            for (i, (k, value)) in ["x", "y", "z"].iter().zip(values).enumerate() {
+                env.insert(format!("{name}.{k}"), value);
+                env.insert(format!("{name}.${i}"), value);
             }
         }
         ExprKind::Formula(args, body) => {
@@ -150,8 +162,13 @@ fn bind_special<'a>(
             }
         }
         ExprKind::Pair(pair) => {
-            for (axis, e) in ["x", "y"].iter().zip(pair.iter()) {
-                env.insert(format!("{name}.{axis}"), eval(e, env)?);
+            let values = pair
+                .iter()
+                .map(|e| eval(e, env))
+                .collect::<Result<Vec<_>>>()?;
+            for (i, (axis, value)) in ["x", "y"].iter().zip(values).enumerate() {
+                env.insert(format!("{name}.{axis}"), value);
+                env.insert(format!("{name}.${i}"), value);
             }
         }
         _ => return Ok(false),
@@ -209,7 +226,10 @@ fn bindings_with_guards<'a>(
     // bindings and environments captured by scalar formulas. Unguarded parts
     // retain the existing declaration-loader behavior.
     let mut hidden_imports = Vec::new();
-    let ordered_scope = ordered || !guards.is_empty();
+    let mass_index = items
+        .iter()
+        .position(|b| matches!(b.kind, BindingKind::Mass));
+    let ordered_scope = ordered || ordered_preamble(items, guards);
     if ordered_scope {
         for import in imports {
             let prefix = format!("{}.", import.alias);
@@ -266,23 +286,37 @@ fn bindings_with_guards<'a>(
             }
             checks.push(check);
         }
-        let count = if ordered || guards.peek().is_some() {
+        let count = if ordered || guards.peek().is_some() || mass_index.is_some_and(|m| index <= m)
+        {
             imports.partition_point(|import| import.preceding <= index)
         } else {
             imports.len()
         };
         reveal_imports(count, &mut env)?;
         let Some(b) = item else { break };
+        if matches!(b.kind, BindingKind::Mass) {
+            env.mass_g = Some(declared_mass(&b.value, &env)?);
+            continue;
+        }
         if ordered_scope && imports[..count].iter().any(|import| import.alias == b.name) {
             return Err(
                 Error::model(format!("duplicate binding {}", b.name)).with_byte(b.value.span.start)
             );
         }
-        if bind_special(&b.name, &b.value, &mut env, &mut special)? {
-            continue;
+        let declaration_byte = ordered_scope.then_some(b.value.span.start);
+        if matches!(b.kind, BindingKind::Let) {
+            if bind_special(&b.name, &b.value, &mut env, &mut special)
+                .map_err(|e| e.with_byte_opt(declaration_byte))?
+            {
+                continue;
+            }
+        } else {
+            ensure_binding_available(&b.name, &env, &special)
+                .map_err(|e| e.with_byte_opt(declaration_byte))?;
         }
         let val = match &b.kind {
             BindingKind::Let => eval(&b.value, &env)?,
+            BindingKind::Mass => unreachable!("mass evaluated above"),
             BindingKind::Parameter { kind, range, label } => {
                 let default = typed(&b.value, &env, *kind)?;
                 let bounded = range.is_some();
@@ -1212,6 +1246,8 @@ fn history<'a, 'c>(
     let mut following = vec![];
     let mut op_spans = vec![];
     let mut edge_bindings: BTreeMap<String, Vec<EdgeSet<[f64; 3]>>> = BTreeMap::new();
+    let ordered_scope = part.has_ordered_declarations();
+    let imported_alias = |id: &str| ordered_scope && part.imports.iter().any(|i| i.alias == id);
     let len = |v: &Option<Expr>, env: &Env| {
         v.as_ref()
             .map(|e| length(e, env))
@@ -2509,7 +2545,13 @@ fn history<'a, 'c>(
                         },
                     });
                 }
+                Statement::Mass(expr) => {
+                    env.mass_g = Some(declared_mass(expr, env)?);
+                }
                 Statement::Parameter(b) => {
+                    if imported_alias(&b.name) {
+                        return Err(Error::model(format!("duplicate binding {}", b.name)).with_byte(b.value.span.start));
+                    }
                     if parameters.iter().any(|p| p.name == b.name) {
                         return Err(Error::model(format!("duplicate parameter {}", b.name)));
                     }
@@ -2519,8 +2561,8 @@ fn history<'a, 'c>(
                     );
                 }
                 Statement::Let(id, expr) => {
-                    if edge_bindings.contains_key(id) {
-                        return Err(Error::model(format!("duplicate binding {id}")));
+                    if edge_bindings.contains_key(id) || imported_alias(id) {
+                        return Err(Error::model(format!("duplicate binding {id}")).with_byte(expr.span.start));
                     }
                     if !bind_special(id, expr, env, &mut special)? {
                         env.insert(id.clone(), eval(expr, env)?);
@@ -4004,6 +4046,9 @@ fn history<'a, 'c>(
                 .insert(name.to_owned(), rate);
         }
     }
+    if env.mass_g.is_some() {
+        metadata.mass_g = env.mass_g;
+    }
     for (frame_idx, frame) in part.frames.iter().enumerate() {
         let frame_span = part.frame_spans.get(frame_idx).copied();
         let Placement::Track(id) = &frame.definition else {
@@ -4186,7 +4231,7 @@ fn resolve(
         &early,
         env,
         enforce_checks,
-        false,
+        part.has_late_mass(),
     )?;
     let HistoryResult {
         first,

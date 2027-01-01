@@ -463,7 +463,7 @@ fn expr_has_import(expr: &crate::ast::Expr) -> bool {
         ExprKind::Formula(_, p) => profile_has_import(p),
         ExprKind::Pattern(tr) => transform_has_import(tr),
         ExprKind::Function(_, inner) => expr_has_import(inner),
-        ExprKind::Negate(inner) => expr_has_import(inner),
+        ExprKind::Negate(inner) | ExprKind::Index(_, inner) => expr_has_import(inner),
         ExprKind::List(items) | ExprKind::Call(_, items) => items.iter().any(expr_has_import),
         ExprKind::Select(items, idx) => items.iter().any(expr_has_import) || expr_has_import(idx),
         ExprKind::Binary(a, _, b) => expr_has_import(a) || expr_has_import(b),

@@ -173,7 +173,7 @@ See [the locator block](../examples/mount.part). The IR is an evaluated feature 
 
 - Length literals accept `mm`, `cm`, `m` and angle literals accept `deg`, `rad`, with optional whitespace after a decimal number. The keyword `in` introduces a parameter range. Count parameters accept exact signed integers within ±(2^53 − 1). Ratio and count are dimensionless.
 - Functions include `sin`, `cos`, `tan` (bare angles in degrees), `asin`, `acos`, `atan` (degrees out), `abs`, `floor` for dimensionless arguments (toward negative infinity), binary `min` and `max`, and `sqrt` for nonnegative quantities with even dimension powers. Inline numeric lists support zero-based integer selection. All entries must evaluate and have compatible dimensions. General vector arithmetic and scalar formula declarations are unsupported.
-- Metadata accepts one `material "name"` with optional positive literal properties `density` in g/mm3 and `modulus` and `ultimate` in MPa, a part-wide `color "#RRGGBB"`, positive `mass` in g or kg, `bought` and `designation "text"`. Targeted colour declarations are retained as metadata (see M7).
+- Metadata accepts one `material "name"` with optional positive literal properties `density` in g/mm3 and `modulus` and `ultimate` in MPa, a part-wide `color "#RRGGBB"`, positive `mass` expression in g or kg, `bought` and `designation "text"`. Targeted colour declarations are retained as metadata (see M7).
 - Use `planned material "Cork"` to retain future material intent separately from the current material. A route can supply its own plan, as in `or made by print, material "Resin", planned material "Nylon", color "#7766ff"`. PartUp retains explicit mass in grams. It does not calculate mass from either density.
 - A primary route may be bought or made. Alternatives start with `or made by` or `or bought`. Steps are identifiers or quoted names joined by `then`. Options are `process` (string), `walls` (positive integer), `layer` (positive mm) and `infill` (0 to 100 percent). Routes can carry comma-prefixed material overrides, planned materials, colours and warning strings and a final `as` label. Routes describe intent only.
 - Partdown 3 accepts `made bought` as a purchased component and `bought "note"` as a purchased component with a literal procurement note separate from its designation. A standalone `bought` following a primary `made by` route records acquisition of stock in addition to fabrication. It preserves the primary route and its options, unlike `or bought`, which declares an alternative. Procurement has no geometric effect. Part `check`, `build` and `info` JSON reports contain a `procurement` object with `bought`, `bought_stock`, `alternative_bought`, `note`, `designation` and route entries (including `primary`, ordered steps and route options). No publisher evidence establishes a normative AP242 representation; part and assembly compilation emit a located procurement omission warning. Only a primary fabrication route supplies the fallback part colour, including bought stock requiring fabrication. A purchased component with alternative fabrication does not inherit the alternative route colour. An explicit part colour takes precedence. The V2 syntax forms are unchanged. Reversed declaration order, a quoted stock-acquisition note, duplicate or conflicting procurement declarations and `or made bought` are unsupported. See the public Partdown 3 procurement entries in PROVENANCE.md.
@@ -1024,3 +1024,61 @@ scope has a located diagnostic.
 Partdown 3 source evidence establishes scalar `let` declarations with `deg/s`; see the [pinned publisher evidence](../PROVENANCE.md#angular-speed-scalar-declarations-2027-01-01). PartUp stores the distinct angle/time dimension and canonical values in degrees per second. Arithmetic uses the existing compatible-dimension and product/quotient rules. The exact compound suffix precedes arithmetic when no scalar `s` resolves in the lexical environment. If `s` resolves, the complete preceding ordinary division parse (including operator association) takes precedence, preserving the earlier grammar and zero-division diagnostics. Spaced `deg / s`, qualified references and indexed references remain ordinary division. Parser lookahead retains the leading operand in both readings, including `in` bindings and callable `in` range bounds alongside Partdown 3 inch units. V2 shares this evaluator. V3 literal parameter inference and the explicit PartUp `angular_speed` parameter type are inferred from shared physical-quantity support; ranges and numeric overrides follow the same rules as other physical parameters.
 
 Part-level scalar `let` values of angular-rate dimension appear in `Model.metadata.angular_speeds_deg_per_s` and in `info`, `check` and `build` JSON under the same unit-bearing field. Angular-rate parameters report kind `AngularSpeed` and value in degrees per second via existing parameter reports. Generated component stubs use explicit `angular_speed` parameters with canonical numeric defaults so a sibling parameter named `s` cannot affect their interpretation. Part shell completions omit scope-dependent defaults and ranges, as they do with other nonliteral expressions. Ordinary scalar declarations keep their existing scope. STEP export retains its existing metadata omission warning: a scalar rate is design metadata with no established geometric tolerance or AP242 association. No time literal, additional rate suffix or motion solver interpretation is implied by these declarations.
+
+a duplicate local `let` can lack a source byte in ordinary unguarded parts.
+In ordered declaration scope duplicate local bindings and collisions with
+sibling aliases have a located diagnostic.
+
+
+## Calculated mass and scalar-list selections
+
+A `mass` declaration in Partdown 2 or 3 can use a finite positive
+mass-dimensional expression evaluated with the parameter defaults or supplied
+overrides, earlier scalar bindings and earlier sibling declarations. A mass
+literal still parses into the same metadata field. A calculated declaration
+retains source order, including earlier formula captures and import arguments.
+Calculated mass after geometry uses the same ordered preamble and
+declaration-only sibling scope.
+Within that scope, local declarations cannot reuse an imported alias, including
+late scalar or parameter declarations. Reached late scalar bindings remain
+available and validated in declaration-only sibling reads whenever a calculated
+mass or scalar guard establishes ordered declaration scope, including header
+declarations. A late mass declaration reached by the
+parser retains its own syntax diagnostics during declaration-only sibling
+reads. Supported late mass or parameter declarations reached before later
+unsupported geometry remain in the validated prefix and are evaluated in
+source order. A malformed token at statement depth, including an unknown
+spaced unit suffix, is diagnosed. Sibling bodies are parsed consistently without searching source comments for
+keywords. A closed header-only sibling or fully parsed body checks for trailing
+input. Once a mass or late typed declaration has been reached, parser fallback
+is reserved for explicitly unsupported geometry constructs, including
+qualified imported placement-pattern references. A missing member name
+or malformed known statement retains its syntax diagnostic. Header mass
+initializes the same strict sibling validation before the first-body stock
+gate. Genuine unknown first operations retain unsupported fallback; malformed
+known operations and recognized but disallowed first stock forms retain
+syntax errors. Standalone and preamble validation keep the established
+first-operation restriction. Required extrusion height, whether supplied
+positionally or by name, participates in the same duplicate-option checking
+as the remaining sweep arguments; a duplicate retains its syntax diagnostic. Scalar parameter defaults always use
+scalar quantity validation. When earlier genuinely unsupported geometry
+prevents reaching later declarations, the loader retains its prior fallback,
+including the existing self-contained literal numeric point-pair scan. Late
+mass and parameter declarations beyond that point are outside the validated
+prefix.
+Resolved IR mass remains in grams and uses the same JSON/assembly reporting
+and STEP metadata omission policy as literal declared mass. Material density
+retains existing priority for reporting when both density and mass are present.
+
+In Partdown 3, scalar list bindings can be selected by a count-valued expression
+in brackets, and sibling scalar lists support the same index. Indexing begins
+at zero and is bounded by the list size. The selected quantity retains its
+physical dimension, with compatibility checked across the list as for scalar
+literal-list selection. Initializers evaluate all entries before exposing the
+list binding. Gram and kilogram suffixes in mass expressions retain the legacy
+whitespace and line-comment handling. Existing numeric coordinate access
+retains its interpretation. This rule covers scalar lists only; nested dynamically indexed
+point lists and vector arithmetic are separate unsupported cases. Non-mass,
+non-finite, nonpositive or malformed mass expressions return located errors.
+
+See the [pinned publisher evidence and limits](../PROVENANCE.md#calculated-mass-and-scalar-list-selections-2027-01-01).
