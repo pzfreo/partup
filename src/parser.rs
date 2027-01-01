@@ -816,6 +816,7 @@ struct Header {
     frames: Vec<FrameDecl>,
     frame_spans: Vec<usize>,
     warning_spans: Vec<usize>,
+    procurement_span: Option<usize>,
 }
 pub(crate) fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> Result<Binding> {
     let id = r.ident()?.to_owned();
@@ -899,6 +900,7 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>)>
     let mut frames = vec![];
     let mut frame_spans = vec![];
     let mut warning_spans = vec![];
+    let mut procurement_span = None;
     loop {
         r.skip();
         let stmt_start = r.byte_offset();
@@ -907,6 +909,7 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>)>
             &mut color_points,
             &mut center_of_mass,
             &mut warning_spans,
+            &mut procurement_span,
             stmt_start,
         )? {
             continue;
@@ -973,6 +976,7 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>)>
             frames,
             frame_spans,
             warning_spans,
+            procurement_span,
         },
         r,
     ))
@@ -1002,6 +1006,7 @@ pub fn parse(source: &str) -> Result<Part> {
             mut frames,
             mut frame_spans,
             mut warning_spans,
+            mut procurement_span,
         },
         mut r,
     ) = header(source, false)?;
@@ -1052,6 +1057,7 @@ pub fn parse(source: &str) -> Result<Part> {
                 &mut color_points,
                 &mut center_of_mass,
                 &mut warning_spans,
+                &mut procurement_span,
                 stmt_start,
             )? {
                 break 'stmt;
@@ -2723,6 +2729,7 @@ pub fn parse(source: &str) -> Result<Part> {
         min_wall_limits,
         capacity_limits,
         warning_spans,
+        procurement_span,
     })
 }
 

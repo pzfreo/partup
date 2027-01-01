@@ -1488,8 +1488,7 @@ pub(crate) fn resolve_model_colors(model: &crate::Model, body: &Brep) -> Resolve
         .or_else(|| {
             model
                 .metadata
-                .routes
-                .first()
+                .primary_route()
                 .and_then(|r| r.color.as_deref())
         })
         .and_then(parse_color_rgb);

@@ -4315,6 +4315,13 @@ fn resolve(
             byte: part.warning_spans.get(i).copied(),
         })
         .collect();
+    if let Some(byte) = part.procurement_span {
+        build_warnings.push(crate::BuildWarning {
+            message: "procurement intent is retained in the IR and omitted from STEP exports"
+                .into(),
+            byte: Some(byte),
+        });
+    }
     build_warnings.extend(op_warnings.into_iter().map(|(op_idx, message)| {
         let byte = match op_idx {
             Some(i) => op_spans.get(i).copied().flatten(),
