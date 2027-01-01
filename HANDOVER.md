@@ -1446,3 +1446,79 @@ metric is unchanged. Five exact publisher variants match native bounded faces
 and vertices, with two unchanged `partup diff` results and three symmetric
 feature-association flags at zero measured surface deviation. The full
 programme comparison and frozen artifacts remain external.
+
+### Pre-geometry scalar length guard evidence (isolated scalar track)
+
+The exact publisher source and MIT terms establish a declared upper bound on
+an earlier parameter-derived length. Independent substitution gives 20.6 mm
+within a 30 mm limit. The linked same-revision assembly identifies two copies
+of the unmodified gauge product and reads its declarations. Original tests
+exercise default/override boundary behavior on a simple box, sibling
+visibility and malformed expressions. The frozen accepted executable rejects
+the control at the check token. See PROVENANCE and compatibility notes for
+evidence and limits. Full candidate verification is maintained separately in
+the external scalar-mass track results.
+
+Candidate verification completed. Seven original scalar controls pass, plus
+108 library tests and the 19 agent CLI and 38 public-form tests. Formatting,
+locked all-target Clippy and release build passed. The reconciled 4,970-row
+allowed corpus sweep against accepted PMI+inch reports 4,005 passes, 939
+failures, 25 gone and one unchanged timeout, with 13 new passes, zero
+regressions and zero exact geometry telemetry drift. All 13 new parts pass
+strict STEP verification and compare unchanged against the corresponding
+revision-matched default publisher products. The rear rail-cap variant also
+compares unchanged. Six dependent parts progress to independent sibling
+array/vector declaration diagnostics. The direct publisher guard's structured
+report matches independently calculated default and override measurements,
+including a located failing bound. The candidate awaits independent review.
+
+Round 2 tightened source-order scope through the last guard following the
+independent review. Sibling values preloaded by the declaration loader become
+visible in order, including to earlier scalar bindings and captured formula
+environments. Original transitive and formula-capture controls fail on the
+prior candidate and pass on this revision. A subsequent import remains
+available to geometry, and a part without guards retains existing behavior.
+All nine original scalar integration controls pass. The round-2 release and
+corpus verification use separate external result files.
+
+Round 2 candidate Tier 1 completed. Formatting, strict locked all-target
+Clippy, 108 library tests, 19 agent CLI tests, 38 public forms and nine
+scalar integration tests pass. The identical allowed corpus sweep reports
+4,005 passes, 939 failures, 25 gone and the single unchanged timeout. All
+13 new passes are unchanged in strict STEP verification and the 14
+same-revision publisher comparisons including the alternate rail-cap variant.
+No pass regression or exact geometry telemetry drift. Structured publisher
+guard output confirms default, passing override and located failing override.
+The fresh release and blind review packets are retained externally.
+
+Round 3 uses the shared ordered binding evaluator for import argument prefixes
+and transitive declaration-only sibling dependencies of guarded declarations.
+It rejects a formula capture before its imported alias becomes visible even
+when the formula is invoked in a subsequent import argument. Local/imported
+alias collisions give a located duplicate-binding diagnostic. The two
+independent original reproductions and a nested-sibling forward-reference
+control fail on round 2 and pass on round 3; all twelve scalar controls pass.
+The unguarded declaration loader remains unchanged. Round 3 gates and review
+packets are retained separately in the external track directory.
+
+Round 3 Tier 1 completed. Formatting, strict locked all-target Clippy, 108
+library tests, 19 agent CLI tests, 38 public forms and all twelve scalar
+integration tests pass. The complete 4,970-row previously accepted corpus
+comparison again yields 4,005 passes, 939 failures, 25 gone and one unchanged
+timeout, with 13 new passes, zero regressions and zero telemetry drift.
+All 13 strict STEP builds and the 14 revision-matched publisher product
+comparisons including the alternate rail-cap variant pass unchanged. The
+actual publisher guard reports correct default and override values, including
+a located failed check. The release and fresh independent review packets
+are retained in the external results directory. No merge or push.
+
+Accepted after three independent review rounds with exact model
+`gpt-6.3-astra`: A1/B1 BLOCK on transitive scope, A2 BLOCK and B2 PASS,
+A3/B3 PASS. Round 3 A independently verified publisher arithmetic, ordered
+visibility, transitively evaluated import arguments and formula captures,
+alias collisions and documented limits. B independently exercised six original
+parts and assembly use including strict STEP verification. The existing
+missing-later-sibling diagnostic can precede a failed guard, and an ordinary
+duplicate local `let` can lack a byte span with or without a guard. Located
+alias collisions are preserved. All round 3 gates above passed. Exact release
+SHA-256 `0b15a68ce1b29fc7fa1dd84957abe0cbc09d5499d16ac82d60de543dfd459377`.

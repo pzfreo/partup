@@ -14,8 +14,16 @@ pub(crate) use math::{Env, Overrides, Value, numeric_overrides};
 /// first sketch keyword or tube opening. No geometry or frame resolution is attempted.
 pub fn check_preamble(source: &str) -> Result<()> {
     let preamble = crate::parser::preamble_declarations(source)?;
-    let (env, _, _) = bindings(&preamble.bindings, &Default::default(), Env::new())
-        .map_err(|e| e.resolve_byte(source))?;
+    let (env, _, _, _) = bindings_with_guards(
+        &preamble.bindings,
+        &preamble.scalar_guards,
+        &[],
+        &Default::default(),
+        Env::new(),
+        true,
+        false,
+    )
+    .map_err(|e| e.resolve_byte(source))?;
     if let Some(com) = &preamble.center_of_mass {
         xyz(com, &env).map_err(|e| e.resolve_byte(source))?;
     }
@@ -150,15 +158,126 @@ fn bind_special<'a>(
     }
     Ok(true)
 }
+fn scalar_guard(guard: &ScalarGuard, env: &Env) -> Result<CheckResult> {
+    let name = &guard.name;
+    let target = Expr {
+        kind: ExprKind::Reference(name.clone()),
+        span: guard.target_byte..guard.target_byte + name.len(),
+    };
+    let actual = length(&target, env)?;
+    let limit = length(&guard.limit, env)?;
+    let passed = actual <= limit;
+    let detail = if passed {
+        format!("{name} is {actual} mm (<= {limit} mm)")
+    } else {
+        format!("{name} is {actual} mm above {limit} mm")
+    };
+    Ok(CheckResult {
+        name: format!("{name} <= {limit} mm"),
+        kind: "scalar_max".into(),
+        passed,
+        measured: Some(actual),
+        limit: Some(limit),
+        unit: Some("mm".into()),
+        detail,
+        location_mm: None,
+        byte: Some(guard.byte),
+    })
+}
 fn bindings<'a>(
     items: &'a [Binding],
     overrides: &Overrides,
-    mut env: Env,
+    env: Env,
 ) -> Result<(Env, Vec<Parameter>, Special<'a>)> {
+    let (env, parameters, special, _) =
+        bindings_with_guards(items, &[], &[], overrides, env, false, false)?;
+    Ok((env, parameters, special))
+}
+fn bindings_with_guards<'a>(
+    items: &'a [Binding],
+    guards: &[ScalarGuard],
+    imports: &[Import],
+    overrides: &Overrides,
+    mut env: Env,
+    enforce_checks: bool,
+    ordered: bool,
+) -> Result<(Env, Vec<Parameter>, Special<'a>, Vec<CheckResult>)> {
     let mut special = Special::default();
-
+    let mut checks = vec![];
+    // For guarded declarations, reveal preloaded sibling values in source order
+    // through the last guard. This also constrains values computed by earlier
+    // bindings and environments captured by scalar formulas. Unguarded parts
+    // retain the existing declaration-loader behavior.
+    let mut hidden_imports = Vec::new();
+    let ordered_scope = ordered || !guards.is_empty();
+    if ordered_scope {
+        for import in imports {
+            let prefix = format!("{}.", import.alias);
+            let names: Vec<_> = env
+                .values
+                .keys()
+                .filter(|name| name.starts_with(&prefix))
+                .cloned()
+                .collect();
+            let values: Vec<_> = names
+                .into_iter()
+                .filter_map(|name| env.values.remove(&name).map(|value| (name, value)))
+                .collect();
+            hidden_imports.push(values);
+        }
+    }
+    let mut hidden_imports = hidden_imports.into_iter();
+    let mut visible_imports = 0;
+    let mut reveal_imports = |count: usize, env: &mut Env| -> Result<()> {
+        let count = count.min(imports.len());
+        for import in &imports[visible_imports.min(count)..count] {
+            if let Some(values) = hidden_imports.next() {
+                if let Some(binding) = items
+                    .iter()
+                    .take(import.preceding)
+                    .find(|b| b.name == import.alias)
+                {
+                    return Err(Error::model(format!("duplicate binding {}", binding.name))
+                        .with_byte(binding.value.span.start));
+                }
+                env.values.extend(values);
+            }
+        }
+        visible_imports = count;
+        Ok(())
+    };
+    let mut guards = guards.iter().peekable();
     let mut parameters = vec![];
-    for b in items {
+    for (index, item) in items
+        .iter()
+        .map(Some)
+        .chain(std::iter::once(None))
+        .enumerate()
+    {
+        while guards
+            .peek()
+            .is_some_and(|guard| guard.preceding_bindings == index)
+        {
+            let guard = guards.next().unwrap();
+            reveal_imports(guard.preceding_imports, &mut env)?;
+            let check = scalar_guard(guard, &env)?;
+            if enforce_checks && !check.passed {
+                return Err(Error::model(check.detail).with_byte_opt(check.byte));
+            }
+            checks.push(check);
+        }
+        let count = if ordered || guards.peek().is_some() {
+            imports.partition_point(|import| import.preceding <= index)
+        } else {
+            imports.len()
+        };
+        reveal_imports(count, &mut env)?;
+        let Some(b) = item else { break };
+        if ordered_scope && imports[..count].iter().any(|import| import.alias == b.name) {
+            return Err(
+                Error::model(format!("duplicate binding {}", b.name)).with_byte(b.value.span.start)
+            );
+        }
         if bind_special(&b.name, &b.value, &mut env, &mut special)? {
             continue;
         }
@@ -207,7 +326,10 @@ fn bindings<'a>(
             return Err(Error::model(format!("unknown parameter {id}")));
         }
     }
-    Ok((env, parameters, special))
+    if guards.peek().is_some() {
+        return Err(Error::model("invalid scalar guard scope"));
+    }
+    Ok((env, parameters, special, checks))
 }
 // Linear tools are stored with positive height. Only start/end follow
 // the original sweep direction. Top/bottom select world ±Z faces.
@@ -4037,7 +4159,15 @@ fn resolve(
         })
         .map(|(k, v)| (k.clone(), *v))
         .collect();
-    let (mut env, mut parameters, special) = bindings(&part.bindings, &early, env)?;
+    let (mut env, mut parameters, special, mut checks) = bindings_with_guards(
+        &part.bindings,
+        &part.scalar_guards,
+        &part.imports,
+        &early,
+        env,
+        enforce_checks,
+        false,
+    )?;
     let HistoryResult {
         first,
         first_span,
@@ -4588,7 +4718,6 @@ fn resolve(
         };
         crate::BuildWarning { message, byte }
     }));
-    let mut checks = Vec::new();
     for (idx, (axis, e)) in part.size_limits.iter().enumerate() {
         let limit = length(e, &env)?;
         let actual = model.measurements().dimensions[*axis];

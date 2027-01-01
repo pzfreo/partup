@@ -988,3 +988,30 @@ When a Boolean union, difference, or intersection fails on operands carrying unb
 
 - `partup inspect` (flags `--stacks`, `--blends`, `--cavities`, plus `--near X,Y,Z --radius R`) and `partup survey` report additive `coaxial_stacks` (stepped/chamfered/counterbored/countersunk bores and stepped shafts with axial spans, transitions, and through/blind status), `blend_chains` (connected tangent constant-radius convex/concave blends with outward `side_normal` and adjacent face IDs), and `cavity_pairings` (boss/exterior caps over blind interior pockets/cavities with exact `cap_thickness_mm`) (#208).
 - When `fillet(...)` or `chamfer(...)` fails on multi-rim selections or imported STEP edges, PartUp tries exact-geometry `springrep::blend` option fallbacks (`OntoSame::Roll`, `FilletEnd::Blend`, `RimOther::Extend`, `chain_angle(0.0)`, `Corner::Flat`/`Point`) and sequential vertex-connected component blending (re-locating remaining components by interior edge midpoint and curve kind, failing closed if any edge cannot be re-located or fails solid validity checks) (#208). See `tests/inspection_and_edge_finish.rs`.
+
+### Scalar length guard declarations
+
+`check name <= <length expression>` in the pre-geometry declarations compares
+an earlier named numeric length with a length limit using inclusive `<=` in
+canonical millimetres. A guard evaluates at its declared binding position with
+parameter overrides. Imports become visible in declaration order through the
+last guard, including values obtained through earlier bindings and the captured
+environments of scalar formulas. Import argument expressions in that prefix
+and their declaration-only dependencies use the same ordered visibility. A
+sibling alias cannot overwrite an earlier local binding. The legacy declaration
+loader remains available for parts outside a guarded declaration dependency.
+Normal compilation and declaration-only
+sibling reads require a passing result. The report compilation path retains a `scalar_max`
+check with the measured value, limit, `mm` unit, pass state and source byte,
+and continues to the ordinary geometric checks. It has no geometric witness.
+Dimensions and malformed references use the usual located expression errors.
+The [pinned source and limits](../PROVENANCE.md#scalar-length-upper-bound-guards-before-geometry-2027-01-01)
+establish the V3 length upper-bound case. The local V2 extension uses the
+existing quantity conventions. Other operators, dimension classes, arbitrary
+left-hand expressions and post-geometry scalar guards remain outside the subset.
+
+Sibling files are still loaded before final guard reporting, so a missing
+later sibling may surface before a failed guard. The existing diagnostic for
+a duplicate local `let` can lack a source byte in both guarded and unguarded
+parts. A collision between a local binding and a sibling alias in a guarded
+scope has a located diagnostic.
