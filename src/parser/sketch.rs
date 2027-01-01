@@ -333,12 +333,13 @@ impl Reader<'_> {
             self.expect("]")?;
             return Ok(Transform::World(pts));
         }
+        let start = self.offset();
         let k = self.ident()?;
         if self.take(".") {
-            self.ident()?;
-            return Err(self
-                .error("unsupported qualified placement pattern")
-                .with_unsupported_body());
+            let member = self.ident()?;
+            self.qualified_placement_members
+                .push((k.to_owned(), member.to_owned()));
+            return Ok(Transform::QualifiedPoints(format!("{k}.{member}"), start));
         }
         if !self.take("(") {
             return Ok(Transform::Named(k.into()));

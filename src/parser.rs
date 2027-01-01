@@ -22,6 +22,7 @@ pub(crate) struct Reader<'a> {
     source: &'a str,
     rest: &'a str,
     context: Vec<String>,
+    qualified_placement_members: Vec<(String, String)>,
 }
 
 #[derive(Clone, Copy)]
@@ -71,6 +72,7 @@ pub(super) struct Snapshot<'a> {
     nodes: usize,
     context_len: usize,
     rate_suffixes: usize,
+    qualified_placements_len: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -80,6 +82,7 @@ impl<'a> Reader<'a> {
             nodes: self.nodes,
             context_len: self.context.len(),
             rate_suffixes: self.rate_suffixes,
+            qualified_placements_len: self.qualified_placement_members.len(),
         }
     }
 
@@ -88,6 +91,8 @@ impl<'a> Reader<'a> {
         self.nodes = snap.nodes;
         self.rate_suffixes = snap.rate_suffixes;
         self.context.truncate(snap.context_len);
+        self.qualified_placement_members
+            .truncate(snap.qualified_placements_len);
     }
 
     pub(super) fn in_context<T>(
@@ -125,6 +130,7 @@ impl<'a> Reader<'a> {
             in_binding: None,
             formulas: Default::default(),
             context: Vec::new(),
+            qualified_placement_members: Vec::new(),
         }
     }
 
@@ -1170,12 +1176,14 @@ pub(crate) fn preamble_declarations(source: &str) -> Result<Preamble> {
     })
 }
 pub fn parse(source: &str) -> Result<Part> {
-    parse_tracking_declarations(source, &mut DeclarationProgress::default(), false)
+    parse_tracking_declarations(source, &mut DeclarationProgress::default(), false, &[])
 }
 
 #[derive(Default)]
 struct DeclarationProgress {
     end: Option<usize>,
+    point_end: Option<usize>,
+    header_points: bool,
     declaration_error: bool,
     strict_body: bool,
 }
@@ -1184,6 +1192,7 @@ fn parse_tracking_declarations(
     source: &str,
     progress: &mut DeclarationProgress,
     declaration_read: bool,
+    requested_points: &[&str],
 ) -> Result<Part> {
     let (
         Header {
@@ -1207,7 +1216,7 @@ fn parse_tracking_declarations(
     let mut mass_seen =
         metadata.mass_g.is_some() || bindings.iter().any(|b| matches!(b.kind, BindingKind::Mass));
     let mut ordered_scope = ordered_preamble(&bindings, &scalar_guards);
-    progress.strict_body = mass_seen || ordered_scope;
+    progress.strict_body = mass_seen || ordered_scope || progress.header_points;
     let first_gate_error = first_operation_gate(&mut r).err();
     if let Some(error) = &first_gate_error
         && !(declaration_read && progress.strict_body)
@@ -1246,10 +1255,14 @@ fn parse_tracking_declarations(
         let mark = r.snapshot();
         let declaration = r.take("param") || r.take("mass");
         r.restore(mark);
-        progress.declaration_error = declaration;
-        // Once a mass or late typed declaration has been reached, only an
-        // explicitly unsupported body construct may use prefix fallback.
-        progress.strict_body |= declaration;
+        let mark = r.snapshot();
+        let reached_binding =
+            (progress.header_points || progress.point_end.is_some()) && r.take("let");
+        r.restore(mark);
+        progress.declaration_error = declaration || reached_binding;
+        // Once a mass, late typed declaration, or planar point-list declaration
+        // has been reached, only explicitly unsupported geometry permits fallback.
+        progress.strict_body |= declaration || progress.point_end.is_some();
         if r.take("}") {
             break;
         }
@@ -2719,18 +2732,35 @@ fn parse_tracking_declarations(
                         } else {
                             (None, None)
                         };
+                        let mut unsupported_named_side = None;
                         let role = if placement.is_none() && station.is_none() && r.take(".") {
                             let role = r.ident()?;
                             if role == "side" && r.take("(") {
-                                r.expect("edge")?;
-                                r.expect("[")?;
-                                let n = r.number()?;
-                                if n.fract() != 0. || n > 1023. {
-                                    return Err(r.error("invalid side index"));
+                                r.skip();
+                                let side_start = r.byte_offset();
+                                if let Some(member) = r.try_parse(|r| {
+                                    let profile = r.ident()?;
+                                    r.expect(".")?;
+                                    let member = r.ident()?;
+                                    if !matches!(member, "top" | "bottom" | "left" | "right") {
+                                        return Err(r.error("expected named profile side"));
+                                    }
+                                    r.expect(")")?;
+                                    Ok(format!("side.{profile}.{member}"))
+                                }) {
+                                    unsupported_named_side = Some(side_start);
+                                    member
+                                } else {
+                                    r.expect("edge")?;
+                                    r.expect("[")?;
+                                    let n = r.number()?;
+                                    if n.fract() != 0. || n > 1023. {
+                                        return Err(r.error("invalid side index"));
+                                    }
+                                    r.expect("]")?;
+                                    r.expect(")")?;
+                                    format!("side.edge.{n}")
                                 }
-                                r.expect("]")?;
-                                r.expect(")")?;
-                                format!("side.edge.{n}")
                             } else {
                                 role.to_string()
                             }
@@ -2832,6 +2862,11 @@ fn parse_tracking_declarations(
                             (Some(d), Some(h)) if sink.is_none() => Some(Box::new([d, h])),
                             _ => return Err(r.error("expected counterbore diameter and depth")),
                         };
+                        if let Some(byte) = unsupported_named_side {
+                            return Err(r
+                                .error_at(byte, "unsupported named profile side hole support")
+                                .with_unsupported_body());
+                        }
                         if simple
                             && witness.is_none()
                             && bore.is_none()
@@ -2959,8 +2994,20 @@ fn parse_tracking_declarations(
         let reached_let = new_statements
             .iter()
             .any(|s| matches!(s, Statement::Let(..)));
-        if declaration || ((ordered_scope || progress.end.is_some()) && reached_let) {
+        if declaration
+            || ((ordered_scope
+                || progress.end.is_some()
+                || progress.point_end.is_some()
+                || progress.header_points)
+                && reached_let)
+        {
             progress.end = Some(r.byte_offset());
+        }
+        if new_statements
+            .iter()
+            .any(|statement| point_list_declaration(statement, requested_points))
+        {
+            progress.point_end = Some(r.byte_offset());
         }
         progress.declaration_error = false;
         r.context.clear();
@@ -2980,6 +3027,7 @@ fn parse_tracking_declarations(
     Ok(Part {
         version,
         imports,
+        qualified_placement_members: r.qualified_placement_members,
         import_spans,
         name,
         metadata,
@@ -3010,6 +3058,7 @@ fn sketch(r: &mut Reader) -> Result<Sketch> {
     r.expect("on")?;
     use crate::ir::Plane;
     let key = r.ident()?;
+    let mut witnessed_side = None;
     let support = if key == "place" {
         r.expect("(")?;
         r.expect("origin")?;
@@ -3017,9 +3066,18 @@ fn sketch(r: &mut Reader) -> Result<Sketch> {
         r.expect(")")?;
         Support::Placed(Box::new(place))
     } else if r.take(".") {
+        let role = r.ident()?;
+        if role == "sides" && r.take(".") {
+            let start = r.byte_offset();
+            r.expect("near")?;
+            r.expect("(")?;
+            r.unindexed_triple()?;
+            r.expect(")")?;
+            witnessed_side = Some(start);
+        }
         Support::Face(FaceRef {
             feature: key.into(),
-            role: r.ident()?.into(),
+            role: role.into(),
         })
     } else {
         if !matches!(key, "xy" | "xz" | "yz") {
@@ -3049,6 +3107,11 @@ fn sketch(r: &mut Reader) -> Result<Sketch> {
         if r.take("}") {
             break;
         }
+    }
+    if let Some(start) = witnessed_side {
+        return Err(r
+            .error_at(start, "unsupported witnessed sketch support")
+            .with_unsupported_body());
     }
     let profile_name = profiles.last().unwrap().0.clone();
     Ok(Sketch {
@@ -3206,8 +3269,16 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl> {
     Ok(result)
 }
 
+fn point_list_value(value: &Expr) -> bool {
+    matches!(value.kind, ExprKind::Points(_) | ExprKind::Pattern(_))
+}
+
+fn point_list_declaration(statement: &Statement, requested_points: &[&str]) -> bool {
+    matches!(statement, Statement::Let(name, value) if requested_points.contains(&name.as_str()) && point_list_value(value))
+}
+
 type Declarations = (Vec<Import>, Vec<Binding>, Vec<ScalarGuard>);
-pub(crate) fn declarations_of(source: &str) -> Result<Declarations> {
+pub(crate) fn declarations_of(source: &str, requested_points: &[&str]) -> Result<Declarations> {
     let (h, mut r) = header(source)?;
     let opening = r.rest;
     if r.take("}") {
@@ -3229,8 +3300,14 @@ pub(crate) fn declarations_of(source: &str) -> Result<Declarations> {
     // Late parameters may depend on earlier lets. Read actual statements
     // in order, without building any child geometry. Keep declaration-only
     // imports available for siblings whose bodies are outside the subset.
-    let mut progress = DeclarationProgress::default();
-    let parsed = match parse_tracking_declarations(source, &mut progress, true) {
+    let mut progress = DeclarationProgress {
+        header_points: h
+            .bindings
+            .iter()
+            .any(|b| requested_points.contains(&b.name.as_str()) && point_list_value(&b.value)),
+        ..Default::default()
+    };
+    let parsed = match parse_tracking_declarations(source, &mut progress, true, requested_points) {
         Ok(part) => Some((part, None)),
         Err(error)
             if progress.declaration_error
@@ -3240,16 +3317,23 @@ pub(crate) fn declarations_of(source: &str) -> Result<Declarations> {
         }
         Err(_) => progress
             .end
+            .max(progress.point_end)
             .map(|end| parse(&format!("{}\n}}", &source[..end])).map(|part| (part, Some(end))))
             .transpose()?,
     };
-    if let Some((part, remaining)) = parsed
-        && (part.has_ordered_declarations()
+    if let Some((part, remaining)) = parsed {
+        let ordered = part.has_ordered_declarations()
+            || progress.point_end.is_some()
+            || progress.header_points
             || part
                 .history
                 .iter()
-                .any(|s| matches!(s, Statement::Parameter(_))))
-    {
+                .any(|s| matches!(s, Statement::Parameter(_)));
+        if !ordered {
+            let mut bindings = h.bindings;
+            legacy_point_bindings(opening, &mut bindings);
+            return Ok((h.imports, bindings, h.scalar_guards));
+        }
         let mut items = part.bindings;
         for statement in part.history {
             match statement {

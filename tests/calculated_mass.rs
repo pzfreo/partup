@@ -528,7 +528,7 @@ fn unsupported_geometry_marker_preserves_only_genuine_body_fallback() {
 }
 
 #[test]
-fn qualified_placement_pattern_remains_an_unsupported_geometry_fallback() {
+fn qualified_placement_pattern_preserves_declaration_only_loading() {
     let d = TempDir::new("mass_qualified_pattern_fallback");
     for version in [2, 3] {
         d.write(
@@ -539,7 +539,7 @@ fn qualified_placement_pattern_remains_an_unsupported_geometry_fallback() {
             ),
         );
         let text = source(version, "use cfg = part(\"pattern.part\") let seed = 5 g").replace("5 mm) }", "5 mm) mass seed * 2 sketch cuts on xy { holes = repeat(circle(d: 1 mm), at: cfg.positions) } cut1 = cut(cuts) }");
-        assert!(parse(&text).is_err());
+        assert!(parse(&text).is_ok());
         d.write("child.part", text);
         let parent = source(version, "use c = part(\"child.part\") mass c.seed");
         let path = d.write("parent.part", &parent);

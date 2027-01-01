@@ -2584,13 +2584,23 @@ impl SketchEval<'_> {
                     ))?;
                 }
             }
-            Named(key) => {
+            Named(key) | QualifiedPoints(key, _) => {
+                let byte = match t {
+                    QualifiedPoints(_, byte) => *byte,
+                    _ => 0,
+                };
+                if matches!(t, QualifiedPoints(..)) && !self.env.contains_key(&format!("{key}.0.x"))
+                {
+                    return Err(
+                        Error::model(format!("unknown placement pattern {key}")).with_byte(byte)
+                    );
+                }
                 for i in 0..=1024 {
                     if !self.env.contains_key(&format!("{key}.{i}.x")) {
                         break;
                     }
                     let coord = ["x", "y"].map(|axis| Expr {
-                        span: 0..0,
+                        span: byte..byte,
                         kind: ExprKind::Reference(format!("{key}.{i}.{axis}")),
                     });
                     add(self.p(&coord)?)?;
