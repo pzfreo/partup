@@ -181,6 +181,23 @@ impl Reader<'_> {
                     let value = self.material()?;
                     self.set(&mut route.material, value)?
                 };
+            } else if self.take("sheet") {
+                let mut value = self.positive()?;
+                if self.take_inch_unit() {
+                    value *= 25.4;
+                } else if self.take_unit("mm") {
+                    // millimetres
+                } else if self.take_unit("cm") {
+                    value *= 10.;
+                } else if self.take_unit("m") {
+                    value *= 1000.;
+                } else {
+                    return Err(self.error("expected sheet thickness length unit"));
+                }
+                if !value.is_finite() {
+                    return Err(self.error("sheet thickness overflow"));
+                }
+                self.set(&mut route.sheet_thickness_mm, value)?;
             } else if self.take("planned") {
                 self.expect("material")?;
                 let value = self.material()?;
@@ -372,7 +389,11 @@ impl Reader<'_> {
                     self.error("expected one primary manufacturing route before alternatives")
                 );
             }
-            m.routes.push(self.route()?);
+            let route = self.route()?;
+            if route.sheet_thickness_mm.is_some() && procurement_span.is_none() {
+                *procurement_span = Some(stmt_start);
+            }
+            m.routes.push(route);
         }
         Ok(true)
     }

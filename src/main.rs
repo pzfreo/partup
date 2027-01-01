@@ -1565,18 +1565,29 @@ fn procurement_json(m: &partup::ir::Metadata) -> Option<serde_json::Value> {
             "yield_mpa": m.yield_mpa, "ultimate_mpa": m.ultimate_mpa,
         })
     };
-    let routes = m.routes.iter().enumerate().map(|(index, route)| json!({
-        "primary": index == 0 && m.primary_route().is_some(),
-        "steps": route.steps.iter().map(|step| json!({
-            "name": step.name, "stock": step.stock, "supports": step.supports,
-            "multicolor": step.multicolor, "in_place": step.in_place, "piece": step.piece,
-            "process": step.process, "walls": step.walls, "infill_percent": step.infill_percent,
-            "layer_mm": step.layer_mm,
-        })).collect::<Vec<_>>(),
-        "label": route.label, "warning": route.warning, "color": route.color,
-        "material": route.material.as_ref().map(material_json),
-        "planned_material": route.planned_material.as_ref().map(material_json),
-    })).collect::<Vec<_>>();
+    let routes = m
+        .routes
+        .iter()
+        .enumerate()
+        .map(|(index, route)| {
+            let mut value = json!({
+                "primary": index == 0 && m.primary_route().is_some(),
+                "steps": route.steps.iter().map(|step| json!({
+                    "name": step.name, "stock": step.stock, "supports": step.supports,
+                    "multicolor": step.multicolor, "in_place": step.in_place, "piece": step.piece,
+                    "process": step.process, "walls": step.walls, "infill_percent": step.infill_percent,
+                    "layer_mm": step.layer_mm,
+                })).collect::<Vec<_>>(),
+                "label": route.label, "warning": route.warning, "color": route.color,
+                "material": route.material.as_ref().map(material_json),
+                "planned_material": route.planned_material.as_ref().map(material_json),
+            });
+            if let Some(sheet) = route.sheet_thickness_mm {
+                value["sheet_thickness_mm"] = json!(sheet);
+            }
+            value
+        })
+        .collect::<Vec<_>>();
     Some(json!({
         "bought": m.bought, "bought_stock": m.bought_stock,
         "alternative_bought": m.alternative_bought, "note": m.procurement_note,
