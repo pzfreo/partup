@@ -380,7 +380,27 @@ impl<'a> Reader<'a> {
                 point,
             }
         } else if self.rest.starts_with('[') {
-            if let Some(point) = self.try_parse(|r| r.unindexed_triple()) {
+            if let Some(points) = self.try_parse(|r| {
+                r.expect("[")?;
+                let mut points = Vec::new();
+                loop {
+                    r.skip();
+                    if !r.rest.starts_with('[') {
+                        return Err(r.error("expected spatial station triple"));
+                    }
+                    points.push(*r.unindexed_triple()?);
+                    if points.len() > 256 {
+                        return Err(r.error("tube path limit"));
+                    }
+                    if !r.take(",") {
+                        break;
+                    }
+                }
+                r.expect("]")?;
+                Ok(points)
+            }) {
+                Profile::WorldPointList(points)
+            } else if let Some(point) = self.try_parse(|r| r.unindexed_triple()) {
                 Profile::WorldPoint((*point).map(std::sync::Arc::new))
             } else {
                 Profile::Point((*self.coord()?).map(std::sync::Arc::new))
@@ -2244,21 +2264,34 @@ fn parse_tracking_declarations(
                         };
                         let spline = positional || (coil.is_none() && r.take("spline"));
                         let mut points = vec![];
+                        let mut station_formula = None;
                         if coil.is_none() {
                             if spline {
                                 r.expect("(")?;
                             }
-                            r.expect("[")?;
-                            loop {
-                                points.push(*r.triple()?);
-                                if points.len() > 256 {
-                                    return Err(r.error("tube path limit"));
+                            r.skip();
+                            if spline && op == "tube" && !r.rest.starts_with('[') {
+                                let call = r.expr()?;
+                                if !matches!(&call.kind, ExprKind::Call(_, _)) {
+                                    return Err(r.error_at(
+                                        call.span.start,
+                                        "expected spatial station list formula call",
+                                    ));
                                 }
-                                if !r.take(",") {
-                                    break;
+                                station_formula = Some(Box::new(call));
+                            } else {
+                                r.expect("[")?;
+                                loop {
+                                    points.push(*r.triple()?);
+                                    if points.len() > 256 {
+                                        return Err(r.error("tube path limit"));
+                                    }
+                                    if !r.take(",") {
+                                        break;
+                                    }
                                 }
+                                r.expect("]")?;
                             }
-                            r.expect("]")?;
                             if spline {
                                 r.expect(")")?;
                             }
@@ -2297,6 +2330,7 @@ fn parse_tracking_declarations(
                                 wall,
                                 name,
                                 points,
+                                station_formula,
                                 diameter: diameter.unwrap(),
                                 bend,
                                 cut: op == "cut",
