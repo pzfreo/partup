@@ -322,7 +322,7 @@ fn product(x: Value, y: Value, divide: bool) -> Result<Value> {
         _ => None,
     };
     Ok(Value {
-        // A pitch is contextual only at a count binding. Propagating this
+        // A pitch is contextual at count bindings and floor. Propagating this
         // alternative into products would turn width*(width/2) into a length.
         pitch: divide && x.dim == Some(LENGTH) && y.dim.is_none(),
         alternate,
@@ -428,7 +428,12 @@ pub(super) fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value> {
         }
         ("floor" | "ceil", [a]) => {
             let v = eval(a, env)?;
-            if v.dim.is_some_and(|d| d != SCALAR) && v.alternate != Some(SCALAR) {
+            // Floor can quantize a length by a contextual bare pitch, just
+            // as a count binding can. Ceiling retains its existing scalar rules.
+            if v.dim.is_some_and(|d| d != SCALAR)
+                && v.alternate != Some(SCALAR)
+                && !(name == "floor" && v.pitch)
+            {
                 return Err(Error::model(format!("{name} requires a scalar")));
             }
             Ok(Value {
