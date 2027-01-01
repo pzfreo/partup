@@ -7,8 +7,8 @@ use super::{
     Relationship, Relationships, Use, apply_mirror_and_sets, arr, bounded_driver_axes,
     canonical_overrides_key, check_clearance, closure, endpoint_component,
     finalize_prototypes_and_instances, format_collisions_detail, format_sweep_spec,
-    lookup_pose_overrides, mech_audit, overlap_box, parse, pick_next_placement,
-    push_unique_collisions, resolve_clearance_leaves, split_overrides, v,
+    implicit_root_candidate, lookup_pose_overrides, mech_audit, overlap_box, parse,
+    pick_next_placement, push_unique_collisions, resolve_clearance_leaves, split_overrides, v,
 };
 use crate::ast::{BindingKind, Part, PartRef, Profile, Statement};
 use crate::eval::{
@@ -1382,10 +1382,7 @@ fn integrate_assembly_inner(
         }
     }
 
-    let has_world_anchor = remaining_joints
-        .iter()
-        .any(|j| endpoint_component(&j.parent).is_none());
-    let mut grounded = false;
+    let implicit_root = implicit_root_candidate(&pending, &remaining_joints);
     let mut uses_facets = false;
     let mut has_component_pmi = false;
     let mut warnings = Vec::new();
@@ -1398,8 +1395,7 @@ fn integrate_assembly_inner(
             &remaining_joints,
             &known_frames,
             &known_sets,
-            grounded,
-            has_world_anchor,
+            implicit_root.as_deref(),
         )
         .ok_or_else(|| {
             let span = pending.first().and_then(|u| {
@@ -1463,13 +1459,11 @@ fn integrate_assembly_inner(
                     nested,
                 });
                 step_meta.push(loaded);
-                grounded = true;
                 continue;
             }
             if u.copies != 1 {
                 return Err(Error::model("copies require a frame set").with_byte(u.span));
             }
-            grounded = true;
             for fk in loaded.instance.frames.keys() {
                 known_frames.insert(format!("{}.{fk}", u.id));
             }
@@ -1494,7 +1488,6 @@ fn integrate_assembly_inner(
             if u.copies != 1 {
                 return Err(Error::model("copies require a parent joint").with_byte(u.span));
             }
-            grounded = true;
             for fk in loaded.instance.frames.keys() {
                 known_frames.insert(format!("{}.{fk}", u.id));
             }
