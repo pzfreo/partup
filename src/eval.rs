@@ -690,6 +690,7 @@ fn eval_face_target<'a>(
             sketch_supports,
             svg_files,
             formulas,
+            false,
         )?;
         return Ok(FaceTarget::Named {
             feature: face.feature.clone(),
@@ -971,6 +972,7 @@ fn resolve_named_side_keys<'a>(
     sketch_supports: &BTreeMap<String, Section>,
     svg_files: &BTreeMap<String, String>,
     formulas: &Formulas<'a>,
+    strict_color: bool,
 ) -> Result<Vec<String>> {
     let f = first
         .into_iter()
@@ -1003,7 +1005,9 @@ fn resolve_named_side_keys<'a>(
             "expected original extruded or revolved profile",
         ));
     }
-    let (profile, member): (&str, &str) = if query.starts_with("edge.") || query.starts_with("seg.")
+    let (profile, member): (&str, &str) = if (query.starts_with("edge.")
+        || query.starts_with("seg."))
+        && (!strict_color || query.matches('.').count() == 1)
     {
         let wants_edge = query.starts_with("edge.");
         let matches_kind = |p: &Profile| {
@@ -1013,6 +1017,18 @@ fn resolve_named_side_keys<'a>(
                 matches!(p, Profile::Path(_, _, None))
             }
         };
+        if strict_color
+            && sketch
+                .profiles
+                .iter()
+                .filter(|(_, p)| matches_kind(p))
+                .count()
+                != 1
+        {
+            return Err(Error::model(
+                "ambiguous or missing indexed color source profile",
+            ));
+        }
         let primary_matches = sketch
             .profiles
             .iter()
@@ -1082,6 +1098,7 @@ fn resolve_face_group<'a>(
                 sketch_supports,
                 svg_files,
                 formulas,
+                false,
             )?;
             for key in keys {
                 if out.len() >= 256 {
@@ -3915,6 +3932,7 @@ fn history<'a, 'c>(
                                     &sketch_supports,
                                     &svg_files,
                                     &special.formulas,
+                                    false,
                                 )?;
                                 WrapTarget::Labels {
                                     feature: feature.clone(),
@@ -4139,15 +4157,40 @@ fn history<'a, 'c>(
             op_spans.push(span);
         }
     }
-    for (targets, _) in &part.metadata.targeted_colors {
-        for key in targets {
+    let mut metadata = part.metadata.clone();
+    for (decl_idx, (targets, _)) in part.metadata.targeted_colors.iter().enumerate() {
+        for (target_idx, key) in targets.iter().enumerate() {
             let feature = key.split_once('.').map_or(key.as_str(), |(id, _)| id);
             if !names.contains(feature) && !part.hole.as_ref().is_some_and(|h| h.name == feature) {
-                return Err(Error::model(format!("unknown color target {key}")));
+                return Err(Error::model(format!("unknown color target {key}"))
+                    .with_byte_opt(part.color_side_spans.get(&(decl_idx, target_idx)).copied()));
+            }
+            if let Some((_, selector)) = key.split_once(".side(") {
+                let query = selector
+                    .trim_end_matches(')')
+                    .replace('[', ".")
+                    .replace(']', "");
+                let labels = resolve_named_side_keys(
+                    feature,
+                    &query,
+                    env,
+                    first.as_ref(),
+                    &following,
+                    &sketches,
+                    &sketch_supports,
+                    &svg_files,
+                    &special.formulas,
+                    true,
+                )
+                .map_err(|error| {
+                    error.with_byte_opt(part.color_side_spans.get(&(decl_idx, target_idx)).copied())
+                })?;
+                metadata
+                    .color_side_labels
+                    .insert((decl_idx, target_idx), labels);
             }
         }
     }
-    let mut metadata = part.metadata.clone();
     // Preserve local scalar rate declarations as evaluated metadata. Imported
     // bindings and temporary sketch values stay in their existing scope.
     let binding_names = part
@@ -4618,6 +4661,19 @@ fn resolve(
             };
             err.error.with_byte_opt(span)
         })?;
+    for (&(decl_idx, target_idx), labels) in &model.metadata.color_side_labels {
+        let key = &model.metadata.targeted_colors[decl_idx].0[target_idx];
+        let feature = key.split_once('.').expect("indexed side target").0;
+        for label in labels {
+            model
+                .topology
+                .face(&format!("{feature}.{label}"))
+                .map_err(|message| {
+                    Error::model(message)
+                        .with_byte_opt(part.color_side_spans.get(&(decl_idx, target_idx)).copied())
+                })?;
+        }
+    }
     let mut build_warnings: Vec<crate::BuildWarning> = model
         .metadata
         .warnings
@@ -4628,6 +4684,12 @@ fn resolve(
             byte: part.warning_spans.get(i).copied(),
         })
         .collect();
+    if let Some(&byte) = part.color_side_spans.values().next() {
+        build_warnings.push(crate::BuildWarning {
+            message: "indexed side colors are retained in the IR and previews; STEP export omits face appearance".into(),
+            byte: Some(byte),
+        });
+    }
     if let Some(byte) = part.procurement_span {
         build_warnings.push(crate::BuildWarning {
             message: "procurement intent is retained in the IR and omitted from STEP exports"

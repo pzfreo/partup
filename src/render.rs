@@ -1617,7 +1617,23 @@ pub(crate) fn resolve_model_colors(model: &crate::Model, body: &Brep) -> Resolve
         };
         for (target_idx, key) in targets.iter().enumerate() {
             if let Some((feature, role)) = key.split_once('.') {
-                if role == "near" {
+                if let Some(labels) = model
+                    .metadata
+                    .color_side_labels
+                    .get(&(decl_idx, target_idx))
+                {
+                    let target = crate::ir::FaceTarget::Named {
+                        feature: feature.to_owned(),
+                        role: format!("label.{}", labels.join("|")),
+                    };
+                    if let Ok(fids) =
+                        crate::step::select::resolve_face_set_for_render(body, &target)
+                    {
+                        for fid in fids {
+                            face_map.insert(fid, rgb);
+                        }
+                    }
+                } else if role == "near" {
                     if let Some(&point) =
                         model.metadata.color_points_mm.get(&(decl_idx, target_idx))
                     {
@@ -4951,6 +4967,32 @@ fn encode_rgb(width: usize, height: usize, pixels: &[[u8; 3]]) -> std::io::Resul
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn indexed_side_color_selects_only_original_right_face() {
+        let source = r##"partdown 3 part "Side style" {
+            sketch s on xy { p=polygon([[-2,-4],[5,-4],[5,2],[-2,2]]) }
+            solid=extrude(s, 2)
+            color solid.side(edge[1]) "#ff0000"
+        }"##;
+        let part = crate::compile(&crate::parse(source).unwrap(), &Default::default()).unwrap();
+        let colors = super::resolve_model_colors(part.model(), part.solid());
+        assert_eq!(colors.face_colors.len(), 1);
+        let (face, rgb) = colors.face_colors[0];
+        assert_eq!(rgb, [1., 0., 0.]);
+        let labels = &part.model().metadata.color_side_labels[&(0, 0)];
+        assert!(
+            part.solid()
+                .face(face)
+                .names
+                .iter()
+                .any(|name| name.feature == "solid" && labels.contains(&name.face))
+        );
+        let plane = &part.model().topology.planes[&format!("solid.{}", labels[0])];
+        assert_eq!(plane.z, [1., 0., 0.]);
+        assert!((plane.origin[0] - 5.).abs() < 1e-8);
+        part.prepare_preview().unwrap();
+    }
+
     use super::{
         BORDER_RGB, ClipAxis, ClipPlane, LABEL_RGB, PANEL_SIZE, RenderOptions, RenderView, SIZE,
         render_png, render_png_with,

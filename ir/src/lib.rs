@@ -57,6 +57,8 @@ pub struct Metadata {
     /// World-space witnesses in mm keyed by (colour declaration, target) indices
     /// in targeted_colors. Metadata only, without selecting or colouring STEP faces.
     pub color_points_mm: std::collections::BTreeMap<(usize, usize), [f64; 3]>,
+    /// Evaluated generating face labels for indexed side colors, keyed by target.
+    pub color_side_labels: std::collections::BTreeMap<(usize, usize), Vec<String>>,
     pub targeted_colors: Vec<(Vec<String>, String)>,
     pub center_of_mass_mm: Option<[f64; 3]>,
     pub mass_g: Option<f64>,
