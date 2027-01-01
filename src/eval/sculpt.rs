@@ -244,7 +244,8 @@ pub(super) fn resolve_brush(
         .transpose()?
         .unwrap_or(default);
     let by = b.by.as_ref().map(|e| length(e, env)).transpose()?;
-    if b.centers.len() != b.sizes.len() || blend < 0. {
+    let expected_sizes = if b.uniform_size { 1 } else { b.centers.len() };
+    if expected_sizes != b.sizes.len() || blend < 0. {
         return Err(Error::model("invalid limb dimensions"));
     }
     let mut turn = [0.; 3];
@@ -254,7 +255,8 @@ pub(super) fn resolve_brush(
         }
     }
     let mut stations = vec![];
-    for (c, d) in b.centers.iter().zip(&b.sizes) {
+    for (i, c) in b.centers.iter().enumerate() {
+        let d = &b.sizes[if b.uniform_size { 0 } else { i }];
         let mut radii = [0.; 3];
         for (k, r) in radii.iter_mut().enumerate() {
             let diameter = match d.as_slice() {

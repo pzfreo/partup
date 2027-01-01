@@ -463,3 +463,127 @@ part "ShiftedTurnedSlab" {
         );
     }
 }
+
+#[test]
+fn uniform_limb_scalar_diameter() {
+    for version in [2, 3] {
+        let source = format!(
+            r#"partdown {version} part "Diagonal capsule" {{
+                param radius:length = 1.5 mm
+                body = sculpt([limb([[-4,2,-1],[-1,6,-1],[2,10,-1]], d:2*radius)], blend:0, detail:0.12)
+            }}"#
+        );
+        let model = evaluate(&parse(&source).unwrap(), &Default::default()).unwrap();
+        let m = model.measurements();
+        // Length = sqrt(6² + 8²) = 10. The three collinear centres
+        // give one cylinder and two hemispheres of radius 1.5.
+        let expected = PI * (2.25 * 10. + 4. / 3. * 1.5_f64.powi(3));
+        assert_eq!(m.solids, 1);
+        assert!((m.volume / expected - 1.).abs() < 0.015);
+        for (actual, expected) in m.bbox_min.into_iter().zip([-5.5, 0.5, -2.5]) {
+            common::assert_close(actual, expected, 0.04);
+        }
+        for (actual, expected) in m.bbox_max.into_iter().zip([3.5, 11.5, 0.5]) {
+            common::assert_close(actual, expected, 0.04);
+        }
+        let explicit = source.replace("d:2*radius", "d:[2*radius,2*radius,2*radius]");
+        let other = evaluate(&parse(&explicit).unwrap(), &Default::default()).unwrap();
+        assert_eq!(model.first, other.first);
+        assert_eq!(m, other.measurements());
+        let readback = common::read_valid_step(&export_step(&model).unwrap());
+        assert_eq!(readback.solid_ids().count(), 1);
+    }
+}
+
+#[test]
+fn uniform_limb_single_ellipsoid_station() {
+    for version in [2, 3] {
+        let source = format!(
+            r#"partdown {version} part "Elliptical capsule" {{
+                body = sculpt([limb([[8,-8,-4],[8,-3,-4]], d:[[4,3,2]])], blend:0, detail:0.1)
+            }}"#
+        );
+        let model = evaluate(&parse(&source).unwrap(), &Default::default()).unwrap();
+        let m = model.measurements();
+        // The limb sweeps an ellipse of radii 2 and 1 along Y for
+        // 5 mm, capped by two half ellipsoids of radii 2, 1.5, 1.
+        let expected = PI * (2. * 1. * 5. + 4. / 3. * 2. * 1.5 * 1.);
+        assert_eq!(m.solids, 1);
+        assert!((m.volume / expected - 1.).abs() < 0.015);
+        for (actual, expected) in m.bbox_min.into_iter().zip([6., -9.5, -5.]) {
+            common::assert_close(actual, expected, 0.04);
+        }
+        for (actual, expected) in m.bbox_max.into_iter().zip([10., -1.5, -3.]) {
+            common::assert_close(actual, expected, 0.04);
+        }
+        let explicit = source.replace("d:[[4,3,2]]", "d:[[4,3,2],[4,3,2]]");
+        let other = evaluate(&parse(&explicit).unwrap(), &Default::default()).unwrap();
+        assert_eq!(model.first, other.first);
+        assert_eq!(m, other.measurements());
+    }
+}
+
+#[test]
+fn uniform_limb_with_overlapping_pair() {
+    // Reflection through YZ joins the overlapping centre segments into
+    // one length-6 segment. Radius 1 gives a cylinder and two hemispheres.
+    let m = sculpt("", "limb([[-0.5,2,3],[3,2,3]],d:2,pair:true)", 0.1)
+        .unwrap()
+        .measurements();
+    assert_eq!(m.solids, 1);
+    assert!((m.volume / (PI * (6. + 4. / 3.)) - 1.).abs() < 0.015);
+    for (actual, expected) in m.bbox_min.into_iter().zip([-4., 1., 2.]) {
+        common::assert_close(actual, expected, 0.04);
+    }
+    for (actual, expected) in m.bbox_max.into_iter().zip([4., 3., 4.]) {
+        common::assert_close(actual, expected, 0.04);
+    }
+}
+
+#[test]
+fn uniform_limb_with_disjoint_pair() {
+    let model = sculpt("", "limb([[8,-8,-4],[8,-3,-4]],d:[[4,3,2]],pair:true)", 0.1).unwrap();
+    // Each capsule has an elliptical cylindrical portion of area 2π
+    // and length 5, and a complete ellipsoid of volume 4π. The centres
+    // lie at x = ±8, radii are 2 in X, so the solids have a 12 mm gap.
+    let m = model.measurements();
+    assert_eq!(m.solids, 2);
+    assert!((m.volume / (28. * PI) - 1.).abs() < 0.015);
+    for (actual, expected) in m.bbox_min.into_iter().zip([-10., -9.5, -5.]) {
+        common::assert_close(actual, expected, 0.04);
+    }
+    for (actual, expected) in m.bbox_max.into_iter().zip([10., -1.5, -3.]) {
+        common::assert_close(actual, expected, 0.04);
+    }
+    let readback = common::read_valid_step(&export_step(&model).unwrap());
+    assert_eq!(readback.solid_ids().count(), 2);
+}
+
+#[test]
+fn uniform_limb_invalid_diameters_retain_diagnostics() {
+    for version in [2, 3] {
+        for diameter in [
+            "[3]",
+            "[1,2,3]",
+            "0",
+            "-2",
+            "90 deg",
+            "[[4,0,2]]",
+            "[[4,3,2],[4,3,2],[4,3,2]]",
+        ] {
+            let source = format!(
+                "partdown {version} part \"Invalid\" {{\n body=sculpt([limb([[0,0,0],[0,2,0]],d:{diameter})],detail:0.2)\n}}"
+            );
+            let error = parse(&source)
+                .and_then(|part| evaluate(&part, &Default::default()))
+                .unwrap_err();
+            assert!(error.byte_offset().is_some(), "{diameter}: {error}");
+        }
+        let malformed = format!(
+            "partdown {version} part \"Invalid\" {{\n body=sculpt([limb([[0,0,0],[0,2,0]],d:[[4,3]])],detail:0.2)\n}}"
+        );
+        let error = parse(&malformed).unwrap_err();
+        assert_eq!(error.line(), Some(2));
+        assert!(error.column().is_some());
+    }
+}

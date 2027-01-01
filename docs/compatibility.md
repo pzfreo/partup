@@ -1090,3 +1090,7 @@ The [pinned source evidence](../PROVENANCE.md#explicit-square-millimetre-quantit
 A separated `mm2` identifier followed by an assignment or other identifier-use token after whitespace or comments retains its existing grammar. Generated component stubs retain round-trippable canonical area defaults, including submicrometre-square values.
 
 An attached `mm2` suffix is an explicit quantity token, including before an assignment delimiter. A malformed attached quantity cannot turn into a feature declaration.
+
+### Uniform limb station diameters
+
+A scalar `d:diameter` supplies the same full diameter at every centre of a limb. A list containing exactly one three-axis diameter `d:[[dx,dy,dz]]` supplies that ellipsoid at each centre. These forms resolve to the same station data as explicitly repeating the diameter or triple for each centre. Flat lists remain per-station scalar diameters and require the same number of entries as centres. The published source establishes the uniform syntax; Partdown 2 support, existing sampled-field interpolation, and sampling accuracy are inferred. See the pinned uniform limb station sources in PROVENANCE.md.

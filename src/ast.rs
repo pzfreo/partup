@@ -124,6 +124,8 @@ pub struct Brush {
     pub pair: bool,
     pub centers: Vec<[Expr; 3]>,
     pub sizes: Vec<Vec<Expr>>,
+    /// The sole size describes every centre, rather than one station.
+    pub uniform_size: bool,
     pub turn: Option<Box<[Expr; 3]>>,
     pub by: Option<Expr>,
     pub blend: Option<Expr>,
