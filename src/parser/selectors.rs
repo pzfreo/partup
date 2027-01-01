@@ -341,8 +341,10 @@ impl Reader<'_> {
             if terms.len() >= 256 {
                 return Err(self.error("edge selector limit"));
             }
-            let term = parse_one(self, true)?
-                .ok_or_else(|| self.error("unsupported combined edge selector"))?;
+            let term = parse_one(self, true)?.ok_or_else(|| {
+                self.error("unsupported combined edge selector")
+                    .with_unsupported_body()
+            })?;
             terms.push(term);
         }
         Ok(Some(terms))
@@ -358,8 +360,11 @@ impl Reader<'_> {
                 role: None,
                 point,
             })
-        } else if matches!(face.role.as_str(), "side" | "sides" | "walls" | "wall") && self.take(".") {
+        } else if self.take(".") {
             self.expect("near")?;
+            if !matches!(face.role.as_str(), "side" | "sides" | "walls" | "wall") {
+                return Err(self.error("unsupported size witness role").with_unsupported_body());
+            }
             self.expect("(")?;
             let point = self.triple()?;
             self.expect(")")?;
@@ -459,7 +464,7 @@ impl Reader<'_> {
                     length,
                 }
             }
-            _ => return Err(self.error("unsupported PMI declaration")),
+            _ => return Err(self.error("unsupported PMI declaration").with_unsupported_body()),
         };
         self.expect(")")?;
         Ok(Requirement {

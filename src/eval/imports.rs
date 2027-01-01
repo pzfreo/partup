@@ -289,6 +289,14 @@ pub(super) fn sibling(root: &Path, file: &str) -> Result<std::path::PathBuf> {
             }
         })
 }
+fn ordered_import_count(items: &[Binding], guards: &[ScalarGuard], imports: &[Import]) -> usize {
+    let mass = items
+        .iter()
+        .position(|b| matches!(b.kind, BindingKind::Mass));
+    let mass_imports = mass.map_or(0, |index| imports.partition_point(|i| i.preceding <= index));
+    mass_imports.max(guards.last().map_or(0, |guard| guard.preceding_imports))
+}
+
 pub(super) struct Loader<'a> {
     pub(super) root: &'a Path,
     stack: BTreeSet<std::path::PathBuf>,
@@ -325,10 +333,11 @@ impl Loader<'_> {
         incremental: Option<&mut crate::cache::IncrementalCache>,
         allow_empty: bool,
     ) -> Result<crate::Compiled> {
-        let ordered_imports = part
-            .scalar_guards
-            .last()
-            .map_or(0, |guard| guard.preceding_imports);
+        let ordered_imports = if part.has_late_mass() {
+            part.imports.len()
+        } else {
+            ordered_import_count(&part.bindings, &part.scalar_guards, &part.imports)
+        };
         let env = self.imports(
             &part.imports,
             &part.import_spans,
@@ -429,7 +438,7 @@ impl Loader<'_> {
             let child_ordered_imports = if ordered {
                 children.len()
             } else {
-                guards.last().map_or(0, |guard| guard.preceding_imports)
+                ordered_import_count(&items, &guards, &children)
             };
             let inherited = self
                 .imports(&children, &[], &items, &args, child_ordered_imports)
@@ -442,7 +451,7 @@ impl Loader<'_> {
                 if !name.contains('.')
                     || name
                         .split_once('.')
-                        .is_some_and(|(_, s)| matches!(s, "x" | "y"))
+                        .is_some_and(|(_, s)| matches!(s, "x" | "y") || s.starts_with('$'))
                 {
                     env.insert(format!("{id}.{name}"), value);
                 }

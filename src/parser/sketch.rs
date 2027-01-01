@@ -287,6 +287,12 @@ impl Reader<'_> {
             return Ok(Transform::World(pts));
         }
         let k = self.ident()?;
+        if self.take(".") {
+            self.ident()?;
+            return Err(self
+                .error("unsupported qualified placement pattern")
+                .with_unsupported_body());
+        }
         if !self.take("(") {
             return Ok(Transform::Named(k.into()));
         }
@@ -372,7 +378,7 @@ impl Reader<'_> {
                 }
                 Transform::Ring(c, d, n, start, step)
             }
-            _ => return Err(self.error("unsupported pattern")),
+            _ => return Err(self.error("unsupported pattern").with_unsupported_body()),
         };
         self.expect(")")?;
         Ok(pattern)
@@ -472,7 +478,7 @@ impl Reader<'_> {
                         (Some(true), Some(true)) => "unsupported internal gear arcs convention",
                         _ => "unsupported internal gear option",
                     };
-                    return Err(self.error(msg));
+                    return Err(self.error(msg).with_unsupported_body());
                 }
                 Profile::Gear(Box::new(GearSpec {
                     teeth,
@@ -650,7 +656,9 @@ impl Reader<'_> {
                                     }
                                     "center" if center.is_none() => center = Some(self.coord()?),
                                     "jitter" => {
-                                        return Err(self.error("unsupported spread option jitter"));
+                                        return Err(self
+                                            .error("unsupported spread option jitter")
+                                            .with_unsupported_body());
                                     }
                                     _ => {
                                         return Err(self.error(&format!(
@@ -686,7 +694,11 @@ impl Reader<'_> {
                 }
                 Profile::Formula(kind.into(), args)
             }
-            _ => return Err(self.error(&format!("unsupported profile {kind}"))),
+            _ => {
+                return Err(self
+                    .error(&format!("unsupported profile {kind}"))
+                    .with_unsupported_body());
+            }
         };
         self.expect(")")?;
         Ok(p)

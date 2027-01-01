@@ -145,6 +145,7 @@ pub(crate) struct Env {
     pub(super) version: crate::LanguageVersion,
     pub(super) arguments: BTreeMap<String, Overrides>,
     pub(super) values: BTreeMap<String, Value>,
+    pub(super) mass_g: Option<f64>,
     pub(super) plotted: std::collections::BTreeSet<String>,
     functions: BTreeMap<String, std::sync::Arc<Function>>,
     calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -156,6 +157,7 @@ impl Default for Env {
             version: crate::LanguageVersion::V2,
             arguments: BTreeMap::new(),
             values: BTreeMap::new(),
+            mass_g: None,
             plotted: std::collections::BTreeSet::new(),
             functions: BTreeMap::new(),
             calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -484,6 +486,45 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value> {
             }
             selected
         }
+        ExprKind::Index(name, index) => {
+            let i = typed(index, env, ParameterType::Count)?;
+            let field = match i as usize {
+                0 => "x".into(),
+                1 => "y".into(),
+                2 => "z".into(),
+                _ => (i as usize).to_string(),
+            };
+            let component = format!("{name}.{field}");
+            if let Some(value) = env
+                .get(&component)
+                .filter(|_| matches!(index.kind, ExprKind::Number(_)))
+            {
+                // Retain the legacy literal coordinate accessor.
+                *value
+            } else if env.contains_key(&format!("{name}.$0")) {
+                if i < 0. {
+                    return Err(err("index outside list"));
+                }
+                let mut value = *env
+                    .get(&format!("{name}.${}", i as usize))
+                    .ok_or_else(|| err("index outside list"))?;
+                let mut j = 0usize;
+                while let Some(item) = env.get(&format!("{name}.${j}")) {
+                    if j != i as usize {
+                        value.dim =
+                            compatible(value, *item).map_err(|s| s.with_byte(e.span.start))?;
+                        value.alternate = None;
+                        value.pitch = false;
+                    }
+                    j += 1;
+                }
+                value
+            } else if matches!(index.kind, ExprKind::Number(_)) {
+                return Err(err(&format!("unknown binding {component}")));
+            } else {
+                return Err(err(&format!("unknown list {name}")));
+            }
+        }
         ExprKind::Reference(id) if id == "pi" && !env.contains_key(id) => Value {
             n: std::f64::consts::PI,
             pitch: false,
@@ -542,6 +583,16 @@ pub(super) fn typed(e: &Expr, env: &Env, kind: ParameterType) -> Result<f64> {
     eval(e, env)?
         .for_kind(kind)
         .map_err(|err| err.with_byte(e.span.start))
+}
+pub(super) fn declared_mass(e: &Expr, env: &Env) -> Result<f64> {
+    let value = eval(e, env)?;
+    if value.dim != Some(MASS) && value.alternate != Some(MASS) {
+        return Err(Error::model("expected mass in g or kg").with_byte(e.span.start));
+    }
+    if value.n <= 0. {
+        return Err(Error::model("expected positive value").with_byte(e.span.start));
+    }
+    Ok(value.n)
 }
 pub(super) fn length(e: &Expr, env: &Env) -> Result<f64> {
     typed(e, env, ParameterType::Length)

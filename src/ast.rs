@@ -62,6 +62,22 @@ pub struct Part {
     /// Byte offset of the purchased component, stock or alternative declaration.
     pub procurement_span: Option<usize>,
 }
+impl Part {
+    /// Ordered scalar declarations also reserve sibling aliases throughout
+    /// reached late bindings, regardless of whether the body builds geometry.
+    pub(crate) fn has_ordered_declarations(&self) -> bool {
+        ordered_preamble(&self.bindings, &self.scalar_guards) || self.has_late_mass()
+    }
+
+    pub(crate) fn has_late_mass(&self) -> bool {
+        self.history.iter().any(|s| matches!(s, Statement::Mass(_)))
+    }
+}
+
+pub(crate) fn ordered_preamble(bindings: &[Binding], guards: &[ScalarGuard]) -> bool {
+    !guards.is_empty() || bindings.iter().any(|b| matches!(b.kind, BindingKind::Mass))
+}
+
 #[derive(Debug, PartialEq)]
 pub struct ScalarGuard {
     pub name: String,
@@ -80,6 +96,8 @@ pub struct Binding {
 #[derive(Debug, PartialEq)]
 pub enum BindingKind {
     Let,
+    /// A source-ordered mass declaration (no user-visible binding name).
+    Mass,
     Parameter {
         kind: crate::ir::ParameterType,
         range: Option<[Box<Expr>; 2]>,
@@ -309,6 +327,7 @@ pub enum DraftNeutral {
 }
 #[derive(Debug, PartialEq)]
 pub enum Statement {
+    Mass(Expr),
     Rib {
         name: String,
         ends: [Coord; 2],
@@ -577,6 +596,7 @@ pub enum ExprKind {
     },
     Call(String, Vec<Expr>),
     Select(Vec<Expr>, std::sync::Arc<Expr>),
+    Index(String, Box<Expr>),
     Pair(Box<[Expr; 2]>),
     Reference(String),
     Negate(Box<Expr>),
