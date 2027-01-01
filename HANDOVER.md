@@ -1452,3 +1452,31 @@ transformed assemblies, 13 invalid cases, JSON intent, PNG and AP214 colour,
 and located warnings and AP242 verification. No matched publisher STEP pair
 was established. Accepted executable SHA-256:
 `862e013c3762a58e99b205586d4f81a44e9836a298e03b5e8b080bb9884fc3c1`.
+
+### Partdown 3 conceptual low-tooth spur profile (review pending)
+
+Five exact revision-matched publisher spur gear product variants have all 672
+cap polygon vertices matched to independent standard involute chord and radial
+relief mathematics, including shifted and unshifted profiles below the rack
+manufacturing undercut limit. Partdown 3 zero-cone geometry uses its existing
+nondegenerate polygon checks; Partdown 2 and nonzero-cone rack diagnostics
+retain their original meaning. Original pre-edit failures reproduced and
+verified after change. See provenance and compatibility documentation.
+
+The first fresh independent review found the V3 zero-cone tooth-count
+diagnostic still mentioned rack undercut and a conflicting older compatibility
+paragraph. The new count control first reproduced this error. The V3 spur
+range/backlash diagnostic is now specific to its actual guard and the profile
+notes describe four chords per flank, straight tip/root, optional radial
+relief and unshifted/shifted/bevel rack conditions consistently. The V2 and
+nonzero-cone diagnostics remain unchanged.
+
+Accepted after second independent review round. Fresh exact Astra A1 blocked
+count wording and contradictory documentation, B1 passed. A2 and B2 both
+passed publisher geometry, original tests, compatibility and independent
+geometry/diagnostic controls. Seven new check passes across five repos, six
+strict part builds and one assembly build/readback. Every prior check-pass
+metric is unchanged. Five exact publisher variants match native bounded faces
+and vertices, with two unchanged `partup diff` results and three symmetric
+feature-association flags at zero measured surface deviation. The full
+programme comparison and frozen artifacts remain external.
