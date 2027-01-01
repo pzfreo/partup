@@ -160,7 +160,7 @@ def _occt_validate_worker(step_path: str, strict_brep: bool, ref_step_path: str 
     _ocp_static(BRepBndLib, "Add")(shape, bbox)
     diag = math.sqrt(max(0.0, float(bbox.SquareExtent())))
     base_defl = min(0.5, max(1e-3, 0.0025 * diag))
-    weld_tol = max(1e-7, 1e-8 * diag)
+    weld_tol = min(1e-6, max(1e-7, 1e-8 * diag))
     weld_tol2 = weld_tol * weld_tol
     inv_q = 1.0 / weld_tol
 
@@ -179,6 +179,7 @@ def _occt_validate_worker(step_path: str, strict_brep: bool, ref_step_path: str 
         cell_buckets: dict[tuple[int, int, int], list[int]] = {}
         welded_pts: list[tuple[float, float, float]] = []
         edge_counts: collections.Counter[tuple[int, int]] = collections.Counter()
+        dir_counts: collections.Counter[tuple[int, int]] = collections.Counter()
         tri_count = 0
         face_idx = 0
 
@@ -224,7 +225,7 @@ def _occt_validate_worker(step_path: str, strict_brep: bool, ref_step_path: str 
                     cell_buckets.setdefault((cx, cy, cz), []).append(vid)
                 node_ids[ni] = vid
 
-            rev = face.Orientation() == TopAbs_REVERSED
+            rev = (face.Orientation() == TopAbs_REVERSED) ^ (has_trsf and bool(trsf.IsNegative()))
             face_tris: collections.Counter[tuple[int, int, int]] = collections.Counter()
             for ti in range(1, tri.NbTriangles() + 1):
                 t = tri.Triangle(ti)
@@ -252,6 +253,7 @@ def _occt_validate_worker(step_path: str, strict_brep: bool, ref_step_path: str 
                 face_net += cnt
                 tri_count += cnt
                 for a, b in ((v1, v2), (v2, v3), (v3, v1)):
+                    dir_counts[(a, b)] += cnt
                     e_key = (a, b) if a < b else (b, a)
                     edge_counts[e_key] += cnt
             if face_net == 0:
@@ -267,10 +269,13 @@ def _occt_validate_worker(step_path: str, strict_brep: bool, ref_step_path: str 
 
         open_edges = sum(1 for c in edge_counts.values() if c == 1)
         non_manifold = sum(1 for c in edge_counts.values() if c > 2)
+        bad_winding = sum(
+            1 for (a, b) in edge_counts if dir_counts[(a, b)] != dir_counts[(b, a)]
+        )
         if tri_count == 0:
             last_issue = f"0 non-degenerate triangles at defl={defl:.6g} mm"
             continue
-        if open_edges == 0 and non_manifold == 0:
+        if open_edges == 0 and non_manifold == 0 and bad_winding == 0:
             res_dict = {
                 "ok": True,
                 "solids": solids,
@@ -285,8 +290,8 @@ def _occt_validate_worker(step_path: str, strict_brep: bool, ref_step_path: str 
             return res_dict
         last_issue = (
             f"mesh non-watertight at defl={defl:.6g} mm: "
-            f"open_edges={open_edges}, non_manifold_edges={non_manifold} "
-            f"(faces={face_idx}, tris={tri_count})"
+            f"open_edges={open_edges}, non_manifold_edges={non_manifold}, "
+            f"bad_winding_edges={bad_winding} (faces={face_idx}, tris={tri_count})"
         )
 
     return {"ok": False, "error": last_issue, "volume_mm3": volume, "brep_valid": brep_ok}
@@ -358,7 +363,6 @@ def _mutate_loose_freeform_box(
     step_text = base_step.replace("'springrep'", "'external-cad-exporter'")
     pts3d: dict[int, tuple[float, float, float]] = {}
     vpoints: dict[int, int] = {}
-    sc_map: dict[int, int] = {}
     bspline_surfs: list[tuple[int, bool, list[int], tuple[float, float], tuple[float, float]]] = []
     ctx_2d: int | None = None
     max_id = 0
@@ -377,9 +381,6 @@ def _mutate_loose_freeform_box(
         vm = re.match(r"^VERTEX_POINT\('',#(\d+)\)$", rhs)
         if vm:
             vpoints[eid] = int(vm.group(1))
-        sm = re.match(r"^SURFACE_CURVE\('',#(\d+),", rhs)
-        if sm:
-            sc_map[eid] = int(sm.group(1))
         if ctx_2d is None and rhs.startswith("DEFINITIONAL_REPRESENTATION("):
             refs = [int(x) for x in re.findall(r"#(\d+)", rhs)]
             if refs:
@@ -548,16 +549,7 @@ def run_controls(partup: Path) -> None:
                 flush=True,
             )
 
-        # 2. Freeform NURBS box (`skin`) -> loose freeform edge + 2D PCURVEs -> passthrough & edit.
-        nurbs_box_src = """partdown 2
-part "NurbsBox" {
-  top = skin([
-    [[0, 0, 10], [20, 0, 10]],
-    [[0, 20, 10], [20, 20, 10]]
-  ], to: 0)
-}
-"""
-        # Build a two-NURBS-face box via OCP directly so top & front are explicit B_SPLINE_SURFACEs!
+        # 2. Two-NURBS-face freeform box -> loose freeform edge + 2D PCURVEs -> passthrough & edit.
         from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeSolid, BRepBuilderAPI_Sewing
         from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
         from OCP.BRepBuilderAPI import BRepBuilderAPI_NurbsConvert
@@ -667,13 +659,17 @@ part "MicroFilletBore" {
             .replace("'springrep'", "'external-cad-exporter'")
             .replace("LENGTH_MEASURE(1.E-7)", "LENGTH_MEASURE(2.E-4)")
         )
-        # Perturb one CYLINDRICAL_SURFACE or PLANE 2D PCURVE LINE origin by 0.048 rad/mm so
-        # `S(pcurve(t))` strays ~0.048 mm tangentially from the exact 3D circle/line.
+        # Perturb the R = 4.0 mm bore CYLINDRICAL_SURFACE 2D PCURVE LINE origin by +0.012 rad so
+        # `S(pcurve(t))` strays ~0.048 mm tangentially from the exact 3D circle.
         cyl_sids = [
             int(m.group(1))
-            for m in re.finditer(r"^#(\d+)=CYLINDRICAL_SURFACE\(", m_txt, flags=re.M)
+            for m in re.finditer(
+                r"^#(\d+)=CYLINDRICAL_SURFACE\([^;]*,\s*4\.(?:0*)?\s*\);",
+                m_txt,
+                flags=re.M,
+            )
         ]
-        assert cyl_sids, "expected CYLINDRICAL_SURFACE in MicroFilletBore"
+        assert cyl_sids, "expected R=4 CYLINDRICAL_SURFACE in MicroFilletBore"
         target_pc_pt = None
         for m in re.finditer(rf"^#\d+=PCURVE\('',#{cyl_sids[0]},#(\d+)\);", m_txt, flags=re.M):
             dr_id = int(m.group(1))
@@ -713,9 +709,9 @@ part "MicroFilletBore" {
         if bs.returncode != 0:
             raise RuntimeError(f"sloppy_wrap build failed: {bs.stderr}")
         unc_out = step_uncertainty(sloppy_out.read_text())
-        if unc_out is None or unc_out > 0.005:
+        if unc_out is None or unc_out > 2.5e-4:
             raise RuntimeError(
-                f"sloppy analytic PCURVE inflated global STEP uncertainty to {unc_out} (expected <= 0.005 mm)"
+                f"sloppy analytic PCURVE inflated global STEP uncertainty to {unc_out} (expected <= 2.5e-4 mm)"
             )
         res_s = validate_step_subprocess(sloppy_out, timeout_s=20.0)
         if not res_s.get("ok"):
@@ -755,17 +751,25 @@ part "SplitSeamSphere" {
         )
 
 
-def _fetch_verified(fid: str, digest: str, cache_dir: Path | None, local_dir: Path | None) -> Path:
+def _fetch_verified(
+    fid: str,
+    digest: str,
+    dest: Path,
+    cache_dir: Path | None,
+    local_dir: Path | None,
+) -> None:
     if local_dir is not None:
         cand = local_dir / fid / "input.step"
         if cand.is_file() and hashlib.sha256(cand.read_bytes()).hexdigest() == digest:
-            return cand
+            shutil.copy2(cand, dest)
+            return
 
     if cache_dir is not None:
         cache_dir.mkdir(parents=True, exist_ok=True)
         cached = cache_dir / f"{fid}_{digest[:16]}.step"
         if cached.is_file() and hashlib.sha256(cached.read_bytes()).hexdigest() == digest:
-            return cached
+            shutil.copy2(cached, dest)
+            return
     else:
         cached = None
 
@@ -780,13 +784,20 @@ def _fetch_verified(fid: str, digest: str, cache_dir: Path | None, local_dir: Pa
                     raise ValueError(f"{url} exceeds {MAX_STEP_FETCH_BYTES} bytes")
                 break
         except OSError as err:
+            retry_after: float | None = None
             if isinstance(err, urllib.error.HTTPError):
+                hdr = err.headers.get("Retry-After") if err.headers is not None else None
                 err.close()
                 if err.code not in {408, 429, 500, 502, 503, 504}:
                     raise
+                if hdr is not None:
+                    try:
+                        retry_after = min(120.0, max(1.0, float(hdr)))
+                    except ValueError:
+                        retry_after = None
             if delay is None:
                 raise
-            wait = delay + random.uniform(0.0, 0.5 * delay)
+            wait = retry_after if retry_after is not None else (delay + random.uniform(0.0, 0.5 * delay))
             print(f"  [{fid}] download retry in {wait:.1f}s ({err})", file=sys.stderr, flush=True)
             time.sleep(wait)
 
@@ -797,10 +808,7 @@ def _fetch_verified(fid: str, digest: str, cache_dir: Path | None, local_dir: Pa
         tmp = cache_dir / f".{fid}.{os.getpid()}.tmp"
         tmp.write_bytes(data)
         os.replace(tmp, cached)
-        return cached
-    tmp_f = Path(tempfile.mkstemp(prefix=f"occt_{fid}_", suffix=".step")[1])
-    tmp_f.write_bytes(data)
-    return tmp_f
+    dest.write_bytes(data)
 
 
 def _check_corpus_item(
@@ -815,14 +823,16 @@ def _check_corpus_item(
     t0 = time.monotonic()
     with tempfile.TemporaryDirectory(prefix=f"partup_occt_{fid}_") as tmp:
         td = Path(tmp)
-        src_step = _fetch_verified(fid, digest, cache_dir, local_dir)
         in_step = td / "input.step"
-        shutil.copy2(src_step, in_step)
+        _fetch_verified(fid, digest, in_step, cache_dir, local_dir)
         part_f = td / "pass.part"
         out_step = td / "pass.step"
         part_f.write_text('partdown 2\npart "Passthrough" {\n  stock = import("input.step")\n}\n')
 
-        bp = build_part(partup, part_f, out_step)
+        try:
+            bp = build_part(partup, part_f, out_step)
+        except subprocess.TimeoutExpired:
+            return {"fid": fid, "ok": False, "error": "partup build timed out after 180s"}
         if bp.returncode != 0 or not out_step.is_file():
             return {"fid": fid, "ok": False, "error": f"partup build failed: {bp.stderr.strip()[:200]}"}
 
@@ -833,9 +843,17 @@ def _check_corpus_item(
         if not occt.get("ok"):
             return {"fid": fid, "ok": False, "elapsed_s": elapsed, "error": occt.get("error", "OCCT failed")}
 
-        in_vol = float(occt.get("ref_volume_mm3") or 0.0)
+        in_vol_raw = float(occt.get("ref_volume_mm3") or 0.0)
+        if not math.isfinite(in_vol_raw) or abs(in_vol_raw) <= 0.0:
+            return {
+                "fid": fid,
+                "ok": False,
+                "elapsed_s": elapsed,
+                "error": f"invalid OCCT reference volume {in_vol_raw} on input.step",
+            }
+        in_vol = abs(in_vol_raw)
         out_vol = float(occt["volume_mm3"])
-        vol_drift = ((out_vol - in_vol) / in_vol * 100.0) if in_vol > 0 else 0.0
+        vol_drift = (out_vol - in_vol) / in_vol * 100.0
         if abs(vol_drift) > vol_tol_pct:
             return {
                 "fid": fid,

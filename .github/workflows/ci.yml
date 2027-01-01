@@ -161,8 +161,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install headless OpenCASCADE Python bindings
-        run: python3 -m pip install --upgrade pip "cadquery-ocp-novtk>=7.8,<8.1"
+      - name: Install headless OpenCASCADE system & Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1 libx11-6 libfontconfig1
+          python3 -m pip install --upgrade pip --only-binary=:all: "cadquery-ocp-novtk>=7.8,<8.1"
+          python3 -c "import OCP.STEPControl, OCP.BRepMesh"
       - name: Build optimized partup binary
         run: cargo +stable build --release --locked --bin partup
       - name: Cache pinned public STEP editing inputs
