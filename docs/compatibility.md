@@ -1124,3 +1124,9 @@ is claimed for this lexical rule.
 ## Dynamic and nested list selection
 
 Partdown 2 and 3 accept count expressions in named scalar-list indices. A coordinate component can contain its own scalar-list selection. In Partdown 3, a literal list of scalar rows may select a row for a binding, a declared point list may select a point or a point component, and explicit planar placement alternatives may have different lengths. A sibling scalar-list alias preserves the selected import instance’s evaluated components. Negative, fractional, dimensioned and out-of-range indices fail. Signed zero is the first index. Literal list alternatives evaluate atomically and must have compatible dimensions in corresponding components. Named dynamic point selection uses the same dimensional checks. Newly supported explicit planar placement alternatives validate each choice before selecting a pattern; the existing named-pattern choice resolves only the selected pattern. Ordinary comments and whitespace can separate any collection expression from its index. Imported namespace collisions fail with a located duplicate-binding diagnostic. The existing literal coordinate access convention remains available. Vector arithmetic and arbitrary vector-valued formula results remain outside this subset. See the [pinned source evidence](../PROVENANCE.md#dynamic-and-nested-list-selection-2027-01-01).
+
+The opposed-plane wall audit checks the prospective target plane's projected
+surface distance before running the full nearest-face search. The existing
+0.0001 mm matching condition and exact nearest-face and material-segment
+checks are retained. This optimization adds no language coverage or inferred
+geometry semantics.

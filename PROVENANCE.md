@@ -2302,3 +2302,18 @@ The revision-matched aggregate STEP has 138 solid-level STYLED_ITEM entities and
 
 
 The aggregate STEP blob is `172bd51700c60efa09a5b7b41dea97a84910cc23` at the above revision. Native product definitions identify the default unmirrored parts used by [leg assembly](https://github.com/axelmanu1/plywood-mech/blob/6f39cbb9cfab81e72c24b3d195483eff27ca2aba/source/leg.asm.txt), [arm assembly](https://github.com/axelmanu1/plywood-mech/blob/6f39cbb9cfab81e72c24b3d195483eff27ca2aba/source/arm.asm.txt), and [main assembly](https://github.com/axelmanu1/plywood-mech/blob/6f39cbb9cfab81e72c24b3d195483eff27ca2aba/source/main.asm.txt). The default lower finger segment is product #136133 under Finger 3, from the ring-finger use in [hand assembly](https://github.com/axelmanu1/plywood-mech/blob/6f39cbb9cfab81e72c24b3d195483eff27ca2aba/source/hand.asm.txt) with first length 7 inches and [finger assembly](https://github.com/axelmanu1/plywood-mech/blob/6f39cbb9cfab81e72c24b3d195483eff27ca2aba/source/finger.asm.txt) lower operand's default inner setting. Native vertex axial positions include −177.8 mm. Stand product #15543 is used by [stand assembly](https://github.com/axelmanu1/plywood-mech/blob/6f39cbb9cfab81e72c24b3d195483eff27ca2aba/source/stand.asm.txt) with the drop override passed from main's default 16-degree crouch: (33.5 + 55 cos 8°) × 25.4 = 2234.3044920319735 mm, matching the native base bottom at −2234.304492031974 mm. Finger 3, Hand, and Arm product definitions #206068, #206308, #206442 supply matching native assembly hierarchies, with the source left arm's 18-degree elbow override. Display stand #205604 supplies the drop-overridden hierarchy. These are source and publisher-product identifications for geometry validation only; their solid-level styles do not distinguish color inheritance or precedence.
+
+## Wall audit planar projection rejection
+
+This is an implementation optimization with no added language semantics.
+The pinned `springrep` dependency's `measure::face_at` computes a candidate
+face's distance from its surface projection and evaluation before testing its
+trim domain. An opposed-plane wall already requires that this distance be at
+most 0.0001 mm. Evaluating the same projection and distance for the named
+candidate first is a necessary-condition test. A failing condition cannot
+contribute a wall, independent of the other faces or their order. Every
+surviving candidate still uses the original global nearest-face lookup,
+face identity, distance, and interior-segment tests. No bounding-box or
+trim approximation is used in this rejection. Original plate controls
+check analytic thickness and the equivalence of accepted target lookups.
+The existing STEP audit benchmark is implementation validation only.

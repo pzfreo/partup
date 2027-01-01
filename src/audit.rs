@@ -1003,6 +1003,18 @@ struct PlaneFace {
     samples: Vec<Vec3>,
 }
 
+impl PlaneFace {
+    fn may_be_wall_target(&self, brep: &Brep, p: Vec3) -> bool {
+        let surface = &brep.face(self.id).surface;
+        let uv = surface.project(p);
+        let foot = surface.eval(uv.x, uv.y);
+        // Identical projection and distance calculation to face_at. If the
+        // target cannot meet the caller's distance requirement, its identity
+        // in the global nearest-face search cannot make this wall valid.
+        foot.dist(p) <= 1e-4
+    }
+}
+
 struct CylFace {
     id: FaceId,
     idx: usize,
@@ -1339,7 +1351,8 @@ fn measure_min_wall_single_solid(
             let mut verified = None;
             for &pt in &a.samples {
                 let other = pt - a.normal * thickness;
-                if let Some((hit_id, dist)) = measure::face_at(brep, other)
+                if b.may_be_wall_target(brep, other)
+                    && let Some((hit_id, dist)) = measure::face_at(brep, other)
                     && hit_id == b.id
                     && dist <= 1e-4
                     && segment_inside_solid(groups, pt, other)
@@ -1351,7 +1364,8 @@ fn measure_min_wall_single_solid(
             if verified.is_none() {
                 for &pt in &b.samples {
                     let other = pt - b.normal * thickness;
-                    if let Some((hit_id, dist)) = measure::face_at(brep, other)
+                    if a.may_be_wall_target(brep, other)
+                        && let Some((hit_id, dist)) = measure::face_at(brep, other)
                         && hit_id == a.id
                         && dist <= 1e-4
                         && segment_inside_solid(groups, other, pt)
@@ -1365,8 +1379,10 @@ fn measure_min_wall_single_solid(
                 let mid_overlap = (expanded_min + expanded_max) * 0.5;
                 let pa = mid_overlap - a.normal * (mid_overlap - a.origin).dot(a.normal);
                 let pb = pa - a.normal * thickness;
-                if let (Some((ha, da)), Some((hb, db))) =
-                    (measure::face_at(brep, pa), measure::face_at(brep, pb))
+                if a.may_be_wall_target(brep, pa)
+                    && b.may_be_wall_target(brep, pb)
+                    && let (Some((ha, da)), Some((hb, db))) =
+                        (measure::face_at(brep, pa), measure::face_at(brep, pb))
                     && ha == a.id
                     && da <= 1e-4
                     && hb == b.id
@@ -3583,6 +3599,82 @@ where
 mod tests {
     use super::*;
     use crate::{compile, parse};
+
+    #[test]
+    fn separated_parallel_faces_in_notched_plate() {
+        // Six by four plate, 0.7 thick, with a two by two notch from the right:
+        // volume = (24 - 4) * 0.7 = 14; opposing plate faces are 0.7 apart.
+        let model = compile(
+            &parse(
+                r#"partdown 2 part "Notched" {
+                sketch s on xy { p = rect(6, 4) - rect(4, 2, center:[3,0]) }
+                body = extrude(s, 0.7)
+            }"#,
+            )
+            .unwrap(),
+            &Default::default(),
+        )
+        .unwrap();
+        assert!((measure::volume(model.solid()) - 14.0).abs() < 1e-9);
+        let rep = model.audit(&AuditOptions::default());
+        let wall = rep.min_wall.unwrap();
+        assert_eq!(wall.method, "analytic_plane_pair");
+        assert!((wall.min_thickness_mm - 0.7).abs() < 1e-9);
+        assert!(((wall.points_mm[0][2] - wall.points_mm[1][2]).abs() - 0.7).abs() < 1e-9);
+        assert_eq!(wall.solid, Some(0));
+    }
+
+    #[test]
+    fn planar_target_prefilter_preserves_exact_search_on_original_plate() {
+        let model = compile(
+            &parse(
+                r#"partdown 2 part "Plate" {
+                sketch s on xy { p = rect(6, 4, center:[-3, 2]) }
+                body = extrude(s, 0.7)
+            }"#,
+            )
+            .unwrap(),
+            &Default::default(),
+        )
+        .unwrap();
+        let brep = model.solid();
+        let mut rejected = 0;
+        let mut eligible = 0;
+        for fid in brep.face_ids() {
+            let Surface::Plane(plane) = &brep.face(fid).surface else {
+                continue;
+            };
+            let bb = measure::face_bbox(brep, fid);
+            let target = PlaneFace {
+                id: fid,
+                idx: 0,
+                origin: plane.frame.origin,
+                normal: plane.frame.z,
+                bb,
+                samples: Vec::new(),
+            };
+            let center = measure::face_centroid(brep, fid);
+            for u in [-100.0, -4.0, -3.0, -2.0, 0.0, 2.0, 3.0, 4.0, 100.0] {
+                for v in [-100.0, -2.0, 0.0, 2.0, 100.0] {
+                    for off in [0.0, 1e-8, 1e-4, 2e-4] {
+                        let pt =
+                            center + plane.frame.x * u + plane.frame.y * v + plane.frame.z * off;
+                        let hit = measure::face_at(brep, pt);
+                        let old_match = hit.is_some_and(|(id, dist)| id == fid && dist <= 1e-4);
+                        if !target.may_be_wall_target(brep, pt) {
+                            assert!(!old_match, "rejected exact target: {pt:?}");
+                            rejected += 1;
+                        }
+                        eligible += usize::from(old_match);
+                    }
+                }
+            }
+        }
+        // Off-plane probes rule out whole-solid searches, while the plate
+        // interiors and boundary probes still use the exact lookup.
+        assert!(rejected > 200);
+        assert!(eligible > 0);
+    }
 
     #[test]
     fn measures_exact_analytic_walls_for_plate_tube_edge_hole_and_web() {
