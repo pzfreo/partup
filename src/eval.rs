@@ -703,7 +703,7 @@ fn eval_face_target<'a>(
             sketch_supports,
             svg_files,
             formulas,
-            false,
+            None,
         )?;
         return Ok(FaceTarget::Named {
             feature: face.feature.clone(),
@@ -986,7 +986,7 @@ fn resolve_named_side_keys<'a>(
     sketch_supports: &BTreeMap<String, Section>,
     svg_files: &BTreeMap<String, String>,
     formulas: &Formulas<'a>,
-    strict_color: bool,
+    indexed_context: Option<&str>,
 ) -> Result<Vec<String>> {
     let f = first
         .into_iter()
@@ -1021,7 +1021,7 @@ fn resolve_named_side_keys<'a>(
     }
     let (profile, member): (&str, &str) = if (query.starts_with("edge.")
         || query.starts_with("seg."))
-        && (!strict_color || query.matches('.').count() == 1)
+        && (indexed_context.is_none() || query.matches('.').count() == 1)
     {
         let wants_edge = query.starts_with("edge.");
         let matches_kind = |p: &Profile| {
@@ -1031,7 +1031,7 @@ fn resolve_named_side_keys<'a>(
                 matches!(p, Profile::Path(_, _, None))
             }
         };
-        if strict_color
+        if let Some(context) = indexed_context
             && sketch
                 .profiles
                 .iter()
@@ -1039,9 +1039,9 @@ fn resolve_named_side_keys<'a>(
                 .count()
                 != 1
         {
-            return Err(Error::model(
-                "ambiguous or missing indexed color source profile",
-            ));
+            return Err(Error::model(format!(
+                "ambiguous or missing indexed {context} source profile"
+            )));
         }
         let primary_matches = sketch
             .profiles
@@ -1112,7 +1112,7 @@ fn resolve_face_group<'a>(
                 sketch_supports,
                 svg_files,
                 formulas,
-                false,
+                None,
             )?;
             for key in keys {
                 if out.len() >= 256 {
@@ -3464,7 +3464,24 @@ fn history<'a, 'c>(
                             witnesses.push((open.feature.clone(), xyz(p, env)?));
                             continue;
                         }
-                        caps.push((open.feature.clone(), role(open)?));
+                        let opening_role = if let Some(query) = open.role.strip_prefix("side.") {
+                            let keys = resolve_named_side_keys(
+                                &open.feature,
+                                query,
+                                env,
+                                first.as_ref(),
+                                &following,
+                                &sketches,
+                                &sketch_supports,
+                                &svg_files,
+                                &special.formulas,
+                                Some("shell opening"),
+                            )?;
+                            format!("label.{}", keys.join("|"))
+                        } else {
+                            role(open)?
+                        };
+                        caps.push((open.feature.clone(), opening_role));
                     }
                     let mut overrides = vec![];
                     for (face, value) in except {
@@ -4010,7 +4027,7 @@ fn history<'a, 'c>(
                                     &sketch_supports,
                                     &svg_files,
                                     &special.formulas,
-                                    false,
+                                    None,
                                 )?;
                                 WrapTarget::Labels {
                                     feature: feature.clone(),
@@ -4272,7 +4289,7 @@ fn history<'a, 'c>(
                     &sketch_supports,
                     &svg_files,
                     &special.formulas,
-                    true,
+                    Some("color"),
                 )
                 .map_err(|error| {
                     error.with_byte_opt(part.color_side_spans.get(&(decl_idx, target_idx)).copied())

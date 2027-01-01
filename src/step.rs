@@ -26,6 +26,7 @@ mod scallop;
 pub(crate) mod select;
 mod separated;
 mod sheet_import;
+mod shell_inset;
 mod skin;
 pub(crate) mod smooth;
 mod support;
@@ -4922,6 +4923,11 @@ pub(crate) fn build_located_with_cache_opt(
                         let face = solid.face(id);
                         let role = util::outward_plane_normal(face)
                             .and_then(|n| direction(array(n)));
+                        if let Some(keys) = cap.strip_prefix("label.") {
+                            return face.names.iter().any(|f| {
+                                f.feature == feat && keys.split('|').any(|key| f.face == key)
+                            });
+                        }
                         face.names.iter().any(|f| {
                             f.feature == feat
                                 && (f.face == cap
@@ -4934,6 +4940,9 @@ pub(crate) fn build_located_with_cache_opt(
                     let id = matches.next().ok_or("missing shell opening")?;
                     if matches.next().is_some() || faces.contains(&id) {
                         return Err("ambiguous or duplicate shell opening".into());
+                    }
+                    if cap.starts_with("label.") && !matches!(solid.face(id).surface, Surface::Plane(_)) {
+                        return Err("named shell side must be planar".into());
                     }
                     faces.push(id);
                 }
@@ -4989,6 +4998,13 @@ pub(crate) fn build_located_with_cache_opt(
                             && m.hole.is_none()
                             && let Some(recovered) =
                                 revolve::closed_shell_cavity(&solid, &m.first, *wall, name)
+                        {
+                            recovered?
+                        } else if except.is_empty()
+                            && caps.len() == 1
+                            && caps[0].1.starts_with("label.")
+                            && let Some(recovered) =
+                                shell_inset::cavity(&solid, m, op_index, &faces, *wall, name)
                         {
                             recovered?
                         } else if !matches!(err, springrep::Error::InvalidInput(_))
@@ -5069,6 +5085,11 @@ pub(crate) fn build_located_with_cache_opt(
                 }
                 if !changes.is_empty() {
                     result = offset_faces_bounded(&result, &changes, name)?;
+                }
+                for (i, (_, kind)) in caps.iter().enumerate() {
+                    if kind.starts_with("label.") {
+                        shell_inset::validate_opening(&solid, &result, &faces, faces[i])?;
+                    }
                 }
                 if needed.contains(name.as_str()) {
                     named.insert(name.clone(), result.clone());

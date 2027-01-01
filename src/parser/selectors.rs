@@ -200,6 +200,12 @@ impl Reader<'_> {
         })
     }
     pub(super) fn face_target(&mut self) -> Result<FaceTargetExpr> {
+        self.face_target_with_index(false)
+    }
+    pub(super) fn shell_face_target(&mut self) -> Result<FaceTargetExpr> {
+        self.face_target_with_index(true)
+    }
+    fn face_target_with_index(&mut self, exact: bool) -> Result<FaceTargetExpr> {
         let mut face = self.face_ref()?;
         if face.role == "near" {
             self.expect("(")?;
@@ -212,20 +218,14 @@ impl Reader<'_> {
         } else if matches!(face.role.as_str(), "side" | "wall") && self.take("(") {
             let first = self.ident()?;
             let role = if matches!(first, "edge" | "seg") && self.take("[") {
-                let n = self.number()?;
-                if n.fract() != 0. || !(0. ..=1023.).contains(&n) {
-                    return Err(self.error("invalid side index"));
-                }
+                let n = self.target_side_index(exact)?;
                 self.expect("]")?;
                 format!("side.{first}.{n}")
             } else if self.take(".") {
                 let member = self.ident()?;
                 let key = if matches!(member, "edge" | "seg") {
                     self.expect("[")?;
-                    let n = self.number()?;
-                    if n.fract() != 0. || !(0. ..=1023.).contains(&n) {
-                        return Err(self.error("invalid side index"));
-                    }
+                    let n = self.target_side_index(exact)?;
                     self.expect("]")?;
                     format!("{member}.{n}")
                 } else {
@@ -241,6 +241,25 @@ impl Reader<'_> {
         } else {
             Ok(FaceTargetExpr::Named(face))
         }
+    }
+    fn target_side_index(&mut self, exact: bool) -> Result<String> {
+        if exact {
+            self.skip();
+            let digits = self.rest.bytes().take_while(u8::is_ascii_digit).count();
+            let (literal, rest) = self.rest.split_at(digits);
+            let index = literal
+                .parse::<usize>()
+                .ok()
+                .filter(|&n| n <= 1023)
+                .ok_or_else(|| self.error("invalid side index"))?;
+            self.rest = rest;
+            return Ok(index.to_string());
+        }
+        let n = self.number()?;
+        if n.fract() != 0. || !(0. ..=1023.).contains(&n) {
+            return Err(self.error("invalid side index"));
+        }
+        Ok(n.to_string())
     }
     pub(super) fn wrap_target(&mut self) -> Result<WrapTargetExpr> {
         let face = self.face_ref()?;
