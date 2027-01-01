@@ -3,8 +3,10 @@
 use super::*;
 use crate::ir::{BoxTool, Plane, SculptOp};
 use springrep::profile::region::Region;
+mod spline_region;
+
 enum SculptShape {
-    Regions(Vec<Region>),
+    Regions(Vec<Region>, f64),
     Ellipses(Vec<(Vec2, [f64; 2], f64)>),
 }
 
@@ -143,6 +145,10 @@ fn approximate_ellipses(profile: &springrep::profile::Profile) -> springrep::pro
 }
 
 fn regions(s: &Section) -> StepResult<SculptShape> {
+    regions_with_splines(s, None)
+}
+
+fn regions_with_splines(s: &Section, detail: Option<f64>) -> StepResult<SculptShape> {
     if let Section::Ellipse { center, radii } = *s {
         return Ok(SculptShape::Ellipses(vec![(
             Vec2::new(center[0], center[1]),
@@ -160,12 +166,19 @@ fn regions(s: &Section) -> StepResult<SculptShape> {
                 .collect(),
         ));
     }
-    Ok(SculptShape::Regions(
-        profiles_for(s)?
-            .iter()
-            .map(|p| Ok(Region::of(&approximate_ellipses(p))?))
-            .collect::<StepResult<Vec<_>>>()?,
-    ))
+    let mut shapes = Vec::new();
+    let mut padding = 0.0_f64;
+    for p in profiles_for(s)? {
+        let profile = approximate_ellipses(&p);
+        let (profile, error) = if let Some(detail) = detail {
+            spline_region::approximate(profile, detail)?
+        } else {
+            (profile, 0.)
+        };
+        padding = padding.max(error);
+        shapes.push(Region::of(&profile)?);
+    }
+    Ok(SculptShape::Regions(shapes, padding))
 }
 // Include the entire supporting circle for arcs so no extremum is lost.
 fn extent_points(shape: &SculptShape) -> Vec<Vec2> {
@@ -182,16 +195,23 @@ fn extent_points(shape: &SculptShape) -> Vec<Vec2> {
                 ]
             })
             .collect(),
-        SculptShape::Regions(shapes) => shapes
-            .iter()
-            .flat_map(|region| region.segs())
-            .flat_map(|seg| match seg.geom {
-                springrep::profile::region::Geom::Line { a, b } => [a, b],
-                springrep::profile::region::Geom::Arc { c, r, .. } => {
-                    [c - Vec2::new(r, r), c + Vec2::new(r, r)]
-                }
-            })
-            .collect(),
+        SculptShape::Regions(shapes, padding) => {
+            let points = shapes
+                .iter()
+                .flat_map(|region| region.segs())
+                .flat_map(|seg| match seg.geom {
+                    springrep::profile::region::Geom::Line { a, b } => [a, b],
+                    springrep::profile::region::Geom::Arc { c, r, .. } => {
+                        [c - Vec2::new(r, r), c + Vec2::new(r, r)]
+                    }
+                });
+            if *padding == 0. {
+                points.collect()
+            } else {
+                let pad = Vec2::new(*padding, *padding);
+                points.flat_map(|p| [p - pad, p + pad]).collect()
+            }
+        }
     }
 }
 fn distance(shape: &SculptShape, p: Vec2) -> f64 {
@@ -200,7 +220,7 @@ fn distance(shape: &SculptShape, p: Vec2) -> f64 {
             .iter()
             .map(|&(center, radii, turn)| ellipse_signed_distance(p, center, radii, turn))
             .fold(f64::INFINITY, f64::min),
-        SculptShape::Regions(shapes) => shapes
+        SculptShape::Regions(shapes, _) => shapes
             .iter()
             .map(|r| {
                 let d = r
@@ -230,7 +250,7 @@ pub(super) fn build(m: &Model) -> StepResult<Brep> {
     if m.hole.is_some() {
         return Err("named holes on sculpts unsupported".into());
     }
-    let slab = regions(&m.first.section)?;
+    let slab = regions_with_splines(&m.first.section, Some(detail))?;
     let mut low = [f64::INFINITY; 3];
     let mut high = [f64::NEG_INFINITY; 3];
     let mut extend = |q: [f64; 3]| {
@@ -427,16 +447,25 @@ struct Prepared<'a> {
     children: Vec<Prepared<'a>>,
 }
 impl<'a> Prepared<'a> {
-    fn new(source: &'a crate::ir::Brush) -> StepResult<Self> {
+    fn new(source: &'a crate::ir::Brush, detail: f64) -> StepResult<Self> {
         let slab = source
             .slab
             .as_ref()
-            .map(|s| SlabField::new(&s.section, s.plane, s.height, s.radius, source.blend))
+            .map(|s| {
+                SlabField::new(
+                    &s.section,
+                    s.plane,
+                    s.height,
+                    s.radius,
+                    source.blend,
+                    detail,
+                )
+            })
             .transpose()?;
         let children = source
             .children
             .iter()
-            .map(Self::new)
+            .map(|child| Self::new(child, detail))
             .collect::<StepResult<_>>()?;
         Ok(Self {
             source,
@@ -584,6 +613,7 @@ impl SlabField {
         height: f64,
         radius: f64,
         blend: f64,
+        detail: f64,
     ) -> StepResult<Self> {
         // Centred slabs are invariant under reversal of their plane normal.
         let axes = match plane {
@@ -592,7 +622,7 @@ impl SlabField {
             Plane::Xz => [0, 2, 1],
         };
         Ok(Self {
-            shapes: regions(section)?,
+            shapes: regions_with_splines(section, Some(detail))?,
             axes,
             middle: 0.,
             half: height / 2.,
@@ -841,7 +871,7 @@ pub(super) fn sample(m: &Model) -> StepResult<Brep> {
             let mut a = [f64::INFINITY; 3];
             let mut c = [f64::NEG_INFINITY; 3];
             let seed = round
-                .map(|r| SlabField::new(&m.first.section, m.first.plane, m.first.height, r, 0.))
+                .map(|r| SlabField::new(&m.first.section, m.first.plane, m.first.height, r, 0., *h))
                 .transpose()?;
             if let Some(s) = &seed {
                 s.extend(&mut a, &mut c);
@@ -851,7 +881,7 @@ pub(super) fn sample(m: &Model) -> StepResult<Brep> {
             for op in ops {
                 match op {
                     SculptOp::Paint(b) => {
-                        let prepared = Prepared::new(b)?;
+                        let prepared = Prepared::new(b, *h)?;
                         let (l, u) = bounds(&prepared);
                         brushes.push(prepared);
                         for k in 0..3 {
@@ -866,7 +896,7 @@ pub(super) fn sample(m: &Model) -> StepResult<Brep> {
                         radius,
                         blend,
                     } => {
-                        let slab = SlabField::new(section, *plane, *height, *radius, *blend)?;
+                        let slab = SlabField::new(section, *plane, *height, *radius, *blend, *h)?;
                         slab.extend(&mut a, &mut c);
                         slabs.push(slab);
                     }
@@ -882,7 +912,8 @@ pub(super) fn sample(m: &Model) -> StepResult<Brep> {
                     && f.motion == Motion::Linear
                     && f.support.is_none()
                 {
-                    let mut field = SlabField::new(&f.section, f.plane, f.height.abs(), 0., 0.)?;
+                    let mut field =
+                        SlabField::new(&f.section, f.plane, f.height.abs(), 0., 0., *h)?;
                     field.middle = f.plane.world([0., 0.], f.base + f.height / 2.)[field.axes[2]];
                     field.extend(&mut a, &mut c);
                     additions.insert(i, field);
