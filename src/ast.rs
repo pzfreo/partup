@@ -666,6 +666,7 @@ pub enum Unit {
     Cm,
     Metre,
     Inch,
+    Mm2,
     Mm3,
     Cm3,
     Ml,

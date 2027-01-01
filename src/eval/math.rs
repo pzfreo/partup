@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 // Dimension powers: length, angle, mass, force, time.
 type Dimension = [i32; 5];
 const LENGTH: Dimension = [1, 0, 0, 0, 0];
+const AREA: Dimension = [2, 0, 0, 0, 0];
 const VOLUME: Dimension = [3, 0, 0, 0, 0];
 const ANGLE: Dimension = [0, 1, 0, 0, 0];
 const ANGULAR_SPEED: Dimension = [0, 1, 0, 0, -1];
@@ -123,6 +124,7 @@ impl Value {
     pub(crate) fn inferred_parameter(self) -> (ParameterType, f64, bool) {
         match self.dim {
             Some(LENGTH) => (ParameterType::Length, self.n, true),
+            Some(AREA) => (ParameterType::Area, self.n, true),
             Some(VOLUME) => (ParameterType::Volume, self.n, true),
             Some(ANGLE) => (ParameterType::Angle, self.n, true),
             Some(ANGULAR_SPEED) => (ParameterType::AngularSpeed, self.n, true),
@@ -426,6 +428,7 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value> {
                 Unit::Cm => (n * 10., LENGTH),
                 Unit::Metre => (n * 1000., LENGTH),
                 Unit::Inch => (n * 25.4, LENGTH),
+                Unit::Mm2 => (*n, AREA),
                 Unit::Mm3 => (*n, VOLUME),
                 Unit::Cm3 | Unit::Ml => (n * 1000., VOLUME),
                 Unit::Litre => (n * 1_000_000., VOLUME),
@@ -566,6 +569,7 @@ pub(super) fn parameter(n: f64, kind: ParameterType) -> Result<Value> {
     }
     let d = match kind {
         ParameterType::Length => LENGTH,
+        ParameterType::Area => AREA,
         ParameterType::Volume => VOLUME,
         ParameterType::Angle => ANGLE,
         ParameterType::AngularSpeed => ANGULAR_SPEED,

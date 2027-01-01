@@ -421,6 +421,31 @@ impl<'a> Reader<'a> {
         true
     }
 
+    fn take_area_unit(&mut self) -> bool {
+        // An attached suffix is a quantity, never a following identifier.
+        if let Some(tail) = self.rest.strip_prefix("mm2")
+            && !tail.starts_with(ident_char)
+        {
+            self.rest = tail;
+            return true;
+        }
+        let before = self.snapshot();
+        if !self.take_unit("mm2") {
+            return false;
+        }
+        // A separated identifier can name a following feature even when
+        // the assignment token is separated from the name by a comment.
+        let after = self.snapshot();
+        self.skip();
+        let following_identifier = self.rest.starts_with(['=', ':', '(']);
+        self.restore(after);
+        if following_identifier {
+            self.restore(before);
+            return false;
+        }
+        true
+    }
+
     fn take_rate_unit(&mut self) -> bool {
         if self.legacy_rate_division {
             return false;
@@ -592,8 +617,8 @@ impl<'a> Reader<'a> {
         let (value, tail) = self.rest.split_at(n);
         if tail.starts_with(ident_char)
             && ![
-                "deg", "rad", "mm3", "cm3", "mm", "cm", "mL", "m", "L", "inch", "kg", "g", "Nm",
-                "N", "in",
+                "deg", "rad", "mm2", "mm3", "cm3", "mm", "cm", "mL", "m", "L", "inch", "kg", "g",
+                "Nm", "N", "in",
             ]
             .iter()
             .any(|unit| {
@@ -737,6 +762,8 @@ impl<'a> Reader<'a> {
                     return Err(self.error("inch length overflow"));
                 }
                 Some(Unit::Inch)
+            } else if self.take_area_unit() {
+                Some(Unit::Mm2)
             } else if self.take_unit("mm3") {
                 Some(Unit::Mm3)
             } else if self.take_unit("cm3") {
@@ -929,6 +956,7 @@ pub(crate) fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> 
             "count" => ParameterType::Count,
             "ratio" => ParameterType::Ratio,
             "mass" => ParameterType::Mass,
+            "area" => ParameterType::Area,
             "volume" => ParameterType::Volume,
             _ => return Err(r.error("unsupported parameter type")),
         })
@@ -950,7 +978,7 @@ pub(crate) fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> 
             .ok_or_else(|| {
                 r.error_at(
                     value.span.start,
-                    "cannot infer parameter type: use an explicit type or a literal with a length, angle, angular speed, mass, or volume unit",
+                    "cannot infer parameter type: use an explicit type or a literal with a length, angle, angular speed, mass, area, or volume unit",
                 )
             })?;
         let range = if r.take("in") {

@@ -89,6 +89,7 @@ impl LanguageVersion {
             (Self::V3, ExprKind::Quantity(_, Unit::Gram | Unit::Kilogram)) => {
                 Some(ParameterType::Mass)
             }
+            (Self::V3, ExprKind::Quantity(_, Unit::Mm2)) => Some(ParameterType::Area),
             (Self::V3, ExprKind::Quantity(_, Unit::Mm3 | Unit::Cm3 | Unit::Ml | Unit::Litre)) => {
                 Some(ParameterType::Volume)
             }
