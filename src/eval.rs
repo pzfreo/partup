@@ -3543,9 +3543,34 @@ fn history<'a, 'c>(
                     name,
                     inputs,
                     plane,
+                    list,
                 } => {
                     if inputs.iter().any(|s| !names.contains(s)) || !names.insert(name.clone()) {
                         return Err(Error::model("invalid mirror"));
+                    }
+                    if *list {
+                        let mut additive = BTreeSet::new();
+                        if let Some(f) = &first
+                            && f.op == Boolean::Add
+                        {
+                            additive.insert(f.feature.as_str());
+                        }
+                        for op in &following {
+                            let is_additive = match op {
+                                Operation::Sweep(f) => f.op == Boolean::Add,
+                                Operation::Pattern { inputs, .. }
+                                | Operation::Mirror { inputs, .. } => {
+                                    !inputs.is_empty() && inputs.iter().all(|id| additive.contains(id.as_str()))
+                                }
+                                _ => false,
+                            };
+                            if is_additive {
+                                additive.insert(op.feature_name());
+                            }
+                        }
+                        if !inputs.iter().all(|id| additive.contains(id.as_str())) {
+                            return Err(Error::model("mirror list requires additive sweeps or patterns"));
+                        }
                     }
                     following.push(Operation::Mirror {
                         name: name.clone(),
