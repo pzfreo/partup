@@ -113,7 +113,8 @@ fn format_rejected(rejected: &[String]) -> String {
 
 /// Load a STEP file directly for `info`, `render`, `inspect`, `audit`, and `diff`.
 pub fn load_step(bytes: &[u8], name: &str) -> Result<LoadedStep> {
-    let import = step::read(bytes, name).map_err(|e| Error::io(e.to_string()))?;
+    let import = step::read_with(bytes, name, &step::ReadOptions::default().preserve(true))
+        .map_err(|e| Error::io(e.to_string()))?;
     if import.brep.face_count() == 0 {
         if !import.rejected.is_empty() {
             return Err(Error::model(format!(
@@ -134,7 +135,11 @@ pub fn load_step(bytes: &[u8], name: &str) -> Result<LoadedStep> {
             format_rejected(&import.rejected)
         ));
     }
-    if !import.healed.is_empty() {
+    warnings.extend(crate::step::format_refitted_edge_warnings(
+        None,
+        &import.refitted_edges,
+    ));
+    if import.refitted_edges.is_empty() && !import.healed.is_empty() {
         warnings.push(format!(
             "STEP import healed {} entity/entities",
             import.healed.len()

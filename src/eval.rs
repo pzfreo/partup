@@ -2259,12 +2259,17 @@ fn history<'a, 'c>(
                             )
                         }
                     };
-                    let (model, solid) = loader
+                    let (model, solid, sib_warnings) = loader
                         .as_deref_mut()
                         .ok_or_else(|| Error::model("import requires a path"))?
                         .geometry(file, args)?
-                        .into_parts();
-                    cache.insert_sibling(&model, solid);
+                        .into_parts_and_warnings();
+                    let op_sib_warnings = sib_warnings
+                        .into_iter()
+                        .skip(model.metadata.warnings.len())
+                        .map(|w| w.message)
+                        .collect();
+                    cache.insert_sibling(&model, solid, op_sib_warnings);
                     if !model.pmi.is_empty() {
                         return Err(Error::model("cannot flatten imported PMI"));
                     }
@@ -2360,12 +2365,17 @@ fn history<'a, 'c>(
                             (*file, args)
                         }
                     };
-                    let (tool, solid) = loader
+                    let (tool, solid, sib_warnings) = loader
                         .as_deref_mut()
                         .ok_or_else(|| Error::model("tool requires source path"))?
                         .geometry(file, overrides)?
-                        .into_parts();
-                    cache.insert_sibling(&tool, solid);
+                        .into_parts_and_warnings();
+                    let op_sib_warnings = sib_warnings
+                        .into_iter()
+                        .skip(tool.metadata.warnings.len())
+                        .map(|w| w.message)
+                        .collect();
+                    cache.insert_sibling(&tool, solid, op_sib_warnings);
                     following.push(Operation::CutTool {
                         name: name.clone(),
                         tool: Box::new(tool),
@@ -4533,14 +4543,13 @@ fn resolve(
             byte: part.warning_spans.get(i).copied(),
         })
         .collect();
-    build_warnings.extend(
-        op_warnings
-            .into_iter()
-            .map(|(op_idx, message)| crate::BuildWarning {
-                message,
-                byte: op_spans.get(op_idx).copied().flatten(),
-            }),
-    );
+    build_warnings.extend(op_warnings.into_iter().map(|(op_idx, message)| {
+        let byte = match op_idx {
+            Some(i) => op_spans.get(i).copied().flatten(),
+            None => first_span,
+        };
+        crate::BuildWarning { message, byte }
+    }));
     let mut checks = Vec::new();
     for (idx, (axis, e)) in part.size_limits.iter().enumerate() {
         let limit = length(e, &env)?;

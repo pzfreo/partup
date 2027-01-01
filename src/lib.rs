@@ -115,8 +115,10 @@ impl Compiled {
         self.model
     }
 
-    pub(crate) fn into_parts(self) -> (Model, springrep::topo::Brep) {
-        (self.model, self.solid)
+    pub(crate) fn into_parts_and_warnings(
+        self,
+    ) -> (Model, springrep::topo::Brep, Vec<BuildWarning>) {
+        (self.model, self.solid, self.warnings)
     }
 
     pub(crate) fn solid(&self) -> &springrep::topo::Brep {

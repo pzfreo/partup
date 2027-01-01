@@ -406,6 +406,8 @@ pub struct Assembly {
     pub active_pose: Option<String>,
     /// True when any imported `.part` (direct or nested) carries semantic PMI.
     pub has_component_pmi: bool,
+    /// Non-fatal build warnings emitted while compiling component `.part`s (e.g. forced STEP edge refits).
+    warnings: Vec<String>,
     /// All colliding leaf component pairs detected during assembly verification.
     pub collisions: Vec<CollisionPair>,
     pub measurements: Measurements,
@@ -425,6 +427,12 @@ pub struct Assembly {
     instances: Vec<PlacedPart>,
 }
 impl Assembly {
+    /// Non-fatal build warnings collected from compiled component `.part`s (such as forced STEP
+    /// import edge refits or air-cut notices), prefixed with each component's file location.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
     fn resolved_display_colors(&self) -> Vec<Option<[f64; 3]>> {
         let n = self.instances.len();
         if n == 0 {
@@ -2469,12 +2477,44 @@ fn v(a: [f64; 3]) -> Vec3 {
 fn arr(p: Vec3) -> [f64; 3] {
     [p.x, p.y, p.z]
 }
+pub(super) fn format_component_warnings(
+    file: &str,
+    source: &str,
+    warnings: &[crate::BuildWarning],
+) -> Vec<String> {
+    warnings
+        .iter()
+        .map(|w| {
+            let pos = w.byte.and_then(|b| {
+                crate::Error::model("")
+                    .with_byte(b)
+                    .location()
+                    .resolve_line_col(source)
+            });
+            if let Some((line, col)) = pos {
+                format!("{file}:{line}:{col}: {}", w.message)
+            } else {
+                format!("{file}: {}", w.message)
+            }
+        })
+        .collect()
+}
+
+pub(super) fn push_unique_strings(dst: &mut Vec<String>, items: &[String]) {
+    for w in items {
+        if !dst.contains(w) {
+            dst.push(w.clone());
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Instance {
     relationships: Relationships,
     physics: PhysicsMap,
     uses_facets: bool,
     has_component_pmi: bool,
+    warnings: Vec<String>,
     sets: BTreeMap<String, Vec<Frame>>,
     solid: Brep,
     /// Leaf component solids for nested assemblies (empty for a direct `.part`).
@@ -2747,6 +2787,7 @@ struct PreparedAssembly {
     steps: Vec<PlacementStep>,
     uses_facets: bool,
     has_component_pmi: bool,
+    warnings: Vec<String>,
 }
 
 fn parse_indexed_component_id(comp_id: &str) -> (&str, Option<usize>) {
@@ -3079,6 +3120,7 @@ impl PreparedAssembly {
             physics: posed.physics,
             uses_facets: self.uses_facets,
             has_component_pmi: self.has_component_pmi,
+            warnings: self.warnings.clone(),
             solid: posed.solid.expect("combined solid requested"),
             leaves: if need_leaves_in_instance {
                 posed.leaves
@@ -3807,6 +3849,7 @@ impl PreparedAssembly {
             physics: active_pose.physics,
             uses_facets: self.uses_facets,
             has_component_pmi: self.has_component_pmi,
+            warnings: self.warnings.clone(),
             solid: active_pose.solid.expect("combined solid requested"),
             leaves: if need_leaves_in_instance {
                 active_pose.leaves
@@ -3885,7 +3928,8 @@ impl Loader<'_> {
             let compiled = compile_component(&part, &u.params, &path, compile_opts)
                 .map_err(|e| e.in_file(&u.file, &text))?;
             let has_component_pmi = !compiled.model().pmi.is_empty();
-            let (m, solid) = compiled.into_parts();
+            let (m, solid, raw_warnings) = compiled.into_parts_and_warnings();
+            let comp_warnings = format_component_warnings(&u.file, &text, &raw_warnings);
             let resolved_colors = crate::render::resolve_model_colors(&m, &solid);
             let source_hash = coordinate::fnv64_hex(text.as_bytes());
             let leaf = LeafPart {
@@ -3911,6 +3955,7 @@ impl Loader<'_> {
                     physics: PhysicsMap::new(),
                     uses_facets: m.uses_facets(),
                     has_component_pmi,
+                    warnings: comp_warnings,
                     solid,
                     leaves: BTreeMap::new(),
                     frames: m.frames,
@@ -3983,6 +4028,7 @@ impl Loader<'_> {
         let mut grounded = false;
         let mut uses_facets = false;
         let mut has_component_pmi = false;
+        let mut warnings = Vec::new();
         let mut steps = Vec::with_capacity(pending.len());
         // A tree without a world joint is anchored at its first declared component.
         while !pending.is_empty() {
@@ -4013,6 +4059,7 @@ impl Loader<'_> {
             let (proto, nested) = self.load(&u)?;
             uses_facets |= proto.uses_facets;
             has_component_pmi |= proto.has_component_pmi;
+            push_unique_strings(&mut warnings, &proto.warnings);
             let cur_step_idx = steps.len();
             if let Some((j, reversed)) = picked {
                 let (source_ep, target_ep) = if reversed {
@@ -4153,6 +4200,7 @@ impl Loader<'_> {
             steps,
             uses_facets,
             has_component_pmi,
+            warnings,
         };
         prepared.validate_nested_poses_and_physics()?;
         Ok(prepared)
@@ -4286,6 +4334,7 @@ fn compile_assembly_inner(
             frames,
             uses_facets,
             has_component_pmi,
+            warnings,
             checks,
             placed_parts,
             mass_entries,
@@ -4330,6 +4379,7 @@ fn compile_assembly_inner(
         parameters,
         uses_facets,
         has_component_pmi,
+        warnings,
         poses,
         active_pose: options.pose.clone(),
         collisions,

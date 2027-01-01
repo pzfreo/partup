@@ -670,7 +670,9 @@ pub fn verify_step_roundtrip(
         }
         Ok(imp) => {
             strict_notices.extend(imp.rejected.iter().cloned());
-            // Tolerant read (`strict: false`) validates real-world STEP solids with local tolerances.
+            // Tolerant read (`strict: false`) validates real-world STEP solids that use local
+            // tolerances (which `springrep::step::write` records in header uncertainty) while still
+            // catching broken exports whose gaps exceed their declared `1.E-7` uncertainty.
             match step::read_with(bytes, name, &step::ReadOptions::default().strict(false)) {
                 Ok(fb) => {
                     let diag = collect_import_diagnostics(&fb);

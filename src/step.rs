@@ -786,10 +786,33 @@ fn imported_with(
     feature: &str,
     siblings: Option<&support::SiblingSolids>,
 ) -> StepResult<Brep> {
-    let mut solid = if let Some(cached) = siblings.and_then(|s| s.get(model)) {
+    let mut dummy = Vec::new();
+    imported_with_warnings(model, feature, siblings, false, &mut dummy)
+}
+
+fn imported_with_warnings(
+    model: &Model,
+    feature: &str,
+    siblings: Option<&support::SiblingSolids>,
+    local_coords: bool,
+    warnings: &mut Vec<String>,
+) -> StepResult<Brep> {
+    let prefix_imported_warning = |w: &str| {
+        if local_coords {
+            format!("in imported part '{feature}' (component-local coordinates): {w}")
+        } else {
+            format!("in imported part '{feature}': {w}")
+        }
+    };
+    let mut solid = if let Some((cached, cached_warnings)) =
+        siblings.and_then(|s| s.get_with_warnings(model))
+    {
+        warnings.extend(cached_warnings.iter().map(|w| prefix_imported_warning(w)));
         cached.clone()
     } else {
-        build_allowing_empty(model)?
+        let (built, built_warnings) = build_allowing_empty_with_warnings(model)?;
+        warnings.extend(built_warnings.iter().map(|w| prefix_imported_warning(w)));
+        built
     };
     if solid.solid_ids().next().is_none() {
         return Ok(solid);
@@ -981,7 +1004,18 @@ fn sweep_with(
     target: Option<&Brep>,
     siblings: Option<&support::SiblingSolids>,
 ) -> StepResult<Brep> {
-    sweep_with_body(model, hole, target, siblings, "")
+    let mut dummy = Vec::new();
+    sweep_with_body_warnings(model, hole, target, siblings, "", &mut dummy)
+}
+
+fn sweep_with_warnings(
+    model: &SweepFeature,
+    hole: Option<&crate::ir::ThroughHole>,
+    target: Option<&Brep>,
+    siblings: Option<&support::SiblingSolids>,
+    warnings: &mut Vec<String>,
+) -> StepResult<Brep> {
+    sweep_with_body_warnings(model, hole, target, siblings, "", warnings)
 }
 
 fn sweep_with_body(
@@ -991,6 +1025,18 @@ fn sweep_with_body(
     siblings: Option<&support::SiblingSolids>,
     current_body: &str,
 ) -> StepResult<Brep> {
+    let mut dummy = Vec::new();
+    sweep_with_body_warnings(model, hole, target, siblings, current_body, &mut dummy)
+}
+
+fn sweep_with_body_warnings(
+    model: &SweepFeature,
+    hole: Option<&crate::ir::ThroughHole>,
+    target: Option<&Brep>,
+    siblings: Option<&support::SiblingSolids>,
+    current_body: &str,
+    warnings: &mut Vec<String>,
+) -> StepResult<Brep> {
     #[cfg(not(feature = "experimental"))]
     if matches!(model.motion, Motion::StepFile(..) | Motion::Precision(..)) {
         return Err(Error::feature_disabled(crate::EXPERIMENTAL_DISABLED).into());
@@ -999,7 +1045,11 @@ fn sweep_with_body(
     if let Motion::StepFile(data, sew) = &model.motion {
         return match sew {
             Some(d) => Ok(step::sew(data, *d)?),
-            None => read_step_part(data, &model.feature),
+            None => {
+                let (stock, w) = read_step_part_with_warnings(data, &model.feature, None, None)?;
+                warnings.extend(w);
+                Ok(stock)
+            }
         };
     }
     #[cfg(feature = "experimental")]
@@ -1007,7 +1057,9 @@ fn sweep_with_body(
         return precision::make(data, &model.feature);
     }
     if let Motion::StepStock(data, pose) = &model.motion {
-        let mut stock = read_step_part(data, &model.feature)?;
+        let (mut stock, w) =
+            read_step_part_with_warnings(data, &model.feature, pose.as_deref(), None)?;
+        warnings.extend(w);
         if let Some(f) = pose {
             attach(&mut stock, f)?;
         }
@@ -1019,7 +1071,9 @@ fn sweep_with_body(
         scale,
     } = &model.motion
     {
-        let stock = read_step_part(data, &model.feature)?;
+        let (stock, w) =
+            read_step_part_with_warnings(data, &model.feature, origin.as_deref(), Some(*scale))?;
+        warnings.extend(w);
         return apply_origin_scale(stock, origin.as_deref(), Some(*scale));
     }
     if let Motion::StepSheet {
@@ -1110,7 +1164,7 @@ fn sweep_with_body(
         return mesh_solid_direct(facets);
     }
     if let Motion::Imported(m) = &model.motion {
-        return imported_with(m, &model.feature, siblings);
+        return imported_with_warnings(m, &model.feature, siblings, false, warnings);
     }
     if let Motion::ImportedScaled {
         model: sub,
@@ -1118,7 +1172,8 @@ fn sweep_with_body(
         scale,
     } = &model.motion
     {
-        let stock = imported_with(sub, &model.feature, siblings)?;
+        let local_coords = origin.is_some() || scale.is_some();
+        let stock = imported_with_warnings(sub, &model.feature, siblings, local_coords, warnings)?;
         return apply_origin_scale(stock, origin.as_deref(), *scale);
     }
     let frame = |w: f64| {
@@ -1605,20 +1660,131 @@ fn is_batchable_sweep(f: &SweepFeature, batch_op: Boolean, needed: &BTreeSet<&st
     }
 }
 
-/// Read a STEP file via `springrep::step::read_part`, falling back to `springrep::step::read`
-/// when `read_part` merges externally touching closed solids into a retraced planar slit wire
-/// (proven zero-area by area/volume parity) or fails on strictly separated multi-solid inputs.
-fn read_step_part(data: &[u8], name: &str) -> StepResult<Brep> {
-    let part = match step::read_part(data, name) {
-        Ok(brep) if !cavity::has_slit(&brep) => return Ok(brep),
+fn transform_imported_point(
+    pt: Vec3,
+    origin: Option<&crate::ir::Frame>,
+    scale: Option<[f64; 3]>,
+) -> Vec3 {
+    let (x, y, z, p) = match origin {
+        Some(f) => {
+            let x = vector(f.x);
+            let z = vector(f.z);
+            let y = z.cross(x);
+            (x, y, z, vector(f.origin))
+        }
+        None => (Vec3::X, Vec3::Y, Vec3::Z, Vec3::ZERO),
+    };
+    let d = pt - p;
+    let local = Vec3::new(d.dot(x), d.dot(y), d.dot(z));
+    match scale {
+        Some([sx, sy, sz]) => Vec3::new(sx * local.x, sy * local.y, sz * local.z),
+        None => local,
+    }
+}
+
+pub(crate) fn format_refitted_edge_warnings(
+    feature: Option<&str>,
+    refitted: &[step::RefittedEdge],
+) -> Vec<String> {
+    format_refitted_edge_warnings_transformed(feature, refitted, None, None)
+}
+
+fn format_refitted_edge_warnings_transformed(
+    feature: Option<&str>,
+    refitted: &[step::RefittedEdge],
+    origin: Option<&crate::ir::Frame>,
+    scale: Option<[f64; 3]>,
+) -> Vec<String> {
+    let scale_factor = scale.map_or(1.0, |[sx, sy, sz]| sx.abs().max(sy.abs()).max(sz.abs()));
+    refitted
+        .iter()
+        .map(|r| {
+            let p0 = transform_imported_point(r.endpoints[0], origin, scale);
+            let p1 = transform_imported_point(r.endpoints[1], origin, scale);
+            let fine = p0.dist(p1) < 0.05;
+            let fmt_pt = |p: Vec3| {
+                let tol = if fine { 5e-7 } else { 5e-5 };
+                let clean = |v: f64| if v.abs() < tol { 0.0 } else { v };
+                if fine {
+                    format!("({:.4}, {:.4}, {:.4})", clean(p.x), clean(p.y), clean(p.z))
+                } else {
+                    format!("({:.2}, {:.2}, {:.2})", clean(p.x), clean(p.y), clean(p.z))
+                }
+            };
+            let edge_desc = if r.closed {
+                if r.edge_step_id > 0 {
+                    format!(
+                        "closed edge #{} through {} and {}",
+                        r.edge_step_id,
+                        fmt_pt(p0),
+                        fmt_pt(p1)
+                    )
+                } else {
+                    format!("closed edge through {} and {}", fmt_pt(p0), fmt_pt(p1))
+                }
+            } else if r.edge_step_id > 0 {
+                format!(
+                    "edge #{} ({} to {})",
+                    r.edge_step_id,
+                    fmt_pt(p0),
+                    fmt_pt(p1)
+                )
+            } else {
+                format!("edge ({} to {})", fmt_pt(p0), fmt_pt(p1))
+            };
+            let moved = r.moved * scale_factor;
+            let dist_str = if moved >= 1e-4 {
+                format!("{moved:.4} mm")
+            } else {
+                format!("{moved:.2e} mm")
+            };
+            match feature {
+                Some(feat) if !feat.is_empty() => format!(
+                    "STEP import '{feat}' refitted {edge_desc} by {dist_str} ({})",
+                    r.reason
+                ),
+                _ => format!(
+                    "STEP import refitted {edge_desc} by {dist_str} ({})",
+                    r.reason
+                ),
+            }
+        })
+        .collect()
+}
+
+/// Read a STEP file via `springrep::step::read_with(..., preserve: true)` so untouched faces,
+/// 3D curves, 2D trimming `PCURVE`s, and vertex coordinates are preserved verbatim, returning
+/// warnings for any edges that had to be refitted and preserving multi-solid slit/apart fallback.
+fn read_step_part_with_warnings(
+    data: &[u8],
+    name: &str,
+    origin: Option<&crate::ir::Frame>,
+    scale: Option<[f64; 3]>,
+) -> StepResult<(Brep, Vec<String>)> {
+    let raw = step::read_with(data, name, &step::ReadOptions::default().preserve(true))?;
+    if !raw.rejected.is_empty() {
+        return Err(springrep::Error::InvalidResult(raw.rejected).into());
+    }
+    let warnings =
+        format_refitted_edge_warnings_transformed(Some(name), &raw.refitted_edges, origin, scale);
+    let solid_ids: Vec<_> = raw.brep.solid_ids().collect();
+    if solid_ids.is_empty() {
+        return Ok((boolean::union_all(&[])?, warnings));
+    }
+    if solid_ids.len() == 1 {
+        return Ok((raw.brep, warnings));
+    }
+    let pieces: Vec<Brep> = solid_ids
+        .iter()
+        .map(|&s| boolean::solids_of(&raw.brep, &[s]))
+        .collect();
+    let refs: Vec<&Brep> = pieces.iter().collect();
+    let part = match boolean::union_all(&refs) {
+        Ok(brep) if !cavity::has_slit(&brep) => return Ok((brep, warnings)),
         other => other,
     };
-    if let Ok(raw) = step::read(data, name)
-        && raw.rejected.is_empty()
-        && raw.brep.solid_ids().count() > 1
-        && !cavity::has_slit(&raw.brep)
-    {
-        // When `read_part` succeeded with a slit, verify exact volume and surface-area parity
+    if !cavity::has_slit(&raw.brep) {
+        // When `union_all` succeeded with a slit, verify exact volume and surface-area parity
         // first (O(N)) so genuinely overlapping or face-to-face touching solids bail out early.
         let allow_touching = match &part {
             Ok(merged) => {
@@ -1628,7 +1794,7 @@ fn read_step_part(data: &[u8], name: &str) -> StepResult<Brep> {
                 let vol_ok = (vm - vr).abs() <= springrep::tol::LINEAR * ar.max(1.);
                 let area_ok = (am - ar).abs() <= springrep::tol::LINEAR * diag.max(1.);
                 if !(vol_ok && area_ok) {
-                    return Ok(part?);
+                    return Ok((part?, warnings));
                 }
                 true
             }
@@ -1636,25 +1802,18 @@ fn read_step_part(data: &[u8], name: &str) -> StepResult<Brep> {
             // positive-area face-to-face contact); only recover strictly apart solids.
             Err(_) => false,
         };
-        let solid_ids: Vec<_> = raw.brep.solid_ids().collect();
         if springrep::check::check_each(&raw.brep).is_empty() {
             let bboxes: Vec<_> = solid_ids
                 .iter()
                 .map(|&id| solid_bbox(&raw.brep, id))
                 .collect();
-            let mut extracted: Vec<Option<Brep>> = vec![None; solid_ids.len()];
             let mut pairs_ok = true;
             'pairs: for i in 0..solid_ids.len() {
                 for j in (i + 1)..solid_ids.len() {
                     if !aabb_intersects(&bboxes[i], &bboxes[j], springrep::tol::LINEAR) {
                         continue;
                     }
-                    let (left, right) = extracted.split_at_mut(j);
-                    let si = left[i]
-                        .get_or_insert_with(|| boolean::solids_of(&raw.brep, &[solid_ids[i]]));
-                    let sj = right[0]
-                        .get_or_insert_with(|| boolean::solids_of(&raw.brep, &[solid_ids[j]]));
-                    let ok = match springrep::overlap::between(si, sj) {
+                    let ok = match springrep::overlap::between(&pieces[i], &pieces[j]) {
                         Ok(springrep::overlap::Meeting::Apart(_)) => true,
                         Ok(springrep::overlap::Meeting::Touching) => allow_touching,
                         _ => false,
@@ -1666,11 +1825,11 @@ fn read_step_part(data: &[u8], name: &str) -> StepResult<Brep> {
                 }
             }
             if pairs_ok {
-                return Ok(raw.brep);
+                return Ok((raw.brep, warnings));
             }
         }
     }
-    Ok(part?)
+    Ok((part?, warnings))
 }
 
 // Fallback when a multi-solid operand fails a combined boolean (e.g., a spline
@@ -2444,12 +2603,12 @@ type BuildOutput = (
     Option<Topology>,
     usize,
     crate::cache::CheckpointScope,
-    Vec<(usize, String)>,
+    Vec<(Option<usize>, String)>,
 );
 
-pub(crate) fn build_allowing_empty(m: &Model) -> crate::Result<Brep> {
+fn build_allowing_empty_with_warnings(m: &Model) -> crate::Result<(Brep, Vec<String>)> {
     build_located_with_cache_opt(m, crate::LanguageVersion::V2, None, true, None)
-        .map(|(b, ..)| b)
+        .map(|(b, _, _, _, w)| (b, w.into_iter().map(|(_, msg)| msg).collect()))
         .map_err(|e| e.error)
 }
 
@@ -3206,10 +3365,22 @@ pub(crate) fn build_located_with_cache_opt(
         if let Some(inc) = incremental.as_deref_mut() {
             inc.record_executed(1);
         }
+        let mut first_raw_warnings = Vec::new();
         let solid = match prebuilt_mesh.take() {
             Some(b) => b,
-            None => sweep_with(&m.first, m.hole.as_ref(), None, siblings).map_err(first_err)?,
+            None => sweep_with_warnings(
+                &m.first,
+                m.hole.as_ref(),
+                None,
+                siblings,
+                &mut first_raw_warnings,
+            )
+            .map_err(first_err)?,
         };
+        let initial_warnings: Vec<(Option<usize>, String)> = first_raw_warnings
+            .into_iter()
+            .map(|msg| (None, msg))
+            .collect();
         if solid.solid_ids().next().is_none()
             && !can_continue_empty_after(m.following.first(), allow_empty)
         {
@@ -3232,7 +3403,7 @@ pub(crate) fn build_located_with_cache_opt(
                 &named,
                 &feature_kinds,
                 None,
-                &[],
+                &initial_warnings,
                 CheckpointScope::Any,
             );
         }
@@ -3244,7 +3415,7 @@ pub(crate) fn build_located_with_cache_opt(
             None,
             0,
             CheckpointScope::Any,
-            Vec::new(),
+            initial_warnings,
         )
     };
 
@@ -3277,6 +3448,7 @@ pub(crate) fn build_located_with_cache_opt(
                 // Greedily collect the longest prefix of pairwise-apart tools so
                 // operation order and face-name ownership remain invariant.
                 let mut tools: Vec<Brep> = Vec::with_capacity(run_end - op_index);
+                let mut tool_warnings: Vec<Vec<String>> = Vec::with_capacity(run_end - op_index);
                 let mut tool_boxes: Vec<springrep::math::Aabb> =
                     Vec::with_capacity(run_end - op_index);
                 let mut tool_tols: Vec<f64> = Vec::with_capacity(run_end - op_index);
@@ -3284,7 +3456,9 @@ pub(crate) fn build_located_with_cache_opt(
                     let Operation::Sweep(f) = op else {
                         unreachable!()
                     };
-                    let Ok(tool) = sweep_with(f, None, Some(&solid), siblings) else {
+                    let mut tw = Vec::new();
+                    let Ok(tool) = sweep_with_warnings(f, None, Some(&solid), siblings, &mut tw)
+                    else {
                         break;
                     };
                     if tool.solid_ids().next().is_none()
@@ -3306,6 +3480,7 @@ pub(crate) fn build_located_with_cache_opt(
                         break;
                     }
                     tools.push(tool);
+                    tool_warnings.push(tw);
                     tool_boxes.push(bb);
                     tool_tols.push(tol);
                 }
@@ -3332,13 +3507,18 @@ pub(crate) fn build_located_with_cache_opt(
                         Boolean::Intersect => None,
                     };
                     if let Some(next) = batched_result {
+                        for (k, tw) in tool_warnings.into_iter().enumerate() {
+                            for msg in tw {
+                                op_warnings.push((Some(op_index + k), msg));
+                            }
+                        }
                         if batch_op == Boolean::Cut {
                             for (k, tool) in tools.iter().enumerate() {
                                 if let Operation::Sweep(f) = &m.following[op_index + k]
                                     && cut_missed_stock(&solid, tool, &next, &f.feature)
                                 {
                                     op_warnings.push((
-                                        op_index + k,
+                                        Some(op_index + k),
                                         format_missed_cut_warning(
                                             &solid,
                                             f,
@@ -3399,6 +3579,7 @@ pub(crate) fn build_located_with_cache_opt(
             }
             if run_end - op_index >= 2 {
                 let mut tools: Vec<Brep> = Vec::with_capacity(run_end - op_index);
+                let mut tool_warnings: Vec<Vec<String>> = Vec::with_capacity(run_end - op_index);
                 let mut tool_boxes: Vec<springrep::math::Aabb> =
                     Vec::with_capacity(run_end - op_index);
                 let mut tool_tols: Vec<f64> = Vec::with_capacity(run_end - op_index);
@@ -3409,7 +3590,10 @@ pub(crate) fn build_located_with_cache_opt(
                     else {
                         unreachable!()
                     };
-                    let Ok(mut built) = imported_with(tool, name, siblings) else {
+                    let mut tw = Vec::new();
+                    let Ok(mut built) =
+                        imported_with_warnings(tool, name, siblings, pose.is_some(), &mut tw)
+                    else {
                         break;
                     };
                     if let Some(f) = pose
@@ -3434,12 +3618,18 @@ pub(crate) fn build_located_with_cache_opt(
                         break;
                     }
                     tools.push(built);
+                    tool_warnings.push(tw);
                     tool_boxes.push(bb);
                     tool_tols.push(tol);
                 }
                 if tools.len() >= 2 {
                     let refs: Vec<&Brep> = tools.iter().collect();
                     if let Some(next) = try_difference_all(&solid, &refs) {
+                        for (k, tw) in tool_warnings.into_iter().enumerate() {
+                            for msg in tw {
+                                op_warnings.push((Some(op_index + k), msg));
+                            }
+                        }
                         solid = next;
                         prev_solid = None;
                         last_scope = CheckpointScope::Any;
@@ -3700,7 +3890,7 @@ pub(crate) fn build_located_with_cache_opt(
                     return Err(format!("{name}: invalid variable fillet solid").into());
                 }
                 for msg in pending_warnings {
-                    op_warnings.push((op_index, msg));
+                    op_warnings.push((Some(op_index), msg));
                 }
                 if needed.contains(name.as_str()) {
                     named.insert(name.clone(), out.clone());
@@ -3766,7 +3956,7 @@ pub(crate) fn build_located_with_cache_opt(
                     return Err(format!("{name}: invalid chamfered solid").into());
                 }
                 for msg in pending_warnings {
-                    op_warnings.push((op_index, msg));
+                    op_warnings.push((Some(op_index), msg));
                 }
                 if needed.contains(name.as_str()) {
                     named.insert(name.clone(), out.clone());
@@ -4096,7 +4286,7 @@ pub(crate) fn build_located_with_cache_opt(
                     )?
                 };
                 for msg in pending_warnings {
-                    op_warnings.push((op_index, msg));
+                    op_warnings.push((Some(op_index), msg));
                 }
                 if needed.contains(name.as_str()) {
                     named.insert(name.clone(), out.clone());
@@ -4147,7 +4337,14 @@ pub(crate) fn build_located_with_cache_opt(
                 pose,
                 op,
             } => {
-                let mut tool = imported_with(tool, name, siblings)?;
+                let mut pending_warnings = Vec::new();
+                let mut tool = imported_with_warnings(
+                    tool,
+                    name,
+                    siblings,
+                    pose.is_some(),
+                    &mut pending_warnings,
+                )?;
                 if let Some(f) = pose {
                     attach(&mut tool, f)?;
                 }
@@ -4162,6 +4359,9 @@ pub(crate) fn build_located_with_cache_opt(
                         return Err(format!("{name}: boolean removed all material").into());
                     }
                     out = Brep::new();
+                }
+                for msg in pending_warnings {
+                    op_warnings.push((Some(op_index), msg));
                 }
                 feature_kinds.insert(name.clone(), *op);
                 if needed.contains(name.as_str()) {
@@ -4985,8 +5185,16 @@ pub(crate) fn build_located_with_cache_opt(
                         return Err(err.into());
                     }
                 }
-                let tool = sweep_with_body(f, None, Some(&solid), siblings, current_body)
-                    .map_err(|e| e.context(&f.feature))?;
+                let mut pending_warnings = Vec::new();
+                let tool = sweep_with_body_warnings(
+                    f,
+                    None,
+                    Some(&solid),
+                    siblings,
+                    current_body,
+                    &mut pending_warnings,
+                )
+                .map_err(|e| e.context(&f.feature))?;
                 let result = if op_index == 0 && ellipse::is_near_parallel_recess(m, f) {
                     ellipse::recess(m, f)
                         .or_else(|_| boolean_result(&solid, &tool, f.op))
@@ -5006,6 +5214,9 @@ pub(crate) fn build_located_with_cache_opt(
                         })
                         .map_err(|e| e.context(&f.feature))?
                 };
+                for msg in pending_warnings {
+                    op_warnings.push((Some(op_index), msg));
+                }
                 if f.op == Boolean::Cut
                     && !matches!(
                         f.motion,
@@ -5014,7 +5225,7 @@ pub(crate) fn build_located_with_cache_opt(
                     && cut_missed_stock(&solid, &tool, &result, &f.feature)
                 {
                     op_warnings.push((
-                        op_index,
+                        Some(op_index),
                         format_missed_cut_warning(&solid, f, siblings, current_body),
                     ));
                 }
@@ -5173,15 +5384,23 @@ fn offset_faces_bounded(
     }
 }
 
-fn is_zero_edit_step_import(m: &Model) -> bool {
-    m.following.is_empty()
-        && match &m.first.motion {
-            Motion::StepStock(..) | Motion::StepStockScaled { .. } | Motion::StepFile(..) => true,
-            Motion::Imported(sub) | Motion::ImportedScaled { model: sub, .. } => {
-                is_zero_edit_step_import(sub)
-            }
-            _ => false,
+fn motion_has_step_import(motion: &Motion) -> bool {
+    match motion {
+        Motion::StepStock(..) | Motion::StepStockScaled { .. } | Motion::StepFile(..) => true,
+        Motion::Imported(sub) | Motion::ImportedScaled { model: sub, .. } => {
+            model_has_step_import(sub)
         }
+        _ => false,
+    }
+}
+
+fn model_has_step_import(m: &Model) -> bool {
+    motion_has_step_import(&m.first.motion)
+        || m.following.iter().any(|op| match op {
+            Operation::Sweep(f) => motion_has_step_import(&f.motion),
+            Operation::CutTool { tool, .. } => model_has_step_import(tool),
+            _ => false,
+        })
 }
 
 fn spring_step_from(m: &Model, body: &Brep, partition_geometry: bool) -> crate::Result<String> {
@@ -5192,10 +5411,11 @@ fn spring_step_from(m: &Model, body: &Brep, partition_geometry: bool) -> crate::
     }
     check_bounds(body)?;
     // PMI references unique source faces. Partition geometry-only exports,
-    // skipping zero-edit imported STEP passthroughs so untouched faces keep
-    // their original surfaces and pcurves verbatim.
+    // skipping models with imported STEP geometry so untouched faces and edges
+    // keep their original surfaces, 3D curves, and 2D trimming pcurves verbatim
+    // even when selective feature edits modify another part of the solid.
     if partition_geometry
-        && !is_zero_edit_step_import(m)
+        && !model_has_step_import(m)
         && let Some(divided) = partition::partition(body)
         && let Ok(text) = step::write(&divided, &m.name)
     {
@@ -5368,7 +5588,7 @@ mod rail_tests {
         for src in samples {
             let ast = crate::parse(src).unwrap();
             let compiled = crate::compile(&ast, &Default::default()).unwrap();
-            let (_, brep) = compiled.into_parts();
+            let (_, brep, _) = compiled.into_parts_and_warnings();
             let exact = measure::bbox(&brep);
             let hull = hull_bbox(&brep);
             assert!(!hull.is_empty(), "empty hull for {src}");
@@ -5396,7 +5616,7 @@ mod rail_tests {
         }"#;
         let ast = crate::parse(cap_src).unwrap();
         let compiled = crate::compile(&ast, &Default::default()).unwrap();
-        let (_, brep) = compiled.into_parts();
+        let (_, brep, _) = compiled.into_parts_and_warnings();
         let exact = measure::bbox(&brep);
         assert!(
             (exact.max.z - exact.min.z - 2.0).abs() < 1e-4,

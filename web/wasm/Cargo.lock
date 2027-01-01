@@ -310,7 +310,7 @@ dependencies = [
 [[package]]
 name = "springrep"
 version = "2.6.1"
-source = "git+https://github.com/pzfreo/springrep.git?rev=05910738209b4f56aebe435c3594dcfe805b24ad#05910738209b4f56aebe435c3594dcfe805b24ad"
+source = "git+https://github.com/pzfreo/springrep.git?rev=3a5347221b11ae0963892e932454c4b97a0d6071#3a5347221b11ae0963892e932454c4b97a0d6071"
 
 [[package]]
 name = "syn"

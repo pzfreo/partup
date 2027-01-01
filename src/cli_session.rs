@@ -562,6 +562,7 @@ impl SessionEngine {
             let a =
                 partup::compile_assembly_pose_report(source, asm_path, overrides, &effective_opts)
                     .map_err(geometry)?;
+            warnings.extend(a.warnings().iter().cloned());
             let imports = collect_assembly_imports(source, Some(asm_path), self.max_import_bytes);
             return Ok((CompiledDocument::Assembly(Box::new(a)), imports));
         }
@@ -3558,6 +3559,7 @@ impl SessionEngine {
         };
 
         let mut warnings = Vec::new();
+        warnings.extend(report.assembly.warnings().iter().cloned());
         let mut images = Vec::new();
         let mut staged: Vec<output::Pending<'_>> = Vec::new();
 

@@ -4180,6 +4180,9 @@ fn run(o: &Options) -> Result<bool, Failure> {
                 .map_err(geometry)?
         };
         assembly_collisions = a.collisions.clone();
+        for w in a.warnings() {
+            warn(w);
+        }
         if a.uses_facets {
             warn(facets)
         }

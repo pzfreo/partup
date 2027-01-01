@@ -1507,7 +1507,11 @@ pub(crate) fn resolve_model_colors(model: &crate::Model, body: &Brep) -> Resolve
             _ => None,
         };
         if let Some(bytes) = embedded_step
-            && let Ok(import) = springrep::step::read(bytes, &model.first.feature)
+            && let Ok(import) = springrep::step::read_with(
+                bytes,
+                &model.first.feature,
+                &springrep::step::ReadOptions::default().preserve(true),
+            )
         {
             let imp_solid_cols: HashMap<springrep::topo::SolidId, [f64; 3]> = import
                 .bodies

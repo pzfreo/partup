@@ -8,6 +8,12 @@ Source arguments keep their dimensions through sibling imports, imported tools a
 
 Rust callers can read `ast::Part::version` and `Assembly::version`. Code constructing a `Part` using a struct literal must now provide its language version.
 
+## Preserving untouched imported STEP geometry and forced-refit warnings
+
+- **Untouched faces, edges, `PCURVE`s, and vertices**: Importing a `.step`/`.stp` solid via `import("file.step")` (as well as `partup::load_step`, `inspect`, `audit`, `render`, and `survey`) uses geometry-preserving tolerant STEP reading (`springrep::step::ReadOptions::default().preserve(true)`). Faces and edges untouched by downstream Partdown operations write back with their original surfaces, 3D edge curves, 2D trimming `PCURVE`s (`Spline`, `Rational`, and `Affine`; exact planar conics reconstruct analytical 2D `CIRCLE`/`ELLIPSE` `PCURVE`s while looser planar conic trims keep the exact 3D conic curve with a fitted 2D spline `PCURVE`), and vertex coordinates rather than being silently tightened to `1e-7 mm`, and periodic faces on models containing STEP imports skip post-Boolean periodic face partitioning unless touched by an operation.
+- **Selective local refits and located warnings**: When an imported edge's gap exceeds what an adjacent short edge or nearby same-shell vertex can hold under local tolerances, the reader first attempts in-place parameter splitting (`0.0 mm` geometric drift) and refits only the conflicting edge (or repairs a local boundary defect) when required for B-rep validity. Any edge moved or collapsed by more than `1e-7 mm` produces a located warning naming the feature, STEP `#edge_id`, transformed 3D endpoints, movement in `mm`, and reason (retained across incremental caches, sibling `.part` imports, and `.asm` assembly components).
+- **Explicit `partup heal`**: `partup heal` continues to run tight surface/edge healing (`preserve: false`) when the user explicitly asks to repair and tighten a loose STEP file.
+
 ## December 31, 2026 public-repository syntax & diagnostics coverage (Epic #331: #326, #327, #328, #329, #330)
 
 - **`M2` and `M2.5` thread pilot holes (`#326`)**: `hole(..., thread: "...")` supports ISO 2306 metric coarse tapping-drill pilot diameters `M2` (`1.6 mm`) and `M2.5` (`2.05 mm`) alongside `M3`–`M12`.

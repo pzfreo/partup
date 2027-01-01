@@ -346,8 +346,11 @@ pub(super) fn read_step_sheet(data: &[u8], feature: &str) -> StepResult<Brep> {
     }
     #[cfg(not(any(feature = "ap242", feature = "survey")))]
     {
-        if let Ok(raw) = springrep::step::read(data, feature)
-            && raw.brep.solid_ids().next().is_some()
+        if let Ok(raw) = springrep::step::read_with(
+            data,
+            feature,
+            &springrep::step::ReadOptions::default().preserve(true),
+        ) && raw.brep.solid_ids().next().is_some()
         {
             return Err(
                 "thickened STEP import requires an open surface sheet, not a closed solid".into(),
