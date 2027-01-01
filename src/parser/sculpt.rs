@@ -169,7 +169,21 @@ impl Reader<'_> {
     }
     fn sculpt_cut(&mut self) -> Result<SculptItem> {
         self.expect("(")?;
-        self.expect("[")?;
+        if !self.take("[") {
+            let item = self.sculpt_item(1)?;
+            if !matches!(item, SculptItem::Shape(_) | SculptItem::Slab(_)) {
+                return Err(self.error("expected a single ball, limb or slab cutter"));
+            }
+            let blend = if self.take(",") {
+                self.expect("blend")?;
+                self.expect(":")?;
+                Some(self.expr()?)
+            } else {
+                None
+            };
+            self.expect(")")?;
+            return Ok(SculptItem::SharpCut(Box::new(item), blend));
+        }
         let mut tools = vec![];
         loop {
             for k in ["slab", "(", "rect", "("] {

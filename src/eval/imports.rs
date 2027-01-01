@@ -187,6 +187,7 @@ fn sculpt_item_has_svg_import(item: &SculptItem) -> bool {
             .iter()
             .any(|(_, p)| profile_has_svg_import(p)),
         SculptItem::Group(items, ..) => items.iter().any(sculpt_item_has_svg_import),
+        SculptItem::SharpCut(item, _) => sculpt_item_has_svg_import(item),
         _ => false,
     }
 }

@@ -913,6 +913,7 @@ fn collect_sculpt_svgs<'a>(
                 collect_sculpt_svgs(child, formulas, visited, out);
             }
         }
+        SculptItem::SharpCut(item, _) => collect_sculpt_svgs(item, formulas, visited, out),
         SculptItem::Call(id, _) => {
             if visited.insert(id.as_str())
                 && let Some((_, Profile::SculptGroup(group), _)) = formulas.get(id)
@@ -2306,6 +2307,23 @@ fn history<'a, 'c>(
                                         blend,
                                     })
                                 }
+                            }
+                            SculptItem::SharpCut(item, blend) => {
+                                let blend = blend.as_ref().map(|e| length(e, env)).transpose()?.unwrap_or(default);
+                                if empty || blend != 0. {
+                                    return Err(Error::model("single-brush sculpt cut requires preceding material and zero cut blend"));
+                                }
+                                if let SculptItem::Slab(slab) = item.as_ref()
+                                    && !matches!(slab.outline.profiles.as_slice(), [(_, Profile::Rect(..) | Profile::Circle(..))])
+                                {
+                                    return Err(Error::model("unsupported sharp slab cutter outline"));
+                                }
+                                load_sculpt_svgs(item, &special.formulas, &mut loader, &mut svg_files)?;
+                                let brush = resolve_brush(item, env, &special.formulas, &svg_files, 0., 0, &mut budget)?;
+                                if brush.blend != 0. || brush.by.is_some() || !brush.children.is_empty() {
+                                    return Err(Error::model("unsupported sharp sculpt cutter modifier"));
+                                }
+                                SculptOp::SharpCut(brush)
                             }
                             SculptItem::Cut(tools, blend) => {
                                 let blend = length(blend, env)?;
