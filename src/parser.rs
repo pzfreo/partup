@@ -580,6 +580,19 @@ impl<'a> Reader<'a> {
         self.rest = tail;
         true
     }
+    // Some declaration keywords also name features when followed by an assignment.
+    fn take_declaration(&mut self, token: &str) -> bool {
+        let mark = self.snapshot();
+        if !self.take(token) {
+            return false;
+        }
+        self.skip();
+        if self.rest.starts_with('=') {
+            self.restore(mark);
+            return false;
+        }
+        true
+    }
     pub(crate) fn expect(&mut self, token: &str) -> Result<()> {
         self.take(token).then_some(()).ok_or_else(|| {
             if matches!(token, ")" | ",")
@@ -1062,7 +1075,7 @@ fn header(source: &str) -> Result<(Header, Reader<'_>)> {
     loop {
         r.skip();
         let stmt_start = r.byte_offset();
-        if r.take("mass") {
+        if r.take_declaration("mass") {
             if mass_seen {
                 return Err(r.error("duplicate property"));
             }
@@ -1087,7 +1100,7 @@ fn header(source: &str) -> Result<(Header, Reader<'_>)> {
         )? {
             continue;
         }
-        if r.take("frame") {
+        if r.take_declaration("frame") {
             frames.push(r.frame()?);
             frame_spans.push(stmt_start);
             continue;
@@ -1271,7 +1284,7 @@ fn parse_tracking_declarations(
         // Keep the reached declaration prefix available to the sibling loader
         // if a later geometry statement cannot be parsed.
         let mark = r.snapshot();
-        let declaration = r.take("param") || r.take("mass");
+        let declaration = r.take("param") || r.take_declaration("mass");
         r.restore(mark);
         let mark = r.snapshot();
         let reached_binding =
@@ -1285,7 +1298,7 @@ fn parse_tracking_declarations(
             break;
         }
         'stmt: {
-            if r.take("frame") {
+            if r.take_declaration("frame") {
                 frames.push(r.frame()?);
                 frame_spans.push(stmt_start);
             } else if r.take("use") {
@@ -1302,7 +1315,7 @@ fn parse_tracking_declarations(
                 }
                 r.expect(")")?;
                 history.push(Statement::Tool(id, file, params));
-            } else if r.take("mass") {
+            } else if r.take_declaration("mass") {
                 if mass_seen {
                     return Err(r.error("duplicate property"));
                 }
