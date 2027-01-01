@@ -4517,7 +4517,10 @@ pub(crate) fn build_located_with_cache_opt(
                 result
             }
             Operation::Drill(p) => {
-                if p.placement.is_none() && !topology(&solid, m).faces.contains_key(&p.support) {
+                if p.placement.is_none()
+                    && !(p.coplanar_witness && p.witness.is_some() && p.support.ends_with(".near"))
+                    && !topology(&solid, m).faces.contains_key(&p.support)
+                {
                     return Err(format!("missing hole support {}", p.support).into());
                 }
                 if let Some(point) = p.witness {
