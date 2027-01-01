@@ -1267,3 +1267,41 @@ the shell and Python examples when CLI flags or JSON fields change.
 ## Independent draft and placement evidence
 
 See the two version-specific entries at the end of PROVENANCE.md. The V3 hood supports a positive inward draft of existing caps above an XY neutral plane. The V3 DraftCaps operation tilts named vertical start and end caps around an XY neutral plane. See tests/grid_tubes.rs for the signed continuation below the neutral plane. The V2 attachment test in tests/agent_cli.rs verifies the intermediate and restored solids across two STEP imports. The supplied frame describes source coordinates.
+
+## Public corpus setup (January 1, 2027)
+
+The isolated public-corpus worktree froze PartUp 0.2.33 at `81a5281` and
+verified every manifest blob. The external sibling workspace contains the
+exact manifest, bare publisher clones, frozen release executable and
+resumable corpus runners. The baseline and deterministic timing/sample
+probe are complete, with no flaky results. See the external `progress.md`
+for counts, reconciliation, and remaining triage. These implementation
+checks are not language evidence. Verify source revisions and applicable
+licences before adopting any independently derived conformance case.
+
+### Parked sculpt limb group (three independent review rounds)
+
+The public-corpus candidate is parked after both final reviewers identified
+a connected diagonal limb that can fragment under coarse lattice sampling.
+The unmerged changes, original independent controls, executable candidates,
+verification logs, and reviewer findings are retained in the external sibling
+workspace. No candidate compiler change or altered test expectation is retained
+in this worktree. See external `progress.md` for the precise reproduction and
+next scope. Continue the independently evidenced mixed assembly anchoring group.
+
+### Mixed explicit and implicit assembly root grounding (review accepted)
+
+An independently evidenced first declared undriven single instance can be
+implicitly placed at identity alongside otherwise explicitly anchored groups.
+Forward and inverse explicit constraints take precedence. The compiler and
+coordinate integration entry points share this selection; later unrelated uses,
+multiple implicit groups and indexed implicit copy roots keep their diagnostics.
+Original controls cover both language versions, nested and posed assemblies,
+backward placement, invalid roots and STEP round-trip. R121a and the provenance
+entries establish the rule with publisher occurrence transforms. Full external
+implementation and publisher comparisons are retained separately in the sibling
+workspace. Both fresh independent Astra reviewers passed the group. Formatting,
+Clippy and the full locked test suite passed. The publisher comparisons verify
+placements on 57 newly passing assemblies. Six have unchanged full-shape diffs;
+51 retain full-shape differences for later investigation. Keep these separate
+from compiler check passes.

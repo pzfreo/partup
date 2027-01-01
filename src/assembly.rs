@@ -2721,18 +2721,40 @@ fn endpoint_component(ep: &str) -> Option<&str> {
     ep.split_once('.').map(|(c, _)| c)
 }
 
+/// Reserve at most one component for implicit identity placement. With no
+/// explicit anchor, preserve the first undriven component convention. With
+/// explicit assembly/world anchors, the first declared undriven single instance
+/// may be a separate native root; do not ground later disconnected uses.
+fn implicit_root_candidate(pending: &[Use], joints: &[Joint]) -> Option<String> {
+    let undriven = |u: &&Use| {
+        !joints
+            .iter()
+            .any(|j| endpoint_component(&j.child) == Some(u.id.as_str()))
+    };
+    let has_world_anchor = joints
+        .iter()
+        .any(|j| endpoint_component(&j.parent).is_none());
+    let root = if has_world_anchor {
+        pending
+            .first()
+            .filter(|u| u.copies == 1 && !u.id.contains('['))
+            .filter(undriven)
+    } else {
+        pending.iter().find(undriven)
+    };
+    root.map(|u| u.id.clone())
+}
+
 /// Choose the next component and optional joint from the bidirectional placement tree:
 /// 1. Forward joint from an already known frame or frame set to a pending child component.
-/// 2. If ungrounded and no joint anchors to `world`/assembly frames, ground the first
-///    pending component that is not the `child` of any remaining joint.
-/// 3. Reversed joint from an already known child frame to a pending single-copy parent component.
+/// 2. Reversed joint from an already known child frame to a pending single-copy parent component.
+/// 3. Ground the reserved implicit root only if no explicit joint can place it first.
 fn pick_next_placement(
     pending: &[Use],
     remaining_joints: &[Joint],
     known_frames: &BTreeSet<String>,
     known_sets: &BTreeMap<String, usize>,
-    grounded: bool,
-    has_world_anchor: bool,
+    implicit_root: Option<&str>,
 ) -> Option<(usize, Option<(usize, bool)>)> {
     // Priority 1: forward joint (parent known -> child pending).
     for (ui, u) in pending.iter().enumerate() {
@@ -2743,18 +2765,7 @@ fn pick_next_placement(
             return Some((ui, Some((ji, false))));
         }
     }
-    // Priority 2: anchor the root component when no joint references world/assembly frames.
-    if !grounded
-        && !has_world_anchor
-        && let Some(ui) = pending.iter().position(|u| {
-            !remaining_joints
-                .iter()
-                .any(|j| endpoint_component(&j.child) == Some(u.id.as_str()))
-        })
-    {
-        return Some((ui, None));
-    }
-    // Priority 3: reversed joint (child known -> single-copy parent pending).
+    // Priority 2: reversed joint (child known -> single-copy parent pending).
     for (ui, u) in pending.iter().enumerate() {
         if u.copies != 1 {
             continue;
@@ -2765,7 +2776,8 @@ fn pick_next_placement(
             return Some((ui, Some((ji, true))));
         }
     }
-    None
+    // Priority 3: native placement is a fallback only for the reserved root.
+    implicit_root.and_then(|id| pending.iter().position(|u| u.id == id).map(|ui| (ui, None)))
 }
 
 struct PlacedPose {
@@ -4022,23 +4034,19 @@ impl Loader<'_> {
                 pending.push(u.clone());
             }
         }
-        let has_world_anchor = remaining_joints
-            .iter()
-            .any(|j| endpoint_component(&j.parent).is_none());
-        let mut grounded = false;
+        let implicit_root = implicit_root_candidate(&pending, &remaining_joints);
         let mut uses_facets = false;
         let mut has_component_pmi = false;
         let mut warnings = Vec::new();
         let mut steps = Vec::with_capacity(pending.len());
-        // A tree without a world joint is anchored at its first declared component.
+        // A separate undriven first component retains its native placement.
         while !pending.is_empty() {
             let (ui, picked_joint) = pick_next_placement(
                 &pending,
                 &remaining_joints,
                 &known_frames,
                 &known_sets,
-                grounded,
-                has_world_anchor,
+                implicit_root.as_deref(),
             )
             .ok_or_else(|| {
                 let span = pending.first().and_then(|u| {
@@ -4103,13 +4111,11 @@ impl Loader<'_> {
                         proto,
                         nested,
                     });
-                    grounded = true;
                     continue;
                 }
                 if u.copies != 1 {
                     return Err(Error::model("copies require a frame set").with_byte(u.span));
                 }
-                grounded = true;
                 for fk in proto.frames.keys() {
                     known_frames.insert(format!("{}.{fk}", u.id));
                 }
@@ -4131,7 +4137,6 @@ impl Loader<'_> {
                 if u.copies != 1 {
                     return Err(Error::model("copies require a parent joint").with_byte(u.span));
                 }
-                grounded = true;
                 for fk in proto.frames.keys() {
                     known_frames.insert(format!("{}.{fk}", u.id));
                 }
