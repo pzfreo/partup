@@ -3,6 +3,7 @@
 mod ellipse;
 mod gear;
 mod lettering;
+mod local_round;
 mod svg;
 use super::math::*;
 use crate::{
@@ -2917,11 +2918,13 @@ impl SketchEval<'_> {
                         }
                     }
                 }
-                for (a, b) in pairs {
-                    if let Err(err) = shape.fillet(&a, &b, radius)
-                        && !fillet_across_spline_run(&mut shape, &a, &b, radius)
+                let original = shape.clone();
+                for (a, b) in &pairs {
+                    if let Err(err) = shape.fillet(a, b, radius)
+                        && !fillet_across_spline_run(&mut shape, a, b, radius)
                     {
-                        return Err(error(err));
+                        return local_round::retry(&original, &pairs, radius)
+                            .ok_or_else(|| error(err));
                     }
                 }
                 Ok(shape)
