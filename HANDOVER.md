@@ -2155,3 +2155,40 @@ Round 3 fresh independent A/B both BLOCK on inconsistent dimension validation in
 Round 4 both independent reviewers BLOCK on the exact three-entry literal scalar selector inside a two-dimensional point. Round 5 original regression covers a bare point and a nested point-list row in both versions, with analytic 24 mm³ prism and bounds X−9..−7, Y3..7, Z0..3. It reproduces the grid/world-point grammar commitment before source edits. The parser now distinguishes an indexed three-entry list from an unindexed triple using the following selector token. All 23 original tests plus formatting, locked all-target Clippy, library, affected suites and release pass. Exact frozen release SHA-256 `fd9c55315d7f5b92b4efa3dcc026ed4179c156c1d607edd81c1c30460a01d644`, eligible 4,970 sweep 4,080 pass/864 fail/1 timeout/25 gone, +5, zero regression/drift. Three permitted strict builds and nine publisher variants repeat exact R4 measurements and PNGs are byte-identical to the previously inspected set. Five matched shapes, four wall discrepancies and two restricted status-only entries retained. Full locked tests continuing. Fresh independent review pending; no commit or push.
 
 Round 5 final full locked and doc tests passed. Both fresh independent exact model `gpt-6.3-astra` reviewers `/root/review_point_index_a5` and `/root/review_point_index_b5` returned PASS. A independently verified 10 pinned source blobs and four exact foot centers, confirmed source/index semantics and the unresolved wall shape flag. B independently verified eight novel original parts and an assembly by hand-calculated strict STEP geometry, 80 malformed located cases, and legacy behavior. Existing tangent-hole topology and named indexed-point list placement limits remain separate follow-ups. Review history rounds1–4 BLOCK corrected with the original tests; owner authorized further fresh rounds and practical changed-scope review. Exact accepted release SHA and all external Tier1 records above. Five additional checks, including two restricted status-only locators and the wall unresolved; no claim of five complete shape matches. Ready isolated integration.
+
+### Indexed side colors (isolated candidate)
+
+Two pinned sources establish bare indexed polygon/path color selectors. Original tests reproduce the unsupported syntax before editing and pass after the parser, evaluated metadata and preview changes. Existing indexed-side provenance resolves source labels; final surviving labels must be unique and missing/ambiguous targets are located errors. STEP face appearance is explicitly warned as omitted. Publisher face styles are unavailable. Tier 1 pending.
+
+Tier 1 locked formatting, strict all-target Clippy, 110 library tests, 31
+affected integration tests and locked release passed. Exact 4,970-row
+eligible corpus sweep reports 4,120 passes, 823 fails, 25 gone, two timeouts,
+two new passes and zero prior-pass regressions or exact telemetry drift.
+Both new parts pass strict STEP/readback and actual preview checks. One
+revision-matched publisher component (LED) has unchanged full geometry diff,
+zero volume/bounds/face/surface deviation; publisher colors are solid-level.
+The other source has no published STEP. Frozen release SHA-256
+`8917ad642825f833469d24adf84e8ccefde971cd8ea4dd0269d9da98cf999b19`.
+The separate blind reviewer packets and code-only diff are external.
+No commit or integration pending dual fresh reviews.
+
+The single additional raw timeout was reconciled by sequential base and
+candidate reruns at the original 25-second limit. Both produced identical
+failure diagnostics (14.97 s and 14.70 s). Final eligible counts: 4,120
+pass, 824 fail, 25 gone, one unchanged timeout, two gains, zero regressions
+and zero exact telemetry drift.
+
+Both round 1 independent reviewers blocked on bare-selector ambiguity and strict lexical index/profile-name resolution. Round 2 original controls reproduced all three failures before source edits and pass afterward. The color-only strict selection requires exactly one indexed source profile for bare spelling, distinguishes qualified names edge/seg, and parses integer digits without floating-point conversion. Existing other named-side selector behavior is retained. Tier 1 pending.
+
+Round 2 formatting, strict all-target locked Clippy, 110 library tests,
+34 affected integration tests and locked release all pass. Exact 4,970
+eligible rows: 4,120 pass, 824 fail, 25 gone, one unchanged timeout, two
+gains, zero regressions and zero exact telemetry drift. Both strict builds
+and previews repeat byte-identical output with R1; the LED publisher
+component again has unchanged exact geometry diff. Frozen release SHA-256
+`0fb61b89727a4d24e55ea003e46ab760234ba0dea13bd23aff9b859965093732`,
+code-only diff SHA-256
+`4a75c8296e0312d120346238980d53b37e60a7f079830dd02448f823efba812a`.
+Separate blind reviewer packets ready externally. No commit or integration.
+
+Round 2 both fresh independent exact model `gpt-6.3-astra` reviewers `/root/review_color_a2` and `/root/review_color_b2` returned PASS. A independently confirmed unique source-qualified side identity, source-only color semantics and absence of author-published face styles. B verified independently calculated face and geometry identity, RGB and rendered pixels, assembly use and malformed/ambiguous diagnostics, including the explicit STEP appearance omission warning. Round 1 both BLOCK on ambiguity and exact lexical index/qualified-name cases, corrected in R2 with original controls. Exact accepted isolated code and release above; all required Tier1 checks passed. No commits or integration before dual PASS.

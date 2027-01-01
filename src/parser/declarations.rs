@@ -226,10 +226,12 @@ impl Reader<'_> {
         self.set(&mut metadata.mass_g, grams)?;
         Ok(None)
     }
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn metadata(
         &mut self,
         m: &mut Metadata,
         points: &mut std::collections::BTreeMap<(usize, usize), [Expr; 3]>,
+        color_side_spans: &mut std::collections::BTreeMap<(usize, usize), usize>,
         com: &mut Option<Box<[Expr; 3]>>,
         warning_spans: &mut Vec<usize>,
         procurement_span: &mut Option<usize>,
@@ -252,12 +254,46 @@ impl Reader<'_> {
             let mut targets = Vec::new();
             if !self.rest.starts_with('"') {
                 loop {
+                    self.skip();
+                    let target_start = self.byte_offset();
                     let mut key = self.ident()?.to_owned();
                     if self.take(".") {
                         key.push('.');
                         let role = self.ident()?;
                         key.push_str(role);
-                        if role == "near" && self.take("(") {
+                        if role == "side" && self.take("(") {
+                            let first = self.ident()?;
+                            key.push('(');
+                            key.push_str(first);
+                            let member = if self.take(".") {
+                                let member = self.ident()?;
+                                key.push('.');
+                                key.push_str(member);
+                                member
+                            } else {
+                                first
+                            };
+                            if !matches!(member, "edge" | "seg") {
+                                return Err(
+                                    self.error("expected indexed polygon edge or path segment")
+                                );
+                            }
+                            self.expect("[")?;
+                            self.skip();
+                            let digits = self.rest.bytes().take_while(u8::is_ascii_digit).count();
+                            let (literal, rest) = self.rest.split_at(digits);
+                            let index = literal
+                                .parse::<usize>()
+                                .ok()
+                                .filter(|&n| n <= 1023)
+                                .ok_or_else(|| self.error("invalid side index"))?;
+                            self.rest = rest;
+                            self.expect("]")?;
+                            self.expect(")")?;
+                            key.push_str(&format!("[{index}])"));
+                            color_side_spans
+                                .insert((m.targeted_colors.len(), targets.len()), target_start);
+                        } else if role == "near" && self.take("(") {
                             let point = self.triple()?;
                             self.expect(")")?;
                             points.insert((m.targeted_colors.len(), targets.len()), *point);

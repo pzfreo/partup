@@ -927,6 +927,7 @@ struct Header {
     name: String,
     metadata: Metadata,
     center_of_mass: Option<Box<[Expr; 3]>>,
+    color_side_spans: std::collections::BTreeMap<(usize, usize), usize>,
     color_points: std::collections::BTreeMap<(usize, usize), [Expr; 3]>,
     bindings: Vec<Binding>,
     scalar_guards: Vec<ScalarGuard>,
@@ -1016,6 +1017,7 @@ fn header(source: &str) -> Result<(Header, Reader<'_>)> {
     let mut import_spans = vec![];
     let mut metadata = Metadata::default();
     let mut center_of_mass = None;
+    let mut color_side_spans = Default::default();
     let mut color_points = Default::default();
     let mut frames = vec![];
     let mut frame_spans = vec![];
@@ -1042,6 +1044,7 @@ fn header(source: &str) -> Result<(Header, Reader<'_>)> {
         if r.metadata(
             &mut metadata,
             &mut color_points,
+            &mut color_side_spans,
             &mut center_of_mass,
             &mut warning_spans,
             &mut procurement_span,
@@ -1109,6 +1112,7 @@ fn header(source: &str) -> Result<(Header, Reader<'_>)> {
             metadata,
             center_of_mass,
             color_points,
+            color_side_spans,
             bindings,
             scalar_guards,
             frames,
@@ -1179,6 +1183,7 @@ fn parse_tracking_declarations(
             mut metadata,
             mut center_of_mass,
             mut color_points,
+            mut color_side_spans,
             bindings,
             scalar_guards,
             mut frames,
@@ -1269,6 +1274,7 @@ fn parse_tracking_declarations(
             } else if r.metadata(
                 &mut metadata,
                 &mut color_points,
+                &mut color_side_spans,
                 &mut center_of_mass,
                 &mut warning_spans,
                 &mut procurement_span,
@@ -2988,6 +2994,7 @@ fn parse_tracking_declarations(
         frames,
         frame_spans,
         color_points,
+        color_side_spans,
         bindings,
         scalar_guards,
         history,
