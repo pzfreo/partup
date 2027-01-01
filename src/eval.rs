@@ -2636,9 +2636,17 @@ fn history<'a, 'c>(
                             return Err(Error::model("duplicate tool override"));
                         }
                     }
-                    if tools.insert(id, (file, overrides)).is_some() {
+                    if tools.contains_key(id) {
                         return Err(Error::model("duplicate tool"));
                     }
+                    let requested: Vec<_> = part.qualified_placement_members.iter().filter(|(alias, _)| alias == id).map(|(_, member)| member.as_str()).collect();
+                    if !requested.is_empty() {
+                        ensure_binding_available(id, env, &special)?;
+                        loader.as_deref_mut()
+                            .ok_or_else(|| Error::model("tool requires source path"))?
+                            .placement_declarations(id, file, &overrides, env, &requested)?;
+                    }
+                    tools.insert(id, (file, overrides));
                 }
                 Statement::CutTool {
                     name,
@@ -2684,7 +2692,7 @@ fn history<'a, 'c>(
                     env.mass_g = Some(declared_mass(expr, env)?);
                 }
                 Statement::Parameter(b) => {
-                    if imported_alias(&b.name) {
+                    if imported_alias(&b.name) || (part.qualified_placement_members.iter().any(|(alias, _)| alias == &b.name) && tools.contains_key(&b.name)) {
                         return Err(Error::model(format!("duplicate binding {}", b.name)).with_byte(b.value.span.start));
                     }
                     if parameters.iter().any(|p| p.name == b.name) {
@@ -2696,7 +2704,7 @@ fn history<'a, 'c>(
                     );
                 }
                 Statement::Let(id, expr) => {
-                    if edge_bindings.contains_key(id) || imported_alias(id) || (collection_selection(expr, env) && part.imports.iter().any(|import| &import.alias == id)) {
+                    if edge_bindings.contains_key(id) || imported_alias(id) || (part.qualified_placement_members.iter().any(|(alias, _)| alias == id) && tools.contains_key(id)) || (collection_selection(expr, env) && part.imports.iter().any(|import| &import.alias == id)) {
                         return Err(Error::model(format!("duplicate binding {id}")).with_byte(expr.span.start));
                     }
                     if !bind_special(id, expr, env, &mut special)? {

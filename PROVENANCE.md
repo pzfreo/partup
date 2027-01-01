@@ -2287,3 +2287,100 @@ face identity, distance, and interior-segment tests. No bounding-box or
 trim approximation is used in this rejection. Original plate controls
 check analytic thickness and the equivalence of accepted target lookups.
 The existing STEP audit benchmark is implementation validation only.
+
+
+## Qualified sibling planar placements (2027-01-01)
+
+Permitted public source evidence establishes that the same declared sequence of
+2D points (literal coordinate lists or a row) may be used locally and in a
+sibling's repeat or hole operation through an import alias. The receiver's
+local operation plane supplies the coordinate frame. Instance arguments are
+resolved by the existing declaration loader. The observations include lists
+declared after stock features and before their first local use. No matched
+publisher STEP was used to derive this lexical rule. The entries below are
+consumer/provider pairs with exact manifest blobs.
+
+- [Consumer ivanhawkes/maker/1206-tape-dispenser/source/lid.part](https://github.com/ivanhawkes/maker/blob/6fcfcfe921a3f27229ec71aa55d1b8ef044c4fba/1206-tape-dispenser/source/lid.part#L31) | [Provider](https://github.com/ivanhawkes/maker/blob/6fcfcfe921a3f27229ec71aa55d1b8ef044c4fba/1206-tape-dispenser/source/cassette.part#L109) | 6fcfcfe921a3f27229ec71aa55d1b8ef044c4fba | consumer blob 54c6e9bb9608d570b7530901e8aad89fae6a01e7, provider blob 7c0cebf6d8675370ab15995e77f483bf23316206 | 2027-01-01 | CC BY 4.0 (scoped), MIT (root) | explicit point pairs feeds repeat; provider lines [109, 110, 111]; exact provider manifest match True. No STEP used.
+  [Notice](https://github.com/ivanhawkes/maker/blob/6fcfcfe921a3f27229ec71aa55d1b8ef044c4fba/1206-tape-dispenser/LICENSE), [Notice](https://github.com/ivanhawkes/maker/blob/6fcfcfe921a3f27229ec71aa55d1b8ef044c4fba/LICENSE)
+- [Consumer shlayb/Mini-dog-robot/cad/sumber/tutup.part](https://github.com/shlayb/Mini-dog-robot/blob/77061c811e230e0d46f8b751c0bd55d42f2d9e02/cad/sumber/tutup.part#L40) | [Provider](https://github.com/shlayb/Mini-dog-robot/blob/77061c811e230e0d46f8b751c0bd55d42f2d9e02/cad/sumber/badan.part#L32) | 77061c811e230e0d46f8b751c0bd55d42f2d9e02 | consumer blob ee29e9f94c0defd46fa4ab1c16d774c1cd6afdb8, provider blob ece78ca9e18bbeca4b0b9f924aa7fbf04d7e0a0c | 2027-01-01 | No applicable licence identified; root README inspected | explicit point pairs feeds repeat; provider lines [32, 45, 99, 106]; exact provider manifest match True. No STEP used.
+  [Notice](https://github.com/shlayb/Mini-dog-robot/blob/77061c811e230e0d46f8b751c0bd55d42f2d9e02/README.md)
+- [Consumer dhirptl/VariablePSU/Design/rear_shell.part.txt](https://github.com/dhirptl/VariablePSU/blob/1ab8931b01e8a0b260620c1a104a61e6f8e96311/Design/rear_shell.part.txt#L87) | [Provider](https://github.com/dhirptl/VariablePSU/blob/1ab8931b01e8a0b260620c1a104a61e6f8e96311/Design/shell.part.txt#L62) | 1ab8931b01e8a0b260620c1a104a61e6f8e96311 | consumer blob f9923fa37de68f43ea007d28f176260a57dc2e9e, provider blob 076f6d945e7929347f5eee7b7506424261db7c47 | 2027-01-01 | MIT | explicit point pairs feeds repeat; provider lines [62, 63]; exact provider manifest match True. No STEP used.
+  [Notice](https://github.com/dhirptl/VariablePSU/blob/1ab8931b01e8a0b260620c1a104a61e6f8e96311/LICENSE)
+- [Consumer dhirptl/VariablePSU/Design/panel.part.txt](https://github.com/dhirptl/VariablePSU/blob/1ab8931b01e8a0b260620c1a104a61e6f8e96311/Design/panel.part.txt#L51) | [Provider](https://github.com/dhirptl/VariablePSU/blob/1ab8931b01e8a0b260620c1a104a61e6f8e96311/Design/shell.part.txt#L62) | 1ab8931b01e8a0b260620c1a104a61e6f8e96311 | consumer blob 6a6cfc6a2b2025b45cb8d0c69ff6d06506ceabce, provider blob 076f6d945e7929347f5eee7b7506424261db7c47 | 2027-01-01 | MIT | explicit point pairs feeds hole; provider lines [62, 63]; exact provider manifest match True. No STEP used.
+  [Notice](https://github.com/dhirptl/VariablePSU/blob/1ab8931b01e8a0b260620c1a104a61e6f8e96311/LICENSE)
+- [Consumer zrrbite/dosis/hardware/stand/source/arm.part](https://github.com/zrrbite/dosis/blob/aeb346db4029ca00f7420afa3dd03abb7af46704/hardware/stand/source/arm.part#L64) | [Provider](https://github.com/zrrbite/dosis/blob/aeb346db4029ca00f7420afa3dd03abb7af46704/hardware/stand/source/panel.part#L74) | aeb346db4029ca00f7420afa3dd03abb7af46704 | consumer blob 092a6654f46cb556934a1e5b7374a9e4cdc7809a, provider blob bdc9f436ce39deab1a65e5ee0adaa62fce8c492e | 2027-01-01 | No applicable licence identified; root and stand README inspected | explicit point pairs feeds hole; provider lines [74, 75]; exact provider manifest match True. No STEP used.
+  [Notice](https://github.com/zrrbite/dosis/blob/aeb346db4029ca00f7420afa3dd03abb7af46704/README.md), [Notice](https://github.com/zrrbite/dosis/blob/aeb346db4029ca00f7420afa3dd03abb7af46704/hardware/stand/README.md)
+- [Consumer dhirptl/VariablePSU/Design/rear_frame.part.txt](https://github.com/dhirptl/VariablePSU/blob/1ab8931b01e8a0b260620c1a104a61e6f8e96311/Design/rear_frame.part.txt#L45) | [Provider](https://github.com/dhirptl/VariablePSU/blob/1ab8931b01e8a0b260620c1a104a61e6f8e96311/Design/shell.part.txt#L62) | 1ab8931b01e8a0b260620c1a104a61e6f8e96311 | consumer blob 5fbcb6d5b68a0426d74c182d532d55bfdc3cb15b, provider blob 076f6d945e7929347f5eee7b7506424261db7c47 | 2027-01-01 | MIT | explicit point pairs feeds hole; provider lines [62, 63]; exact provider manifest match True. No STEP used.
+  [Notice](https://github.com/dhirptl/VariablePSU/blob/1ab8931b01e8a0b260620c1a104a61e6f8e96311/LICENSE)
+- [Consumer clowrey/surface-pro-3-wall-mount/source/surround.part.txt](https://github.com/clowrey/surface-pro-3-wall-mount/blob/51ed3b72be47d88135b996b7359b7049b6b47467/source/surround.part.txt#L105) | [Provider](https://github.com/clowrey/surface-pro-3-wall-mount/blob/51ed3b72be47d88135b996b7359b7049b6b47467/source/plate.part.txt#L101) | 51ed3b72be47d88135b996b7359b7049b6b47467 | consumer blob 96c83cc8210f78e85373e84a3866a37aa77cae52, provider blob 9294478af9f87a8d239575916e65f2f296e34754 | 2027-01-01 | GPL-3.0 | row feeds repeat; provider lines [101, 106, 113]; exact provider manifest match True. No STEP used.
+  [Notice](https://github.com/clowrey/surface-pro-3-wall-mount/blob/51ed3b72be47d88135b996b7359b7049b6b47467/LICENSE)
+- [Consumer shlayb/Mini-dog-robot/cad/sumber/dek.part](https://github.com/shlayb/Mini-dog-robot/blob/77061c811e230e0d46f8b751c0bd55d42f2d9e02/cad/sumber/dek.part#L54) | [Provider](https://github.com/shlayb/Mini-dog-robot/blob/77061c811e230e0d46f8b751c0bd55d42f2d9e02/cad/sumber/badan.part#L33) | 77061c811e230e0d46f8b751c0bd55d42f2d9e02 | consumer blob 5a763f0b0d634e0d45012a211b827a4e4714023c, provider blob ece78ca9e18bbeca4b0b9f924aa7fbf04d7e0a0c | 2027-01-01 | No applicable licence identified; root README inspected | explicit point pairs feeds hole; provider lines [33, 87, 90]; exact provider manifest match True. No STEP used.
+  [Notice](https://github.com/shlayb/Mini-dog-robot/blob/77061c811e230e0d46f8b751c0bd55d42f2d9e02/README.md)
+- [Consumer dhirptl/VariablePSU/Design/front_frame.part.txt](https://github.com/dhirptl/VariablePSU/blob/1ab8931b01e8a0b260620c1a104a61e6f8e96311/Design/front_frame.part.txt#L32) | [Provider](https://github.com/dhirptl/VariablePSU/blob/1ab8931b01e8a0b260620c1a104a61e6f8e96311/Design/shell.part.txt#L62) | 1ab8931b01e8a0b260620c1a104a61e6f8e96311 | consumer blob 6d87782f04966220f497df90206b9ae2fd0c811d, provider blob 076f6d945e7929347f5eee7b7506424261db7c47 | 2027-01-01 | MIT | explicit point pairs feeds hole; provider lines [62, 63]; exact provider manifest match True. No STEP used.
+  [Notice](https://github.com/dhirptl/VariablePSU/blob/1ab8931b01e8a0b260620c1a104a61e6f8e96311/LICENSE)
+- [Consumer y-haggag-11/ender-3-s1-pro-ultimate-base/cad/source/mains_guard.part.txt](https://github.com/y-haggag-11/ender-3-s1-pro-ultimate-base/blob/d68d5b72049252f6849abbac302e30f93aef177a/cad/source/mains_guard.part.txt#L28) | [Provider](https://github.com/y-haggag-11/ender-3-s1-pro-ultimate-base/blob/d68d5b72049252f6849abbac302e30f93aef177a/cad/source/plate_mains.part.txt#L11) | d68d5b72049252f6849abbac302e30f93aef177a | consumer blob 83d5f486eeb164c306a2b1685e81db391ac18d58, provider blob 5bafede85b6afa1ea220b2d64f3975c320924bc4 | 2027-01-01 | MIT | explicit point pairs feeds repeat; provider lines [11, 16]; exact provider manifest match True. No STEP used.
+  [Notice](https://github.com/y-haggag-11/ender-3-s1-pro-ultimate-base/blob/d68d5b72049252f6849abbac302e30f93aef177a/LICENSE)
+- [Consumer y-haggag-11/ender-3-s1-pro-ultimate-base/cad/source/deck.part.txt](https://github.com/y-haggag-11/ender-3-s1-pro-ultimate-base/blob/d68d5b72049252f6849abbac302e30f93aef177a/cad/source/deck.part.txt#L103) | [Provider](https://github.com/y-haggag-11/ender-3-s1-pro-ultimate-base/blob/d68d5b72049252f6849abbac302e30f93aef177a/cad/source/plate_mains.part.txt#L11) | d68d5b72049252f6849abbac302e30f93aef177a | consumer blob a68b473e4a62093f7757f99e14a8069734a35739, provider blob 5bafede85b6afa1ea220b2d64f3975c320924bc4 | 2027-01-01 | MIT | explicit point pairs feeds repeat; provider lines [11, 16]; exact provider manifest match True. No STEP used.
+  [Notice](https://github.com/y-haggag-11/ender-3-s1-pro-ultimate-base/blob/d68d5b72049252f6849abbac302e30f93aef177a/LICENSE)
+
+The original tests use separated cylinders and through holes with geometric
+expectations derived from cylinder volume and bounding boxes. They also
+exercise a non-XY receiving plane, separate parameter overrides, malformed
+references, import cycles, and a reached declaration before unsupported
+geometry. Arbitrary nested collections, three-dimensional qualified placement,
+dynamic indexing and geometry-dependent declarations remain outside this evidence.
+
+
+The existing calculated-mass fixture expected qualified placement references to
+fail parsing as an unsupported body construct. The eleven independent source
+pairs above establish the newly supported syntax. Its declaration-only mass
+import and malformed-member diagnostic checks remain in the fixture.
+
+The [named lower rectangular side drilling
+form](https://github.com/clowrey/surface-pro-3-wall-mount/blob/51ed3b72be47d88135b996b7359b7049b6b47467/source/surround.part.txt#L212)
+in the same pinned GPL-3.0 source identifies a named profile side and specifies
+explicit drill locations. The named profile is a rectangle
+([declaration](https://github.com/clowrey/surface-pro-3-wall-mount/blob/51ed3b72be47d88135b996b7359b7049b6b47467/source/surround.part.txt#L39)).
+The [axis frame](https://github.com/clowrey/surface-pro-3-wall-mount/blob/51ed3b72be47d88135b996b7359b7049b6b47467/source/surround.part.txt#L223)
+reuses that side. This establishes a genuine selector syntax distinct from
+indexed side drilling. Accessed 2027-01-01, no STEP used for this observation.
+A standalone hole with this support continues to report unsupported geometry.
+The declaration-only reader can preserve a valid reached prefix when the
+unsupported hole statement is otherwise syntactically complete. Missing
+members and malformed or duplicate hole arguments retain syntax errors.
+
+Publisher comparison candidates (not used to establish the lexical rule).
+The pinned assembly sources reference the following parts with default
+parameters. Each associated publisher STEP was added in the same commit as
+the corresponding source and has a unique exact product title match. The
+comparison extracts the unchanged product representation entity closure,
+kept outside this repository.
+
+- [Tutup punggung](https://github.com/shlayb/Mini-dog-robot/blob/77061c811e230e0d46f8b751c0bd55d42f2d9e02/cad/sumber/tutup.part#L40) | [Assembly](https://github.com/shlayb/Mini-dog-robot/blob/77061c811e230e0d46f8b751c0bd55d42f2d9e02/cad/sumber/main.asm) | [Publisher STEP](https://github.com/shlayb/Mini-dog-robot/blob/77061c811e230e0d46f8b751c0bd55d42f2d9e02/cad/robodog.step) | 77061c811e230e0d46f8b751c0bd55d42f2d9e02 | STEP blob 4306b0657978cb0790f840a954215e36ec085a4d, PRODUCT #22694 | 2027-01-01 | No applicable licence identified; root README inspected | default-parameter assembly use; exact product title.
+- [Rear frame](https://github.com/dhirptl/VariablePSU/blob/1ab8931b01e8a0b260620c1a104a61e6f8e96311/Design/rear_frame.part.txt#L45) | [Assembly](https://github.com/dhirptl/VariablePSU/blob/1ab8931b01e8a0b260620c1a104a61e6f8e96311/Design/main.asm.txt) | [Publisher STEP](https://github.com/dhirptl/VariablePSU/blob/1ab8931b01e8a0b260620c1a104a61e6f8e96311/CAD/VariablePSU_assembly.step) | 1ab8931b01e8a0b260620c1a104a61e6f8e96311 | STEP blob 635d95f43adab54d4fe98e896e0aad8ea1664f91, PRODUCT #71275 | 2027-01-01 | MIT | default-parameter assembly use; exact product title.
+- [Dek elektronik](https://github.com/shlayb/Mini-dog-robot/blob/77061c811e230e0d46f8b751c0bd55d42f2d9e02/cad/sumber/dek.part#L54) | [Assembly](https://github.com/shlayb/Mini-dog-robot/blob/77061c811e230e0d46f8b751c0bd55d42f2d9e02/cad/sumber/main.asm) | [Publisher STEP](https://github.com/shlayb/Mini-dog-robot/blob/77061c811e230e0d46f8b751c0bd55d42f2d9e02/cad/robodog.step) | 77061c811e230e0d46f8b751c0bd55d42f2d9e02 | STEP blob 4306b0657978cb0790f840a954215e36ec085a4d, PRODUCT #26864 | 2027-01-01 | No applicable licence identified; root README inspected | default-parameter assembly use; exact product title.
+- [Front frame](https://github.com/dhirptl/VariablePSU/blob/1ab8931b01e8a0b260620c1a104a61e6f8e96311/Design/front_frame.part.txt#L32) | [Assembly](https://github.com/dhirptl/VariablePSU/blob/1ab8931b01e8a0b260620c1a104a61e6f8e96311/Design/main.asm.txt) | [Publisher STEP](https://github.com/dhirptl/VariablePSU/blob/1ab8931b01e8a0b260620c1a104a61e6f8e96311/CAD/VariablePSU_assembly.step) | 1ab8931b01e8a0b260620c1a104a61e6f8e96311 | STEP blob 635d95f43adab54d4fe98e896e0aad8ea1664f91, PRODUCT #70352 | 2027-01-01 | MIT | default-parameter assembly use; exact product title.
+- [Guard for the live screws](https://github.com/y-haggag-11/ender-3-s1-pro-ultimate-base/blob/d68d5b72049252f6849abbac302e30f93aef177a/cad/source/mains_guard.part.txt#L28) | [Assembly](https://github.com/y-haggag-11/ender-3-s1-pro-ultimate-base/blob/d68d5b72049252f6849abbac302e30f93aef177a/cad/source/main.asm.txt) | [Publisher STEP](https://github.com/y-haggag-11/ender-3-s1-pro-ultimate-base/blob/d68d5b72049252f6849abbac302e30f93aef177a/cad/s1-pro-granite-base.step) | d68d5b72049252f6849abbac302e30f93aef177a | STEP blob 91944b1e98f66876e81a95425e8120b12955189b, PRODUCT #122717 | 2027-01-01 | MIT | default-parameter assembly use; exact product title.
+
+
+The [face frame arrays in shell.part](https://github.com/dhirptl/VariablePSU/blob/1ab8931b01e8a0b260620c1a104a61e6f8e96311/Design/shell.part.txt#L102-L103)
+use an explicit list of world-coordinate triples on a face or a witnessed
+face, with several frame instances implied by the declaration names and
+assembly references. Commit 1ab8931b01e8a0b260620c1a104a61e6f8e96311,
+source blob 076f6d945e7929347f5eee7b7506424261db7c47, accessed 2027-01-01,
+[MIT](https://github.com/dhirptl/VariablePSU/blob/1ab8931b01e8a0b260620c1a104a61e6f8e96311/LICENSE).
+No STEP geometry is used to infer frame-array semantics. This syntax receives
+an explicit unsupported-body diagnostic only after parsing the complete
+triple list and existing orientation option, preserving reached declarations.
+Frame-array evaluation itself remains unsupported.
+
+
+The [witnessed sketch support](https://github.com/zrrbite/dosis/blob/aeb346db4029ca00f7420afa3dd03abb7af46704/hardware/stand/source/box.part#L52-L58)
+uses a side group and world-coordinate witness to choose a labelled surface.
+Commit aeb346db4029ca00f7420afa3dd03abb7af46704, source blob
+4aa21e9fad07b38def8e8d2fd5087a30a9a36ff4, accessed 2027-01-01,
+no applicable licence identified; [root notice](https://github.com/zrrbite/dosis/blob/aeb346db4029ca00f7420afa3dd03abb7af46704/README.md)
+and [stand notice](https://github.com/zrrbite/dosis/blob/aeb346db4029ca00f7420afa3dd03abb7af46704/hardware/stand/README.md)
+inspected. No STEP used. The complete witnessed side sketch syntax, including
+the profile body, receives an explicit unsupported-body diagnostic.
+The geometry of a witnessed sketch is not implemented.

@@ -500,6 +500,39 @@ impl Reader<'_> {
                 for token in [",", "at", ":"] {
                     self.expect(token)?;
                 }
+                // A complete explicit list of world coordinates denotes multiple
+                // frames, which this declaration evaluator cannot yet represent.
+                let start = self.byte_offset();
+                if self
+                    .try_parse(|r| {
+                        r.expect("[")?;
+                        r.skip();
+                        if !r.rest.starts_with('[') {
+                            return Err(r.error("expected frame array"));
+                        }
+                        r.unindexed_triple()?;
+                        while r.take(",") {
+                            r.skip();
+                            if !r.rest.starts_with('[') {
+                                return Err(r.error("expected frame array coordinate"));
+                            }
+                            r.unindexed_triple()?;
+                        }
+                        r.expect("]")?;
+                        if r.take(",") {
+                            r.expect("x")?;
+                            r.expect(":")?;
+                            r.triple()?;
+                        }
+                        r.expect(")")?;
+                        Ok(())
+                    })
+                    .is_some()
+                {
+                    return Err(self
+                        .error_at(start, "unsupported face frame array")
+                        .with_unsupported_body());
+                }
                 Placement::Face {
                     support,
                     near,

@@ -28,6 +28,8 @@ pub enum ThickSide {
 pub struct Part {
     pub version: crate::LanguageVersion,
     pub imports: Vec<Import>,
+    /// Alias and member pairs referenced by qualified planar placement expressions.
+    pub qualified_placement_members: Vec<(String, String)>,
     pub name: String,
     pub metadata: crate::ir::Metadata,
     /// Unevaluated `com` declaration; resolved into `Model::metadata.center_of_mass_mm` during evaluation.
@@ -243,6 +245,7 @@ pub enum Transform {
     LiteralChoice(Vec<Transform>, Expr),
     World(Vec<[Expr; 3]>),
     Named(String),
+    QualifiedPoints(String, usize),
     Move(Coord),
     Turn(Expr),
     Mirror(bool),

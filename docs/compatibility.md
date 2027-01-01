@@ -1052,8 +1052,7 @@ source order. A malformed token at statement depth, including an unknown
 spaced unit suffix, is diagnosed. Sibling bodies are parsed consistently without searching source comments for
 keywords. A closed header-only sibling or fully parsed body checks for trailing
 input. Once a mass or late typed declaration has been reached, parser fallback
-is reserved for explicitly unsupported geometry constructs, including
-qualified imported placement-pattern references. A missing member name
+is reserved for explicitly unsupported geometry constructs. A missing member name
 or malformed known statement retains its syntax diagnostic. Header mass
 initializes the same strict sibling validation before the first-body stock
 gate. Genuine unknown first operations retain unsupported fallback; malformed
@@ -1119,3 +1118,47 @@ surface distance before running the full nearest-face search. The existing
 0.0001 mm matching condition and exact nearest-face and material-segment
 checks are retained. This optimization adds no language coverage or inferred
 geometry semantics.
+
+
+## Qualified sibling planar placement declarations
+
+A sibling import alias can qualify a declared 2D point list or row used by
+`repeat(..., at: sibling.points)` or `hole(..., at: sibling.points)`.
+The receiving operation interprets the same ordered coordinates in its local
+plane. The provider's geometry need not be built. Parameter overrides use the
+existing per-instance declaration evaluator. Reached point-list declarations
+after stock features can be exported with preceding declaration values.
+Unknown aliases and members and non-planar lists yield located diagnostics.
+The declaration-only parser retains its previous fallback for unsupported body
+constructs, so a point list beyond an unparsed body is unavailable. The
+[public evidence](../PROVENANCE.md#qualified-sibling-planar-placements-2027-01-01)
+establishes explicit pairs and rows. No geometry transform or 3D collection
+semantics are inferred.
+
+
+A source-ordered `use` after stock can supply qualified placements to subsequent
+operations using that statement's actual arguments. Earlier operations cannot
+resolve the late alias. The existing lazy behavior of geometry-only late use
+declarations remains available. A complete `hole` on a qualified rectangular
+profile side, such as `stock.side(profile.bottom)`, has an explicit unsupported
+support diagnostic. A sibling declaration read may retain a valid reached
+prefix when that unsupported operation is encountered. Malformed known
+selectors and hole arguments remain errors.
+
+Once a requested late planar point-list declaration is reached, later declaration statements
+remain subject to the same validation as earlier declarations. Duplicate
+bindings, malformed known geometry syntax and malformed list initializers
+retain their diagnostics. Prefix fallback applies to explicitly unsupported
+geometry, with reached declarations retained in source order.
+A complete face frame placement with an explicit array of world-coordinate
+triples has an unsupported face frame array diagnostic after syntax validation.
+Its earlier reached declarations remain available to the sibling loader;
+malformed coordinates and options retain syntax errors.
+A complete sketch on a witnessed side group (`feature.sides.near([x,y,z])`)
+has an unsupported witnessed sketch support diagnostic after the witness and
+profile body parse successfully. Invalid witness coordinates and malformed
+profiles retain their syntax diagnostics.
+The same validation applies when the requested point-list member occurs in
+the declaration preamble. The importer identifies the actual alias/member
+pair for preamble and late declarations, and ordinary scalar-only declaration reads retain their existing
+scope and fallback behavior.
