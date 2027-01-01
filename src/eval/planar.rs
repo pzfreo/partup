@@ -2748,6 +2748,7 @@ impl SketchEval<'_> {
             Profile::Gear(spec) => {
                 let m = self.positive(&spec.module)?;
                 gear(
+                    self.env.version,
                     self.count(&spec.teeth)?,
                     m,
                     spec.backlash
