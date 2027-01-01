@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.33
+
+Patch release from main through fdc7558. See CHANGELOG.md for untouched imported STEP face/3D-curve/`PCURVE`/vertex preservation and located forced-refit warnings (`pzfreo/springrep@3a534722`, PR `#348`), plus IR/STEP/assembly render shading, `--color-by-solid`, `--cutout` 3/4 & 7/8 wedge cutaways, `topology.per_solid` telemetry & opposite-normal air-cut hints, and intra-solid/assembly `partup audit --assembly` (`#333`–`#336`, PR `#339`). The 0.3.0 milestone remains separate.
+
 ## Preserving untouched imported STEP faces, 3D edge curves, 2D `PCURVE`s, and vertices, plus forced-refit warnings (post-0.2.32)
 
 - **Geometry-preserving tolerant STEP import & `RefittedEdge` diagnostics in `springrep` (`src/step/{mod,read,heal,topology,write,tests}.rs`, `src/mesh/{mod,face,tests}.rs`)**:
