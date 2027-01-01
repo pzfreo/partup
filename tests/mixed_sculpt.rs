@@ -275,7 +275,8 @@ part "OmittedBlendBalls" {
     let balls = evaluate(&parse(balls_src).unwrap(), &Default::default()).unwrap();
     let bm = balls.measurements();
     let expected_balls_vol = 2. * (4. / 3.) * PI * 8.;
-    assert_eq!(bm.solids, 1);
+    // Centre spacing 10 mm minus the two radius-2 spheres leaves a 6 mm gap.
+    assert_eq!(bm.solids, 2);
     assert!(
         (bm.volume / expected_balls_vol - 1.).abs() < 0.015,
         "{} vs {expected_balls_vol}",
@@ -285,6 +286,7 @@ part "OmittedBlendBalls" {
         assert!((got - want).abs() < 0.15, "{got} vs {want}");
     }
     let brep = common::read_valid_step(&export_step(&balls).unwrap());
+    assert_eq!(brep.solid_ids().count(), 2);
     // Origin lies in the 6 mm air gap midway between the two radius-2 balls at x = +-5 mm.
     let gap = springrep::measure::face_at(&brep, springrep::math::Vec3::ZERO)
         .unwrap()
