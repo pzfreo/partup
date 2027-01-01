@@ -164,7 +164,7 @@ The [Partdown 2 reference](https://pzfreo.github.io/partup/partdown-2/reference/
 
 | Design task | Reference | Example |
 | --- | --- | --- |
-| Parameters, units, formulas, pitch ratios, and rounding | [Expressions](https://pzfreo.github.io/partup/partdown-2/reference/expressions/) | [coupon.part](https://github.com/pzfreo/partup/blob/main/examples/coupon.part) |
+| Parameters, units, formulas, pitch ratios, rounding, and pre-geometry scalar length guards (`check name <= limit`) | [Expressions](https://pzfreo.github.io/partup/partdown-2/reference/expressions/) | [coupon.part](https://github.com/pzfreo/partup/blob/main/examples/coupon.part) |
 | Sketches, gears (`shift:`/`cone:`, conceptual low-tooth V3 spur gears), ellipses, splines, slots, SVG imports, and patterns | [Profiles](https://pzfreo.github.io/partup/partdown-2/reference/profiles/) · [Paths & patterns](https://pzfreo.github.io/partup/partdown-2/reference/paths/) | [flange.part](https://github.com/pzfreo/partup/blob/main/examples/flange.part) |
 | Extrude, revolve, cut, cylindrical `wrap:`, helical `thread`, loft, direct face edits, and Booleans | [Solid operations](https://pzfreo.github.io/partup/partdown-2/reference/features/) | [hub.part](https://github.com/pzfreo/partup/blob/main/examples/hub.part) · [roller.part](https://github.com/pzfreo/partup/blob/main/examples/roller.part) |
 | M2–M12 pilots, placed and point-selected planar holes, counterbores/countersinks, shells, fillets, chamfers | [Holes & shells](https://pzfreo.github.io/partup/partdown-2/reference/drilling/) · [Finishes](https://pzfreo.github.io/partup/partdown-2/reference/finishes/) | [bushing.part](https://github.com/pzfreo/partup/blob/main/examples/bushing.part) |

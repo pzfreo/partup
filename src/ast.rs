@@ -35,6 +35,8 @@ pub struct Part {
     pub color_points: std::collections::BTreeMap<(usize, usize), [Expr; 3]>,
     pub frames: Vec<FrameDecl>,
     pub bindings: Vec<Binding>,
+    /// Length upper-bound guards within the declaration preamble.
+    pub scalar_guards: Vec<ScalarGuard>,
     pub history: Vec<Statement>,
     /// Zero-based UTF-8 byte offset of each entry in `history`.
     pub history_spans: Vec<usize>,
@@ -59,6 +61,15 @@ pub struct Part {
     pub warning_spans: Vec<usize>,
     /// Byte offset of the purchased component, stock or alternative declaration.
     pub procurement_span: Option<usize>,
+}
+#[derive(Debug, PartialEq)]
+pub struct ScalarGuard {
+    pub name: String,
+    pub limit: Expr,
+    pub byte: usize,
+    pub target_byte: usize,
+    pub preceding_bindings: usize,
+    pub preceding_imports: usize,
 }
 #[derive(Debug, PartialEq)]
 pub struct Binding {

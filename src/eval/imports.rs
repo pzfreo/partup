@@ -325,7 +325,17 @@ impl Loader<'_> {
         incremental: Option<&mut crate::cache::IncrementalCache>,
         allow_empty: bool,
     ) -> Result<crate::Compiled> {
-        let env = self.imports(&part.imports, &part.import_spans, &part.bindings, overrides)?;
+        let ordered_imports = part
+            .scalar_guards
+            .last()
+            .map_or(0, |guard| guard.preceding_imports);
+        let env = self.imports(
+            &part.imports,
+            &part.import_spans,
+            &part.bindings,
+            overrides,
+            ordered_imports,
+        )?;
         resolve(
             part,
             overrides,
@@ -372,10 +382,12 @@ impl Loader<'_> {
         spans: &[usize],
         parent: &[Binding],
         overrides: &Overrides,
+        ordered_imports: usize,
     ) -> Result<Env> {
         let mut env = Env::new();
         for (idx, import) in list.iter().enumerate() {
             let span = spans.get(idx).copied();
+            let ordered = idx < ordered_imports;
             let (id, file) = (&import.alias, &import.file);
             let mut args = BTreeMap::new();
             if !import.arguments.is_empty() {
@@ -387,8 +399,23 @@ impl Loader<'_> {
                     .filter(|(k, _)| prefix.iter().any(|b| &b.name == *k))
                     .map(|(k, v)| (k.clone(), *v))
                     .collect();
-                let (scope, ..) =
-                    bindings(prefix, &supplied, env.clone()).map_err(|e| e.with_byte_opt(span))?;
+                let scope = if ordered {
+                    let (scope, ..) = bindings_with_guards(
+                        prefix,
+                        &[],
+                        &list[..idx],
+                        &supplied,
+                        env.clone(),
+                        false,
+                        true,
+                    )
+                    .map_err(|e| e.with_byte_opt(span))?;
+                    scope
+                } else {
+                    let (scope, ..) = bindings(prefix, &supplied, env.clone())
+                        .map_err(|e| e.with_byte_opt(span))?;
+                    scope
+                };
                 for (k, e) in &import.arguments {
                     let arg = scope.argument(e).map_err(|err| err.with_byte_opt(span))?;
                     if args.insert(k.clone(), arg).is_some() {
@@ -397,13 +424,19 @@ impl Loader<'_> {
                 }
             }
             let (path, text) = self.open(file).map_err(|e| e.with_byte_opt(span))?;
-            let (children, items) =
+            let (children, items, guards) =
                 crate::parser::declarations_of(&text).map_err(|e| e.in_file(file, &text))?;
+            let child_ordered_imports = if ordered {
+                children.len()
+            } else {
+                guards.last().map_or(0, |guard| guard.preceding_imports)
+            };
             let inherited = self
-                .imports(&children, &[], &items, &args)
+                .imports(&children, &[], &items, &args, child_ordered_imports)
                 .map_err(|e| e.in_file(file, &text))?;
-            let (values, _, _) =
-                bindings(&items, &args, inherited).map_err(|e| e.in_file(file, &text))?;
+            let (values, _, _, _) =
+                bindings_with_guards(&items, &guards, &children, &args, inherited, true, ordered)
+                    .map_err(|e| e.in_file(file, &text))?;
             env.arguments.insert(id.clone(), args);
             for (name, value) in values.values {
                 if !name.contains('.')

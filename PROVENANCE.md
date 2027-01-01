@@ -1864,3 +1864,36 @@ The full-depth rack undercut inequality is a criterion for manufacture with an i
 | [Winch pinion](https://github.com/fmdcmota/BeachMark3D/blob/bdaa5719a582bdb8a61cf480e35525bd7a25230f/src/beachmark3d/web/samples/geared_winch/pinion.part.txt#L10), [planet gear](https://github.com/fmdcmota/BeachMark3D/blob/bdaa5719a582bdb8a61cf480e35525bd7a25230f/src/beachmark3d/web/samples/planetary_gearbox/planet.part.txt#L15) | No revision-matched STEP | `bdaa5719a582bdb8a61cf480e35525bd7a25230f` | 2027-01-01 | [Apache-2.0](https://github.com/fmdcmota/BeachMark3D/blob/bdaa5719a582bdb8a61cf480e35525bd7a25230f/LICENSE) | V3 15-tooth spur profiles. Source-only reachability. |
 
 The three source-only V2 low-tooth declarations in [spider/h16](https://github.com/MGC-inc/article-claude-3d-builds-moving-automata/blob/2987393f3a7ab6fac61c8d1c9f309fb1989de00f/claude-3d-builds/spider/design/h16.part.txt#L7), [spider/g16](https://github.com/MGC-inc/article-claude-3d-builds-moving-automata/blob/2987393f3a7ab6fac61c8d1c9f309fb1989de00f/claude-3d-builds/spider/design/g16.part.txt#L7) and [sphere/pinion16](https://github.com/MGC-inc/article-claude-3d-builds-moving-automata/blob/2987393f3a7ab6fac61c8d1c9f309fb1989de00f/claude-3d-builds/sphere/design/pinion16.part.txt#L7) (MIT, accessed 2027-01-01) lack paired STEP evidence. The existing V2 rejection controls remain unchanged in expectation and scope. This group applies to V3 zero-cone spur profiles, retaining the existing inferred bevel, nonnegative backlash and other geometric validity guards. Signed negative backlash ring-space declarations are a separate unresolved group. Original tests in `tests/low_tooth_gear.rs` independently integrate the chord polygon and establish phase, shift, asymmetric bounds, count and mixed-version assembly. No publisher source or STEP data is included.
+
+### Scalar length upper-bound guards before geometry (2027-01-01)
+
+- [Fit gauge source](https://github.com/y-haggag-11/ender-3-s1-pro-ultimate-base/blob/d68d5b72049252f6849abbac302e30f93aef177a/cad/source/gauge.part.txt) | [publisher assembly STEP](https://github.com/y-haggag-11/ender-3-s1-pro-ultimate-base/blob/d68d5b72049252f6849abbac302e30f93aef177a/cad/s1-pro-granite-base.step) | commit `d68d5b72049252f6849abbac302e30f93aef177a`, source Git blob `4bb035e1e14e1e531560506a3f01c353f5993c1f`, STEP Git blob `91944b1e98f66876e81a95425e8120b12955189b` | 2027-01-01 | [MIT](https://github.com/y-haggag-11/ender-3-s1-pro-ultimate-base/blob/d68d5b72049252f6849abbac302e30f93aef177a/LICENSE).
+
+The V3 part checks an earlier scalar derived from length parameters before
+its first sketch. The author's adjacent explanation concerns a maximum
+available rise. Independent substitution of defaults gives
+`10 + 4 + 1 + 20 + 0.6 − 15 = 20.6 mm`, below the declared 30 mm maximum.
+An ordinary parameter override can exceed the threshold. The rule is a
+length comparison of the named binding and an upper bound, inclusive at
+equality. The [same-revision assembly source](https://github.com/y-haggag-11/ender-3-s1-pro-ultimate-base/blob/d68d5b72049252f6849abbac302e30f93aef177a/cad/source/main.asm.txt)
+uses the gauge twice with default arguments and reads its numeric declarations.
+The STEP identifies the gauge product and reuses it in two occurrences.
+The assembly export can validate default geometry after implementation. It
+cannot determine guard failure, source-order visibility, or reporting behavior.
+
+The precise evaluation timing, diagnostics, canonical units, and report shape
+follow PartUp's existing declaration and check conventions. Applying the same
+length comparison in V2, accepting a normal length expression for the bound,
+and enforcing it during declaration-only sibling reads are compositional
+choices. Earlier parameter values and successful earlier imports are the guard
+scope, including values derived by earlier declarations and scalar formula
+captures. The guarded scope also extends through import arguments and nested
+declaration-only dependencies so that evaluated values cannot bypass the
+ordered environment. Alias collisions produce the existing duplicate-binding
+diagnostic with a source location. The independent source does not distinguish implementation strategies
+for legacy declarations outside the guarded preamble. This source does not
+establish other comparison operators, arbitrary
+left-hand expressions, post-geometry scalar checks, or non-length comparisons.
+They remain outside the evidenced subset. Original dimensioned box and sibling
+controls in `tests/scalar_checks.rs` check inclusive equality, override failure,
+canonical reports, source-order visibility and located invalid expressions.

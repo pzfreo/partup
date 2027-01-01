@@ -813,6 +813,7 @@ struct Header {
     center_of_mass: Option<Box<[Expr; 3]>>,
     color_points: std::collections::BTreeMap<(usize, usize), [Expr; 3]>,
     bindings: Vec<Binding>,
+    scalar_guards: Vec<ScalarGuard>,
     frames: Vec<FrameDecl>,
     frame_spans: Vec<usize>,
     warning_spans: Vec<usize>,
@@ -892,6 +893,7 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>)>
     let name = r.string()?;
     r.expect("{")?;
     let mut bindings = vec![];
+    let mut scalar_guards = vec![];
     let mut imports = vec![];
     let mut import_spans = vec![];
     let mut metadata = Metadata::default();
@@ -944,6 +946,21 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>)>
             import_spans.push(stmt_start);
             continue;
         }
+        if r.take("check") {
+            r.skip();
+            let target_byte = r.byte_offset();
+            let name = r.ident()?.to_owned();
+            r.expect("<=")?;
+            scalar_guards.push(ScalarGuard {
+                name,
+                limit: r.expr()?,
+                byte: stmt_start,
+                target_byte,
+                preceding_bindings: bindings.len(),
+                preceding_imports: imports.len(),
+            });
+            continue;
+        }
         let param = r.take("param");
         if !param && !r.take("let") {
             break;
@@ -973,6 +990,7 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>)>
             center_of_mass,
             color_points,
             bindings,
+            scalar_guards,
             frames,
             frame_spans,
             warning_spans,
@@ -983,12 +1001,14 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>)>
 }
 pub(crate) struct Preamble {
     pub bindings: Vec<Binding>,
+    pub scalar_guards: Vec<ScalarGuard>,
     pub center_of_mass: Option<Box<[Expr; 3]>>,
 }
 pub(crate) fn preamble_declarations(source: &str) -> Result<Preamble> {
     let (head, _) = header(source, false)?;
     Ok(Preamble {
         bindings: head.bindings,
+        scalar_guards: head.scalar_guards,
         center_of_mass: head.center_of_mass,
     })
 }
@@ -1003,6 +1023,7 @@ pub fn parse(source: &str) -> Result<Part> {
             mut center_of_mass,
             mut color_points,
             bindings,
+            scalar_guards,
             mut frames,
             mut frame_spans,
             mut warning_spans,
@@ -2718,6 +2739,7 @@ pub fn parse(source: &str) -> Result<Part> {
         frame_spans,
         color_points,
         bindings,
+        scalar_guards,
         history,
         history_spans,
         hole,
@@ -2929,7 +2951,7 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl> {
     Ok(result)
 }
 
-type Declarations = (Vec<Import>, Vec<Binding>);
+type Declarations = (Vec<Import>, Vec<Binding>, Vec<ScalarGuard>);
 pub(crate) fn declarations_of(source: &str) -> Result<Declarations> {
     let (h, mut r) = header(source, true)?;
     let opening = r.rest;
@@ -2964,7 +2986,7 @@ pub(crate) fn declarations_of(source: &str) -> Result<Declarations> {
                 _ => {}
             }
         }
-        return Ok((part.imports, items));
+        return Ok((part.imports, items, part.scalar_guards));
     }
     // Capture self-contained point literals declared between features.
     let mut bindings = h.bindings;
@@ -2991,7 +3013,7 @@ pub(crate) fn declarations_of(source: &str) -> Result<Declarations> {
             }
         }
     }
-    Ok((h.imports, bindings))
+    Ok((h.imports, bindings, h.scalar_guards))
 }
 
 #[cfg(test)]
