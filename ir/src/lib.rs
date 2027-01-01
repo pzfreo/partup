@@ -4,9 +4,11 @@
 pub enum ParameterType {
     Length,
     Angle,
+    AngularSpeed,
     Count,
     Ratio,
     Mass,
+    Area,
     Volume,
 }
 impl ParameterType {
@@ -15,9 +17,11 @@ impl ParameterType {
         match self {
             Self::Length => "Length",
             Self::Angle => "Angle",
+            Self::AngularSpeed => "AngularSpeed",
             Self::Count => "Count",
             Self::Ratio => "Ratio",
             Self::Mass => "Mass",
+            Self::Area => "Area",
             Self::Volume => "Volume",
         }
     }
@@ -40,6 +44,8 @@ pub struct CircularTrack {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Metadata {
     pub tracks: std::collections::BTreeMap<String, CircularTrack>,
+    /// Named scalar angular-rate bindings in degrees per second.
+    pub angular_speeds_deg_per_s: std::collections::BTreeMap<String, f64>,
     /// Direct text profiles indexed by sketch and profile, with their face and literal.
     pub lettering: std::collections::BTreeMap<String, (String, String)>,
     /// Declared internal thread by feature. The solid contains the pilot only.
@@ -51,16 +57,34 @@ pub struct Metadata {
     /// World-space witnesses in mm keyed by (colour declaration, target) indices
     /// in targeted_colors. Metadata only, without selecting or colouring STEP faces.
     pub color_points_mm: std::collections::BTreeMap<(usize, usize), [f64; 3]>,
+    /// Evaluated generating face labels for indexed side colors, keyed by target.
+    pub color_side_labels: std::collections::BTreeMap<(usize, usize), Vec<String>>,
     pub targeted_colors: Vec<(Vec<String>, String)>,
     pub center_of_mass_mm: Option<[f64; 3]>,
     pub mass_g: Option<f64>,
+    /// A purchased component or stock for the primary fabrication route.
     pub bought: bool,
+    /// True when bought stock is processed by the primary manufacturing route.
+    pub bought_stock: bool,
+    /// Literal procurement note, separate from the designation.
+    pub procurement_note: Option<String>,
     pub alternative_bought: bool,
     pub designation: Option<String>,
-    /// Primary route first, followed by alternatives in declaration order.
+    /// Primary fabrication route first (unless the component itself is bought),
+    /// followed by alternative fabrication routes in declaration order.
     pub routes: Vec<Route>,
     /// Part-level author warnings declared via `warning "..."`.
     pub warnings: Vec<String>,
+}
+impl Metadata {
+    /// Primary fabrication route, if fabrication is the primary procurement intent.
+    pub fn primary_route(&self) -> Option<&Route> {
+        if self.bought && !self.bought_stock {
+            None
+        } else {
+            self.routes.first()
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Material {
@@ -364,8 +388,11 @@ pub struct SweepFeature {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct DrillPattern {
-    /// Interior world point selecting a single cap fragment before drilling.
+    /// Interior world point selecting the cap or plane before drilling.
     pub witness: Option<[f64; 3]>,
+    /// An unqualified feature or floor witness may select coplanar fragments
+    /// owned by that same feature. Named directional witnesses select one face.
+    pub coplanar_witness: bool,
     /// Explicit entry plane for local centres, otherwise use the named cap.
     pub placement: Option<Frame>,
     pub name: String,
@@ -709,6 +736,8 @@ pub struct SizeFit {
     pub name: String,
     pub feature: String,
     pub role: String,
+    /// Optional interior surface witness in world millimetres.
+    pub witness: Option<[f64; 3]>,
     pub class: String,
     pub diameter: f64,
     pub internal: bool,
@@ -727,6 +756,8 @@ pub struct SizeDeviation {
     pub name: String,
     pub feature: String,
     pub role: String,
+    /// Optional interior surface witness in world millimetres.
+    pub witness: Option<[f64; 3]>,
     pub diameter: f64,
     pub plus: f64,
     pub minus: f64,

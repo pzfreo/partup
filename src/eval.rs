@@ -14,8 +14,16 @@ pub(crate) use math::{Env, Overrides, Value, numeric_overrides};
 /// first sketch keyword or tube opening. No geometry or frame resolution is attempted.
 pub fn check_preamble(source: &str) -> Result<()> {
     let preamble = crate::parser::preamble_declarations(source)?;
-    let (env, _, _) = bindings(&preamble.bindings, &Default::default(), Env::new())
-        .map_err(|e| e.resolve_byte(source))?;
+    let (env, _, _, _) = bindings_with_guards(
+        &preamble.bindings,
+        &preamble.scalar_guards,
+        &[],
+        &Default::default(),
+        Env::new(),
+        true,
+        false,
+    )
+    .map_err(|e| e.resolve_byte(source))?;
     if let Some(com) = &preamble.center_of_mass {
         xyz(com, &env).map_err(|e| e.resolve_byte(source))?;
     }
@@ -29,12 +37,7 @@ struct Special<'a> {
     grids: BTreeMap<String, Vec<Vec<[f64; 3]>>>,
 }
 
-fn bind_special<'a>(
-    name: &str,
-    expr: &'a Expr,
-    env: &mut Env,
-    special: &mut Special<'a>,
-) -> Result<bool> {
+fn ensure_binding_available(name: &str, env: &Env, special: &Special<'_>) -> Result<()> {
     if env.defined(name)
         || env.contains_key(name)
         || env.contains_key(&format!("{name}.x"))
@@ -45,7 +48,128 @@ fn bind_special<'a>(
     {
         return Err(Error::model(format!("duplicate binding {name}")));
     }
+    Ok(())
+}
+
+fn collection_selection(expr: &Expr, env: &Env) -> bool {
     match &expr.kind {
+        ExprKind::Reference(source) => {
+            !env.contains_key(source) && env.contains_key(&format!("{source}.$0"))
+        }
+        ExprKind::Index(source, _) => env.contains_key(&format!("{source}.0.x")),
+        ExprKind::Select(items, _) => items.iter().all(|item| {
+            matches!(
+                item.kind,
+                ExprKind::Pair(_) | ExprKind::Triple(_) | ExprKind::List(_)
+            )
+        }),
+        _ => false,
+    }
+}
+
+fn bind_special<'a>(
+    name: &str,
+    expr: &'a Expr,
+    env: &mut Env,
+    special: &mut Special<'a>,
+) -> Result<bool> {
+    ensure_binding_available(name, env, special).map_err(|err| err.with_byte(expr.span.start))?;
+    match &expr.kind {
+        ExprKind::Reference(source)
+            if !env.contains_key(source) && env.contains_key(&format!("{source}.$0")) =>
+        {
+            let target_prefix = format!("{name}.");
+            if env.values.keys().any(|key| key.starts_with(&target_prefix)) {
+                return Err(
+                    Error::model(format!("duplicate binding {name}")).with_byte(expr.span.start)
+                );
+            }
+            let prefix = format!("{source}.");
+            let values: Vec<_> = env
+                .values
+                .iter()
+                .filter_map(|(key, value)| {
+                    key.strip_prefix(&prefix)
+                        .map(|suffix| (format!("{name}.{suffix}"), *value))
+                })
+                .collect();
+            env.values.extend(values);
+        }
+        ExprKind::Select(items, index)
+            if items.iter().all(|item| {
+                matches!(
+                    item.kind,
+                    ExprKind::Pair(_) | ExprKind::Triple(_) | ExprKind::List(_)
+                )
+            }) =>
+        {
+            let i = typed(index, env, ParameterType::Count)?;
+            if i < 0. || i >= items.len() as f64 {
+                return Err(Error::model("index outside list").with_byte(expr.span.start));
+            }
+            let rows = items
+                .iter()
+                .map(|item| {
+                    let row: &[Expr] = match &item.kind {
+                        ExprKind::Pair(pair) => pair.as_slice(),
+                        ExprKind::Triple(triple) => triple.as_slice(),
+                        ExprKind::List(list) => list.as_slice(),
+                        _ => unreachable!(),
+                    };
+                    row.iter()
+                        .map(|component| eval(component, env))
+                        .collect::<Result<Vec<_>>>()
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let mut selected = rows[i as usize].clone();
+            let mut dimensions = Vec::new();
+            for row in &rows {
+                for (component, value) in row.iter().enumerate() {
+                    if let Some(previous) = dimensions.get_mut(component) {
+                        merge_selection_dimension(previous, *value, expr.span.start)?;
+                    } else {
+                        dimensions.push(*value);
+                    }
+                }
+            }
+            for (value, other) in selected.iter_mut().zip(dimensions) {
+                if rows.len() > 1 {
+                    merge_selection_dimension(value, other, expr.span.start)?;
+                }
+            }
+            for (j, value) in selected.into_iter().enumerate() {
+                let axis = match j {
+                    0 => "x".into(),
+                    1 => "y".into(),
+                    2 => "z".into(),
+                    _ => j.to_string(),
+                };
+                env.insert(format!("{name}.{axis}"), value);
+                env.insert(format!("{name}.${j}"), value);
+            }
+        }
+        ExprKind::Index(source, index) if env.contains_key(&format!("{source}.0.x")) => {
+            let i = typed(index, env, ParameterType::Count)?;
+            if i < 0. {
+                return Err(Error::model("index outside list").with_byte(expr.span.start));
+            }
+            let mut values = vec![];
+            for axis in ["x", "y", "z"] {
+                if env.contains_key(&format!("{source}.{}.{axis}", i as usize)) {
+                    values.push((
+                        axis,
+                        selected_point_component(env, source, i as usize, axis, expr.span.start)?,
+                    ));
+                }
+            }
+            if values.is_empty() {
+                return Err(Error::model("index outside list").with_byte(expr.span.start));
+            }
+            for (j, (axis, value)) in values.into_iter().enumerate() {
+                env.insert(format!("{name}.{axis}"), value);
+                env.insert(format!("{name}.${j}"), value);
+            }
+        }
         ExprKind::Function(params, body) => env.define(name, params, body),
         ExprKind::WorldPoints(pts) => {
             let values = pts
@@ -96,19 +220,26 @@ fn bind_special<'a>(
             special.grids.insert(name.into(), points);
         }
         ExprKind::List(items) => {
-            for (i, e) in items.iter().enumerate() {
+            let values = items
+                .iter()
+                .map(|e| eval(e, env))
+                .collect::<Result<Vec<_>>>()?;
+            for (i, value) in values.into_iter().enumerate() {
                 let field = match i {
                     0 => "x".into(),
                     1 => "y".into(),
                     2 => "z".into(),
                     _ => i.to_string(),
                 };
-                env.insert(format!("{name}.{field}"), eval(e, env)?);
+                env.insert(format!("{name}.{field}"), value);
+                env.insert(format!("{name}.${i}"), value);
             }
         }
         ExprKind::Triple(p) => {
-            for (k, e) in ["x", "y", "z"].iter().zip(p.iter()) {
-                env.insert(format!("{name}.{k}"), eval(e, env)?);
+            let values = p.iter().map(|e| eval(e, env)).collect::<Result<Vec<_>>>()?;
+            for (i, (k, value)) in ["x", "y", "z"].iter().zip(values).enumerate() {
+                env.insert(format!("{name}.{k}"), value);
+                env.insert(format!("{name}.${i}"), value);
             }
         }
         ExprKind::Formula(args, body) => {
@@ -135,35 +266,175 @@ fn bind_special<'a>(
             }
         }
         ExprKind::Points(pts) => {
-            for (i, p) in pts.iter().enumerate() {
-                for (axis, e) in ["x", "y"].iter().zip(p.iter()) {
-                    env.insert(format!("{name}.{i}.{axis}"), eval(e, env)?);
+            let values = pts
+                .iter()
+                .map(|p| Ok([eval(&p[0], env)?, eval(&p[1], env)?]))
+                .collect::<Result<Vec<_>>>()?;
+            for (i, p) in values.into_iter().enumerate() {
+                for (axis, value) in ["x", "y"].iter().zip(p) {
+                    env.insert(format!("{name}.{i}.{axis}"), value);
                 }
             }
         }
         ExprKind::Pair(pair) => {
-            for (axis, e) in ["x", "y"].iter().zip(pair.iter()) {
-                env.insert(format!("{name}.{axis}"), eval(e, env)?);
+            let values = pair
+                .iter()
+                .map(|e| eval(e, env))
+                .collect::<Result<Vec<_>>>()?;
+            for (i, (axis, value)) in ["x", "y"].iter().zip(values).enumerate() {
+                env.insert(format!("{name}.{axis}"), value);
+                env.insert(format!("{name}.${i}"), value);
             }
         }
         _ => return Ok(false),
     }
     Ok(true)
 }
+fn scalar_guard(guard: &ScalarGuard, env: &Env) -> Result<CheckResult> {
+    let name = &guard.name;
+    let target = Expr {
+        kind: ExprKind::Reference(name.clone()),
+        span: guard.target_byte..guard.target_byte + name.len(),
+    };
+    let actual = length(&target, env)?;
+    let limit = length(&guard.limit, env)?;
+    let passed = actual <= limit;
+    let detail = if passed {
+        format!("{name} is {actual} mm (<= {limit} mm)")
+    } else {
+        format!("{name} is {actual} mm above {limit} mm")
+    };
+    Ok(CheckResult {
+        name: format!("{name} <= {limit} mm"),
+        kind: "scalar_max".into(),
+        passed,
+        measured: Some(actual),
+        limit: Some(limit),
+        unit: Some("mm".into()),
+        detail,
+        location_mm: None,
+        byte: Some(guard.byte),
+    })
+}
 fn bindings<'a>(
     items: &'a [Binding],
     overrides: &Overrides,
-    mut env: Env,
+    env: Env,
 ) -> Result<(Env, Vec<Parameter>, Special<'a>)> {
+    let (env, parameters, special, _) =
+        bindings_with_guards(items, &[], &[], overrides, env, false, false)?;
+    Ok((env, parameters, special))
+}
+fn bindings_with_guards<'a>(
+    items: &'a [Binding],
+    guards: &[ScalarGuard],
+    imports: &[Import],
+    overrides: &Overrides,
+    mut env: Env,
+    enforce_checks: bool,
+    ordered: bool,
+) -> Result<(Env, Vec<Parameter>, Special<'a>, Vec<CheckResult>)> {
     let mut special = Special::default();
-
+    let mut checks = vec![];
+    // For guarded declarations, reveal preloaded sibling values in source order
+    // through the last guard. This also constrains values computed by earlier
+    // bindings and environments captured by scalar formulas. Unguarded parts
+    // retain the existing declaration-loader behavior.
+    let mut hidden_imports = Vec::new();
+    let mass_index = items
+        .iter()
+        .position(|b| matches!(b.kind, BindingKind::Mass));
+    let ordered_scope = ordered || ordered_preamble(items, guards);
+    if ordered_scope {
+        for import in imports {
+            let prefix = format!("{}.", import.alias);
+            let names: Vec<_> = env
+                .values
+                .keys()
+                .filter(|name| name.starts_with(&prefix))
+                .cloned()
+                .collect();
+            let values: Vec<_> = names
+                .into_iter()
+                .filter_map(|name| env.values.remove(&name).map(|value| (name, value)))
+                .collect();
+            hidden_imports.push(values);
+        }
+    }
+    let mut hidden_imports = hidden_imports.into_iter();
+    let mut visible_imports = 0;
+    let mut reveal_imports = |count: usize, env: &mut Env| -> Result<()> {
+        let count = count.min(imports.len());
+        for import in &imports[visible_imports.min(count)..count] {
+            if let Some(values) = hidden_imports.next() {
+                if let Some(binding) = items
+                    .iter()
+                    .take(import.preceding)
+                    .find(|b| b.name == import.alias)
+                {
+                    return Err(Error::model(format!("duplicate binding {}", binding.name))
+                        .with_byte(binding.value.span.start));
+                }
+                env.values.extend(values);
+            }
+        }
+        visible_imports = count;
+        Ok(())
+    };
+    let mut guards = guards.iter().peekable();
     let mut parameters = vec![];
-    for b in items {
-        if bind_special(&b.name, &b.value, &mut env, &mut special)? {
+    for (index, item) in items
+        .iter()
+        .map(Some)
+        .chain(std::iter::once(None))
+        .enumerate()
+    {
+        while guards
+            .peek()
+            .is_some_and(|guard| guard.preceding_bindings == index)
+        {
+            let guard = guards.next().unwrap();
+            reveal_imports(guard.preceding_imports, &mut env)?;
+            let check = scalar_guard(guard, &env)?;
+            if enforce_checks && !check.passed {
+                return Err(Error::model(check.detail).with_byte_opt(check.byte));
+            }
+            checks.push(check);
+        }
+        let count = if ordered || guards.peek().is_some() || mass_index.is_some_and(|m| index <= m)
+        {
+            imports.partition_point(|import| import.preceding <= index)
+        } else {
+            imports.len()
+        };
+        reveal_imports(count, &mut env)?;
+        let Some(b) = item else { break };
+        if matches!(b.kind, BindingKind::Mass) {
+            env.mass_g = Some(declared_mass(&b.value, &env)?);
             continue;
+        }
+        let collection_binding = collection_selection(&b.value, &env);
+        if (ordered_scope || collection_binding)
+            && imports[..count].iter().any(|import| import.alias == b.name)
+        {
+            return Err(
+                Error::model(format!("duplicate binding {}", b.name)).with_byte(b.value.span.start)
+            );
+        }
+        let declaration_byte = ordered_scope.then_some(b.value.span.start);
+        if matches!(b.kind, BindingKind::Let) {
+            if bind_special(&b.name, &b.value, &mut env, &mut special)
+                .map_err(|e| e.with_byte_opt(declaration_byte))?
+            {
+                continue;
+            }
+        } else {
+            ensure_binding_available(&b.name, &env, &special)
+                .map_err(|e| e.with_byte_opt(declaration_byte))?;
         }
         let val = match &b.kind {
             BindingKind::Let => eval(&b.value, &env)?,
+            BindingKind::Mass => unreachable!("mass evaluated above"),
             BindingKind::Parameter { kind, range, label } => {
                 let default = typed(&b.value, &env, *kind)?;
                 let bounded = range.is_some();
@@ -207,7 +478,10 @@ fn bindings<'a>(
             return Err(Error::model(format!("unknown parameter {id}")));
         }
     }
-    Ok((env, parameters, special))
+    if guards.peek().is_some() {
+        return Err(Error::model("invalid scalar guard scope"));
+    }
+    Ok((env, parameters, special, checks))
 }
 // Linear tools are stored with positive height. Only start/end follow
 // the original sweep direction. Top/bottom select world ±Z faces.
@@ -412,6 +686,7 @@ fn eval_face_target<'a>(
             sketch_supports,
             svg_files,
             formulas,
+            false,
         )?;
         return Ok(FaceTarget::Named {
             feature: face.feature.clone(),
@@ -693,6 +968,7 @@ fn resolve_named_side_keys<'a>(
     sketch_supports: &BTreeMap<String, Section>,
     svg_files: &BTreeMap<String, String>,
     formulas: &Formulas<'a>,
+    strict_color: bool,
 ) -> Result<Vec<String>> {
     let f = first
         .into_iter()
@@ -725,7 +1001,9 @@ fn resolve_named_side_keys<'a>(
             "expected original extruded or revolved profile",
         ));
     }
-    let (profile, member): (&str, &str) = if query.starts_with("edge.") || query.starts_with("seg.")
+    let (profile, member): (&str, &str) = if (query.starts_with("edge.")
+        || query.starts_with("seg."))
+        && (!strict_color || query.matches('.').count() == 1)
     {
         let wants_edge = query.starts_with("edge.");
         let matches_kind = |p: &Profile| {
@@ -735,6 +1013,18 @@ fn resolve_named_side_keys<'a>(
                 matches!(p, Profile::Path(_, _, None))
             }
         };
+        if strict_color
+            && sketch
+                .profiles
+                .iter()
+                .filter(|(_, p)| matches_kind(p))
+                .count()
+                != 1
+        {
+            return Err(Error::model(
+                "ambiguous or missing indexed color source profile",
+            ));
+        }
         let primary_matches = sketch
             .profiles
             .iter()
@@ -804,6 +1094,7 @@ fn resolve_face_group<'a>(
                 sketch_supports,
                 svg_files,
                 formulas,
+                false,
             )?;
             for key in keys {
                 if out.len() >= 256 {
@@ -1090,6 +1381,8 @@ fn history<'a, 'c>(
     let mut following = vec![];
     let mut op_spans = vec![];
     let mut edge_bindings: BTreeMap<String, Vec<EdgeSet<[f64; 3]>>> = BTreeMap::new();
+    let ordered_scope = part.has_ordered_declarations();
+    let imported_alias = |id: &str| ordered_scope && part.imports.iter().any(|i| i.alias == id);
     let len = |v: &Option<Expr>, env: &Env| {
         v.as_ref()
             .map(|e| length(e, env))
@@ -2387,7 +2680,13 @@ fn history<'a, 'c>(
                         },
                     });
                 }
+                Statement::Mass(expr) => {
+                    env.mass_g = Some(declared_mass(expr, env)?);
+                }
                 Statement::Parameter(b) => {
+                    if imported_alias(&b.name) {
+                        return Err(Error::model(format!("duplicate binding {}", b.name)).with_byte(b.value.span.start));
+                    }
                     if parameters.iter().any(|p| p.name == b.name) {
                         return Err(Error::model(format!("duplicate parameter {}", b.name)));
                     }
@@ -2397,8 +2696,8 @@ fn history<'a, 'c>(
                     );
                 }
                 Statement::Let(id, expr) => {
-                    if edge_bindings.contains_key(id) {
-                        return Err(Error::model(format!("duplicate binding {id}")));
+                    if edge_bindings.contains_key(id) || imported_alias(id) || (collection_selection(expr, env) && part.imports.iter().any(|import| &import.alias == id)) {
+                        return Err(Error::model(format!("duplicate binding {id}")).with_byte(expr.span.start));
                     }
                     if !bind_special(id, expr, env, &mut special)? {
                         env.insert(id.clone(), eval(expr, env)?);
@@ -2560,7 +2859,7 @@ fn history<'a, 'c>(
                             return Ok(());
                         }
                         (support.feature.clone(), Plane::Xy, 0., true, Some(frame))
-                    } else if needs_topology_support(support, &features) {
+                    } else if support.role == "near" || needs_topology_support(support, &features) {
                         let (key, plane, w, top) = support_position(
                             support,
                             first.as_ref(),
@@ -2632,6 +2931,8 @@ fn history<'a, 'c>(
                     }
                     following.push(Operation::Drill(DrillPattern {
                         witness: witness_pt,
+                        coplanar_witness: witness.is_some()
+                            && matches!(support.role.as_str(), "near" | "floor"),
                         name: name.clone(),
                         support: key,
                         plane,
@@ -3627,6 +3928,7 @@ fn history<'a, 'c>(
                                     &sketch_supports,
                                     &svg_files,
                                     &special.formulas,
+                                    false,
                                 )?;
                                 WrapTarget::Labels {
                                     feature: feature.clone(),
@@ -3851,15 +4153,77 @@ fn history<'a, 'c>(
             op_spans.push(span);
         }
     }
-    for (targets, _) in &part.metadata.targeted_colors {
-        for key in targets {
+    let mut metadata = part.metadata.clone();
+    for (decl_idx, (targets, _)) in part.metadata.targeted_colors.iter().enumerate() {
+        for (target_idx, key) in targets.iter().enumerate() {
             let feature = key.split_once('.').map_or(key.as_str(), |(id, _)| id);
             if !names.contains(feature) && !part.hole.as_ref().is_some_and(|h| h.name == feature) {
-                return Err(Error::model(format!("unknown color target {key}")));
+                return Err(Error::model(format!("unknown color target {key}"))
+                    .with_byte_opt(part.color_side_spans.get(&(decl_idx, target_idx)).copied()));
+            }
+            if let Some((parent, child)) = key
+                .strip_suffix(".sides")
+                .and_then(|path| path.split_once('.'))
+            {
+                let is_direct_child = following.iter().any(|op| {
+                    matches!(op, Operation::Mirror { name, inputs, .. } if name == parent && inputs.iter().any(|input| input == child))
+                });
+                if !is_direct_child {
+                    return Err(Error::model(format!(
+                        "unknown direct mirror child {parent}.{child}"
+                    ))
+                    .with_byte_opt(part.color_side_spans.get(&(decl_idx, target_idx)).copied()));
+                }
+            }
+            if let Some((_, selector)) = key.split_once(".side(") {
+                let query = selector
+                    .trim_end_matches(')')
+                    .replace('[', ".")
+                    .replace(']', "");
+                let labels = resolve_named_side_keys(
+                    feature,
+                    &query,
+                    env,
+                    first.as_ref(),
+                    &following,
+                    &sketches,
+                    &sketch_supports,
+                    &svg_files,
+                    &special.formulas,
+                    true,
+                )
+                .map_err(|error| {
+                    error.with_byte_opt(part.color_side_spans.get(&(decl_idx, target_idx)).copied())
+                })?;
+                metadata
+                    .color_side_labels
+                    .insert((decl_idx, target_idx), labels);
             }
         }
     }
-    let mut metadata = part.metadata.clone();
+    // Preserve local scalar rate declarations as evaluated metadata. Imported
+    // bindings and temporary sketch values stay in their existing scope.
+    let binding_names = part
+        .bindings
+        .iter()
+        .filter_map(|b| matches!(b.kind, BindingKind::Let).then_some(b.name.as_str()))
+        .chain(part.history.iter().filter_map(|statement| match statement {
+            Statement::Let(name, _) => Some(name.as_str()),
+            _ => None,
+        }));
+    for name in binding_names {
+        if let Some(rate) = env
+            .get(name)
+            .and_then(|value| value.angular_speed_deg_per_s())
+        {
+            metadata
+                .angular_speeds_deg_per_s
+                .insert(name.to_owned(), rate);
+        }
+    }
+    if env.mass_g.is_some() {
+        metadata.mass_g = env.mass_g;
+    }
     for (frame_idx, frame) in part.frames.iter().enumerate() {
         let frame_span = part.frame_spans.get(frame_idx).copied();
         let Placement::Track(id) = &frame.definition else {
@@ -4013,7 +4377,7 @@ pub use imports::{
 };
 pub(crate) use imports::{
     compile_at_report_with_cache, compile_at_report_with_cache_options, compile_at_with_cache,
-    compile_component, resolve_sibling_file, validate_sibling_name,
+    compile_component, component_scalars, resolve_sibling_file, validate_sibling_name,
 };
 fn resolve(
     part: &Part,
@@ -4035,7 +4399,15 @@ fn resolve(
         })
         .map(|(k, v)| (k.clone(), *v))
         .collect();
-    let (mut env, mut parameters, special) = bindings(&part.bindings, &early, env)?;
+    let (mut env, mut parameters, special, mut checks) = bindings_with_guards(
+        &part.bindings,
+        &part.scalar_guards,
+        &part.imports,
+        &early,
+        env,
+        enforce_checks,
+        part.has_late_mass(),
+    )?;
     let HistoryResult {
         first,
         first_span,
@@ -4072,10 +4444,10 @@ fn resolve(
     };
     let mut through = None;
     let mut single_bores = BTreeMap::<String, f64>::new();
-    let mut sweep_counts = BTreeMap::<&str, usize>::new();
+    let mut sweep_counts = BTreeMap::<String, usize>::new();
     for op in &following {
         if let Operation::Sweep(s) = op {
-            *sweep_counts.entry(s.feature.as_str()).or_default() += 1;
+            *sweep_counts.entry(s.feature.clone()).or_default() += 1;
         }
     }
     for op in &following {
@@ -4212,6 +4584,7 @@ fn resolve(
                     }
                     following.push(Operation::Drill(DrillPattern {
                         witness: None,
+                        coplanar_witness: false,
                         name: hole.name.clone(),
                         support: key,
                         plane,
@@ -4243,6 +4616,25 @@ fn resolve(
         }
     }
     let hole_name = through.as_ref().map(|h| &h.name);
+    let mut size_bores = single_bores.clone();
+    let mut straight_size_axes = BTreeMap::new();
+    for op in &following {
+        if let Operation::Sweep(s) = op
+            && s.op == Boolean::Cut
+            && sweep_counts.get(s.feature.as_str()) == Some(&1)
+            && let Motion::Tube {
+                points,
+                spline: false,
+                bend: None,
+                bore: None,
+            } = &s.motion
+            && points.len() == 2
+            && let Some(diameter) = single_circle_diameter(&s.section)
+        {
+            size_bores.insert(s.feature.clone(), diameter);
+            straight_size_axes.insert(s.feature.clone(), [points[0], points[1]]);
+        }
+    }
     let mut pmi = Requirements::default();
     let mut datum_spans = Vec::new();
     let mut fit_spans = Vec::new();
@@ -4250,6 +4642,7 @@ fn resolve(
     let mut flatness_spans = Vec::new();
     let mut position_span = None;
     let mut req_names = std::collections::BTreeSet::new();
+    let mut witnessed_sizes = Vec::new();
     for (req_idx, req) in part.requirements.iter().enumerate() {
         let req_span = part.requirement_spans.get(req_idx).copied();
         (|| -> Result<()> {
@@ -4257,6 +4650,10 @@ fn resolve(
                 return Err(Error::model(format!("duplicate requirement {}", req.name)));
             }
             let face = &req.target;
+            if let Some(point) = &req.witness {
+                witnessed_sizes.push((req, xyz(point, &env)?, req_span));
+                return Ok(());
+            }
             let resolve_cap = |kind_label: &str| -> Result<Cap> {
                 match face.role.as_str() {
                     "top" => Ok(Cap::Top),
@@ -4310,7 +4707,7 @@ fn resolve(
                                 .any(|d| d.feature == face.feature && d.internal == internal)
                     };
                     if matches!(face.role.as_str(), "wall" | "walls")
-                        && let Some(&diameter) = single_bores.get(&face.feature)
+                        && let Some(&diameter) = size_bores.get(&face.feature)
                     {
                         if has_dup_size(true) {
                             return Err(Error::model(format!(
@@ -4334,6 +4731,7 @@ fn resolve(
                             name: req.name.clone(),
                             feature: face.feature.clone(),
                             role: face.role.clone(),
+                            witness: None,
                             class: class.clone(),
                             diameter,
                             internal: true,
@@ -4358,6 +4756,7 @@ fn resolve(
                             name: req.name.clone(),
                             feature: face.feature.clone(),
                             role: face.role.clone(),
+                            witness: None,
                             class: class.clone(),
                             diameter,
                             internal: false,
@@ -4394,7 +4793,7 @@ fn resolve(
                                 .any(|d| d.feature == face.feature && d.internal == internal)
                     };
                     if matches!(face.role.as_str(), "wall" | "walls")
-                        && let Some(&diameter) = single_bores.get(&face.feature)
+                        && let Some(&diameter) = size_bores.get(&face.feature)
                     {
                         if has_dup_size(true) {
                             return Err(Error::model(format!(
@@ -4406,6 +4805,7 @@ fn resolve(
                             name: req.name.clone(),
                             feature: face.feature.clone(),
                             role: face.role.clone(),
+                            witness: None,
                             diameter,
                             plus: plus_mm,
                             minus: minus_mm,
@@ -4425,6 +4825,7 @@ fn resolve(
                             name: req.name.clone(),
                             feature: face.feature.clone(),
                             role: face.role.clone(),
+                            witness: None,
                             diameter,
                             plus: plus_mm,
                             minus: minus_mm,
@@ -4533,6 +4934,30 @@ fn resolve(
             };
             err.error.with_byte_opt(span)
         })?;
+    for (&(decl_idx, target_idx), labels) in &model.metadata.color_side_labels {
+        let key = &model.metadata.targeted_colors[decl_idx].0[target_idx];
+        let feature = key.split_once('.').expect("indexed side target").0;
+        for label in labels {
+            model
+                .topology
+                .face(&format!("{feature}.{label}"))
+                .map_err(|message| {
+                    Error::model(message)
+                        .with_byte_opt(part.color_side_spans.get(&(decl_idx, target_idx)).copied())
+                })?;
+        }
+    }
+    for (&(decl_idx, target_idx), &byte) in &part.color_side_spans {
+        let key = &model.metadata.targeted_colors[decl_idx].0[target_idx];
+        if let Some(feature) = key.strip_suffix(".sides").filter(|path| path.contains('.')) {
+            let target = crate::ir::FaceTarget::Named {
+                feature: feature.to_owned(),
+                role: "sides".to_owned(),
+            };
+            crate::step::select::resolve_face_set_for_render(&solid, &target)
+                .map_err(|error| error.with_byte_opt(Some(byte)))?;
+        }
+    }
     let mut build_warnings: Vec<crate::BuildWarning> = model
         .metadata
         .warnings
@@ -4543,6 +4968,30 @@ fn resolve(
             byte: part.warning_spans.get(i).copied(),
         })
         .collect();
+    for (suffix, description) in [
+        (".side(", "indexed side colors"),
+        (".sides", "mirror descendant side colors"),
+    ] {
+        if let Some((_, &byte)) =
+            part.color_side_spans
+                .iter()
+                .find(|((decl_idx, target_idx), _)| {
+                    model.metadata.targeted_colors[*decl_idx].0[*target_idx].contains(suffix)
+                })
+        {
+            build_warnings.push(crate::BuildWarning {
+                message: format!("{description} are retained in the IR and previews; STEP export omits face appearance"),
+                byte: Some(byte),
+            });
+        }
+    }
+    if let Some(byte) = part.procurement_span {
+        build_warnings.push(crate::BuildWarning {
+            message: "procurement intent is retained in the IR and omitted from STEP exports"
+                .into(),
+            byte: Some(byte),
+        });
+    }
     build_warnings.extend(op_warnings.into_iter().map(|(op_idx, message)| {
         let byte = match op_idx {
             Some(i) => op_spans.get(i).copied().flatten(),
@@ -4550,7 +4999,6 @@ fn resolve(
         };
         crate::BuildWarning { message, byte }
     }));
-    let mut checks = Vec::new();
     for (idx, (axis, e)) in part.size_limits.iter().enumerate() {
         let limit = length(e, &env)?;
         let actual = model.measurements().dimensions[*axis];
@@ -4714,6 +5162,17 @@ fn resolve(
         }
     }
     for (fit, &span) in model.pmi.fits.iter().zip(&fit_spans) {
+        if let Some(&axis) = straight_size_axes.get(&fit.feature) {
+            crate::step::select::straight_size_wall_group(
+                &solid,
+                &fit.name,
+                &fit.feature,
+                &fit.role,
+                fit.diameter,
+                axis,
+            )
+            .map_err(|e| e.with_byte_opt(span))?;
+        }
         if !crate::step::has_surviving_cylinder(&solid, &fit.feature, fit.diameter, fit.internal) {
             return Err(Error::model(format!(
                 "{}: no surviving cylindrical face for {}.{}",
@@ -4723,6 +5182,17 @@ fn resolve(
         }
     }
     for (dev, &span) in model.pmi.size_deviations.iter().zip(&dev_spans) {
+        if let Some(&axis) = straight_size_axes.get(&dev.feature) {
+            crate::step::select::straight_size_wall_group(
+                &solid,
+                &dev.name,
+                &dev.feature,
+                &dev.role,
+                dev.diameter,
+                axis,
+            )
+            .map_err(|e| e.with_byte_opt(span))?;
+        }
         if !crate::step::has_surviving_cylinder(&solid, &dev.feature, dev.diameter, dev.internal) {
             return Err(Error::model(format!(
                 "{}: no surviving cylindrical face for {}.{}",
@@ -4730,6 +5200,63 @@ fn resolve(
             ))
             .with_byte_opt(span));
         }
+    }
+    let mut seen_size_faces = BTreeSet::new();
+    if !witnessed_sizes.is_empty() {
+        for (feature, diameter, internal) in model
+            .pmi
+            .fits
+            .iter()
+            .map(|f| (f.feature.as_str(), f.diameter, f.internal))
+            .chain(
+                model
+                    .pmi
+                    .size_deviations
+                    .iter()
+                    .map(|d| (d.feature.as_str(), d.diameter, d.internal)),
+            )
+        {
+            seen_size_faces.extend(crate::step::select::size_cylinder_faces(
+                &solid, feature, diameter, internal,
+            ));
+        }
+    }
+    for (req, point, span) in witnessed_sizes {
+        (|| -> Result<()> {
+            let feature = &req.target.feature;
+            let role = &req.target.role;
+            let (id, diameter, internal) = crate::step::select::size_witness(&solid, &req.name, feature, role, point)?;
+            if !seen_size_faces.insert(id) {
+                return Err(Error::model(format!("{}: duplicate size fit on {}.{}", req.name, feature, role)));
+            }
+            match &req.kind {
+                RequirementKind::Fit(class) => {
+                    let Some(hole_class) = parse_iso286_fit(class) else {
+                        return Err(Error::model(format!("{}: unsupported ISO 286 fit class {class:?}", req.name)));
+                    };
+                    if hole_class != internal {
+                        return Err(Error::model(format!("{}: fit class {class:?} has wrong case for selected cylindrical face", req.name)));
+                    }
+                    model.pmi.fits.push(SizeFit {
+                        name: req.name.clone(), feature: feature.clone(), role: role.clone(), witness: Some(point),
+                        class: class.clone(), diameter, internal,
+                    });
+                }
+                RequirementKind::PlusMinus { plus, minus } => {
+                    let plus = length(plus, &env)?;
+                    let minus = length(minus, &env)?;
+                    if !plus.is_finite() || !minus.is_finite() || plus < 0. || minus < 0. || plus + minus <= 0. {
+                        return Err(Error::model(format!("{}: plus/minus size tolerance requires non-negative plus and minus with positive band", req.name)));
+                    }
+                    model.pmi.size_deviations.push(SizeDeviation {
+                        name: req.name.clone(), feature: feature.clone(), role: role.clone(), witness: Some(point),
+                        diameter, internal, plus, minus,
+                    });
+                }
+                _ => return Err(Error::model("unsupported size witness requirement")),
+            }
+            Ok(())
+        })().map_err(|e| e.with_byte_opt(span))?;
     }
     for (flat, &span) in model.pmi.flatness.iter().zip(&flatness_spans) {
         let role = match flat.cap {

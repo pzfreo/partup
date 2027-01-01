@@ -22,7 +22,11 @@ impl Reader<'_> {
                         "xy" => crate::ir::Plane::Xy,
                         "yz" if !placed => crate::ir::Plane::Yz,
                         "xz" if !placed => crate::ir::Plane::Xz,
-                        _ => return Err(self.error("unsupported slab plane")),
+                        _ => {
+                            return Err(self
+                                .error("unsupported slab plane")
+                                .with_unsupported_body());
+                        }
                     });
                 }
                 "round" if radius.is_none() => radius = Some(self.expr()?),
@@ -266,15 +270,15 @@ impl Reader<'_> {
         for k in [",", "d", ":"] {
             r.expect(k)?;
         }
-        if ball {
+        let uniform_size = if ball {
             r.skip();
             sizes.push(if r.rest.starts_with('[') {
                 Vec::from(*r.triple()?)
             } else {
                 vec![r.expr()?]
             });
-        } else {
-            r.expect("[")?;
+            true
+        } else if r.take("[") {
             loop {
                 r.skip();
                 sizes.push(if r.rest.starts_with('[') {
@@ -287,7 +291,11 @@ impl Reader<'_> {
                 }
             }
             r.expect("]")?;
-        }
+            sizes.len() == 1 && sizes[0].len() == 3
+        } else {
+            sizes.push(vec![r.expr()?]);
+            true
+        };
         let turn = if ball && raised && r.take(",") {
             r.expect("turn")?;
             r.expect(":")?;
@@ -310,6 +318,7 @@ impl Reader<'_> {
         Ok(SculptItem::Shape(Box::new(Brush {
             centers,
             sizes,
+            uniform_size,
             turn,
             by,
             blend,

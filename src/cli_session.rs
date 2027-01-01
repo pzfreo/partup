@@ -4279,7 +4279,7 @@ fn collect_transform_imports(tr: &partup::ast::Transform, out: &mut BTreeSet<(St
     use partup::ast::Transform;
     match tr {
         Transform::Spread { field, .. } => collect_profile_imports(field, out),
-        Transform::Choice(items, _) => {
+        Transform::Choice(items, _) | Transform::LiteralChoice(items, _) => {
             for item in items {
                 collect_transform_imports(item, out);
             }
@@ -4332,7 +4332,11 @@ fn collect_expr_imports(expr: &partup::ast::Expr, out: &mut BTreeSet<(String, bo
                 collect_expr_imports(e, out);
             }
         }
-        ExprKind::Negate(inner) => collect_expr_imports(inner, out),
+        ExprKind::IndexComponent(_, index, axis) => {
+            collect_expr_imports(index, out);
+            collect_expr_imports(axis, out);
+        }
+        ExprKind::Negate(inner) | ExprKind::Index(_, inner) => collect_expr_imports(inner, out),
         ExprKind::Binary(a, _, b) => {
             collect_expr_imports(a, out);
             collect_expr_imports(b, out);
@@ -4417,6 +4421,7 @@ pub(crate) fn collect_part_ast_names(
                 }
             }
             Statement::Drill { at, .. } => collect_transform_imports(at, names),
+            Statement::Mass(expr) => collect_expr_imports(expr, names),
             _ => {}
         }
     }

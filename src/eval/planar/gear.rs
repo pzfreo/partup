@@ -1,5 +1,6 @@
 //! Conceptual full-depth external spur and transverse bevel gear profile generator.
 use super::*;
+use crate::LanguageVersion;
 
 // Conceptual full-depth external spur / bevel gear section. Polygonal tooth
 // outline with 4-segment chordal involute flanks, straight tip and root chords,
@@ -9,7 +10,9 @@ use super::*;
 // half-angle in [0, pi/2)).
 const INVOLUTE_STEPS: usize = 4;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn gear(
+    version: LanguageVersion,
     n: usize,
     m: f64,
     backlash: f64,
@@ -41,13 +44,20 @@ pub(super) fn gear(
     } else {
         2.
     };
+    // Partdown 3 publisher spur polygons extend below the manufacturing rack
+    // undercut limit. Their finite tip and root-gap geometry is checked below.
+    // Keep the existing Partdown 2 and inferred bevel constraints.
+    let enforce_rack_limit = version == LanguageVersion::V2 || cone != 0.;
     if !(3..=128).contains(&n)
-        || virtual_teeth * pressure.sin().powi(2) < undercut_rhs
+        || (enforce_rack_limit && virtual_teeth * pressure.sin().powi(2) < undercut_rhs)
         || backlash < 0.
     {
-        return Err(Error::model(
-            "expected teeth above the rack undercut limit, at most 128, and nonnegative backlash",
-        ));
+        let message = if enforce_rack_limit {
+            "expected teeth above the rack undercut limit, at most 128, and nonnegative backlash"
+        } else {
+            "expected 3 to 128 teeth and nonnegative backlash"
+        };
+        return Err(Error::model(message));
     }
     let pitch = m * n as f64 / 2.;
     let base = pitch * pressure.cos();
@@ -206,7 +216,17 @@ mod gear_tests {
         // A tooth loses the backlash distance at the pitch circle.
         // The same angular reduction applies at the outside circle.
         let tips = |gap| {
-            let shape = gear(24, 1.5, gap, 20_f64.to_radians(), 0.1, 0., 0.).unwrap();
+            let shape = gear(
+                LanguageVersion::V2,
+                24,
+                1.5,
+                gap,
+                20_f64.to_radians(),
+                0.1,
+                0.,
+                0.,
+            )
+            .unwrap();
             tip_chords(&shape, 18.)
                 .into_iter()
                 .map(|(a, b)| {
@@ -233,14 +253,14 @@ mod gear_tests {
         let phase = 7_f64.to_radians();
         for n in [12, 17] {
             assert!(
-                gear(n, 2., 0., angle, phase, 0., 0.)
+                gear(LanguageVersion::V2, n, 2., 0., angle, phase, 0., 0.)
                     .unwrap_err()
                     .message()
                     .contains("undercut")
             );
         }
         for n in [18, 32] {
-            let shape = gear(n, 2., 0., angle, phase, 0., 0.).unwrap();
+            let shape = gear(LanguageVersion::V2, n, 2., 0., angle, phase, 0., 0.).unwrap();
             // With module 2 the pitch radius equals the tooth count.
             // Each tip chord joins two points one module outside this circle.
             let mut tips = vec![];
@@ -261,7 +281,17 @@ mod gear_tests {
     #[test]
     fn polygonal_segment_count_matches_base_circle_regime() {
         // 18 teeth at 20° has root < base (radial relief lines -> 12 edges/tooth).
-        let undercut_free = gear(18, 1.0, 0.0, 20_f64.to_radians(), 0.0, 0.0, 0.0).unwrap();
+        let undercut_free = gear(
+            LanguageVersion::V2,
+            18,
+            1.0,
+            0.0,
+            20_f64.to_radians(),
+            0.0,
+            0.0,
+            0.0,
+        )
+        .unwrap();
         assert_eq!(undercut_free.loops[0].segs.len(), 18 * 12);
         assert!(
             undercut_free.loops[0]
@@ -271,7 +301,17 @@ mod gear_tests {
         );
 
         // 60 teeth at 20° has root > base (no radial relief lines -> 10 edges/tooth).
-        let high_teeth = gear(60, 1.0, 0.0, 20_f64.to_radians(), 0.0, 0.0, 0.0).unwrap();
+        let high_teeth = gear(
+            LanguageVersion::V2,
+            60,
+            1.0,
+            0.0,
+            20_f64.to_radians(),
+            0.0,
+            0.0,
+            0.0,
+        )
+        .unwrap();
         assert_eq!(high_teeth.loops[0].segs.len(), 60 * 10);
         assert!(
             high_teeth.loops[0]
@@ -287,7 +327,7 @@ mod gear_tests {
         // 12-tooth pinion with x = +0.5 avoids undercut and shifts tip/root by +0.5*m.
         let m = 2.0;
         let x = 0.5;
-        let pinion = gear(12, m, 0.0, pa, 0.0, x, 0.0).unwrap();
+        let pinion = gear(LanguageVersion::V2, 12, m, 0.0, pa, 0.0, x, 0.0).unwrap();
         let max_r = pinion.loops[0]
             .segs
             .iter()
@@ -302,7 +342,7 @@ mod gear_tests {
         assert!((min_r - (12.0 - (1.25 - x) * m)).abs() < 1e-12);
 
         // Negative shift x = -0.5 shifts tip and root inward by 0.5*m.
-        let neg = gear(30, m, 0.0, pa, 0.0, -0.5, 0.0).unwrap();
+        let neg = gear(LanguageVersion::V2, 30, m, 0.0, pa, 0.0, -0.5, 0.0).unwrap();
         let neg_max = neg.loops[0]
             .segs
             .iter()
@@ -317,18 +357,18 @@ mod gear_tests {
         assert!((neg_min - (30.0 - 1.75 * m)).abs() < 1e-12);
 
         // Extreme positive shift (pointed tip) and extreme negative shift (non-positive root / tip <= base) fail.
-        assert!(gear(18, 1.0, 0.0, pa, 0.0, 3.0, 0.0).is_err());
-        assert!(gear(18, 1.0, 0.0, pa, 0.0, -10.0, 0.0).is_err());
-        assert!(gear(20, 2.0, 0.0, pa, 0.0, -2.0, 0.0).is_err());
-        assert!(gear(20, 2.0, 0.0, pa, 0.0, f64::NAN, 0.0).is_err());
+        assert!(gear(LanguageVersion::V2, 18, 1.0, 0.0, pa, 0.0, 3.0, 0.0).is_err());
+        assert!(gear(LanguageVersion::V2, 18, 1.0, 0.0, pa, 0.0, -10.0, 0.0).is_err());
+        assert!(gear(LanguageVersion::V2, 20, 2.0, 0.0, pa, 0.0, -2.0, 0.0).is_err());
+        assert!(gear(LanguageVersion::V2, 20, 2.0, 0.0, pa, 0.0, f64::NAN, 0.0).is_err());
     }
 
     #[test]
     fn bevel_cone_scales_transverse_tooth_height_and_preserves_similarity() {
         let pa = 20_f64.to_radians();
         let cone = 45_f64.to_radians();
-        let big = gear(24, 2.5, 0.15, pa, 0.0, 0.0, cone).unwrap();
-        let small = gear(24, 1.5, 0.09, pa, 0.0, 0.0, cone).unwrap();
+        let big = gear(LanguageVersion::V2, 24, 2.5, 0.15, pa, 0.0, 0.0, cone).unwrap();
+        let small = gear(LanguageVersion::V2, 24, 1.5, 0.09, pa, 0.0, 0.0, cone).unwrap();
         // Same topology (exact vertex/edge count) and exact 0.6x uniform similarity scaling for lofting.
         assert_eq!(big.loops[0].segs.len(), small.loops[0].segs.len());
         for (sb, ss) in big.loops[0].segs.iter().zip(&small.loops[0].segs) {
@@ -351,9 +391,21 @@ mod gear_tests {
         assert!((min_r - (30.0 - 1.25 * 2.5 * cone.cos())).abs() < 1e-12);
 
         // Invalid cone angles rejected cleanly.
-        assert!(gear(24, 2.0, 0.0, pa, 0.0, 0.0, -0.1).is_err());
-        assert!(gear(24, 2.0, 0.0, pa, 0.0, 0.0, PI / 2.).is_err());
-        assert!(gear(24, 2.0, 0.0, pa, 0.0, 0.0, 100_f64.to_radians()).is_err());
+        assert!(gear(LanguageVersion::V2, 24, 2.0, 0.0, pa, 0.0, 0.0, -0.1).is_err());
+        assert!(gear(LanguageVersion::V2, 24, 2.0, 0.0, pa, 0.0, 0.0, PI / 2.).is_err());
+        assert!(
+            gear(
+                LanguageVersion::V2,
+                24,
+                2.0,
+                0.0,
+                pa,
+                0.0,
+                0.0,
+                100_f64.to_radians()
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -366,8 +418,8 @@ mod gear_tests {
         // Case 1: `base - root` straddles `tol::LINEAR` across m_big = 2.0 (3e-7) vs m_small = 0.5 (7.5e-8),
         // with dimensionless relief_ratio = 1.5e-7 <= 1e-6 -> both emit identical 10 edges/tooth and 0.25x scaling.
         let shift_below = 1.25 - (base_drop + 1.5e-7) / cone.cos();
-        let big_no = gear(n, 2.0, 0.0, pa, 0.0, shift_below, cone).unwrap();
-        let small_no = gear(n, 0.5, 0.0, pa, 0.0, shift_below, cone).unwrap();
+        let big_no = gear(LanguageVersion::V2, n, 2.0, 0.0, pa, 0.0, shift_below, cone).unwrap();
+        let small_no = gear(LanguageVersion::V2, n, 0.5, 0.0, pa, 0.0, shift_below, cone).unwrap();
         assert_eq!(big_no.loops[0].segs.len(), n * 10);
         assert_eq!(small_no.loops[0].segs.len(), n * 10);
         for (sb, ss) in big_no.loops[0].segs.iter().zip(&small_no.loops[0].segs) {
@@ -377,13 +429,25 @@ mod gear_tests {
         // Case 2: dimensionless relief_ratio = 2e-6 > 1e-6 -> both m_big = 2.0 and m_small = 0.5
         // emit identical 12 edges/tooth and exact 0.25x scaling, while a micro-module fails cleanly.
         let shift_above = 1.25 - (base_drop + 2e-6) / cone.cos();
-        let big_yes = gear(n, 2.0, 0.0, pa, 0.0, shift_above, cone).unwrap();
-        let small_yes = gear(n, 0.5, 0.0, pa, 0.0, shift_above, cone).unwrap();
+        let big_yes = gear(LanguageVersion::V2, n, 2.0, 0.0, pa, 0.0, shift_above, cone).unwrap();
+        let small_yes = gear(LanguageVersion::V2, n, 0.5, 0.0, pa, 0.0, shift_above, cone).unwrap();
         assert_eq!(big_yes.loops[0].segs.len(), n * 12);
         assert_eq!(small_yes.loops[0].segs.len(), n * 12);
         for (sb, ss) in big_yes.loops[0].segs.iter().zip(&small_yes.loops[0].segs) {
             assert!((sb.geom.start() * 0.25).dist(ss.geom.start()) < 1e-12);
         }
-        assert!(gear(n, 0.01, 0.0, pa, 0.0, shift_above, cone).is_err());
+        assert!(
+            gear(
+                LanguageVersion::V2,
+                n,
+                0.01,
+                0.0,
+                pa,
+                0.0,
+                shift_above,
+                cone
+            )
+            .is_err()
+        );
     }
 }

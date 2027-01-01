@@ -109,9 +109,7 @@ impl Reader<'_> {
                             let mut n = self.positive()?;
                             if self.take_unit("mm") {
                                 // already in mm
-                            } else if self.version == crate::LanguageVersion::V3
-                                && self.take_unit("inch")
-                            {
+                            } else if self.take_inch_unit() {
                                 n *= 25.4;
                                 if !n.is_finite() {
                                     return Err(self.error("inch length overflow"));
@@ -204,12 +202,39 @@ impl Reader<'_> {
         }
         Ok(route)
     }
+    /// Literal mass remains available directly in parsed metadata. Calculated
+    /// mass is retained as a source-ordered expression for evaluation.
+    pub(super) fn mass_expression(&mut self, metadata: &mut Metadata) -> Result<Option<Expr>> {
+        self.mass_units = true;
+        let result = self.expr();
+        self.mass_units = false;
+        let value = result?;
+        let grams = match value.kind {
+            ExprKind::Quantity(n, Unit::Gram) => n,
+            ExprKind::Quantity(n, Unit::Kilogram) => n * 1000.,
+            ExprKind::Number(_) | ExprKind::Quantity(_, _) => {
+                return Err(self.error_at(value.span.start, "expected mass in g or kg"));
+            }
+            _ => return Ok(Some(value)),
+        };
+        if grams <= 0. {
+            return Err(self.error_at(value.span.start, "expected positive value"));
+        }
+        if !grams.is_finite() {
+            return Err(self.error_at(value.span.start, "mass overflow"));
+        }
+        self.set(&mut metadata.mass_g, grams)?;
+        Ok(None)
+    }
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn metadata(
         &mut self,
         m: &mut Metadata,
         points: &mut std::collections::BTreeMap<(usize, usize), [Expr; 3]>,
+        color_side_spans: &mut std::collections::BTreeMap<(usize, usize), usize>,
         com: &mut Option<Box<[Expr; 3]>>,
         warning_spans: &mut Vec<usize>,
+        procurement_span: &mut Option<usize>,
         stmt_start: usize,
     ) -> Result<bool> {
         if self.take("material") {
@@ -224,29 +249,56 @@ impl Reader<'_> {
         } else if self.take("com") {
             let values = self.triple()?;
             self.set(com, values)?;
-        } else if self.take("mass") {
-            let n = self.positive()?;
-            let g = if self.take("kg") {
-                n * 1000.
-            } else {
-                self.expect("g")?;
-                n
-            };
-            if !g.is_finite() {
-                return Err(self.error("mass overflow"));
-            }
-            self.set(&mut m.mass_g, g)?;
         } else if self.take("color") {
             self.skip();
             let mut targets = Vec::new();
             if !self.rest.starts_with('"') {
                 loop {
+                    self.skip();
+                    let target_start = self.byte_offset();
                     let mut key = self.ident()?.to_owned();
                     if self.take(".") {
                         key.push('.');
                         let role = self.ident()?;
                         key.push_str(role);
-                        if role == "near" && self.take("(") {
+                        if self.take(".") {
+                            self.expect("sides")?;
+                            key.push_str(".sides");
+                            color_side_spans
+                                .insert((m.targeted_colors.len(), targets.len()), target_start);
+                        } else if role == "side" && self.take("(") {
+                            let first = self.ident()?;
+                            key.push('(');
+                            key.push_str(first);
+                            let member = if self.take(".") {
+                                let member = self.ident()?;
+                                key.push('.');
+                                key.push_str(member);
+                                member
+                            } else {
+                                first
+                            };
+                            if !matches!(member, "edge" | "seg") {
+                                return Err(
+                                    self.error("expected indexed polygon edge or path segment")
+                                );
+                            }
+                            self.expect("[")?;
+                            self.skip();
+                            let digits = self.rest.bytes().take_while(u8::is_ascii_digit).count();
+                            let (literal, rest) = self.rest.split_at(digits);
+                            let index = literal
+                                .parse::<usize>()
+                                .ok()
+                                .filter(|&n| n <= 1023)
+                                .ok_or_else(|| self.error("invalid side index"))?;
+                            self.rest = rest;
+                            self.expect("]")?;
+                            self.expect(")")?;
+                            key.push_str(&format!("[{index}])"));
+                            color_side_spans
+                                .insert((m.targeted_colors.len(), targets.len()), target_start);
+                        } else if role == "near" && self.take("(") {
                             let point = self.triple()?;
                             self.expect(")")?;
                             points.insert((m.targeted_colors.len(), targets.len()), *point);
@@ -274,20 +326,42 @@ impl Reader<'_> {
             m.warnings.push(value);
             warning_spans.push(stmt_start);
         } else if self.take("bought") {
-            if m.bought || !m.routes.is_empty() {
-                return Err(self.error("conflicting procurement declarations"));
+            let v3 = self.version == crate::LanguageVersion::V3;
+            if m.bought
+                || m.alternative_bought
+                || (!m.routes.is_empty() && (!v3 || m.routes.len() != 1))
+            {
+                return Err(self.error_at(stmt_start, "conflicting procurement declarations"));
             }
             m.bought = true;
+            m.bought_stock = !m.routes.is_empty();
+            self.skip();
+            if v3 && self.rest.starts_with('"') {
+                if m.bought_stock {
+                    return Err(self.error("procurement note on bought stock is unsupported"));
+                }
+                m.procurement_note = Some(self.string()?);
+            }
+            *procurement_span = Some(stmt_start);
         } else {
             let alternative = self.take("or");
             if !alternative && !self.take("made") {
                 return Ok(false);
             }
+            if !alternative && self.version == crate::LanguageVersion::V3 && self.take("bought") {
+                if m.bought || m.alternative_bought || !m.routes.is_empty() {
+                    return Err(self.error_at(stmt_start, "conflicting procurement declarations"));
+                }
+                m.bought = true;
+                *procurement_span = Some(stmt_start);
+                return Ok(true);
+            }
             if alternative && self.take("bought") {
                 if m.bought || m.alternative_bought || m.routes.is_empty() {
-                    return Err(self.error("invalid procurement alternative"));
+                    return Err(self.error_at(stmt_start, "invalid procurement alternative"));
                 }
                 m.alternative_bought = true;
+                *procurement_span = Some(stmt_start);
                 return Ok(true);
             }
             if alternative {
@@ -313,6 +387,14 @@ impl Reader<'_> {
         self.expect("]")?;
         Ok(entries)
     }
+    pub(super) fn unindexed_triple(&mut self) -> Result<Box<[Expr; 3]>> {
+        let point = self.triple()?;
+        self.skip();
+        if self.rest.starts_with('[') {
+            return Err(self.error("expected unindexed triple"));
+        }
+        Ok(point)
+    }
     pub(super) fn triple(&mut self) -> Result<Box<[Expr; 3]>> {
         self.skip();
         if !self.rest.starts_with('[') {
@@ -331,6 +413,21 @@ impl Reader<'_> {
     pub(crate) fn explicit_place(&mut self) -> Result<Placement> {
         self.expect(":")?;
         let origin = self.triple()?;
+        self.skip();
+        if self.rest.starts_with(')') {
+            let span = self.offset()..self.offset();
+            let direction = |xyz: [f64; 3]| {
+                Box::new(xyz.map(|component| Expr {
+                    span: span.clone(),
+                    kind: ExprKind::Number(component),
+                }))
+            };
+            return Ok(Placement::Explicit {
+                origin,
+                z: direction([0., 0., 1.]),
+                x: Some(direction([1., 0., 0.])),
+            });
+        }
         for token in [",", "z", ":"] {
             self.expect(token)?;
         }

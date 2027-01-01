@@ -7,7 +7,7 @@ use super::{
     Relationship, Relationships, Use, apply_mirror_and_sets, arr, bounded_driver_axes,
     canonical_overrides_key, check_clearance, closure, endpoint_component,
     finalize_prototypes_and_instances, format_collisions_detail, format_sweep_spec,
-    lookup_pose_overrides, mech_audit, overlap_box, parse, pick_next_placement,
+    implicit_root_candidate, lookup_pose_overrides, mech_audit, overlap_box, pick_next_placement,
     push_unique_collisions, resolve_clearance_leaves, split_overrides, v,
 };
 use crate::ast::{BindingKind, Part, PartRef, Profile, Statement};
@@ -438,7 +438,9 @@ fn transform_has_import(tr: &crate::ast::Transform) -> bool {
     use crate::ast::Transform;
     match tr {
         Transform::Spread { field, .. } => profile_has_import(field),
-        Transform::Choice(list, _) => list.iter().any(transform_has_import),
+        Transform::Choice(list, _) | Transform::LiteralChoice(list, _) => {
+            list.iter().any(transform_has_import)
+        }
         Transform::Mirrored(inner, _) => transform_has_import(inner),
         _ => false,
     }
@@ -463,7 +465,8 @@ fn expr_has_import(expr: &crate::ast::Expr) -> bool {
         ExprKind::Formula(_, p) => profile_has_import(p),
         ExprKind::Pattern(tr) => transform_has_import(tr),
         ExprKind::Function(_, inner) => expr_has_import(inner),
-        ExprKind::Negate(inner) => expr_has_import(inner),
+        ExprKind::IndexComponent(_, index, axis) => expr_has_import(index) || expr_has_import(axis),
+        ExprKind::Negate(inner) | ExprKind::Index(_, inner) => expr_has_import(inner),
         ExprKind::List(items) | ExprKind::Call(_, items) => items.iter().any(expr_has_import),
         ExprKind::Select(items, idx) => items.iter().any(expr_has_import) || expr_has_import(idx),
         ExprKind::Binary(a, _, b) => expr_has_import(a) || expr_has_import(b),
@@ -576,7 +579,7 @@ fn base_component_id(id: &str) -> &str {
     id.split('[').next().unwrap_or(id)
 }
 
-fn match_override<'a>(
+pub(super) fn match_override<'a>(
     u: &Use,
     overrides: &'a BTreeMap<String, ComponentOverride>,
     used: &mut BTreeSet<String>,
@@ -644,8 +647,14 @@ pub fn inspect_assembly_contract(
     for key in component_overrides.keys() {
         validate_override_key(key)?;
     }
-    let plan = parse(source, &numeric_overrides(overrides)).map_err(|e| e.resolve_byte(source))?;
     let (root, _) = resolve_root_and_stack(path)?;
+    let plan = super::parse_with_components(
+        source,
+        &numeric_overrides(overrides),
+        Some(&root),
+        component_overrides,
+    )
+    .map_err(|e| e.resolve_byte(source))?;
     let req_frames = collect_required_frames_per_component(&plan);
 
     let mut joints = Vec::with_capacity(plan.joints.len());
@@ -782,7 +791,12 @@ pub fn inspect_assembly_contract(
                 overridden = is_ov;
                 source_hash = Some(fnv64_hex(text.as_bytes()));
                 if u.nested {
-                    match parse(&text, &u.params) {
+                    match super::parse_with_components(
+                        &text,
+                        &u.params,
+                        Some(&root),
+                        &BTreeMap::new(),
+                    ) {
                         Ok(sub) => {
                             for p in sub.parameters {
                                 published_parameters.push(ContractParameter {
@@ -1006,7 +1020,9 @@ impl CachedLoader<'_> {
         };
 
         let (instance, nested_proto, reused_from_cache, has_external_deps) = if u.nested {
-            let sub = parse(&text, &u.params).map_err(|e| e.in_file(&u.file, &text))?;
+            let sub =
+                super::parse_with_components(&text, &u.params, Some(self.root), &BTreeMap::new())
+                    .map_err(|e| e.in_file(&u.file, &text))?;
             let prev_top = self.top_level;
             self.top_level = false;
             let solved = self
@@ -1296,7 +1312,13 @@ fn integrate_assembly_inner(
     cache: &mut ComponentCache,
     asm_options: &AssemblyOptions,
 ) -> Result<AssemblyIntegrationReport> {
-    let plan = parse(source, &numeric_overrides(overrides))?;
+    let (root, stack) = resolve_root_and_stack(path)?;
+    let plan = super::parse_with_components(
+        source,
+        &numeric_overrides(overrides),
+        Some(&root),
+        component_overrides,
+    )?;
     let active_overrides = lookup_pose_overrides(&plan.poses, asm_options.pose.as_deref())?;
     let version = plan.version;
     let parameters = plan.parameters.clone();
@@ -1320,7 +1342,6 @@ fn integrate_assembly_inner(
         })
         .collect();
 
-    let (root, stack) = resolve_root_and_stack(path)?;
     let mut loader = CachedLoader {
         root: &root,
         stack,
@@ -1382,10 +1403,7 @@ fn integrate_assembly_inner(
         }
     }
 
-    let has_world_anchor = remaining_joints
-        .iter()
-        .any(|j| endpoint_component(&j.parent).is_none());
-    let mut grounded = false;
+    let implicit_root = implicit_root_candidate(&pending, &remaining_joints);
     let mut uses_facets = false;
     let mut has_component_pmi = false;
     let mut warnings = Vec::new();
@@ -1398,8 +1416,7 @@ fn integrate_assembly_inner(
             &remaining_joints,
             &known_frames,
             &known_sets,
-            grounded,
-            has_world_anchor,
+            implicit_root.as_deref(),
         )
         .ok_or_else(|| {
             let span = pending.first().and_then(|u| {
@@ -1463,13 +1480,11 @@ fn integrate_assembly_inner(
                     nested,
                 });
                 step_meta.push(loaded);
-                grounded = true;
                 continue;
             }
             if u.copies != 1 {
                 return Err(Error::model("copies require a frame set").with_byte(u.span));
             }
-            grounded = true;
             for fk in loaded.instance.frames.keys() {
                 known_frames.insert(format!("{}.{fk}", u.id));
             }
@@ -1494,7 +1509,6 @@ fn integrate_assembly_inner(
             if u.copies != 1 {
                 return Err(Error::model("copies require a parent joint").with_byte(u.span));
             }
-            grounded = true;
             for fk in loaded.instance.frames.keys() {
                 known_frames.insert(format!("{}.{fk}", u.id));
             }

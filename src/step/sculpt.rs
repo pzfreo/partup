@@ -410,7 +410,7 @@ fn surface(
         }
         simplify::reduce(&points, &mut faces, h);
     }
-    Ok(springrep::mesh::solid(&points, &faces)?)
+    super::sampled_mesh_solid(&points, &faces)
 }
 
 // Evaluate a swept, variable-radius ellipsoid in coordinates scaled by

@@ -520,7 +520,7 @@ fn witnessed_plane(solid: &Brep, key: &str, point: [f64; 3]) -> crate::Result<cr
     let (feature, role) = key
         .rsplit_once('.')
         .ok_or_else(|| Error::model("expected a named face"))?;
-    witnessed_face_plane(solid, feature, Some(role), point)
+    witnessed_face_plane(solid, feature, (role != "near").then_some(role), point)
 }
 
 pub(super) fn direction([x, y, z]: [f64; 3]) -> Option<&'static str> {
@@ -558,24 +558,40 @@ pub(super) fn verify_drill_cap(
         Error::kernel("expected an interior cap witness")
             .with_nearest(crate::inspect::nearest_faces(b, point, Some(feature), 5))
     })?;
-    let alias = matches!(role, "top" | "bottom" | "start" | "end").then_some(if drill.top {
-        "end"
-    } else {
-        "start"
-    });
+    let alias = (!drill.coplanar_witness && matches!(role, "top" | "bottom" | "start" | "end"))
+        .then_some(if drill.top { "end" } else { "start" });
     let face = b.face(selected);
     let Surface::Plane(p) = &face.surface else {
         return Err(Error::kernel("witness is outside the named cap")
             .with_nearest(crate::inspect::nearest_faces(b, point, Some(feature), 5))
             .into());
     };
-    if !face_matches_role(face, p, feature, role, alias) {
+    let matches = |f: &springrep::topo::Face, p: &springrep::geom::Plane| {
+        if role == "near" {
+            f.names.iter().any(|n| n.feature == feature)
+        } else {
+            face_matches_role(f, p, feature, role, alias)
+        }
+    };
+    if !matches(face, p) {
         return Err(Error::kernel("witness is outside the named cap")
             .with_nearest(crate::inspect::nearest_faces(b, point, Some(feature), 5))
             .into());
     }
+    let normal = util::plane_normal(face, p);
     for &center in &drill.centers {
-        if interior(vector(drill.plane.world(center, drill.start))) != Some(selected) {
+        let hit = interior(vector(drill.plane.world(center, drill.start)));
+        let same_plane = drill.coplanar_witness
+            && hit.is_some_and(|id| {
+                let other = b.face(id);
+                let Surface::Plane(q) = &other.surface else {
+                    return false;
+                };
+                matches(other, q)
+                    && (util::plane_normal(other, q) - normal).norm() <= 1e-12
+                    && (q.frame.origin - p.frame.origin).dot(normal).abs() <= LINEAR
+            });
+        if hit != Some(selected) && !same_plane {
             return Err(
                 Error::kernel("drill centre is outside the selected cap fragment")
                     .with_nearest(crate::inspect::nearest_faces(b, point, Some(feature), 5))

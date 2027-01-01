@@ -1277,3 +1277,991 @@ the shell and Python examples when CLI flags or JSON fields change.
 ## Independent draft and placement evidence
 
 See the two version-specific entries at the end of PROVENANCE.md. The V3 hood supports a positive inward draft of existing caps above an XY neutral plane. The V3 DraftCaps operation tilts named vertical start and end caps around an XY neutral plane. See tests/grid_tubes.rs for the signed continuation below the neutral plane. The V2 attachment test in tests/agent_cli.rs verifies the intermediate and restored solids across two STEP imports. The supplied frame describes source coordinates.
+
+## Public corpus setup (January 1, 2027)
+
+The isolated public-corpus worktree froze PartUp 0.2.33 at `81a5281` and
+verified every manifest blob. The external sibling workspace contains the
+exact manifest, bare publisher clones, frozen release executable and
+resumable corpus runners. The baseline and deterministic timing/sample
+probe are complete, with no flaky results. See the external `progress.md`
+for counts, reconciliation, and remaining triage. These implementation
+checks are not language evidence. Verify source revisions and applicable
+licences before adopting any independently derived conformance case.
+
+### Parked sculpt limb group (three independent review rounds)
+
+The public-corpus candidate is parked after both final reviewers identified
+a connected diagonal limb that can fragment under coarse lattice sampling.
+The unmerged changes, original independent controls, executable candidates,
+verification logs, and reviewer findings are retained in the external sibling
+workspace. No candidate compiler change or altered test expectation is retained
+in this worktree. See external `progress.md` for the precise reproduction and
+next scope. Continue the independently evidenced mixed assembly anchoring group.
+
+### Mixed explicit and implicit assembly root grounding (review accepted)
+
+An independently evidenced first declared undriven single instance can be
+implicitly placed at identity alongside otherwise explicitly anchored groups.
+Forward and inverse explicit constraints take precedence. The compiler and
+coordinate integration entry points share this selection; later unrelated uses,
+multiple implicit groups and indexed implicit copy roots keep their diagnostics.
+Original controls cover both language versions, nested and posed assemblies,
+backward placement, invalid roots and STEP round-trip. R121a and the provenance
+entries establish the rule with publisher occurrence transforms. Full external
+implementation and publisher comparisons are retained separately in the sibling
+workspace. Both fresh independent Astra reviewers passed the group. Formatting,
+Clippy and the full locked test suite passed. The publisher comparisons verify
+placements on 57 newly passing assemblies. Six have unchanged full-shape diffs;
+51 retain full-shape differences for later investigation. Keep these separate
+from compiler check passes.
+
+### Direct planar hole witnesses (review accepted)
+
+Original failing tests established direct feature and blind linear floor `near`
+parsing. Their witness selects an entry plane on the current stock; all pattern
+centres must lie on coplanar, same-normal faces owned by the selected feature or
+cut floor. Named directional witnesses keep their existing one-fragment rule.
+Five publisher STEP files contain ten matching product shapes. R107a and
+PROVENANCE record the observed semantics and limits. New original fixtures
+check independent volumes, bboxes, principal face coordinates, STEP readback
+and located invalid-input diagnostics. Both fresh independent Astra reviewers
+passed. All seven newly passing source parts with publisher STEP matches,
+including the appropriate reflected variants, compare unchanged. A separately
+reproduced tangent-hole Boolean topology defect remains in the kernel queue.
+
+### Cylindrical size PMI (public corpus candidate)
+
+Pinned publisher sources and matching AP242 products establish unique cylindrical
+size witnesses and grouped surviving walls of straight circular cuts. Original
+annular, stepped, cross-drill, separated-wall and twin-bore controls verify
+nominal geometry, fit/deviation values and AP242 face association. The candidate
+is retained in the dedicated PMI track worktree for full corpus and independent
+review gates. See R114a and PROVENANCE for evidence and limits.
+
+The final release candidate passed formatting, locked strict Clippy, library and
+PMI integration tests and the complete non-timeout corpus sweep against the
+accepted hole-witness baseline. Thirty direct source parts and one dependent
+assembly newly pass and build, with no pass-to-fail regression or geometry
+telemetry drift. All 38 matched publisher component product variants agree on
+size dimensions and fit/deviation metadata. Full-shape and two wiper trim
+vertex differences are recorded separately in the external PMI track results.
+The isolated candidate passed both fresh independent Astra round-2 reviews.
+The publisher pattern-of-features association for disconnected bore segments is
+now emitted with separate member shape aspects, while connected fragments are
+kept as one feature. Reviewer B independently exercised disconnected segments,
+individual witnesses, mirrored and rotated geometry, both versions, assembly
+use and malformed diagnostics. The connected multi-kernel-face grouping branch
+was inspected but not independently exercised.
+
+### Partdown 3 abbreviated inch literals (independent track)
+
+The 22 exact publisher blobs in the January 1 junction-box source group
+use `in` as an inch length suffix. The matched hinge plate STEP confirms
+the exact 25.4 mm conversion. See the pinned provenance table and
+compatibility notes. Both original controls fail on the base parser.
+`Unit::Inch` now accepts the V3 abbreviation through the shared quantity
+and print-layer paths. The parameter parser distinguishes the range
+keyword using bounded expression lookahead, including adjacent `in in`
+and negative lower bounds. Explicit legacy numeric ranges retain their
+syntax. Untyped arithmetic inference is outside the independently
+evidenced scope. Full implementation validation and reviewer packets are
+maintained in the external isolated inch-track-results directory.
+
+Second review round preserves the legacy range interpretation when an earlier binding is named `in`, and treats attached `in` as a quantity even before a parenthesis. Original controls exercise both cases.
+
+Third-round controls preserve assignment identifiers across whitespace and comments and distinguish viable legacy typed ranges from untyped literal inference and invalid calls on scalar bindings.
+
+Accepted after three independent review rounds: gpt-6.3-astra A1/B1 and A2/B2 blocked legacy grammar edge cases, A3/B3 passed source, provenance, compatibility and independent executable checks. The final 17 newly passing sources all pass strict STEP verification; 21 publisher comparisons cover 16 sources. No corpus status regression or exact telemetry drift. Locked Tier 1 gates passed. Full locked suite remains a shared Tier 2 gate. Incomplete range inputs can report the missing separator at the next declaration.
+
+### Procurement declarations (isolated investigation)
+
+Verified the pinned public source revisions and publisher terms for purchased
+components and purchased stock with fabrication, including separate purchase
+and cut lists. Original rectangular controls are in `tests/procurement.rs`.
+The first test run is pending and no compiler change is made. Evidence and
+verification checkpoints remain in the external procurement track results.
+
+The pre-edit controls reproduced two failures and the prior procurement/invalid
+control passed. The candidate accepts the three evidenced V3 forms, preserves
+primary/alternative fabrication intent and literal notes in IR and part JSON,
+and emits a located STEP omission warning through part/assembly compilation.
+All four original procurement and six existing M4 tests passed. Release,
+strict Clippy, library and corpus verification are pending.
+
+The frozen release candidate passed formatting, strict locked Clippy, all 108
+library tests, and the 10 procurement and M4 controls. The 4,970-row sweep
+against accepted PMI yielded 18 new passes across three repositories, zero
+regressions and zero geometry telemetry drift. All 17 newly passing direct
+parts built with STEP verification, and their structured procurement metadata
+matched the pinned declarations. The newly passing dependent assembly also
+built successfully. No revision-matched publisher STEP pair was established
+for the affected products. Two dependent assemblies remain blocked by other
+diagnostics. Fresh independent review is pending.
+
+The first independent review pair identified an existing renderer assumption
+that the first listed route is primary even for a bought component with only
+alternative fabrication. An independently written failing colour control was
+reproduced before modification. The IR now supplies a shared primary-route
+accessor used by structured JSON and the renderer (including assembly component
+STEP styling). Original controls exercise V2 and V3, purchased components,
+quoted notes, fabricated stock, explicit colour precedence and assembly
+render/STEP colour. The second candidate is undergoing the repeated gates.
+
+The round-two candidate passed formatting, strict locked Clippy, all 108
+library tests, and 19 affected procurement/M4/renderer tests. The repeated
+4,970-row sweep retained 18 gains, with zero regressions and zero geometry
+telemetry drift after reconciling one timing-only timeout against both frozen
+binaries under a separate run. All 18 builds and 17 direct metadata checks
+passed. The pre-existing assembly timeout repeated on both binaries. Fresh
+review packets and checksums are saved in the external round-two results.
+The full locked suite was interrupted when a review slot was required, with
+499 tests passed in 57 completed suites and no failures recorded.
+
+Both fresh round-two independent Astra reviewers (`gpt-6.3-astra`) passed.
+The first round had A PASS and B BLOCK on the primary-route colour fallback;
+that finding is addressed by the independently reproduced control above.
+Round-two reviewer A verified the 17 pinned publisher sources and procurement
+metadata. Reversed acquisition/fabrication order and quoted stock notes remain
+unsupported. Reviewer B independently exercised 20 valid part forms, seven
+transformed assemblies, 13 invalid cases, JSON intent, PNG and AP214 colour,
+and located warnings and AP242 verification. No matched publisher STEP pair
+was established. Accepted executable SHA-256:
+`862e013c3762a58e99b205586d4f81a44e9836a298e03b5e8b080bb9884fc3c1`.
+
+### Partdown 3 conceptual low-tooth spur profile (review pending)
+
+Five exact revision-matched publisher spur gear product variants have all 672
+cap polygon vertices matched to independent standard involute chord and radial
+relief mathematics, including shifted and unshifted profiles below the rack
+manufacturing undercut limit. Partdown 3 zero-cone geometry uses its existing
+nondegenerate polygon checks; Partdown 2 and nonzero-cone rack diagnostics
+retain their original meaning. Original pre-edit failures reproduced and
+verified after change. See provenance and compatibility documentation.
+
+The first fresh independent review found the V3 zero-cone tooth-count
+diagnostic still mentioned rack undercut and a conflicting older compatibility
+paragraph. The new count control first reproduced this error. The V3 spur
+range/backlash diagnostic is now specific to its actual guard and the profile
+notes describe four chords per flank, straight tip/root, optional radial
+relief and unshifted/shifted/bevel rack conditions consistently. The V2 and
+nonzero-cone diagnostics remain unchanged.
+
+Accepted after second independent review round. Fresh exact Astra A1 blocked
+count wording and contradictory documentation, B1 passed. A2 and B2 both
+passed publisher geometry, original tests, compatibility and independent
+geometry/diagnostic controls. Seven new check passes across five repos, six
+strict part builds and one assembly build/readback. Every prior check-pass
+metric is unchanged. Five exact publisher variants match native bounded faces
+and vertices, with two unchanged `partup diff` results and three symmetric
+feature-association flags at zero measured surface deviation. The full
+programme comparison and frozen artifacts remain external.
+
+### Pre-geometry scalar length guard evidence (isolated scalar track)
+
+The exact publisher source and MIT terms establish a declared upper bound on
+an earlier parameter-derived length. Independent substitution gives 20.6 mm
+within a 30 mm limit. The linked same-revision assembly identifies two copies
+of the unmodified gauge product and reads its declarations. Original tests
+exercise default/override boundary behavior on a simple box, sibling
+visibility and malformed expressions. The frozen accepted executable rejects
+the control at the check token. See PROVENANCE and compatibility notes for
+evidence and limits. Full candidate verification is maintained separately in
+the external scalar-mass track results.
+
+Candidate verification completed. Seven original scalar controls pass, plus
+108 library tests and the 19 agent CLI and 38 public-form tests. Formatting,
+locked all-target Clippy and release build passed. The reconciled 4,970-row
+allowed corpus sweep against accepted PMI+inch reports 4,005 passes, 939
+failures, 25 gone and one unchanged timeout, with 13 new passes, zero
+regressions and zero exact geometry telemetry drift. All 13 new parts pass
+strict STEP verification and compare unchanged against the corresponding
+revision-matched default publisher products. The rear rail-cap variant also
+compares unchanged. Six dependent parts progress to independent sibling
+array/vector declaration diagnostics. The direct publisher guard's structured
+report matches independently calculated default and override measurements,
+including a located failing bound. The candidate awaits independent review.
+
+Round 2 tightened source-order scope through the last guard following the
+independent review. Sibling values preloaded by the declaration loader become
+visible in order, including to earlier scalar bindings and captured formula
+environments. Original transitive and formula-capture controls fail on the
+prior candidate and pass on this revision. A subsequent import remains
+available to geometry, and a part without guards retains existing behavior.
+All nine original scalar integration controls pass. The round-2 release and
+corpus verification use separate external result files.
+
+Round 2 candidate Tier 1 completed. Formatting, strict locked all-target
+Clippy, 108 library tests, 19 agent CLI tests, 38 public forms and nine
+scalar integration tests pass. The identical allowed corpus sweep reports
+4,005 passes, 939 failures, 25 gone and the single unchanged timeout. All
+13 new passes are unchanged in strict STEP verification and the 14
+same-revision publisher comparisons including the alternate rail-cap variant.
+No pass regression or exact geometry telemetry drift. Structured publisher
+guard output confirms default, passing override and located failing override.
+The fresh release and blind review packets are retained externally.
+
+Round 3 uses the shared ordered binding evaluator for import argument prefixes
+and transitive declaration-only sibling dependencies of guarded declarations.
+It rejects a formula capture before its imported alias becomes visible even
+when the formula is invoked in a subsequent import argument. Local/imported
+alias collisions give a located duplicate-binding diagnostic. The two
+independent original reproductions and a nested-sibling forward-reference
+control fail on round 2 and pass on round 3; all twelve scalar controls pass.
+The unguarded declaration loader remains unchanged. Round 3 gates and review
+packets are retained separately in the external track directory.
+
+Round 3 Tier 1 completed. Formatting, strict locked all-target Clippy, 108
+library tests, 19 agent CLI tests, 38 public forms and all twelve scalar
+integration tests pass. The complete 4,970-row previously accepted corpus
+comparison again yields 4,005 passes, 939 failures, 25 gone and one unchanged
+timeout, with 13 new passes, zero regressions and zero telemetry drift.
+All 13 strict STEP builds and the 14 revision-matched publisher product
+comparisons including the alternate rail-cap variant pass unchanged. The
+actual publisher guard reports correct default and override values, including
+a located failed check. The release and fresh independent review packets
+are retained in the external results directory. No merge or push.
+
+Accepted after three independent review rounds with exact model
+`gpt-6.3-astra`: A1/B1 BLOCK on transitive scope, A2 BLOCK and B2 PASS,
+A3/B3 PASS. Round 3 A independently verified publisher arithmetic, ordered
+visibility, transitively evaluated import arguments and formula captures,
+alias collisions and documented limits. B independently exercised six original
+parts and assembly use including strict STEP verification. The existing
+missing-later-sibling diagnostic can precede a failed guard, and an ordinary
+duplicate local `let` can lack a byte span with or without a guard. Located
+alias collisions are preserved. All round 3 gates above passed. Exact release
+SHA-256 `0b15a68ce1b29fc7fa1dd84957abe0cbc09d5499d16ac82d60de543dfd459377`.
+
+### Scalar ceiling (isolated candidate)
+
+All three pinned publisher blobs and their applicable notices were reviewed.
+The screen STEP contains 39 predicted native plane azimuths, matching upward
+rounding of its positive dimensionless ratio. Original Partdown 2 and 3
+rectangle and invalid-input tests reproduced the missing function before
+implementation and pass after adding ceiling alongside the existing floor
+dispatch. Validation and independent review are pending.
+
+Formatting, strict locked Clippy, 108 library tests and 53 affected integration
+tests passed. The frozen release executable and blind review packets are in
+external `ceil-track-results`. Targeted implementation checks find one new
+passing part, with a strict verified STEP build, and three other inputs now
+reach separate diagnostics. The 4,970-row corpus sweep and publisher product
+comparison are external; the sweep journal is durable and final reconciliation
+is pending. Independent reviewers have not yet run.
+
+The final exact-row sweep against the accepted through-gear baseline completed
+with 4,018 pass, 926 fail, 25 gone and one known prior timeout. There is one
+new pass, zero regressions and zero exact geometry telemetry drift. The new
+screen part passes strict STEP verification and matches its native publisher
+product in solid count, face count and bounding box. The full diff reports
+unchanged, maximum surface deviation 2.27e−14 mm, volume delta −2.80e−10 mm³.
+The executable SHA-256 is
+`4ec8023d6674e60bb0f10e2065f193a499526b348ce61cfb3482fa72f51b8c0f`.
+The blind review code packet and executable hash were rechecked unchanged.
+
+Accepted after two fresh independent reviewers (`gpt-6.3-astra`),
+`/root/review_ceil_a1` PASS and `/root/review_ceil_b1` PASS. A confirmed the
+pinned source/STEP interpretation and the mathematical rule, with V2 support
+inferred from the shared evaluator. B exercised 22 novel valid probes, strict
+math checks, two assembly reports and 38 invalid spans across both versions
+and extreme scales. The frozen executable and final corpus results above
+are unchanged. Full locked workspace suite remains a shared Tier 2 gate.
+
+### Translation-only explicit placements (isolated candidate)
+
+All six pinned BeachMark3D manifest blobs and the matching Apache-2.0
+notice were verified, including the paired same-way assembly attachments.
+The pinned tree has no publisher STEP files. Identity orientation is an
+inferred right-handed default. Two original controls reproduce the missing
+syntax before editing, and malformed options give located diagnostics.
+The parser lowers origin-only placement into the existing explicit frame
+representation using world +Z and +X. Explicit axis grammar is retained.
+
+Candidate Tier 1 formatting, locked all-target Clippy, 108 library tests
+and 26 affected integration tests passed. The frozen release executable
+SHA-256 is `4aaedd3f8426ddb1c008097cdaab4f1f55ac0cfa23062fbc06f73f7d4e68dd02`.
+The six targeted newly passing parts all pass strict STEP verification;
+five rendered previews were inspected. The dependent Scotch-yoke assembly
+reaches an independent closure syntax diagnostic. No matching publication
+STEP exists. The complete 4,970-row sweep and blind independent reviews
+are pending, with results and separate review packets retained externally.
+
+The final exact eligible corpus sweep reports 4,037 passes, 907 failures,
+25 gone and one unchanged timeout. Six new passes, zero regressions and
+zero exact geometry telemetry drift. Final strict STEP verification confirms
+all six new parts. No publisher STEP matches were available. The code-only
+diff and frozen executable remained unchanged, and blind independent
+review packets are ready. No commit or merge yet.
+
+Accepted by two fresh independent reviewers using exact model
+`gpt-6.3-astra`: `/root/review_translation_a1` PASS and
+`/root/review_translation_b1` PASS. A verified six pinned sources and the
+assembly, Apache-2.0 and absence of published STEP. V3 syntax is observed,
+V2 support follows shared grammar, and same-way pairs alone cannot
+establish absolute roll because equal basis changes cancel. B independently
+checked 44 valid original strict-math probes and 40 invalid offending-line
+spans including both versions, mirrored placements, scales and assembly use.
+The six new passes, zero regressions and zero geometry drift stand, with
+frozen release SHA-256
+`4aaedd3f8426ddb1c008097cdaab4f1f55ac0cfa23062fbc06f73f7d4e68dd02`.
+
+
+### Sampled material and void shell ownership (review pending)
+
+The prior rectangular CSG candidate remains rejected after both independent
+third-round precision blockers, archived externally and restored. This group
+starts from the accepted translation commit. Four original sampled sphere and
+cavity topology controls reproduced incorrect single-solid, zero-void counts.
+Extracted the existing raw STL indexed manifold/edge component stage and applied
+it to original sampled f64 indices; retained raw preprocessing, single-shell
+build and fallback behavior. A separate positive sheet is a solid, a negative
+sheet is an inward cavity attached to its containing positive shell. Sampled
+cavity topology and signed volume are explicitly checked. Four original
+pre-edit failures now pass, including STEP readback. An additional independent
+corner-only diagonal capsule reproduces the old nonmanifold surface on strict
+build; the indexed manifold check gives a located sampling-detail diagnostic.
+Corrected one old compiler paired-sphere count from one to two by the
+independent 6 mm air gap, and added STEP count. All previous volume, dimensions,
+gap and slab expectations/tolerances are retained. The broader sampling
+coverage and thin-cutter precision defects remain independent active repair
+work. A new original index-only tetrahedron pair reproduced a hidden point pinch at a shared geometric origin; cross-sheet vertex coincidence at the existing nominal tolerance is now diagnosed before distinct B-reps are built. The separated control retains both solids. Full Tier 1 and blinded independent review pending.
+
+
+The programme owner explicitly authorizes additional fresh independent
+review rounds beyond three when actionable defects remain. Every review
+still requires both exact fresh Astra reviewers to PASS, with all Tier 1
+gates and original test/provenance rules intact. Preserved rejected patches
+are available for active correction; no blocked revision is accepted.
+
+Accepted after fresh independent exact `gpt-6.3-astra` A and B PASS
+(`/root/review_mesh_a1`, `/root/review_mesh_b1`). A independently
+verified all 45 exact publisher source blobs and absence of STEP,
+oriented-sheet mathematics, old compiler count correction, independent
+test originality and existing tolerances. B independently checked eleven
+strict valid builds including nested material islands and voids, both
+versions, rotations, scales and assembly centroid, eight malformed
+controls and the raw STL positive and negative sheet cases. Continuous
+under-resolution and arbitrary triangle intersections are outside this
+sheet ownership group; the nominal cross-component guard checks coincident
+mesh vertices. Next active correction is station field coverage and
+certified combined sampling topology.
+
+Frozen final executable SHA-256
+`7bc991b91b9e886395b2854a801641eaea7d1414ce20f9f65c9aa956a85f825e`.
+Full eligible geometry sweep including prior baseline timeouts reconciled
+4,037 pass, 907 fail, 16 timeout, 25 gone; zero regressions/new passes.
+All 45 corrected prior-pass paths have exactly unchanged 514,154 oriented
+triangles, face counts, and four assembly placements. 39 of 41 changed
+parts passed optional strict builds; two heavy optional audits timed out
+and standard builds plus exact shape equivalence passed. No newly passing
+parts in this mathematical ownership repair.
+
+### Angular-speed quantity (isolated candidate)
+
+The four exact publisher blobs and licence notices were verified. All use
+Partdown 3 rate declarations and none has a reference to its rate identifier
+outside the declaration in the pinned Partdown tree. There is no standalone publisher STEP pair, but the co-published robot
+assembly has the default native servo product, linked in PROVENANCE. The
+original ratio-driven rectangle test reproduces
+`unknown binding s` on the accepted source; after editing, all four original
+integration tests pass. Evaluation distinguishes angle/time from angle,
+length, mass and ratio, stores degrees per second, and preserves scalar rate
+bindings in part IR and structured output. Shared parameter forms and V2
+support are inferred; no dynamics or separate time-unit syntax is added.
+Tier 1 and the exact-row corpus sweep remain pending.
+
+Tier 1 formatting, strict locked all-target Clippy, 108 library tests and 85
+affected integration tests passed. Frozen executable SHA-256
+`e5b2505168558e89260a8578253baeedcff5cc092333b954f4e00cad4fcd72f2`.
+All four targeted parts pass and produce their expected named rate in both
+check and info JSON. All four strict STEP builds passed. The corresponding
+publisher servo product has identical solid count, bounding box to roundoff,
+and maximum surface deviation 8.88e-16 mm; volume delta 2.14e-7 mm³. Its
+face count differs by one because two coplanar publisher regions appear as
+one candidate region. The complete diff flags a changed face partition;
+this finding is retained explicitly rather than counted as an unchanged
+publisher comparison. Further independent shape verification is pending.
+The 4,970-row sweep is running with a durable JSONL journal in the external
+angular-speed track results, and the exact code-only diff and blind review
+packets have been prepared. No commit, merge or push.
+
+The external servo face correspondence inspection confirms that both publisher
+faces share one straight edge traversed oppositely on the same oriented plane.
+Deleting the shared edge and combining two consecutive sub-arcs on the same
+circle yields the candidate's 12-segment outer boundary. Corresponding line
+and arc ends, circle centers, radii and sense agree to roundoff. The observed
+region therefore differs by partition only. The full diff's changed verdict
+and its volume delta remain recorded; this is an implementation validation,
+not language evidence.
+
+Final eligible corpus sweep completed on exactly the 4,970 accepted baseline
+rows: 4,041 pass, 903 fail, 25 gone and one unchanged timeout. Four new passes,
+zero pass regressions and zero exact telemetry drift. The four new passes are
+exactly the four previously strict-verified targeted parts. The co-published
+servo product's local coplanar boundary equivalence is documented externally;
+three other parts have no matching publisher STEP. Fresh blind review packets
+are ready, with the unchanged candidate hash above. No commit or merge.
+
+Round 2 responds to an independently reproduced compatibility ambiguity:
+compact angle division by an existing scalar named `s` was valid before the
+compound suffix. The parser now preserves both complete precedence-tier
+readings and resolves them in the actual lexical environment. It therefore
+preserves ordinary division and zero-division errors, including captured
+formula parameters, member/index references and legacy angle ranges. Without
+an in-scope scalar divisor the literal remains angular rate. The original
+legacy-precedence test failed round 1 and passes round 2, together with the
+six other integration controls. Round 2 Tier 1 is running.
+
+Round 2 format, strict Clippy, 108 library and 88 affected integration tests
+passed. The original precedence probe evaluates to the independently derived
+108 mm³ on both the accepted V2/V3 executable and round 2. The local release
+wrapper stalled, so the release was rebuilt with an empty per-command
+`RUSTC_WRAPPER`; it completed in 47.45 seconds. Frozen binary SHA-256
+`990d1d8c230d49997702085ac304b0e8ab06b90bd9f42a5b28fb660e8a1839f4`.
+All four publisher roots pass and all four targeted strict STEP builds pass.
+Servo native-product metrics and complete diff report geometry/partition
+classification are equal to round 1. Fresh review packets and the 4,970-row
+sweep journal are in the external round2 directory.
+
+Round 2 final 4,970-row eligible sweep reconciles to 4,041 pass, 903 fail,
+25 gone and one unchanged timeout. The raw sweep had one additional timeout
+on a previously passing expensive geometry case; an isolated retry passed
+at 11.40 seconds, retaining exact prior measurements. Both raw and reconciled
+reports are retained. There are four new passes, zero regressions and zero
+exact telemetry drift. The 21 additional directly affected public physical
+units/physics/epic integration tests also passed. The fresh review packets,
+code-only diff and frozen release hash are unchanged. No commit or merge.
+
+Round 3 reproduces two independent CLI integration failures before editing.
+Generated stubs containing a parameter named `s` could interpret later rate
+literals as legacy division. Part shell completions displayed only the rate
+branch of an ambiguous expression without a lexical environment. Stub
+scaffolding now emits explicitly typed canonical numeric rate defaults for
+both versions, preserving the numeric precision and independence from other
+parameter names or order. Part completion omits ambiguous expression values
+and bounds while retaining the declared type and label. The two original
+CLI controls fail on round 2 and pass on round 3, along with all seven other
+angular controls. Tier 1 is running.
+
+Round 3 completed. Formatting, strict all-target Clippy, 108 library and
+131 affected integration tests passed, including CLI stubs and completions.
+Release binary SHA-256
+`df737310e6a4ff999e005fdefea8c700fa170cc51cf9d95ac5088a2c860f346a`.
+The full 4,970-row eligible sweep yielded 4,041 pass, 903 fail, 25 gone and
+one unchanged timeout, with four new passes and zero regressions or exact
+telemetry drift. All four strict STEP builds and structured rate reports pass.
+Servo publisher metrics and diff classification remain identical to round 2,
+including the documented local face-partition discrepancy. Both fresh blind
+review packets and exact code-only diff are retained externally. No commit
+or merge.
+
+Round 4 reproduces prior inch-suffix range lookahead with a leading bound
+identifier or callable named `in` and an ambiguous compact rate later in the
+expression. Round 3 hid that lexical head inside the ambiguity node. The
+parser now traverses binary expressions and both-readings nodes through a
+shared leading-expression inspection, also used for scalar/profile formula
+lookahead. Original value and callable range tests independently reproduce
+the error and now preserve the 11 mm default, 10 mm lower bound and 220 mm³
+box. Unbound-rate bounds and repeated inch separators for inferred types or
+nonmatching callable arity are covered. The round-four verification follows.
+
+Round 4 formatting, locked all-target Clippy, 108 library and 133 affected
+integration tests passed. Accepted executable independently confirms both
+legacy bound controls at default 11 mm, lower bound 10 mm and volume
+220 mm³. Frozen release SHA-256
+`008f5c5c06036a73801f0205112a99586b8cb353eee59bb82ec2aa23ab2f4f7c`.
+All four publisher-target checks and information reports passed. The final
+4,970-row sweep and strict verification/publisher comparison are running
+with durable external round4 results. Both blind reviewer packets and exact
+code-only diff are prepared. No commit or merge.
+
+Round 4 final exact eligible sweep completed: 4,041 pass, 903 fail, 25 gone,
+one unchanged timeout, four new passes, zero regressions and zero exact
+telemetry drift. No timing retry was needed. All four new passes have strict
+STEP builds and correct unit-bearing JSON reports. The servo's publisher
+metrics and complete region/diff analysis are identical to round 3, retaining
+the previously documented face-partition difference. The frozen binary and
+fresh blind review packets were verified unchanged. No commit or merge.
+
+Accepted after four fresh independent review rounds with the exact Astra
+model `gpt-6.3-astra`: A1, A2 and A3 BLOCK with corresponding B PASS;
+`/root/review_angular_a4` and `/root/review_angular_b4` both PASS. A verified
+four pinned source/terms, lexical/range/callable behavior, generated stubs,
+completion handling, IR and the evidence documentation. B independently
+verified both versions, hand-derived strict geometry, scope, ranges,
+overrides, stubs and completion. An existing wrong-dimension cross-file
+override can report a null span; this is unchanged. The user authorized
+additional rounds. The exact accepted release SHA-256 remains
+`008f5c5c06036a73801f0205112a99586b8cb353eee59bb82ec2aa23ab2f4f7c`.
+
+### Calculated mass and named scalar-list selection (isolated candidate)
+
+The 21 exact publisher source roots and applicable notices establish mass
+metadata as an ordinary mass-dimensional expression. Revision-pinned transport
+helper declarations also establish count-valued selection of earlier sibling
+scalar lists, and the related gauge list establishes literal imported indices.
+Original pre-edit controls reproduced missing mass-expression parsing; new
+independent controls verify canonical grams, source-order visibility and
+parameter overrides, malformed indices and dimensions, IR/JSON, density
+priority, assembly roll-up and strict native STEP geometry. Literal mass
+retains its prior parsed metadata representation. See PROVENANCE and
+compatibility notes for the evidence and limits. Formatting, locked strict
+Clippy, 108 library tests, all seven original controls and the affected suites
+passed. The complete eligible 4,970-row candidate sweep has 4,065 passes, 879
+failures, 25 gone and one timeout, with 34 new passes and no status regression
+or exact telemetry drift. All 34 new builds passed, including the required
+strict part verification and assembly readback. Publisher comparisons and
+blind review remain external and pending.
+
+The frozen candidate SHA-256 is
+`1ba93f1a7a2e0d2d51298a83d7b68fb1ead9d83c7a1ce374d3a4006036af5aa1`.
+The complete new-pass build/readback gate covers 29 strict parts and five
+assemblies. Independent source arithmetic reconciles `check`, `build`, and
+`info` mass values for all 20 newly passing direct mass declarations and
+nine overridden cases. All corresponding mass metadata omission warnings
+and STEP readback behavior agree with existing declared-mass policy.
+The same-revision publisher comparisons cover 32 native part variants and
+nine native or mirrored assembly variants. All 41 comparison commands
+succeeded. Nineteen report unchanged, 22 retain existing geometry/PMI
+association flags. Native part products have identical solid and face
+counts with maximum measured surface deviation 1.78e−14 mm; nine motors
+and five Ender variants retain full-diff flags. Eight drive assembly variants
+have six fewer faces, equal solid counts and maximum measured surface
+deviation 1.58e−9 mm; the control box assembly is unchanged. All 27
+publisher-matched direct mass variants report independently computed grams.
+The monitor's four publisher product variants remain blocked by a separate
+body syntax diagnostic. Other new parts have no established revision-matched
+publisher product. Blind review packets are ready in external
+`calculated-mass-track-results`; no review or commit yet.
+
+Round 2 independently reproduced three review findings before source edits:
+late calculated mass must enforce source-ordered imported declaration scope,
+literal mass units must retain accepted newline/comment trivia, and scalar list
+initializers must evaluate before exposing any of their own components.
+The candidate now applies ordered preamble and transitive import scope to late
+mass, retains mass quantity trivia only in mass expressions, and evaluates
+list/pair/triple initializers atomically. Declaration-only imports also collect
+late calculated mass declarations where the body parses within the subset.
+All ten original tests pass; remaining round-two validation is pending.
+
+Round 2 additionally verifies the assignment-token boundary across trivia and
+ordered declaration-only sibling reads. All twelve original controls, 108
+library tests, affected integration tests, formatting, strict Clippy and the
+release build passed. The exact eligible corpus sweep repeats 4,065 passes,
+879 failures, 25 gone and one unchanged timeout, with the same 34 gains,
+zero regressions and zero telemetry drift. All 34 builds/readbacks, 41
+publisher variant comparisons, 20 direct default masses, nine overrides and
+27 publisher-matched mass declarations repeat the previous validation.
+Round 2 frozen executable SHA-256:
+`b2b17706c830a379253a39389272310cbcbb31618370e7c5a546f09ac41f440f`.
+The blind packets and verification artifacts are retained in the external
+`calculated-mass-track-results/round2` directory. Independent review pending.
+
+Round 3 independently reproduced both second-review findings before editing.
+Late scalar or parameter declarations now reject duplicate import aliases in
+the ordered declaration scope, with a located diagnostic. The declaration-only
+parser preserves syntax errors reached within a late mass declaration instead
+of falling back to earlier declarations. It retains the existing fallback for
+geometry outside the subset reached before late declarations. Fifteen original
+controls pass, including standalone/import parity and the unsupported-geometry
+fallback control. The remaining Tier 1 validation is pending.
+
+Round 3 Tier 1 gates completed. All fifteen original controls, affected tests,
+108 library tests, formatting, locked strict Clippy and release build passed.
+The exact eligible 4,970-row sweep repeats 4,065 passes, 879 failures, 25 gone
+and one unchanged timeout, with the same 34 gains, zero pass regressions and
+zero exact geometry or mass telemetry drift. All 34 builds/readbacks, 41
+publisher variant comparisons (19 unchanged and 22 retained flags), the 20
+direct default masses, nine overrides and 27 publisher-matched mass values
+repeat the previous validation. Candidate SHA-256:
+`093377e3530f0ea31fabca4676ad15d63bb250048cfa299e3bfcde57ddc19d64`.
+Fresh third-round blind review packets and verification results are in
+external `calculated-mass-track-results/round3`. No commit or push.
+
+### Calculated mass round 4 (user-authorized additional independent review)
+
+The rejected round-three patch and independently investigated declaration-prefix
+prerequisite remain preserved externally. An explicit user authorization allows
+an additional fresh review round. Original controls reproduce reached invalid
+late mass disappearing when later geometry is unsupported and a malformed
+closing delimiter losing the declaration. The shared parser now tracks the
+successfully parsed declaration prefix and retains it for sibling evaluation,
+including reached calculated mass and late parameter declarations. Invalid
+statement starts and trailing document input are reported, and the existing
+literal point-pair recovery still scans the unparsed suffix. Ordinary typed
+parameters always use scalar evaluation. The 16 original mass and seven
+prefix test groups pass, covering both versions, malformed continuation,
+scalar parameter defaults, and existing point visibility. The pinned drive
+assembly override bridge is recorded in provenance. Remaining Tier 1 gates
+and fresh independent reviews are pending in external round4 results.
+
+Round 4 Tier 1 completed: formatting, strict locked Clippy, 108 library tests,
+23 original and 86 affected existing tests, and release build passed. The
+release process initially stalled in the cache wrapper; per-command cache
+bypass completed the same locked target. Exact frozen binary SHA-256:
+`524c1273785323055373cf3fe3f273e7b90f9eb64036115f50d0e872d9bf683e`.
+The raw sweep had two extra timeouts under concurrent load. Sequential
+25-second base/candidate rechecks reconcile the fukuruma plates pass
+(14.15/13.68s) and humanoid main fail (0.23/16.65s, same candidate angle
+failure as round 3). The reconciled 4,970-row sweep repeats 4,065 passes,
+879 failures, 25 gone and one unchanged timeout, with the same 34 gains,
+zero regressions and zero exact telemetry drift. All 29 strict part and
+five assembly builds/readbacks, 41 publisher variants (19 unchanged and 22
+retained flags), 27 matched variant masses, 20 direct default masses and
+nine override masses passed again. Three real V2/V3 late parameter source
+checks retain exact base geometry and strict STEP verification.
+Review packets and raw/reconciled results are retained in external round4.
+No commit, merge or push; two fresh independent reviews are required.
+
+Round 5 independently reproduced both fourth-review syntax findings on the
+frozen candidate before source edits. Actual recognized statement keywords
+or a feature identifier followed by assignment now establish a valid statement
+leader, while stray unit suffix identifiers cannot trigger geometry fallback.
+Declaration-only closed headers require end-of-file after trivia. The original
+controls cover both language versions, separated/spaced invalid units and mixed
+mass arithmetic, prior fallback, malformed extra closing brace and valid
+header-only/assigned unsupported feature boundaries. Remaining Tier 1 gates
+and two new independent reviews pending in external round5 results.
+
+Round 5 Tier 1 completed. All 19 original mass and seven declaration-prefix
+controls, 86 affected existing tests, 108 library tests, formatting, locked
+strict Clippy and release build pass. The completed, resumed sweep journal
+contains each of the 4,970 exact eligible entries once. It repeats 4,065
+passes, 879 failures, 25 gone and one unchanged timeout, with the same 34
+gains, zero regressions and zero exact telemetry drift. All 29 strict part
+builds and five assembly builds/readbacks, 41 publisher variants (19
+unchanged and 22 retained flags), 27 matched mass variants, 20 direct
+default masses and nine overrides passed again. Three real V2/V3 reached
+late parameter source checks retain exact base geometry with strict STEP
+verification. Frozen candidate executable SHA-256:
+`e2f4e5ae6dcaccc4aca8aeadcf61684593a5faf1df8aac6c9cf4fa15afad7fdf`.
+Fresh blind review packets, base-only handover and code-only diff are in
+external round5. No commit, merge or push; two fresh independent reviews
+are required.
+
+Round 6 independently reproduced comment-dependent complete-body EOF validation
+and malformed assignment/let syntax after reached mass incorrectly falling
+back. The parser no longer gates full sibling parsing on raw keyword
+substrings. Reached mass and late parameter declarations enforce body syntax;
+explicit unsupported geometry errors retain their original public diagnostics
+and carry an internal fallback classification. Ordinary pre-existing header
+fallback remains available before a late declaration is reached when no mass
+has been declared. Original controls exercise valid and malformed geometry,
+let/import statements, complete trailing input with/without comments, earlier
+unsupported geometry, and genuine unknown operations/profiles. All 22 mass
+and seven declaration-prefix controls pass; final Tier 1 gates pending.
+
+The initial round-six sweep exposed one pass regression in the wall mount
+button's declaration-only surround dependency. Exact GPL-3.0 publisher
+sources establish a qualified imported row-pattern reference following a
+late parameter. The existing parser rejected the reference before resolving
+geometry. Original pre-edit controls reproduce the lost fallback. The
+parser now identifies the qualified placement reference as explicitly
+unsupported geometry while retaining the standalone located diagnostic and
+rejecting incomplete member syntax. See PROVENANCE for pinned evidence and
+limits. Final repeated verification is pending under external round6/final.
+
+Round 6 final Tier 1 completed. Formatting, strict locked Clippy, 108 library
+and all 30 original plus 86 affected existing integration tests pass. The
+qualified-placement syntax remains unsupported in geometry; the earlier
+wall-mount button pass is restored with exact telemetry and strict STEP.
+Sequential 25-second retries reconcile the fukuruma plates pass (base
+11.26s, candidate 11.51s) and humanoid main fail (base 0.19s, candidate
+14.18s with the same prior angle diagnostic). The exact reconciled eligible
+sweep is 4,065 passes, 879 failures, 25 gone and one unchanged timeout,
+same 34 gains, zero regressions and zero exact telemetry drift. All 29 strict
+parts and five assembly builds/readbacks, 41 publisher variants (19
+unchanged and 22 retained flags), 27 matched mass values, 20 direct defaults
+and nine overrides pass. Four published source controls including the
+restored button pass strict STEP and retain exact base geometry. The frozen
+final candidate SHA-256 is
+`895751e2531638fd94bf54d424fcff46a0f8d47ba3053a964dcd45a6b7051a9e`.
+Raw and reconciled results and fresh blind packets are retained under external
+round6/final; no commit, merge or push pending two independent reviews.
+
+Round 7 independently reproduced malformed first known operations after a
+mass declaration disappearing through sibling fallback. Header parsing is
+separated from the first stock-operation gate. Strict declaration-only state
+is set before the gate, and the shared body parser distinguishes actual
+unsupported first-operation forms from malformed known operations. The
+original first-stock restriction still applies to recognized operations and
+normal standalone/preamble entry points. Original controls cover both
+language versions, valid unknown first operation fallback, valid supported
+geometry and malformed or disallowed known initial operations. Remaining
+Tier 1 gates and independent review are pending in external round7 results.
+
+Round 7 Tier 1 completed. All 25 original mass and seven declaration-prefix
+controls, 89 affected existing tests (including feature-boundary checks),
+108 library tests, formatting, strict locked Clippy and release passed.
+The raw eligible sweep had one additional timing-only timeout on the humanoid
+main assembly. Sequential 25-second base/candidate rechecks failed as
+expected (0.30/20.19s, same prior candidate Angle diagnostic). The
+reconciled 4,970-row sweep repeats 4,065 passes, 879 failures, 25 gone and
+one unchanged timeout, same 34 gains, zero pass regressions and zero exact
+telemetry drift. All 29 strict part plus five assembly builds/readbacks,
+41 publisher-variant comparisons (19 unchanged and 22 retained flags), 27
+publisher-matched masses, 20 direct defaults, nine overrides and four real
+source prefix checks repeat successfully. Exact frozen binary SHA-256:
+`94b0b135dda6763121d2eadad4b87d34f7f598758a6dd502f04646c1f9fbb18c`.
+Fresh blind review packets, raw/reconciled results and base-only handover
+are retained in external round7. No commit, merge or push pending two new
+independent reviews.
+
+Round 8 independently reproduced omission of reached late scalar bindings
+when calculated mass was present only in the header. A shared ordered-scope
+predicate now covers header computed masses, late computed masses and scalar
+guards for both standalone and declaration-only evaluation. The parser
+retains reached late scalar lets through that scope, even before subsequent
+unsupported geometry, while preserving legacy ordinary sibling fallback.
+Duplicate local and alias diagnostics in this ordered evaluation are located.
+Original controls exercise V2/V3 late valid values, late local and alias
+collisions, invalid arithmetic, ordinary and guarded siblings, with and
+without a subsequent unsupported body. All 27 mass, seven prefix and 12
+scalar guard controls pass. Remaining Tier 1 and fresh review pending.
+
+Round 8 Tier 1 completed. All 27 original mass, seven declaration-prefix,
+89 affected existing integration tests, 108 library tests, formatting,
+strict locked Clippy and release passed. The exact 4,970-row eligible
+sweep repeats 4,065 passes, 879 failures, 25 gone and one unchanged timeout,
+with identical 34 gains, zero regressions and zero geometry or mass telemetry
+drift. All 29 strict part and five assembly builds/readbacks, 41 publisher
+variants (19 unchanged and 22 retained flags), 27 matched mass values, 20
+standard defaults and nine overrides pass again. Four real source controls
+retain exact base geometry with strict STEP success. Frozen candidate SHA-256:
+`826e2b9500d01b2ee3e4d0058fcebf210229c1549da2f0f116edc7c7b6611a99`.
+Fresh blind packets, source-only code diff and base-only handover are in
+external round8. No commit, merge or push pending two independent reviews.
+
+Round 9 independently reproduced a duplicate required extrusion height
+being misclassified as unsupported geometry in declaration-only fallback.
+The required height is now registered in the existing sweep option set,
+regardless of its positional or named form. A second height retains the
+ordinary duplicate-option syntax diagnostic, even when the second value
+is malformed. Genuine unknown options retain the existing unsupported-body
+classification. Original V2/V3 controls reproduce and verify this invariant,
+including prior valid forms and unknown-option fallback. The other currently
+marked option parsing branches do not share this required-height omission.
+All 28 mass and seven prefix original groups pass, with remaining Tier 1
+and fresh independent reviews pending in external round9.
+
+Round 9 Tier 1 completed. All 28 original mass and seven declaration-prefix
+controls, 89 affected integration tests, 108 library tests, formatting,
+strict locked Clippy and release passed. The exact 4,970-row corpus sweep
+repeats 4,065 passes, 879 failures, 25 gone and one unchanged timeout,
+with the same 34 gains, zero regressions and zero exact telemetry drift.
+All 29 strict parts and five assembly builds/readbacks, 41 publisher variants
+(19 unchanged and 22 retained flags), 27 matched variant mass values, 20
+standard defaults and nine overrides pass again. Four real source controls
+retain exact accepted base geometry with strict STEP. Frozen candidate SHA:
+`1cdb64c9ac70d8d8d8259a7e726f074488f25749a629aa7428a2c73a6cc9a556`.
+Fresh blind packets, verified code-only diff, base-only handover and binary
+are retained in external round9. No commit, merge or push pending two fresh
+independent reviews.
+
+### Calculated mass accepted after independent review (round 9)
+
+Exact review model `gpt-6.3-astra`, two fresh reviewers per round. Rounds 1–6
+both BLOCK: ordered late declarations, literal trivia, initialization scope,
+late alias conflicts, reached declaration errors, parsed-prefix fallback,
+malformed suffixes, EOF, actual statement classification and first-body
+stock gate. A parked prerequisite experiment addressed declaration-prefix
+reliability; its original tests and rejected first round are preserved
+externally. The user explicitly authorized further independent review rounds
+on reproducible fixable defects. Rounds 7 and 8 A BLOCK / B PASS on late
+scalar retention and duplicate required sweep height respectively. Round 9
+`/root/review_mass_a9` PASS and `/root/review_mass_b9` PASS with independent
+source arithmetic, strict part/assembly builds, density/metadata policy,
+source order, index and malformed diagnostic controls. The publisher source
+establishes declared mass; no standalone MASS_MEASURE STEP annotation was
+established. The prior 22 full-diff flags remain separately recorded from
+the 19 unchanged publisher variants. The accepted frozen release SHA-256 is
+`1cdb64c9ac70d8d8d8259a7e726f074488f25749a629aa7428a2c73a6cc9a556`.
+The final 4,970-row sweep has 34 gains, no regressions and zero exact telemetry
+drift. All gates and review artifacts are retained externally. Accepted for
+isolated-branch integration, no main merge or push performed by this track.
+
+### Explicit square millimetre quantities (isolated candidate)
+
+Two pinned Partdown 3 source blobs establish literal areas used in volume/area and square-root arithmetic. No matching publisher STEP was found and no applicable licence was identified in the notices checked. The original literal and parameter tests reproduced unsupported suffix/type errors before editing. Added explicit `mm2` numeric dispatch, canonical area dimensions, parameter and CLI stub mappings, sharing the existing exponent-based arithmetic. V2 and explicit/inferred area parameter conventions are inferred. Tier 1 is pending.
+
+Formatting, strict locked all-target Clippy, 109 library tests and 63 affected integration tests passed. Release SHA-256 `47bf322623946d893c0da6690e824367367a5dea7bf68f3d33cc560a00adbb51`. Exact 4,970-row sweep and targeted root checks are running. Blind review packets are ready externally with base-only handover and frozen code diff.
+
+Three newly passing targeted parts (`body`, `cap_a`, `cap_b`) pass strict STEP builds, and all three previews were inspected. Their pinned project contains no matching publisher STEP. The two dependent doser assemblies now expose a separate thread-option diagnostic in `ring.part` (line 40), and the network assembly exposes a separate text-font syntax diagnostic in `network_board.part` (line 77). An original area parameter probe reports kind `Area`, default 16, range 4..25, override 9 in canonical square millimetres and exact 18 mm³ geometry in check, info and strict build. The full sweep continues.
+
+The sweep located one additional source at a separate earlier arc parse diagnostic. Independent pinned publisher inspection verifies its `sqrt(mm2)` arc endpoint and default part use in the co-published trap assembly. Added the source and native STEP-product correspondence to PROVENANCE and reviewer A's source list. The additional motor cap passed strict STEP verification. Exact publisher product comparison reports unchanged, identical solid and face counts, maximum surface deviation 9.16e-15 mm and volume delta 3.64e-12 mm³. Compiler outputs are implementation validation only.
+
+Final exact eligible sweep: 4,045 passes, 899 failures, 25 gone and one unchanged timeout, with four new passes, zero regressions and zero exact telemetry drift. No timing reconciliation was required. All four new parts passed strict verification, and one has matching co-published STEP with unchanged diff. The frozen code-only diff and release hash are unchanged. Both blind independent review packets are ready. No commit or merge.
+
+Round 2 independently reproduced two review blockers with original tests. The separated `mm2` feature identifier before a newline or comment and assignment was previously consumed by the area suffix. The generated component stub rounded tiny area defaults to zero. The parser now uses significant-token lookahead only for the new area suffix, and area stub literals use round-trippable canonical precision. Linked the exact co-published assembly source directly in PROVENANCE. Round 2 Tier 1 pending.
+
+Round 2 formatting, strict Clippy, 109 library and 65 affected integration tests passed. The original legacy feature probe independently confirms 84 mm³ on the accepted executable and the round 2 candidate. Fresh frozen release SHA-256 `c051dd88238e6200fd4572e995cea5d43ec245a5c7806c5822a659d8159ee219`. Full eligible corpus sweep, strict builds and publisher comparison are running. Blind packets are prepared externally.
+
+Round 2 final 4,970-row sweep reports 4,045 pass, 899 fail, 25 gone and one unchanged timeout. Four new passes, zero regressions, zero exact telemetry drift and no retry needed. All four strict STEP builds passed. The motor cap publisher metrics and unchanged diff remain identical to round 1. Both fresh blind review packets and executable SHA are unchanged. No commit or merge.
+
+Round 3 independently reproduced the attached area suffix being misread as a feature identifier before an assignment. Attached `mm2` now follows the unambiguous quantity path, while separated `mm2` preserves significant-token feature lookahead and existing identifier boundaries. Original both-version malformed controls now reject the former false success. The measured-chamber evidence anchor includes the area declaration itself. Round 3 Tier 1 pending.
+
+Round 3 formatting, strict Clippy, 109 library and 66 affected integration tests passed. Frozen release SHA-256 `4a4946ee2585015f0b3429e89d5ff1be92e73b7f091030b8abf4da2e5c5be418`. Legacy feature and structured area probe remain valid. Exact eligible corpus sweep, strict verification and publisher comparison are running. Fresh blind review packets prepared.
+
+Round 3 final 4,970-row sweep: 4,045 pass, 899 fail, 25 gone and one unchanged timeout. Four new passes, zero regressions, zero exact telemetry drift, no retries. All four strict STEP builds passed, including unchanged publisher motor-cap metrics and diff. Frozen SHA and blind review packets verified. No commit or merge.
+
+Accepted by two fresh independent reviewers with exact model `gpt-6.3-astra` on round 3 (`/root/review_area_a3` PASS and `/root/review_area_b3` PASS). Round 1 both BLOCK, round 2 A BLOCK and B PASS. Reviewer A verified pinned source and motor-cap mathematical STEP correspondence, inferred V2/attached typing, and existing UI display limits (area unit label and two-decimal default display; WASM retains exact kind/value). No AP242 scalar parameter property is established. Reviewer B independently verified eight original parts and two assemblies, strict geometry, tiny defaults, malformed and legacy token handling. A wrong-dimension cross-file override retains the pre-existing null-span diagnostic. The user authorized additional review rounds. Exact accepted release SHA-256 `4a4946ee2585015f0b3429e89d5ff1be92e73b7f091030b8abf4da2e5c5be418`.
+
+### Uniform limb diameter normalization (isolated candidate)
+
+The exact 55 pinned sources across two repositories establish uniform scalar and nested single-triple syntax. Matching publisher STEP is unavailable. The five original controls reproduced four unsupported syntax/dimension failures and passed the invalid-input control before the implementation. The narrow AST, parser and evaluator change resolves shorthand to the existing explicit-list station data. The first five normalized geometry and diagnostic controls passed. Geometry and strict export corpus validation remain pending.
+
+Formatting, strict locked Clippy, 109 library tests, 38 affected integration tests, and release pass. The four original external controls agree exactly in solid count, volume, bounds, and faces against both the accepted explicit-list implementation and candidate explicit-list implementation. The 90 targeted rows yield 38 new passes: 29 strictly verified parts and nine assembly builds with successful source and STEP info, unchanged solid counts and roundoff-only volume differences. Five representative renders were inspected against the pinned source. The two sampled non-manifold part failures and one dependent assembly remain unresolved; independent spelling-only equivalence checks produce identical located diagnostics on the accepted explicit-list implementation and the candidate. The full 4,970-row sweep yields exactly the same 38 new passes and no telemetry drift, with four timing-only differences undergoing sequential reconciliation. Frozen candidate SHA-256 `c3c6c3d879c16985c31646ea95a1e1b90c9dd3f4d100a9ce46c0fbc3ec410fbc`. Blind review packets prepared, no commit or merge.
+
+Final reconciled eligible sweep: 4,117 passes, 827 failures, 25 gone and one unchanged timeout. All four temporary timing differences resolved by sequential base/candidate reruns at the original 25-second timeout. There are 38 new passes, zero regressions and zero exact geometry or mass telemetry drift. All four original external controls also produce byte-identical STEP output on the accepted explicit-list binary and candidate shorthand. A supplemental high-resolution original-control `--verify` sequence was interrupted after its initial base success and identical candidate export due to runtime; the original integration strict readbacks and all 29 new corpus strict part builds and nine assembly build/info/readbacks passed. Blind A/B packet code diff SHA-256 `765bee30dac800dd67130b9afc7d776e812686fcf237439ed56541ff788c6862`. Candidate is ready for two independent Astra reviews. No commit, merge or push.
+
+Accepted round 1 by two fresh independent reviewers using exact model `gpt-6.3-astra`: `/root/review_uniform_a1` PASS and `/root/review_uniform_b1` PASS. Reviewer A verified all 55 pinned blobs, list-equivalent semantics and malformed diagnostics, with V2 inferred and no matched publisher STEP. Reviewer B verified seven original parts and an assembly, exact equivalent explicit-list topology, bounds, centroid and volume, analytic errors below 0.66%, 28 located invalid cases, six strict parts and assembly. Point tangency remains fused consistently in the pre-existing explicit-list kernel; optional large ellipsoid strict verification timed out in both spellings while ordinary export/readback agreed. All mandatory public gains (29 strict parts and nine assemblies) passed. This accepted change covers syntax normalization only. The two pre-existing explicit-list non-manifold parts and one dependent assembly remain kernel work. Final +38 gains, zero regressions or drift, frozen release SHA-256 `c3c6c3d879c16985c31646ea95a1e1b90c9dd3f4d100a9ce46c0fbc3ec410fbc`. Accepted for isolated branch integration.
+### Assembly component scalar namespace (isolated candidate)
+
+Verified 18 exact publisher consumer/provider blob pairs and pinned notices.
+The original V2/V3 controls fail before source edits at the located scalar
+reference. File-backed assembly parsing now registers lazy component scalar
+declaration namespaces after each use. The existing sibling declaration
+loader evaluates actual arguments and exported scalar values only when
+referenced. Ordinary, cached and nested geometry paths and contract parsing
+use the same file-backed namespace. Original controls pass independent
+box volume, placement, strict STEP, missing/forward/duplicate/range/type
+diagnostics, repeated copies, nested assemblies, component overrides and
+cyclic declaration resolution. No solver changes. Tier 1 pending.
+
+Initial Tier 1 formatting, strict all-target locked Clippy, 109 library tests
+and six original test groups pass. The added original repeated-provider
+control exercises top-level overrides, .part.txt lookup, scalar joint
+limits/pose and pathless pose inspection. Locked release SHA-256
+`27968c10b7e7bb1e5458deb299ff09c01100d3051ddccda4dad5127e4b3f8c30`.
+Full locked tests and exact 4,970-row sweep are running durably in external
+assembly-scalar-track-results. The targeted 18-source run has one pass
+(threaded closure); the other 17 reach further diagnostics. Its strict
+STEP build and readback pass. Same-revision publisher STEP has four solids
+and matching bounds, but one fewer face and 84.4748479 mm³ smaller total
+volume; full diff flags existing geometry differences. The preview and
+detailed placement correspondence still require inspection. Blind review
+packets contain base-only handover, exact source locator JSON and the
+code/test diff. No commit or push.
+
+Final independent full test sequence and doc tests completed successfully after resuming the interrupted test invocation. Exact 4,970 eligible rows: 4,080 pass, 864 fail, one timeout, 25 gone, +1, zero prior regressions or telemetry drift. The new assembly built and read back strictly; four publisher occurrence bounds match independently, with collar shape discrepancy retained. Fresh exact model `gpt-6.3-astra` reviewers `/root/sol_setup/assembly_scalar_a_recovery` and `/root/sol_setup/assembly_scalar_b_recovery` both PASS, separate base-only handover and blind packets. A verified 36 pinned blobs (18 pairs) and source-based scalar semantics; B independently built five original assemblies with exact default/override/nested/mirror/scale volume and position arithmetic, and located malformed/forward/duplicate references. Existing null-span wrong-dimension sibling override remains diagnosed. Nonblocking follow-up: contract assertions can inspect nested errors and actual arguments explicitly; provider declarations inherit existing sibling loader scope. Source-only semantics accepted. The publisher closure comparison flags the collar geometry, so this one new check pass is not a completed shape match.
+
+### Dynamic and nested list selection (isolated candidate)
+
+The original controls reproduce V2 named scalar selection, scalar index expressions inside coordinates, selected point binding, and imported scalar-list aliases. Source-only evidence includes explicit zero-based alternatives and V2 plot samples. The isolated candidate extends those paths using the existing count and flattened component representation. Initial six original controls, the library and 35 mass/declaration-prefix controls passed. Additional placement and assembly checks, full sweep and independent reviews are in progress. No commit or integration.
+
+The final frozen candidate SHA-256 is `3454a3fe754a775a1ef01af3324d79ec14ceb4fa3add3f6961c9426baf04ecd5`. The exact eligible 4,970-entry sweep has 4,080 passes, 864 failures, 25 gone and one unchanged timeout, five gains, zero pass regressions and zero exact telemetry drift. All nine original tests pass. Three permitted new Ender parts pass strict STEP, with inspected previews. Two publisher-restricted gains are status locators only; no strict build or render requested for those sources. Nine native author STEP variants were isolated from the pinned aggregate using the published assembly parameters and native vertex bounds. Four Foot variants and Rear fan bezel match with equal solids and faces and zero surface deviation. Four Shell wall variants remain materially discrepant (front two have an extra solid and 2,591.724 mm³ excess; rear two differ by 1,582.805 mm³). The wall remains unresolved geometry even though its alias compiles. The published alias center is independently evaluated from the gauge defaults and its use in rear-wall cuts; no alternative list or coordinate semantics established. No result is used to infer geometry semantics. Final review remains pending.
+
+Round 2 independently reproduced the six review findings on the first frozen executable. The parser now uses ordinary trivia handling when distinguishing a complete point pair from a selected point, and retains the literal index expression until the actual binding is known. Integral point keys canonicalize signed zero. Selection and whole-list alias paths reject conflicting sibling namespaces and report located duplicates. Literal row alternatives evaluate before exposing any selected components and check corresponding dimensions, allowing differing row lengths. Thirteen original groups, 109 library and affected integration tests pass. Final Tier 1 and fresh review remain pending.
+
+Round 2 Tier 1 passed: locked strict Clippy, formatting, 109 library tests, 15 original controls and 54 affected integration tests, release build. The raw 4,970-row sweep recorded three additional timing timeouts. Standard sequential 25-second base/candidate rechecks restore one pass and two unchanged failures. The reconciled sweep repeats 4,080 pass, 864 fail, 25 gone and one unchanged timeout, five gains, zero regressions, zero exact telemetry drift. Three permitted strict new builds and nine publisher variant comparisons repeat unchanged: four Foot variants and bezel exact, four wall variants remain unresolved. Restricted maglev and clip gains remain status-only. Frozen candidate SHA-256 `ae1e8c067a384a998b16f181b2e46004ad360abb499523ddbc09d097a249e4e2`. Independent review packets are retained in external round2, with base-only handover and exact code diff. No commit or push. Full default test sweep has been restarted after earlier session interruptions; final status pending.
+
+Round 3 reproduced four additional review findings before edits. Bound collection `in` retains lexical range disambiguation through chained indices, leading comments use ordinary token trivia, newly accepted literal placement alternatives evaluate all choices before returning the selected pattern, and dynamic named point components check compatible dimensions across the rows. The older named pattern choice remains lazy and legacy literal point component access remains available. All 20 original groups, 109 library tests, affected angular-speed, mass, declaration-prefix, frame and version tests, strict Clippy and release passed. Full corpus sweep and publisher verification are running in external round3.
+
+Round 3 final Tier 1 completed. Formatting, locked strict Clippy, 109 library tests and all 20 originals plus 65 affected integration tests passed. The standard 4,970-row sweep recorded timing-only changes. Three 25-second sequential comparisons restored the Dragonfly arm failure and confirmed the chair candidate pass; both binaries exceeded 25 seconds on humanoid and the base on chair. Extended independent reconciliation restored the same prior humanoid failure and the exact chair pass; the corpus runner retains its 25-second threshold. The final reconciled result repeats 4,080 pass, 864 fail, 25 gone, one unchanged timeout, five gains, zero regressions and zero exact telemetry drift. Three permitted strict builds and nine publisher comparisons repeat the five exact matches and four unresolved wall flags. Restricted maglev and wall-health gains remain status-only. Frozen candidate SHA-256 `843f09402d703cbadd8137200ed810cb04e7600bdf1b8a16fb193e9a7aac2702`. Fresh blind review packets, raw and reconciled artifacts are external in round3. The complete round2 default test suite finished cleanly (848 tests in 103 groups); round3 full default suite pending. No commit or push.
+
+Round 3 fresh independent A/B both BLOCK on inconsistent dimension validation in chained dynamic point component selection and on a named point list whose first coordinate is itself a literal scalar-list selection. Two distinct independently authored tests reproduce the faults before source changes. Round 4 preserves legacy literal coordinate selection, applies the same selected-row and corresponding-component dimensional validation across both dynamic indexing stages, and uses the ordinary point grammar to distinguish leading nested scalar selection from a skin-grid initializer. All 22 original tests pass. Locked formatting, all-target Clippy, complete default suite (remainder resumed from interrupted invocation) and doc tests pass. Exact frozen release SHA-256 `bfc0e31e7eaebf8ce6f9a9cc555f59b413ed36f6c93096de22396efe7c0cd005`; eligible 4,970-row sweep repeats 4,080 pass/864 fail/1 timeout/25 gone, +5, zero prior regressions and zero measured drift. All three permitted new parts strictly build and render; nine publisher variants repeat exact prior candidate metrics and the five full shape matches. Four wall variants retain the documented substantial geometry discrepancy, including the loose fragment in the front wall preview; two restricted sources remain status locators only. No source semantics inferred from compiler output. Separate fresh blind reviewers pending, no commit or integration.
+
+Round 4 both independent reviewers BLOCK on the exact three-entry literal scalar selector inside a two-dimensional point. Round 5 original regression covers a bare point and a nested point-list row in both versions, with analytic 24 mm³ prism and bounds X−9..−7, Y3..7, Z0..3. It reproduces the grid/world-point grammar commitment before source edits. The parser now distinguishes an indexed three-entry list from an unindexed triple using the following selector token. All 23 original tests plus formatting, locked all-target Clippy, library, affected suites and release pass. Exact frozen release SHA-256 `fd9c55315d7f5b92b4efa3dcc026ed4179c156c1d607edd81c1c30460a01d644`, eligible 4,970 sweep 4,080 pass/864 fail/1 timeout/25 gone, +5, zero regression/drift. Three permitted strict builds and nine publisher variants repeat exact R4 measurements and PNGs are byte-identical to the previously inspected set. Five matched shapes, four wall discrepancies and two restricted status-only entries retained. Full locked tests continuing. Fresh independent review pending; no commit or push.
+
+Round 5 final full locked and doc tests passed. Both fresh independent exact model `gpt-6.3-astra` reviewers `/root/review_point_index_a5` and `/root/review_point_index_b5` returned PASS. A independently verified 10 pinned source blobs and four exact foot centers, confirmed source/index semantics and the unresolved wall shape flag. B independently verified eight novel original parts and an assembly by hand-calculated strict STEP geometry, 80 malformed located cases, and legacy behavior. Existing tangent-hole topology and named indexed-point list placement limits remain separate follow-ups. Review history rounds1–4 BLOCK corrected with the original tests; owner authorized further fresh rounds and practical changed-scope review. Exact accepted release SHA and all external Tier1 records above. Five additional checks, including two restricted status-only locators and the wall unresolved; no claim of five complete shape matches. Ready isolated integration.
+
+### Indexed side colors (isolated candidate)
+
+Two pinned sources establish bare indexed polygon/path color selectors. Original tests reproduce the unsupported syntax before editing and pass after the parser, evaluated metadata and preview changes. Existing indexed-side provenance resolves source labels; final surviving labels must be unique and missing/ambiguous targets are located errors. STEP face appearance is explicitly warned as omitted. Publisher face styles are unavailable. Tier 1 pending.
+
+Tier 1 locked formatting, strict all-target Clippy, 110 library tests, 31
+affected integration tests and locked release passed. Exact 4,970-row
+eligible corpus sweep reports 4,120 passes, 823 fails, 25 gone, two timeouts,
+two new passes and zero prior-pass regressions or exact telemetry drift.
+Both new parts pass strict STEP/readback and actual preview checks. One
+revision-matched publisher component (LED) has unchanged full geometry diff,
+zero volume/bounds/face/surface deviation; publisher colors are solid-level.
+The other source has no published STEP. Frozen release SHA-256
+`8917ad642825f833469d24adf84e8ccefde971cd8ea4dd0269d9da98cf999b19`.
+The separate blind reviewer packets and code-only diff are external.
+No commit or integration pending dual fresh reviews.
+
+The single additional raw timeout was reconciled by sequential base and
+candidate reruns at the original 25-second limit. Both produced identical
+failure diagnostics (14.97 s and 14.70 s). Final eligible counts: 4,120
+pass, 824 fail, 25 gone, one unchanged timeout, two gains, zero regressions
+and zero exact telemetry drift.
+
+Both round 1 independent reviewers blocked on bare-selector ambiguity and strict lexical index/profile-name resolution. Round 2 original controls reproduced all three failures before source edits and pass afterward. The color-only strict selection requires exactly one indexed source profile for bare spelling, distinguishes qualified names edge/seg, and parses integer digits without floating-point conversion. Existing other named-side selector behavior is retained. Tier 1 pending.
+
+Round 2 formatting, strict all-target locked Clippy, 110 library tests,
+34 affected integration tests and locked release all pass. Exact 4,970
+eligible rows: 4,120 pass, 824 fail, 25 gone, one unchanged timeout, two
+gains, zero regressions and zero exact telemetry drift. Both strict builds
+and previews repeat byte-identical output with R1; the LED publisher
+component again has unchanged exact geometry diff. Frozen release SHA-256
+`0fb61b89727a4d24e55ea003e46ab760234ba0dea13bd23aff9b859965093732`,
+code-only diff SHA-256
+`4a75c8296e0312d120346238980d53b37e60a7f079830dd02448f823efba812a`.
+Separate blind reviewer packets ready externally. No commit or integration.
+
+Round 2 both fresh independent exact model `gpt-6.3-astra` reviewers `/root/review_color_a2` and `/root/review_color_b2` returned PASS. A independently confirmed unique source-qualified side identity, source-only color semantics and absence of author-published face styles. B verified independently calculated face and geometry identity, RGB and rendered pixels, assembly use and malformed/ambiguous diagnostics, including the explicit STEP appearance omission warning. Round 1 both BLOCK on ambiguity and exact lexical index/qualified-name cases, corrected in R2 with original controls. Exact accepted isolated code and release above; all required Tier1 checks passed. No commits or integration before dual PASS.
+
+
+### Explicit mirror descendant side colors (isolated candidate)
+
+The 13 pinned publisher source blobs establish direct mirror/source child/side
+target spelling; the publisher STEP aggregate carries only solid styles.
+An original two-child disjoint box test reproduced the unsupported syntax
+before source changes. The candidate retains ordinary mirror face names
+and direct operand side provenance, validates the named direct child and
+surviving side group, and resolves the preview appearance explicitly.
+Original V2/V3 geometry and malformed target controls pass. Color
+inheritance and arbitrary nested paths remain unresolved. Tier 1 pending.
+
+Initial Tier 1 passed locked format, strict all-target Clippy, 111 library
+tests and seven affected integration suites (80 tests). Four original
+integration tests include explicit child metadata, located malformed and
+removed-child failures, cache recompilation, render change and strict
+STEP. The original non-XY preview control verifies exactly the four
+reflected side faces, their source-role identity and RGB, with no cap or
+sibling appearance. Frozen release SHA-256
+`c68edf751a3ad469cdb0ef429d5949c4a155394cc53c99a9bb017a1669bd2f8f`.
+Blind packet code diff SHA-256
+`0892256ab486e1baf326966290f69316786b75bd7642a967b5a9354f9c53abdd`.
+
+Targeted sweep gained 16 of 19 failing entries: 12 strictly verified
+parts and four assemblies with successful build, source and STEP info.
+The foot and its dependent leg and main assemblies reach the existing
+offset-swallowing-arc unsupported diagnostic. Five previews inspected.
+All 16 new rows retain located STEP appearance omission warnings.
+
+Publisher aggregate STEP blob `172bd51700c60efa09a5b7b41dea97a84910cc23`
+was split into unchanged exact native product graphs externally. The
+stand uses the main assembly drop override calculated from 8 degrees
+(2234.3044920319735 mm), the default finger segment is the lower ring
+finger (7 inches, inner 0), and left arm assembly uses the published
+18-degree elbow override. All 12 parts have equal solid and face counts,
+roundoff-scale bounds differences, and at most 1.6e-13 mm sampled surface
+deviation. All 12 feature analysis verdicts are unchanged; three raw
+diff flags reflect absolute volume differences of 0.00011–0.00020 mm³.
+Finger assembly diff is unchanged. Hand and arm have equal per-solid
+bounds and faces (49 and 66 solids), max sampled surface deviations
+below 3.6e-8 mm, and feature-recognition change flags. Display stand
+has identical occurrence transforms up to roundoff and equal per-solid
+bounds/faces, while the assembly diff flags 53.021916 mm deviation
+at the Ball socket. Isolated Ball socket source strict export is
+byte-identical between accepted and candidate binaries and has the
+same publisher diff flag. The latter three assembly diff flags remain
+recorded separately from the 13 matching part/finger geometries.
+No publisher face color witness and no compiler output used as language
+evidence. Raw 4,970-row sweep has 4,140 pass, 801 fail, 25 gone and four
+timeouts, +16 new passes and no exact telemetry drift. One prior pass
+and two prior failures timed out; sequential reconciliation ongoing.
+No commit or integration.
+
+The exact eligible sweep is now reconciled at the original 25-second
+limit: 4,141 pass, 803 fail, 25 gone, one unchanged timeout, +16 new
+passes, zero prior-pass regressions and zero exact telemetry drift.
+Sequential accepted/candidate checks restored the prior drop-ship plate
+pass and the prior humanoid/Dragonfly failure outcomes with identical
+diagnostics. Full locked default tests continue. Blind packets are ready
+for independent dual review.
+
+Both fresh independent exact model `gpt-6.3-astra` reviewers `/root/review_mirror_color_a1` and `/root/review_mirror_color_b1` returned PASS. A independently verified 19 pinned source rows, direct mirror operand identity and lack of author STEP face-color evidence. B independently verified seven original strict parts and two assemblies, source/reflected-child pixel colors, caps, explicit precedence and located malformed/indirect/missing targets, with the STEP appearance omission warning retained. Existing tangent-identical and merged coplanar whole-surviving face behavior documented separately. Full locked tests continuing; exact required Tier1 fully complete. Frozen release SHA c68edf751a3ad469cdb0ef429d5949c4a155394cc53c99a9bb017a1669bd2f8f and code-only diff SHA 0892256ab486e1baf326966290f69316786b75bd7642a967b5a9354f9c53abdd. Sixteen additional checks, 13 matching part/finger geometry comparisons with 3 assembly shape/recognition flags retained. Ready for separate isolated acceptance.

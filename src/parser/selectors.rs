@@ -341,8 +341,10 @@ impl Reader<'_> {
             if terms.len() >= 256 {
                 return Err(self.error("edge selector limit"));
             }
-            let term = parse_one(self, true)?
-                .ok_or_else(|| self.error("unsupported combined edge selector"))?;
+            let term = parse_one(self, true)?.ok_or_else(|| {
+                self.error("unsupported combined edge selector")
+                    .with_unsupported_body()
+            })?;
             terms.push(term);
         }
         Ok(Some(terms))
@@ -353,6 +355,29 @@ impl Reader<'_> {
         let op = self.ident()?;
         self.expect("(")?;
         let target = self.face_ref()?;
+        let witness = if !datum && op == "size" {
+            if target.role == "near" {
+                self.expect("(")?;
+                let point = self.triple()?;
+                self.expect(")")?;
+                Some(point)
+            } else if self.take(".") {
+                self.expect("near")?;
+                if !matches!(target.role.as_str(), "side" | "sides" | "wall" | "walls") {
+                    return Err(self
+                        .error("unsupported size witness role")
+                        .with_unsupported_body());
+                }
+                self.expect("(")?;
+                let point = self.triple()?;
+                self.expect(")")?;
+                Some(point)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let kind = match (datum, op) {
             (true, "face") => RequirementKind::Datum,
             (false, "size") => {
@@ -398,9 +423,18 @@ impl Reader<'_> {
                 let within = self.expr()?;
                 RequirementKind::Flatness { within }
             }
-            _ => return Err(self.error("unsupported PMI declaration")),
+            _ => {
+                return Err(self
+                    .error("unsupported PMI declaration")
+                    .with_unsupported_body());
+            }
         };
         self.expect(")")?;
-        Ok(Requirement { name, target, kind })
+        Ok(Requirement {
+            name,
+            target,
+            witness,
+            kind,
+        })
     }
 }

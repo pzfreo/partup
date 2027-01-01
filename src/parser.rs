@@ -13,6 +13,11 @@ use crate::{Error, Result};
 pub(crate) struct Reader<'a> {
     version: LanguageVersion,
     nodes: usize,
+    rate_suffixes: usize,
+    legacy_rate_division: bool,
+    parameter_default: Option<bool>,
+    mass_units: bool,
+    in_binding: Option<InBinding>,
     formulas: std::collections::BTreeMap<String, usize>,
     source: &'a str,
     rest: &'a str,
@@ -20,10 +25,52 @@ pub(crate) struct Reader<'a> {
 }
 
 #[derive(Clone, Copy)]
+enum InBinding {
+    Value,
+    Function(usize),
+}
+impl InBinding {
+    fn from_expr(expr: &Expr) -> Self {
+        match &expr.kind {
+            ExprKind::Function(args, _) => Self::Function(args.len()),
+            _ => Self::Value,
+        }
+    }
+
+    fn accepts(self, expr: &Expr) -> bool {
+        match (self, &leading_expr(expr).kind) {
+            (
+                Self::Value,
+                ExprKind::Reference(name)
+                | ExprKind::Index(name, _)
+                | ExprKind::IndexComponent(name, _, _),
+            ) => name == "in" || name.starts_with("in."),
+            (Self::Function(arity), ExprKind::Call(name, args)) => {
+                name == "in" && args.len() == arity
+            }
+            _ => false,
+        }
+    }
+}
+
+// Lookahead examines the leading source operand, independently of evaluation.
+// Both readings of a compact rate share that operand; either can represent it.
+fn leading_expr(mut expr: &Expr) -> &Expr {
+    loop {
+        expr = match &expr.kind {
+            ExprKind::Binary(left, _, _) => left,
+            ExprKind::RateOrDivision { rate, division } => division.as_ref().unwrap_or(rate),
+            _ => return expr,
+        };
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct Snapshot<'a> {
     rest: &'a str,
     nodes: usize,
     context_len: usize,
+    rate_suffixes: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -32,12 +79,14 @@ impl<'a> Reader<'a> {
             rest: self.rest,
             nodes: self.nodes,
             context_len: self.context.len(),
+            rate_suffixes: self.rate_suffixes,
         }
     }
 
     pub(super) fn restore(&mut self, snap: Snapshot<'a>) {
         self.rest = snap.rest;
         self.nodes = snap.nodes;
+        self.rate_suffixes = snap.rate_suffixes;
         self.context.truncate(snap.context_len);
     }
 
@@ -69,6 +118,11 @@ impl<'a> Reader<'a> {
             rest: source,
             version: LanguageVersion::V2,
             nodes: 0,
+            rate_suffixes: 0,
+            legacy_rate_division: false,
+            parameter_default: None,
+            mass_units: false,
+            in_binding: None,
             formulas: Default::default(),
             context: Vec::new(),
         }
@@ -99,9 +153,27 @@ impl<'a> Reader<'a> {
     fn binding_value(&mut self, name: &str) -> Result<Expr> {
         let start = self.offset();
         let mark = self.snapshot();
+        self.skip();
+        if self.rest.starts_with('[')
+            && let Some(selected) = self.try_parse(|r| {
+            r.expect("[")?;
+            r.expect("[")?;
+            r.restore(mark);
+            let e = r.expr()?;
+            if matches!(&e.kind, ExprKind::Select(items, _) if items.iter().all(|item| matches!(item.kind, ExprKind::Pair(_) | ExprKind::Triple(_) | ExprKind::List(_)))) {
+                Ok(e)
+            } else {
+                Err(r.error("expected selected list"))
+            }
+        }) {
+            return Ok(selected);
+        }
         if self.take("[") && self.take("[") {
             self.skip();
-            if self.rest.starts_with('[') {
+            if self.rest.starts_with('[') && self.try_parse(|r| r.unindexed_triple()).is_some() {
+                self.restore(mark);
+                self.expect("[")?;
+                self.expect("[")?;
                 let mut rows = vec![];
                 let mut count = 0;
                 loop {
@@ -142,7 +214,7 @@ impl<'a> Reader<'a> {
             let inner = self.snapshot();
             if self.take("[") {
                 self.restore(inner);
-                if let Some(p) = self.try_parse(|r| r.triple()) {
+                if let Some(p) = self.try_parse(|r| r.unindexed_triple()) {
                     let mut points = vec![*p];
                     while self.take(",") {
                         if points.len() >= 1024 {
@@ -274,14 +346,9 @@ impl<'a> Reader<'a> {
                 let expr = r.expr()?;
                 // Reject profile `round(shape, r)` (2+ args) while allowing scalar `round(x)`
                 // and parameters named `round` (`formula(round, is: round + 1)`).
-                fn is_profile_round_head(e: &Expr) -> bool {
-                    match &e.kind {
-                        ExprKind::Call(n, a) if n == "round" => a.len() != 1,
-                        ExprKind::Binary(lhs, _, _) => is_profile_round_head(lhs),
-                        _ => false,
-                    }
-                }
-                if head == Some("round") && is_profile_round_head(&expr) {
+                if head == Some("round")
+                    && matches!(&leading_expr(&expr).kind, ExprKind::Call(n, a) if n == "round" && a.len() != 1)
+                {
                     return Err(r.error("expected profile round"));
                 }
                 r.expect(")")?;
@@ -337,21 +404,124 @@ impl<'a> Reader<'a> {
 
     pub(super) fn take_unit(&mut self, unit: &str) -> bool {
         let saved = self.rest;
+        if self.mass_units && matches!(unit, "g" | "kg") {
+            self.skip();
+        }
         let trimmed = self.rest.trim_start_matches([' ', '\t']);
         let Some(tail) = trimmed.strip_prefix(unit) else {
+            self.rest = saved;
             return false;
         };
         if tail.starts_with(ident_char) {
+            self.rest = saved;
             return false;
         }
         // Do not consume a following statement or named-argument identifier
         // (e.g. `let d = 4 g = tube(...)` or `layer: 0.2 walls: 3`) as a unit.
-        let after = tail.trim_start_matches([' ', '\t']);
+        let after = if self.mass_units && matches!(unit, "g" | "kg") {
+            self.rest = tail;
+            self.skip();
+            self.rest
+        } else {
+            tail.trim_start_matches([' ', '\t'])
+        };
         if after.starts_with(['=', ':', '(']) {
             self.rest = saved;
             return false;
         }
         self.rest = tail;
+        true
+    }
+
+    fn take_area_unit(&mut self) -> bool {
+        // An attached suffix is a quantity, never a following identifier.
+        if let Some(tail) = self.rest.strip_prefix("mm2")
+            && !tail.starts_with(ident_char)
+        {
+            self.rest = tail;
+            return true;
+        }
+        let before = self.snapshot();
+        if !self.take_unit("mm2") {
+            return false;
+        }
+        // A separated identifier can name a following feature even when
+        // the assignment token is separated from the name by a comment.
+        let after = self.snapshot();
+        self.skip();
+        let following_identifier = self.rest.starts_with(['=', ':', '(']);
+        self.restore(after);
+        if following_identifier {
+            self.restore(before);
+            return false;
+        }
+        true
+    }
+
+    fn take_rate_unit(&mut self) -> bool {
+        if self.legacy_rate_division {
+            return false;
+        }
+        let before = self.snapshot();
+        if !self.take_unit("deg/s") {
+            return false;
+        }
+        // Qualified or indexed identifiers belong to the legacy expression.
+        let qualified = self.rest.starts_with('.') && !self.rest.starts_with("..");
+        let after = self.snapshot();
+        self.skip();
+        let continued_reference = self.rest.starts_with(['[', '(']);
+        self.restore(after);
+        if qualified || continued_reference {
+            self.restore(before);
+            return false;
+        }
+        self.rate_suffixes += 1;
+        true
+    }
+    pub(super) fn take_inch_unit(&mut self) -> bool {
+        if self.version != LanguageVersion::V3 {
+            return false;
+        }
+        if self.take_unit("inch") {
+            return true;
+        }
+        // The attached spelling is lexically a quantity even before a
+        // parenthesis. The spaced spelling may be a range keyword.
+        if let Some(tail) = self.rest.strip_prefix("in")
+            && !tail.starts_with(ident_char)
+        {
+            self.rest = tail;
+            return true;
+        }
+        let before = self.snapshot();
+        if !self.take_unit("in") {
+            return false;
+        }
+        let after = self.snapshot();
+        self.skip();
+        let following_identifier = self.rest.starts_with(['=', ':', '(']);
+        self.restore(after);
+        if following_identifier {
+            self.restore(before);
+            return false;
+        }
+        if let Some(typed) = self.parameter_default {
+            // Probe both readings of the range separator without recursively
+            // probing inside a bound. An untyped bare default cannot infer
+            // a parameter dimension, so a viable repeated keyword wins.
+            self.parameter_default = None;
+            let repeated = self.take("in") && self.expr().is_ok() && self.take("..");
+            self.restore(after);
+            let legacy = self.expr();
+            let range = legacy.is_ok_and(|bound| {
+                (!repeated || (typed && self.in_binding.is_some_and(|b| b.accepts(&bound))))
+                    && self.take("..")
+            });
+            self.parameter_default = Some(typed);
+            self.restore(if range { before } else { after });
+            return !range;
+        }
         true
     }
 
@@ -459,13 +629,15 @@ impl<'a> Reader<'a> {
         let (value, tail) = self.rest.split_at(n);
         if tail.starts_with(ident_char)
             && ![
-                "deg", "rad", "mm3", "cm3", "mm", "cm", "mL", "m", "L", "inch", "kg", "g", "Nm",
-                "N",
+                "deg", "rad", "mm2", "mm3", "cm3", "mm", "cm", "mL", "m", "L", "inch", "kg", "g",
+                "Nm", "N", "in",
             ]
             .iter()
             .any(|unit| {
-                tail.strip_prefix(unit)
-                    .is_some_and(|t| !t.starts_with(ident_char))
+                (*unit != "in" || self.version == LanguageVersion::V3)
+                    && tail
+                        .strip_prefix(unit)
+                        .is_some_and(|t| !t.starts_with(ident_char))
             })
         {
             return Err(self.error("unexpected numeric suffix"));
@@ -515,6 +687,39 @@ impl<'a> Reader<'a> {
         self.expr()
     }
     fn binary(&mut self, min: u8, depth: usize) -> Result<Expr> {
+        if min != 0 || self.legacy_rate_division {
+            return self.binary_inner(min, depth);
+        }
+        let before = self.snapshot();
+        let rate = self.binary_inner(min, depth)?;
+        if self.rate_suffixes == before.rate_suffixes {
+            return Ok(rate);
+        }
+        // Preserve the old parse of the whole precedence tier. A bound
+        // divisor may change association (e.g. a / 90deg/s), and nested
+        // expression scopes already carry their own alternatives.
+        let after = self.snapshot();
+        self.restore(before);
+        self.legacy_rate_division = true;
+        let division = self.binary_inner(min, depth).and_then(|division| {
+            if self.rest.len() == after.rest.len() {
+                Ok(Box::new(division))
+            } else {
+                Err(self.error("unexpected continuation of compact degree division"))
+            }
+        });
+        self.legacy_rate_division = false;
+        self.restore(after);
+        self.rate_suffixes = before.rate_suffixes;
+        Ok(Expr {
+            span: rate.span.clone(),
+            kind: ExprKind::RateOrDivision {
+                rate: Box::new(rate),
+                division,
+            },
+        })
+    }
+    fn binary_inner(&mut self, min: u8, depth: usize) -> Result<Expr> {
         if depth == 0 {
             self.nodes = 0;
         }
@@ -564,11 +769,13 @@ impl<'a> Reader<'a> {
         } else if self.rest.starts_with(|c: char| c.is_ascii_digit()) {
             let n = self.number()?;
             let rest = self.rest;
-            let unit = if self.version == LanguageVersion::V3 && self.take_unit("inch") {
+            let unit = if self.take_inch_unit() {
                 if !(n * 25.4).is_finite() {
                     return Err(self.error("inch length overflow"));
                 }
                 Some(Unit::Inch)
+            } else if self.take_area_unit() {
+                Some(Unit::Mm2)
             } else if self.take_unit("mm3") {
                 Some(Unit::Mm3)
             } else if self.take_unit("cm3") {
@@ -583,6 +790,8 @@ impl<'a> Reader<'a> {
                 Some(Unit::Cm)
             } else if self.take_unit("m") {
                 Some(Unit::Metre)
+            } else if self.take_rate_unit() {
+                Some(Unit::DegreePerSecond)
             } else if self.take_unit("deg") {
                 Some(Unit::Degree)
             } else if self.take_unit("rad") {
@@ -632,28 +841,20 @@ impl<'a> Reader<'a> {
                 };
                 let end = self.rest;
                 if self.take("[") {
-                    let index = self.number()?;
-                    if index.fract() != 0. || index > 1023. {
-                        return Err(self.error("invalid point index"));
-                    }
+                    let index = self.binary(0, depth + 1)?;
                     self.expect("]")?;
-                    let (prefix, axis) = if self.take("[") {
-                        let axis = self.number()?;
+                    if self.take("[") {
+                        let axis = self.binary(0, depth + 1)?;
                         self.expect("]")?;
-                        (format!("{id}.{index}"), axis)
+                        ExprKind::IndexComponent(id, Box::new(index), Box::new(axis))
+                    } else if let ExprKind::Number(n) = index.kind {
+                        if n.fract() != 0. || n > 1023. {
+                            return Err(self.error("invalid point index"));
+                        }
+                        ExprKind::Index(id, Box::new(index))
                     } else {
-                        (id, index)
-                    };
-                    if axis.fract() != 0. || axis > 1023. {
-                        return Err(self.error("invalid coordinate index"));
+                        ExprKind::Index(id, Box::new(index))
                     }
-                    let field = match axis as usize {
-                        0 => "x".into(),
-                        1 => "y".into(),
-                        2 => "z".into(),
-                        _ => axis.to_string(),
-                    };
-                    ExprKind::Reference(format!("{prefix}.{field}"))
                 } else {
                     self.rest = end;
                     ExprKind::Reference(id)
@@ -703,10 +904,16 @@ fn literal_unit(e: &Expr) -> Option<Unit> {
     match &e.kind {
         ExprKind::Quantity(_, u) => Some(*u),
         ExprKind::Negate(inner) => literal_unit(inner),
+        ExprKind::RateOrDivision { rate, .. } => literal_unit(rate),
         _ => None,
     }
 }
 fn apply_unit_to_bare_literal(e: &mut Expr, unit: Unit) {
+    // Degrees per second are canonical; a bare lower bound already acquires
+    // the declared type. The compact upper expression may be legacy division.
+    if unit == Unit::DegreePerSecond {
+        return;
+    }
     match &mut e.kind {
         ExprKind::Number(n) => e.kind = ExprKind::Quantity(*n, unit),
         ExprKind::Negate(inner) => apply_unit_to_bare_literal(inner, unit),
@@ -720,11 +927,14 @@ struct Header {
     name: String,
     metadata: Metadata,
     center_of_mass: Option<Box<[Expr; 3]>>,
+    color_side_spans: std::collections::BTreeMap<(usize, usize), usize>,
     color_points: std::collections::BTreeMap<(usize, usize), [Expr; 3]>,
     bindings: Vec<Binding>,
+    scalar_guards: Vec<ScalarGuard>,
     frames: Vec<FrameDecl>,
     frame_spans: Vec<usize>,
     warning_spans: Vec<usize>,
+    procurement_span: Option<usize>,
 }
 pub(crate) fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> Result<Binding> {
     let id = r.ident()?.to_owned();
@@ -734,9 +944,11 @@ pub(crate) fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> 
         Some(match r.ident()? {
             "length" => ParameterType::Length,
             "angle" => ParameterType::Angle,
+            "angular_speed" => ParameterType::AngularSpeed,
             "count" => ParameterType::Count,
             "ratio" => ParameterType::Ratio,
             "mass" => ParameterType::Mass,
+            "area" => ParameterType::Area,
             "volume" => ParameterType::Volume,
             _ => return Err(r.error("unsupported parameter type")),
         })
@@ -745,7 +957,10 @@ pub(crate) fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> 
     };
     r.expect("=")?;
     let value = if param {
-        r.expr()?
+        r.parameter_default = Some(ty.is_some());
+        let result = r.expr();
+        r.parameter_default = None;
+        result?
     } else {
         r.binding_value(&id)?
     };
@@ -755,7 +970,7 @@ pub(crate) fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> 
             .ok_or_else(|| {
                 r.error_at(
                     value.span.start,
-                    "cannot infer parameter type: use an explicit type or a literal with a length, angle, mass, or volume unit",
+                    "cannot infer parameter type: use an explicit type or a literal with a length, angle, angular speed, mass, area, or volume unit",
                 )
             })?;
         let range = if r.take("in") {
@@ -779,13 +994,16 @@ pub(crate) fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> 
     } else {
         BindingKind::Let
     };
+    if id == "in" {
+        r.in_binding = Some(InBinding::from_expr(&value));
+    }
     Ok(Binding {
         name: id,
         value,
         kind,
     })
 }
-fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>)> {
+fn header(source: &str) -> Result<(Header, Reader<'_>)> {
     let (doc, mut r) = version::document(source)?;
     if doc.kind != DocumentKind::Part {
         return Err(r.error("expected part, found assembly"));
@@ -794,22 +1012,42 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>)>
     let name = r.string()?;
     r.expect("{")?;
     let mut bindings = vec![];
+    let mut scalar_guards = vec![];
     let mut imports = vec![];
     let mut import_spans = vec![];
     let mut metadata = Metadata::default();
     let mut center_of_mass = None;
+    let mut color_side_spans = Default::default();
     let mut color_points = Default::default();
     let mut frames = vec![];
     let mut frame_spans = vec![];
     let mut warning_spans = vec![];
+    let mut procurement_span = None;
+    let mut mass_seen = false;
     loop {
         r.skip();
         let stmt_start = r.byte_offset();
+        if r.take("mass") {
+            if mass_seen {
+                return Err(r.error("duplicate property"));
+            }
+            mass_seen = true;
+            if let Some(value) = r.mass_expression(&mut metadata)? {
+                bindings.push(Binding {
+                    name: String::new(),
+                    value,
+                    kind: BindingKind::Mass,
+                });
+            }
+            continue;
+        }
         if r.metadata(
             &mut metadata,
             &mut color_points,
+            &mut color_side_spans,
             &mut center_of_mass,
             &mut warning_spans,
+            &mut procurement_span,
             stmt_start,
         )? {
             continue;
@@ -844,25 +1082,27 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>)>
             import_spans.push(stmt_start);
             continue;
         }
+        if r.take("check") {
+            r.skip();
+            let target_byte = r.byte_offset();
+            let name = r.ident()?.to_owned();
+            r.expect("<=")?;
+            scalar_guards.push(ScalarGuard {
+                name,
+                limit: r.expr()?,
+                byte: stmt_start,
+                target_byte,
+                preceding_bindings: bindings.len(),
+                preceding_imports: imports.len(),
+            });
+            continue;
+        }
         let param = r.take("param");
         if !param && !r.take("let") {
             break;
         }
         bindings.push(binding(&mut r, version, param)?);
     }
-    // The first operation may also be a free-standing round sweep.
-    let before = r.rest;
-    if !declarations_only && !r.take("sketch") {
-        r.ident()?;
-        r.expect("=")?;
-        if r.take("precisionSweep") || r.take("readStep") {
-            r.require_experimental()?;
-        } else if !r.take("import") && !r.take("sculpt") && !r.take("skin") {
-            r.expect("tube")?;
-        }
-        r.expect("(")?;
-    }
-    r.rest = before;
     Ok((
         Header {
             version,
@@ -872,26 +1112,68 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>)>
             metadata,
             center_of_mass,
             color_points,
+            color_side_spans,
             bindings,
+            scalar_guards,
             frames,
             frame_spans,
             warning_spans,
+            procurement_span,
         },
         r,
     ))
 }
+// Only these opening operations can start the supported solid history.
+// Keep the reader at the beginning of the body for the shared parser.
+fn first_operation_gate(r: &mut Reader<'_>) -> Result<()> {
+    let mark = r.snapshot();
+    let result = (|| {
+        if !r.take("sketch") {
+            r.ident()?;
+            r.expect("=")?;
+            if r.take("precisionSweep") || r.take("readStep") {
+                r.require_experimental()?;
+            } else if !r.take("import") && !r.take("sculpt") && !r.take("skin") {
+                r.expect("tube")?;
+            }
+            r.expect("(")?;
+        }
+        Ok(())
+    })();
+    r.restore(mark);
+    result
+}
+
 pub(crate) struct Preamble {
     pub bindings: Vec<Binding>,
+    pub scalar_guards: Vec<ScalarGuard>,
     pub center_of_mass: Option<Box<[Expr; 3]>>,
 }
 pub(crate) fn preamble_declarations(source: &str) -> Result<Preamble> {
-    let (head, _) = header(source, false)?;
+    let (head, mut r) = header(source)?;
+    first_operation_gate(&mut r)?;
     Ok(Preamble {
         bindings: head.bindings,
+        scalar_guards: head.scalar_guards,
         center_of_mass: head.center_of_mass,
     })
 }
 pub fn parse(source: &str) -> Result<Part> {
+    parse_tracking_declarations(source, &mut DeclarationProgress::default(), false)
+}
+
+#[derive(Default)]
+struct DeclarationProgress {
+    end: Option<usize>,
+    declaration_error: bool,
+    strict_body: bool,
+}
+
+fn parse_tracking_declarations(
+    source: &str,
+    progress: &mut DeclarationProgress,
+    declaration_read: bool,
+) -> Result<Part> {
     let (
         Header {
             version,
@@ -901,13 +1183,31 @@ pub fn parse(source: &str) -> Result<Part> {
             mut metadata,
             mut center_of_mass,
             mut color_points,
+            mut color_side_spans,
             bindings,
+            scalar_guards,
             mut frames,
             mut frame_spans,
             mut warning_spans,
+            mut procurement_span,
         },
         mut r,
-    ) = header(source, false)?;
+    ) = header(source)?;
+    let mut mass_seen =
+        metadata.mass_g.is_some() || bindings.iter().any(|b| matches!(b.kind, BindingKind::Mass));
+    let mut ordered_scope = ordered_preamble(&bindings, &scalar_guards);
+    progress.strict_body = mass_seen || ordered_scope;
+    let first_gate_error = first_operation_gate(&mut r).err();
+    if let Some(error) = &first_gate_error
+        && !(declaration_read && progress.strict_body)
+    {
+        return Err(error.clone());
+    }
+    // When a strict sibling read encounters a non-stock first operation,
+    // use the actual statement parser to distinguish a malformed known
+    // operation from a genuine unsupported construct. A successfully parsed
+    // operation still has to satisfy the original first-stock restriction.
+
     let mut history = vec![];
     let mut history_spans = vec![];
     let mut edge_lets = std::collections::BTreeSet::new();
@@ -929,6 +1229,16 @@ pub fn parse(source: &str) -> Result<Part> {
         }
         r.skip();
         let stmt_start = r.byte_offset();
+        let previous_history_len = history.len();
+        // Keep the reached declaration prefix available to the sibling loader
+        // if a later geometry statement cannot be parsed.
+        let mark = r.snapshot();
+        let declaration = r.take("param") || r.take("mass");
+        r.restore(mark);
+        progress.declaration_error = declaration;
+        // Once a mass or late typed declaration has been reached, only an
+        // explicitly unsupported body construct may use prefix fallback.
+        progress.strict_body |= declaration;
         if r.take("}") {
             break;
         }
@@ -950,11 +1260,24 @@ pub fn parse(source: &str) -> Result<Part> {
                 }
                 r.expect(")")?;
                 history.push(Statement::Tool(id, file, params));
+            } else if r.take("mass") {
+                if mass_seen {
+                    return Err(r.error("duplicate property"));
+                }
+                mass_seen = true;
+                let value = r.mass_expression(&mut metadata)?;
+                if let Some(value) = value {
+                    history.push(Statement::Mass(value));
+                } else {
+                    break 'stmt;
+                }
             } else if r.metadata(
                 &mut metadata,
                 &mut color_points,
+                &mut color_side_spans,
                 &mut center_of_mass,
                 &mut warning_spans,
+                &mut procurement_span,
                 stmt_start,
             )? {
                 break 'stmt;
@@ -1030,6 +1353,9 @@ pub fn parse(source: &str) -> Result<Part> {
                 } else {
                     edge_lets.remove(&id);
                     let value = r.binding_value(&id)?;
+                    if id == "in" {
+                        r.in_binding = Some(InBinding::from_expr(&value));
+                    }
                     history.push(Statement::Let(id, value));
                 }
             } else if r.take("sketch") {
@@ -1037,7 +1363,7 @@ pub fn parse(source: &str) -> Result<Part> {
                 if let Support::Frame(key) = &s.support
                     && !frames.iter().any(|f| f.name == *key)
                 {
-                    return Err(r.error("unknown sketch frame"));
+                    return Err(r.error("unknown sketch frame").with_unsupported_body());
                 }
                 for (name, shape) in &s.profiles {
                     if let Profile::Text { value, font, .. } = shape {
@@ -1066,7 +1392,7 @@ pub fn parse(source: &str) -> Result<Part> {
                             "xy" => Plane::Xy,
                             "xz" => Plane::Xz,
                             "yz" => Plane::Yz,
-                            _ => return Err(r.error("expected rib plane")),
+                            _ => return Err(r.error("expected rib plane").with_unsupported_body()),
                         };
                         let offset = if r.take("(") {
                             let n = r.expr()?;
@@ -1139,7 +1465,9 @@ pub fn parse(source: &str) -> Result<Part> {
                             if side == "inside" {
                                 inside = true;
                             } else {
-                                return Err(r.error(&format!("unsupported skin side {side}")));
+                                return Err(r
+                                    .error(&format!("unsupported skin side {side}"))
+                                    .with_unsupported_body());
                             }
                         }
                         r.expect(")")?;
@@ -1326,7 +1654,11 @@ pub fn parse(source: &str) -> Result<Part> {
                             "xy" => crate::ir::Plane::Xy,
                             "yz" => crate::ir::Plane::Yz,
                             "xz" => crate::ir::Plane::Xz,
-                            _ => return Err(r.error("expected principal plane")),
+                            _ => {
+                                return Err(r
+                                    .error("expected principal plane")
+                                    .with_unsupported_body());
+                            }
                         };
                         let offset = if r.take("(") {
                             let e = r.expr()?;
@@ -1404,7 +1736,9 @@ pub fn parse(source: &str) -> Result<Part> {
                             if side == "inside" {
                                 inside = true;
                             } else {
-                                return Err(r.error(&format!("unsupported skin side {side}")));
+                                return Err(r
+                                    .error(&format!("unsupported skin side {side}"))
+                                    .with_unsupported_body());
                             }
                         }
                         r.expect(")")?;
@@ -1769,7 +2103,11 @@ pub fn parse(source: &str) -> Result<Part> {
                                 "xy" => Plane::Xy,
                                 "xz" => Plane::Xz,
                                 "yz" => Plane::Yz,
-                                _ => return Err(r.error("expected coordinate plane")),
+                                _ => {
+                                    return Err(r
+                                        .error("expected coordinate plane")
+                                        .with_unsupported_body());
+                                }
                             };
                             r.expect(")")?;
                             history.push(Statement::Mirror {
@@ -2202,13 +2540,18 @@ pub fn parse(source: &str) -> Result<Part> {
                                     r.expect("(")?;
                                     let key = r.ident()?;
                                     edges.push(EdgeTerm::Set(r.edge_set(true, key)?.ok_or_else(
-                                        || r.error("unsupported combined edge selector"),
+                                        || {
+                                            r.error("unsupported combined edge selector")
+                                                .with_unsupported_body()
+                                        },
                                     )?));
                                     r.expect(")")?;
                                 } else {
                                     let alias = r.ident()?;
                                     if !edge_lets.contains(alias) {
-                                        return Err(r.error("unsupported combined edge selector"));
+                                        return Err(r
+                                            .error("unsupported combined edge selector")
+                                            .with_unsupported_body());
                                     }
                                     edges.push(EdgeTerm::Alias(alias.to_owned()));
                                 }
@@ -2383,7 +2726,12 @@ pub fn parse(source: &str) -> Result<Part> {
                         } else {
                             String::new()
                         };
-                        let witness = if matches!(
+                        let witness = if role == "near" {
+                            r.expect("(")?;
+                            let point = r.triple()?;
+                            r.expect(")")?;
+                            Some(point)
+                        } else if matches!(
                             role.as_str(),
                             "top"
                                 | "bottom"
@@ -2393,6 +2741,7 @@ pub fn parse(source: &str) -> Result<Part> {
                                 | "left"
                                 | "front"
                                 | "back"
+                                | "floor"
                         ) && r.take(".")
                         {
                             r.expect("near")?;
@@ -2599,18 +2948,40 @@ pub fn parse(source: &str) -> Result<Part> {
                             });
                         }
                     }
-                    _ => return Err(r.error(&format!("unsupported solid operation {op}"))),
+                    _ => {
+                        return Err(r
+                            .error(&format!("unsupported solid operation {op}"))
+                            .with_unsupported_body());
+                    }
                 }
             }
         }
+        if let Some(error) = first_gate_error {
+            return Err(error);
+        }
+        let new_statements = &history[previous_history_len..];
+        ordered_scope |= new_statements
+            .iter()
+            .any(|s| matches!(s, Statement::Mass(_)));
+        let reached_let = new_statements
+            .iter()
+            .any(|s| matches!(s, Statement::Let(..)));
+        if declaration || ((ordered_scope || progress.end.is_some()) && reached_let) {
+            progress.end = Some(r.byte_offset());
+        }
+        progress.declaration_error = false;
         r.context.clear();
         while history_spans.len() < history.len() {
             history_spans.push(stmt_start);
         }
     }
+    if let Some(error) = first_gate_error {
+        return Err(error);
+    }
     debug_assert_eq!(history.len(), history_spans.len());
     r.skip();
     if !r.rest.is_empty() {
+        progress.declaration_error = true;
         return Err(r.error("unexpected trailing input"));
     }
     Ok(Part {
@@ -2623,7 +2994,9 @@ pub fn parse(source: &str) -> Result<Part> {
         frames,
         frame_spans,
         color_points,
+        color_side_spans,
         bindings,
+        scalar_guards,
         history,
         history_spans,
         hole,
@@ -2635,6 +3008,7 @@ pub fn parse(source: &str) -> Result<Part> {
         min_wall_limits,
         capacity_limits,
         warning_spans,
+        procurement_span,
     })
 }
 
@@ -2715,6 +3089,7 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl> {
         at: None,
         angle: None,
     };
+    let mut seen = std::collections::BTreeSet::new();
     if kind == "extrude" {
         r.expect(",")?;
         let mark = r.rest;
@@ -2722,8 +3097,8 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl> {
             r.rest = mark;
         }
         result.height = Some(r.expr()?);
+        seen.insert("height");
     }
-    let mut seen = std::collections::BTreeSet::new();
     while r.take(",") {
         let key = r.ident()?;
         if !seen.insert(key) {
@@ -2797,7 +3172,11 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl> {
             }
             "at" if kind != "extrude" => result.at = Some(r.expr()?),
             "angle" if kind != "extrude" => result.angle = Some(r.expr()?),
-            _ => return Err(r.error(&format!("unsupported {kind} option {key}"))),
+            _ => {
+                return Err(r
+                    .error(&format!("unsupported {kind} option {key}"))
+                    .with_unsupported_body());
+            }
         }
     }
     r.expect(")")?;
@@ -2834,11 +3213,18 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl> {
     Ok(result)
 }
 
-type Declarations = (Vec<Import>, Vec<Binding>);
+type Declarations = (Vec<Import>, Vec<Binding>, Vec<ScalarGuard>);
 pub(crate) fn declarations_of(source: &str) -> Result<Declarations> {
-    let (h, mut r) = header(source, true)?;
+    let (h, mut r) = header(source)?;
     let opening = r.rest;
-    if !r.take("sketch") && !r.take("}") {
+    if r.take("}") {
+        r.skip();
+        if !r.rest.is_empty() {
+            return Err(r.error("unexpected trailing input"));
+        }
+        return Ok((h.imports, h.bindings, h.scalar_guards));
+    }
+    if !r.take("sketch") {
         r.ident()?;
         r.expect("=")?;
         r.ident()?;
@@ -2850,17 +3236,36 @@ pub(crate) fn declarations_of(source: &str) -> Result<Declarations> {
     // Late parameters may depend on earlier lets. Read actual statements
     // in order, without building any child geometry. Keep declaration-only
     // imports available for siblings whose bodies are outside the subset.
-    if opening.contains("param")
-        && let Ok(part) = parse(source)
-        && part
-            .history
-            .iter()
-            .any(|s| matches!(s, Statement::Parameter(_)))
+    let mut progress = DeclarationProgress::default();
+    let parsed = match parse_tracking_declarations(source, &mut progress, true) {
+        Ok(part) => Some((part, None)),
+        Err(error)
+            if progress.declaration_error
+                || (progress.strict_body && !error.is_unsupported_body()) =>
+        {
+            return Err(error);
+        }
+        Err(_) => progress
+            .end
+            .map(|end| parse(&format!("{}\n}}", &source[..end])).map(|part| (part, Some(end))))
+            .transpose()?,
+    };
+    if let Some((part, remaining)) = parsed
+        && (part.has_ordered_declarations()
+            || part
+                .history
+                .iter()
+                .any(|s| matches!(s, Statement::Parameter(_))))
     {
         let mut items = part.bindings;
         for statement in part.history {
             match statement {
                 Statement::Parameter(b) => items.push(*b),
+                Statement::Mass(value) => items.push(Binding {
+                    name: String::new(),
+                    value,
+                    kind: BindingKind::Mass,
+                }),
                 Statement::Let(name, value) => items.push(Binding {
                     name,
                     value,
@@ -2869,11 +3274,20 @@ pub(crate) fn declarations_of(source: &str) -> Result<Declarations> {
                 _ => {}
             }
         }
-        return Ok((part.imports, items));
+        if let Some(end) = remaining {
+            legacy_point_bindings(&source[end..], &mut items);
+        }
+        return Ok((part.imports, items, part.scalar_guards));
     }
-    // Capture self-contained point literals declared between features.
     let mut bindings = h.bindings;
-    for line in opening.lines() {
+    legacy_point_bindings(opening, &mut bindings);
+    Ok((h.imports, bindings, h.scalar_guards))
+}
+
+// Preserve the established declaration-only fallback for literal point pairs,
+// including those beyond an unsupported geometry statement.
+fn legacy_point_bindings(source: &str, bindings: &mut Vec<Binding>) {
+    for line in source.lines() {
         let mut q = Reader::new(line);
         if q.take("let")
             && let Ok(key) = q.ident()
@@ -2896,7 +3310,6 @@ pub(crate) fn declarations_of(source: &str) -> Result<Declarations> {
             }
         }
     }
-    Ok((h.imports, bindings))
 }
 
 #[cfg(test)]

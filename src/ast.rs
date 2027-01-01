@@ -32,9 +32,13 @@ pub struct Part {
     pub metadata: crate::ir::Metadata,
     /// Unevaluated `com` declaration; resolved into `Model::metadata.center_of_mass_mm` during evaluation.
     pub center_of_mass: Option<Box<[Expr; 3]>>,
+    /// Source locations for indexed and direct mirror descendant side selectors.
+    pub color_side_spans: std::collections::BTreeMap<(usize, usize), usize>,
     pub color_points: std::collections::BTreeMap<(usize, usize), [Expr; 3]>,
     pub frames: Vec<FrameDecl>,
     pub bindings: Vec<Binding>,
+    /// Length upper-bound guards within the declaration preamble.
+    pub scalar_guards: Vec<ScalarGuard>,
     pub history: Vec<Statement>,
     /// Zero-based UTF-8 byte offset of each entry in `history`.
     pub history_spans: Vec<usize>,
@@ -57,6 +61,33 @@ pub struct Part {
     pub capacity_limits: Vec<(FaceTargetExpr, Expr, usize)>,
     /// Zero-based UTF-8 byte offset of each part-level `warning "..."` entry in `metadata.warnings`.
     pub warning_spans: Vec<usize>,
+    /// Byte offset of the purchased component, stock or alternative declaration.
+    pub procurement_span: Option<usize>,
+}
+impl Part {
+    /// Ordered scalar declarations also reserve sibling aliases throughout
+    /// reached late bindings, regardless of whether the body builds geometry.
+    pub(crate) fn has_ordered_declarations(&self) -> bool {
+        ordered_preamble(&self.bindings, &self.scalar_guards) || self.has_late_mass()
+    }
+
+    pub(crate) fn has_late_mass(&self) -> bool {
+        self.history.iter().any(|s| matches!(s, Statement::Mass(_)))
+    }
+}
+
+pub(crate) fn ordered_preamble(bindings: &[Binding], guards: &[ScalarGuard]) -> bool {
+    !guards.is_empty() || bindings.iter().any(|b| matches!(b.kind, BindingKind::Mass))
+}
+
+#[derive(Debug, PartialEq)]
+pub struct ScalarGuard {
+    pub name: String,
+    pub limit: Expr,
+    pub byte: usize,
+    pub target_byte: usize,
+    pub preceding_bindings: usize,
+    pub preceding_imports: usize,
 }
 #[derive(Debug, PartialEq)]
 pub struct Binding {
@@ -67,6 +98,8 @@ pub struct Binding {
 #[derive(Debug, PartialEq)]
 pub enum BindingKind {
     Let,
+    /// A source-ordered mass declaration (no user-visible binding name).
+    Mass,
     Parameter {
         kind: crate::ir::ParameterType,
         range: Option<[Box<Expr>; 2]>,
@@ -93,6 +126,8 @@ pub struct Brush {
     pub pair: bool,
     pub centers: Vec<[Expr; 3]>,
     pub sizes: Vec<Vec<Expr>>,
+    /// The sole size describes every centre, rather than one station.
+    pub uniform_size: bool,
     pub turn: Option<Box<[Expr; 3]>>,
     pub by: Option<Expr>,
     pub blend: Option<Expr>,
@@ -205,6 +240,7 @@ pub enum ArcSpec {
 #[derive(Debug, PartialEq)]
 pub enum Transform {
     Choice(Vec<Transform>, Expr),
+    LiteralChoice(Vec<Transform>, Expr),
     World(Vec<[Expr; 3]>),
     Named(String),
     Move(Coord),
@@ -294,6 +330,7 @@ pub enum DraftNeutral {
 }
 #[derive(Debug, PartialEq)]
 pub enum Statement {
+    Mass(Expr),
     Rib {
         name: String,
         ends: [Coord; 2],
@@ -555,8 +592,16 @@ pub enum ExprKind {
     Points(Vec<Coord>),
     Number(f64),
     Quantity(f64, Unit),
+    /// Both parses of a compact deg/s expression, resolved in scalar scope.
+    RateOrDivision {
+        rate: Box<Expr>,
+        division: crate::Result<Box<Expr>>,
+    },
     Call(String, Vec<Expr>),
     Select(Vec<Expr>, std::sync::Arc<Expr>),
+    Index(String, Box<Expr>),
+    IndexComponent(String, Box<Expr>, Box<Expr>),
+    IndexedCoordinate(String, std::sync::Arc<Expr>, usize),
     Pair(Box<[Expr; 2]>),
     Reference(String),
     Negate(Box<Expr>),
@@ -586,6 +631,7 @@ pub struct Hole {
 pub struct Requirement {
     pub name: String,
     pub target: FaceRef,
+    pub witness: Option<Box<[Expr; 3]>>,
     pub kind: RequirementKind,
 }
 #[derive(Debug, PartialEq)]
@@ -603,11 +649,13 @@ pub enum Unit {
     Cm,
     Metre,
     Inch,
+    Mm2,
     Mm3,
     Cm3,
     Ml,
     Litre,
     Degree,
+    DegreePerSecond,
     Radian,
     Gram,
     Kilogram,

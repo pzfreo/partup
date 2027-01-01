@@ -2,16 +2,19 @@
 use crate::{Error, Result, ast::*, ir::ParameterType};
 use std::collections::BTreeMap;
 
-type Dimension = [i32; 4];
-const LENGTH: Dimension = [1, 0, 0, 0];
-const VOLUME: Dimension = [3, 0, 0, 0];
-const ANGLE: Dimension = [0, 1, 0, 0];
-const MASS: Dimension = [0, 0, 1, 0];
-const FORCE: Dimension = [0, 0, 0, 1];
-const TORQUE: Dimension = [1, 0, 0, 1];
-const LINEAR_STIFFNESS: Dimension = [-1, 0, 0, 1];
-const ANGULAR_STIFFNESS: Dimension = [1, -1, 0, 1];
-const SCALAR: Dimension = [0, 0, 0, 0];
+// Dimension powers: length, angle, mass, force, time.
+type Dimension = [i32; 5];
+const LENGTH: Dimension = [1, 0, 0, 0, 0];
+const AREA: Dimension = [2, 0, 0, 0, 0];
+const VOLUME: Dimension = [3, 0, 0, 0, 0];
+const ANGLE: Dimension = [0, 1, 0, 0, 0];
+const ANGULAR_SPEED: Dimension = [0, 1, 0, 0, -1];
+const MASS: Dimension = [0, 0, 1, 0, 0];
+const FORCE: Dimension = [0, 0, 0, 1, 0];
+const TORQUE: Dimension = [1, 0, 0, 1, 0];
+const LINEAR_STIFFNESS: Dimension = [-1, 0, 0, 1, 0];
+const ANGULAR_STIFFNESS: Dimension = [1, -1, 0, 1, 0];
+const SCALAR: Dimension = [0, 0, 0, 0, 0];
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Value {
     n: f64,
@@ -46,6 +49,10 @@ impl Value {
     pub(crate) fn canonical_key(self) -> String {
         let n = if self.n == 0.0 { 0.0 } else { self.n };
         format!("{n:?}|{:?}|{:?}|{}", self.dim, self.alternate, self.pitch)
+    }
+
+    pub(super) fn angular_speed_deg_per_s(self) -> Option<f64> {
+        (self.dim == Some(ANGULAR_SPEED)).then_some(self.n)
     }
 
     pub(crate) fn as_f64(self) -> f64 {
@@ -117,8 +124,10 @@ impl Value {
     pub(crate) fn inferred_parameter(self) -> (ParameterType, f64, bool) {
         match self.dim {
             Some(LENGTH) => (ParameterType::Length, self.n, true),
+            Some(AREA) => (ParameterType::Area, self.n, true),
             Some(VOLUME) => (ParameterType::Volume, self.n, true),
             Some(ANGLE) => (ParameterType::Angle, self.n, true),
+            Some(ANGULAR_SPEED) => (ParameterType::AngularSpeed, self.n, true),
             Some(MASS) => (ParameterType::Mass, self.n, true),
             Some(SCALAR) => {
                 if self.n.fract() == 0.0 && self.n.abs() <= 9_007_199_254_740_991.0 {
@@ -133,11 +142,15 @@ impl Value {
     }
 }
 
+type DeferredScalars = std::sync::Arc<dyn Fn(&str) -> Result<Option<Value>> + Send + Sync>;
+
 #[derive(Clone)]
 pub(crate) struct Env {
+    component_scalars: BTreeMap<String, DeferredScalars>,
     pub(super) version: crate::LanguageVersion,
     pub(super) arguments: BTreeMap<String, Overrides>,
     pub(super) values: BTreeMap<String, Value>,
+    pub(super) mass_g: Option<f64>,
     pub(super) plotted: std::collections::BTreeSet<String>,
     functions: BTreeMap<String, std::sync::Arc<Function>>,
     calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -147,8 +160,10 @@ impl Default for Env {
     fn default() -> Self {
         Self {
             version: crate::LanguageVersion::V2,
+            component_scalars: BTreeMap::new(),
             arguments: BTreeMap::new(),
             values: BTreeMap::new(),
+            mass_g: None,
             plotted: std::collections::BTreeSet::new(),
             functions: BTreeMap::new(),
             calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -185,6 +200,31 @@ impl Env {
         };
         self.functions.insert(name.into(), std::sync::Arc::new(f));
     }
+    pub(crate) fn defer_component_scalars(
+        &mut self,
+        alias: String,
+        load: impl Fn() -> Result<BTreeMap<String, Value>> + Send + Sync + 'static,
+    ) {
+        let cached = std::sync::OnceLock::new();
+        self.component_scalars.insert(
+            alias,
+            std::sync::Arc::new(move |member| match cached.get_or_init(&load) {
+                Ok(values) => Ok(values.get(member).copied()),
+                Err(error) => Err(error.clone()),
+            }),
+        );
+    }
+    fn scalar_reference(&self, name: &str) -> Result<Option<Value>> {
+        if let Some(value) = self.get(name) {
+            return Ok(Some(*value));
+        }
+        if let Some((alias, member)) = name.split_once('.')
+            && let Some(load) = self.component_scalars.get(alias)
+        {
+            return load(member);
+        }
+        Ok(None)
+    }
     pub(crate) fn argument(&self, e: &Expr) -> Result<Value> {
         eval(e, self)
     }
@@ -204,9 +244,41 @@ fn compatible(x: Value, y: Value) -> Result<Option<Dimension>> {
     }
     Ok(x.dim.or(y.dim))
 }
+pub(super) fn merge_selection_dimension(
+    value: &mut Value,
+    other: Value,
+    byte: usize,
+) -> Result<()> {
+    value.dim = compatible(*value, other).map_err(|err| err.with_byte(byte))?;
+    value.alternate = None;
+    value.pitch = false;
+    Ok(())
+}
+pub(super) fn selected_point_component(
+    env: &Env,
+    name: &str,
+    row: usize,
+    field: &str,
+    byte: usize,
+) -> Result<Value> {
+    let mut value = *env
+        .get(&format!("{name}.{row}.{field}"))
+        .ok_or_else(|| Error::model("index outside list").with_byte(byte))?;
+    for other in 0.. {
+        if !env.contains_key(&format!("{name}.{other}.x")) {
+            break;
+        }
+        if other != row
+            && let Some(alternative) = env.get(&format!("{name}.{other}.{field}"))
+        {
+            merge_selection_dimension(&mut value, *alternative, byte)?;
+        }
+    }
+    Ok(value)
+}
 fn combine(a: Dimension, b: Dimension, divide: bool) -> Result<Dimension> {
     let mut d = SCALAR;
-    for i in 0..4 {
+    for i in 0..d.len() {
         d[i] = if divide {
             a[i].checked_sub(b[i])
         } else {
@@ -345,13 +417,17 @@ fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value> {
                 alternate: None,
             })
         }
-        ("floor", [a]) => {
+        ("floor" | "ceil", [a]) => {
             let v = eval(a, env)?;
             if v.dim.is_some_and(|d| d != SCALAR) && v.alternate != Some(SCALAR) {
-                return Err(Error::model("floor requires a scalar"));
+                return Err(Error::model(format!("{name} requires a scalar")));
             }
             Ok(Value {
-                n: v.n.floor(),
+                n: if name == "floor" {
+                    v.n.floor()
+                } else {
+                    v.n.ceil()
+                },
                 dim: v.dim.map(|_| SCALAR),
                 pitch: false,
                 alternate: None,
@@ -399,16 +475,26 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value> {
             alternate: None,
             dim: None,
         },
+        ExprKind::RateOrDivision { rate, division } => {
+            let expression = if env.contains_key("s") {
+                division.as_ref().map_err(Clone::clone)?
+            } else {
+                rate
+            };
+            eval(expression, env)?
+        }
         ExprKind::Quantity(n, u) => {
             let (n, d) = match u {
                 Unit::Mm => (*n, LENGTH),
                 Unit::Cm => (n * 10., LENGTH),
                 Unit::Metre => (n * 1000., LENGTH),
                 Unit::Inch => (n * 25.4, LENGTH),
+                Unit::Mm2 => (*n, AREA),
                 Unit::Mm3 => (*n, VOLUME),
                 Unit::Cm3 | Unit::Ml => (n * 1000., VOLUME),
                 Unit::Litre => (n * 1_000_000., VOLUME),
                 Unit::Degree => (*n, ANGLE),
+                Unit::DegreePerSecond => (*n, ANGULAR_SPEED),
                 Unit::Radian => (n.to_degrees(), ANGLE),
                 Unit::Gram => (*n, MASS),
                 Unit::Kilogram => (n * 1000., MASS),
@@ -464,14 +550,105 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value> {
             }
             selected
         }
+        ExprKind::IndexedCoordinate(name, index, axis) => {
+            let i = typed(index, env, ParameterType::Count)?;
+            if i < 0. {
+                return Err(err("index outside list"));
+            }
+            let field = ["x", "y"][*axis];
+            selected_point_component(env, name, i as usize, field, e.span.start)?
+        }
+        ExprKind::IndexComponent(name, index, axis) => {
+            let i = typed(index, env, ParameterType::Count)?;
+            let j = typed(axis, env, ParameterType::Count)?;
+            if i < 0. || j < 0. {
+                return Err(err("index outside list"));
+            }
+            let field = match j as usize {
+                0 => "x".into(),
+                1 => "y".into(),
+                2 => "z".into(),
+                _ => (j as usize).to_string(),
+            };
+            if matches!(index.kind, ExprKind::Number(_)) && matches!(axis.kind, ExprKind::Number(_))
+            {
+                *env.get(&format!("{name}.{}.{field}", i as usize))
+                    .ok_or_else(|| err("index outside list"))?
+            } else {
+                // Select the complete row before selecting its component.
+                let mut row = Vec::new();
+                for axis in ["x", "y", "z"] {
+                    if env.contains_key(&format!("{name}.{}.{axis}", i as usize)) {
+                        row.push(selected_point_component(
+                            env,
+                            name,
+                            i as usize,
+                            axis,
+                            e.span.start,
+                        )?);
+                    }
+                }
+                let mut value = *row
+                    .get(j as usize)
+                    .ok_or_else(|| err("index outside list"))?;
+                if !matches!(axis.kind, ExprKind::Number(_)) {
+                    for (component, other) in row.into_iter().enumerate() {
+                        if component != j as usize {
+                            merge_selection_dimension(&mut value, other, e.span.start)?;
+                        }
+                    }
+                }
+                value
+            }
+        }
+        ExprKind::Index(name, index) => {
+            let i = typed(index, env, ParameterType::Count)?;
+            let field = match i as usize {
+                0 => "x".into(),
+                1 => "y".into(),
+                2 => "z".into(),
+                _ => (i as usize).to_string(),
+            };
+            let component = format!("{name}.{field}");
+            if let Some(value) = env
+                .get(&component)
+                .filter(|_| matches!(index.kind, ExprKind::Number(_)))
+            {
+                // Retain the legacy literal coordinate accessor.
+                *value
+            } else if env.contains_key(&format!("{name}.$0")) {
+                if i < 0. {
+                    return Err(err("index outside list"));
+                }
+                let mut value = *env
+                    .get(&format!("{name}.${}", i as usize))
+                    .ok_or_else(|| err("index outside list"))?;
+                let mut j = 0usize;
+                while let Some(item) = env.get(&format!("{name}.${j}")) {
+                    if j != i as usize {
+                        value.dim =
+                            compatible(value, *item).map_err(|s| s.with_byte(e.span.start))?;
+                        value.alternate = None;
+                        value.pitch = false;
+                    }
+                    j += 1;
+                }
+                value
+            } else if matches!(index.kind, ExprKind::Number(_)) {
+                return Err(err(&format!("unknown binding {component}")));
+            } else {
+                return Err(err(&format!("unknown list {name}")));
+            }
+        }
         ExprKind::Reference(id) if id == "pi" && !env.contains_key(id) => Value {
             n: std::f64::consts::PI,
             pitch: false,
             alternate: None,
             dim: None,
         },
-        ExprKind::Reference(id) => *env
-            .get(id)
+        ExprKind::Reference(id) => env
+            .scalar_reference(id)
+            .map_err(|error| error.with_byte(e.span.start))?
             .ok_or_else(|| err(&format!("unknown binding {id}")))?,
         ExprKind::Negate(a) => {
             let x = eval(a, env)?;
@@ -505,8 +682,10 @@ pub(super) fn parameter(n: f64, kind: ParameterType) -> Result<Value> {
     }
     let d = match kind {
         ParameterType::Length => LENGTH,
+        ParameterType::Area => AREA,
         ParameterType::Volume => VOLUME,
         ParameterType::Angle => ANGLE,
+        ParameterType::AngularSpeed => ANGULAR_SPEED,
         ParameterType::Mass => MASS,
         _ => SCALAR,
     };
@@ -521,6 +700,16 @@ pub(super) fn typed(e: &Expr, env: &Env, kind: ParameterType) -> Result<f64> {
     eval(e, env)?
         .for_kind(kind)
         .map_err(|err| err.with_byte(e.span.start))
+}
+pub(super) fn declared_mass(e: &Expr, env: &Env) -> Result<f64> {
+    let value = eval(e, env)?;
+    if value.dim != Some(MASS) && value.alternate != Some(MASS) {
+        return Err(Error::model("expected mass in g or kg").with_byte(e.span.start));
+    }
+    if value.n <= 0. {
+        return Err(Error::model("expected positive value").with_byte(e.span.start));
+    }
+    Ok(value.n)
 }
 pub(super) fn length(e: &Expr, env: &Env) -> Result<f64> {
     typed(e, env, ParameterType::Length)
