@@ -1377,3 +1377,23 @@ kept as one feature. Reviewer B independently exercised disconnected segments,
 individual witnesses, mirrored and rotated geometry, both versions, assembly
 use and malformed diagnostics. The connected multi-kernel-face grouping branch
 was inspected but not independently exercised.
+
+### Partdown 3 abbreviated inch literals (independent track)
+
+The 22 exact publisher blobs in the January 1 junction-box source group
+use `in` as an inch length suffix. The matched hinge plate STEP confirms
+the exact 25.4 mm conversion. See the pinned provenance table and
+compatibility notes. Both original controls fail on the base parser.
+`Unit::Inch` now accepts the V3 abbreviation through the shared quantity
+and print-layer paths. The parameter parser distinguishes the range
+keyword using bounded expression lookahead, including adjacent `in in`
+and negative lower bounds. Explicit legacy numeric ranges retain their
+syntax. Untyped arithmetic inference is outside the independently
+evidenced scope. Full implementation validation and reviewer packets are
+maintained in the external isolated inch-track-results directory.
+
+Second review round preserves the legacy range interpretation when an earlier binding is named `in`, and treats attached `in` as a quantity even before a parenthesis. Original controls exercise both cases.
+
+Third-round controls preserve assignment identifiers across whitespace and comments and distinguish viable legacy typed ranges from untyped literal inference and invalid calls on scalar bindings.
+
+Accepted after three independent review rounds: gpt-6.3-astra A1/B1 and A2/B2 blocked legacy grammar edge cases, A3/B3 passed source, provenance, compatibility and independent executable checks. The final 17 newly passing sources all pass strict STEP verification; 21 publisher comparisons cover 16 sources. No corpus status regression or exact telemetry drift. Locked Tier 1 gates passed. Full locked suite remains a shared Tier 2 gate. Incomplete range inputs can report the missing separator at the next declaration.

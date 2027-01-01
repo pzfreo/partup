@@ -109,9 +109,7 @@ impl Reader<'_> {
                             let mut n = self.positive()?;
                             if self.take_unit("mm") {
                                 // already in mm
-                            } else if self.version == crate::LanguageVersion::V3
-                                && self.take_unit("inch")
-                            {
+                            } else if self.take_inch_unit() {
                                 n *= 25.4;
                                 if !n.is_finite() {
                                     return Err(self.error("inch length overflow"));

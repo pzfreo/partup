@@ -13,10 +13,40 @@ use crate::{Error, Result};
 pub(crate) struct Reader<'a> {
     version: LanguageVersion,
     nodes: usize,
+    parameter_default: Option<bool>,
+    in_binding: Option<InBinding>,
     formulas: std::collections::BTreeMap<String, usize>,
     source: &'a str,
     rest: &'a str,
     context: Vec<String>,
+}
+
+#[derive(Clone, Copy)]
+enum InBinding {
+    Value,
+    Function(usize),
+}
+impl InBinding {
+    fn from_expr(expr: &Expr) -> Self {
+        match &expr.kind {
+            ExprKind::Function(args, _) => Self::Function(args.len()),
+            _ => Self::Value,
+        }
+    }
+
+    fn accepts(self, expr: &Expr) -> bool {
+        let mut first = expr;
+        while let ExprKind::Binary(left, _, _) = &first.kind {
+            first = left;
+        }
+        match (self, &first.kind) {
+            (Self::Value, ExprKind::Reference(name)) => name == "in" || name.starts_with("in."),
+            (Self::Function(arity), ExprKind::Call(name, args)) => {
+                name == "in" && args.len() == arity
+            }
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -69,6 +99,8 @@ impl<'a> Reader<'a> {
             rest: source,
             version: LanguageVersion::V2,
             nodes: 0,
+            parameter_default: None,
+            in_binding: None,
             formulas: Default::default(),
             context: Vec::new(),
         }
@@ -366,6 +398,52 @@ impl<'a> Reader<'a> {
         true
     }
 
+    pub(super) fn take_inch_unit(&mut self) -> bool {
+        if self.version != LanguageVersion::V3 {
+            return false;
+        }
+        if self.take_unit("inch") {
+            return true;
+        }
+        // The attached spelling is lexically a quantity even before a
+        // parenthesis. The spaced spelling may be a range keyword.
+        if let Some(tail) = self.rest.strip_prefix("in")
+            && !tail.starts_with(ident_char)
+        {
+            self.rest = tail;
+            return true;
+        }
+        let before = self.snapshot();
+        if !self.take_unit("in") {
+            return false;
+        }
+        let after = self.snapshot();
+        self.skip();
+        let following_identifier = self.rest.starts_with(['=', ':', '(']);
+        self.restore(after);
+        if following_identifier {
+            self.restore(before);
+            return false;
+        }
+        if let Some(typed) = self.parameter_default {
+            // Probe both readings of the range separator without recursively
+            // probing inside a bound. An untyped bare default cannot infer
+            // a parameter dimension, so a viable repeated keyword wins.
+            self.parameter_default = None;
+            let repeated = self.take("in") && self.expr().is_ok() && self.take("..");
+            self.restore(after);
+            let legacy = self.expr();
+            let range = legacy.is_ok_and(|bound| {
+                (!repeated || (typed && self.in_binding.is_some_and(|b| b.accepts(&bound))))
+                    && self.take("..")
+            });
+            self.parameter_default = Some(typed);
+            self.restore(if range { before } else { after });
+            return !range;
+        }
+        true
+    }
+
     fn require_experimental(&self) -> Result<()> {
         if cfg!(feature = "experimental") {
             Ok(())
@@ -471,12 +549,14 @@ impl<'a> Reader<'a> {
         if tail.starts_with(ident_char)
             && ![
                 "deg", "rad", "mm3", "cm3", "mm", "cm", "mL", "m", "L", "inch", "kg", "g", "Nm",
-                "N",
+                "N", "in",
             ]
             .iter()
             .any(|unit| {
-                tail.strip_prefix(unit)
-                    .is_some_and(|t| !t.starts_with(ident_char))
+                (*unit != "in" || self.version == LanguageVersion::V3)
+                    && tail
+                        .strip_prefix(unit)
+                        .is_some_and(|t| !t.starts_with(ident_char))
             })
         {
             return Err(self.error("unexpected numeric suffix"));
@@ -575,7 +655,7 @@ impl<'a> Reader<'a> {
         } else if self.rest.starts_with(|c: char| c.is_ascii_digit()) {
             let n = self.number()?;
             let rest = self.rest;
-            let unit = if self.version == LanguageVersion::V3 && self.take_unit("inch") {
+            let unit = if self.take_inch_unit() {
                 if !(n * 25.4).is_finite() {
                     return Err(self.error("inch length overflow"));
                 }
@@ -756,7 +836,10 @@ pub(crate) fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> 
     };
     r.expect("=")?;
     let value = if param {
-        r.expr()?
+        r.parameter_default = Some(ty.is_some());
+        let result = r.expr();
+        r.parameter_default = None;
+        result?
     } else {
         r.binding_value(&id)?
     };
@@ -790,6 +873,9 @@ pub(crate) fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> 
     } else {
         BindingKind::Let
     };
+    if id == "in" {
+        r.in_binding = Some(InBinding::from_expr(&value));
+    }
     Ok(Binding {
         name: id,
         value,
@@ -1041,6 +1127,9 @@ pub fn parse(source: &str) -> Result<Part> {
                 } else {
                     edge_lets.remove(&id);
                     let value = r.binding_value(&id)?;
+                    if id == "in" {
+                        r.in_binding = Some(InBinding::from_expr(&value));
+                    }
                     history.push(Statement::Let(id, value));
                 }
             } else if r.take("sketch") {
