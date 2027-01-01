@@ -395,27 +395,35 @@ impl Reader<'_> {
         }
         Ok(point)
     }
+    pub(super) fn point_formula_components<const N: usize>(
+        &mut self,
+        name: &str,
+        start: usize,
+        axes: [&str; N],
+    ) -> Result<Box<[Expr; N]>> {
+        let mut args = vec![];
+        if !self.take(")") {
+            loop {
+                args.push(self.expr()?);
+                if !self.take(",") {
+                    break;
+                }
+            }
+            self.expect(")")?;
+        }
+        let args = std::sync::Arc::new(args);
+        Ok(Box::new(axes.map(|axis| Expr {
+            span: start..self.offset(),
+            kind: ExprKind::PointComponent(format!("{name}.{axis}"), args.clone()),
+        })))
+    }
     pub(super) fn triple(&mut self) -> Result<Box<[Expr; 3]>> {
         self.skip();
         if !self.rest.starts_with('[') {
             let start = self.offset();
             let id = self.ident()?;
-            if self.formulas.contains_key(id) && self.take("(") {
-                let mut args = vec![];
-                if !self.take(")") {
-                    loop {
-                        args.push(self.expr()?);
-                        if !self.take(",") {
-                            break;
-                        }
-                    }
-                    self.expect(")")?;
-                }
-                let args = std::sync::Arc::new(args);
-                return Ok(Box::new(["x", "y", "z"].map(|axis| Expr {
-                    span: start..self.offset(),
-                    kind: ExprKind::PointComponent(format!("{id}.{axis}"), args.clone()),
-                })));
+            if self.world_formulas.contains(id) && self.take("(") {
+                return self.point_formula_components(id, start, ["x", "y", "z"]);
             }
             return Ok(Box::new(["x", "y", "z"].map(|axis| Expr {
                 span: start..self.offset(),

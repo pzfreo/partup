@@ -1173,3 +1173,7 @@ The same validation applies when the requested point-list member occurs in
 the declaration preamble. The importer identifies the actual alias/member
 pair for preamble and late declarations, and ordinary scalar-only declaration reads retain their existing
 scope and fallback behavior.
+
+### Three-coordinate formula returns (2027-01-01)
+
+Partdown 2 and 3 accept a formula body consisting of three coordinate expressions and positional calls in existing triple contexts, including explicit placement origins, world hole lists and sampled point grids. Each component uses the earlier captured numeric environment and caller-evaluated arguments, as with existing planar point formulas. The consuming feature enforces length or direction dimensions. A three-coordinate formula fails in planar-only coordinate contexts. General tuple expressions, vector arithmetic and new sewing forms remain unsupported. See [pinned source evidence](../PROVENANCE.md#three-coordinate-formula-returns-2027-01-01).

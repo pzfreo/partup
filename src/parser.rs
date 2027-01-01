@@ -19,6 +19,7 @@ pub(crate) struct Reader<'a> {
     mass_units: bool,
     in_binding: Option<InBinding>,
     formulas: std::collections::BTreeMap<String, usize>,
+    world_formulas: std::collections::BTreeSet<String>,
     source: &'a str,
     rest: &'a str,
     context: Vec<String>,
@@ -129,6 +130,7 @@ impl<'a> Reader<'a> {
             mass_units: false,
             in_binding: None,
             formulas: Default::default(),
+            world_formulas: Default::default(),
             context: Vec::new(),
             qualified_placement_members: Vec::new(),
         }
@@ -378,17 +380,10 @@ impl<'a> Reader<'a> {
                 point,
             }
         } else if self.rest.starts_with('[') {
-            let coords = self.vector()?;
-            match coords.len() {
-                2 => {
-                    let pair: [Expr; 2] = coords.try_into().unwrap();
-                    Profile::Point(pair.map(std::sync::Arc::new))
-                }
-                3 => {
-                    let triple: [Expr; 3] = coords.try_into().unwrap();
-                    Profile::Point3(triple.map(std::sync::Arc::new))
-                }
-                _ => return Err(self.error("expected 2D or 3D point formula")),
+            if let Some(point) = self.try_parse(|r| r.unindexed_triple()) {
+                Profile::WorldPoint((*point).map(std::sync::Arc::new))
+            } else {
+                Profile::Point((*self.coord()?).map(std::sync::Arc::new))
             }
         } else {
             self.shape(0, 0)?
@@ -396,6 +391,9 @@ impl<'a> Reader<'a> {
         self.expect(")")?;
         if self.formulas.insert(name.into(), args.len()).is_some() {
             return Err(self.error("duplicate formula"));
+        }
+        if matches!(body, Profile::WorldPoint(_)) {
+            self.world_formulas.insert(name.into());
         }
         Ok(Expr {
             span: start..self.offset(),

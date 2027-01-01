@@ -193,7 +193,7 @@ pub enum Profile {
     Ellipse(Expr, Expr, Option<Coord>),
     Circle(Expr, bool, Options),
     Point([std::sync::Arc<Expr>; 2]),
-    Point3([std::sync::Arc<Expr>; 3]),
+    WorldPoint([std::sync::Arc<Expr>; 3]),
     Offset(Box<Profile>, Expr),
     Round(Box<Profile>, Expr),
     Polygon(Vec<Vertex>, Options),
