@@ -345,13 +345,17 @@ fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value> {
                 alternate: None,
             })
         }
-        ("floor", [a]) => {
+        ("floor" | "ceil", [a]) => {
             let v = eval(a, env)?;
             if v.dim.is_some_and(|d| d != SCALAR) && v.alternate != Some(SCALAR) {
-                return Err(Error::model("floor requires a scalar"));
+                return Err(Error::model(format!("{name} requires a scalar")));
             }
             Ok(Value {
-                n: v.n.floor(),
+                n: if name == "floor" {
+                    v.n.floor()
+                } else {
+                    v.n.ceil()
+                },
                 dim: v.dim.map(|_| SCALAR),
                 pitch: false,
                 alternate: None,
