@@ -204,3 +204,77 @@ fn assembly_color_follows_primary_route() {
     assert_eq!(styles(&alternative.1), styles(&plain.1));
     assert_eq!(styles(&stock.1), styles(&green.1));
 }
+
+#[test]
+fn sheet_route_thickness_is_structured_and_does_not_resize_geometry() {
+    let dir = common::TempDir::new("sheet-route-thickness");
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_partup"))
+            .current_dir(dir.path())
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    dir.write("panel.part",source(3,"material \"Aluminium\"\nmade by print, material \"Nylon\", sheet 0.4 cm\nor made by laser, material \"Acrylic\", sheet 0.125 inch"));
+    for args in [
+        &["check", "panel.part"][..],
+        &["info", "panel.part"],
+        &["build", "panel.part", "--verify"],
+    ] {
+        let r = run(args);
+        let routes = &r["procurement"]["routes"];
+        assert_eq!(routes[0]["primary"], true);
+        assert_eq!(routes[0]["material"]["name"], "Nylon");
+        assert_eq!(routes[0]["sheet_thickness_mm"], 4.);
+        assert_eq!(routes[1]["primary"], false);
+        assert_eq!(routes[1]["material"]["name"], "Acrylic");
+        assert_eq!(routes[1]["sheet_thickness_mm"], 3.175);
+        assert_eq!(r["solids"], 1);
+        assert!((r["volume_mm3"].as_f64().unwrap() - 56.).abs() < 1e-8);
+        if args[0] != "info" {
+            assert!(
+                r["warnings"]
+                    .to_string()
+                    .contains("panel.part:4:1: procurement intent is retained in the IR and omitted from STEP exports")
+            );
+        }
+    }
+}
+
+#[test]
+fn invalid_sheet_quantities_are_located() {
+    for version in [2, 3] {
+        for suffix in [
+            "0 mm",
+            "-1 mm",
+            "2",
+            "1 deg",
+            "1 mm2",
+            "1 kg",
+            "2 mm, sheet 1 mm",
+            "1e308 m",
+            "1 mm + 2 mm",
+        ] {
+            let decl = format!("made by print\nor made by laser, sheet {suffix}");
+            let error = parse(&source(version, &decl)).unwrap_err();
+            assert!(error.byte_offset().is_some(), "{suffix}");
+        }
+    }
+}
+
+#[test]
+fn sheet_route_metadata_is_independent_of_material_and_primary_route() {
+    for version in [2, 3] {
+        let m = metadata(
+            version,
+            "material \"Aluminium\"\nmade by mill\nor made by laser, sheet 0.002 m, material \"Cork\"",
+        );
+        assert_eq!(m.material.as_ref().unwrap().name, "Aluminium");
+        assert_eq!(m.primary_route().unwrap().sheet_thickness_mm, None);
+        assert_eq!(m.routes[1].sheet_thickness_mm, Some(2.));
+        assert_eq!(m.routes[1].material.as_ref().unwrap().name, "Cork");
+    }
+}

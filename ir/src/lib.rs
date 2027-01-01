@@ -98,6 +98,8 @@ pub struct Material {
 pub struct Route {
     pub color: Option<String>,
     pub steps: Vec<Process>,
+    /// Declared sheet stock thickness in millimetres, specific to this route.
+    pub sheet_thickness_mm: Option<f64>,
     pub material: Option<Material>,
     /// Future material intent, separate from the current material and explicit mass.
     pub planned_material: Option<Material>,
