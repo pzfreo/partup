@@ -4161,6 +4161,20 @@ fn history<'a, 'c>(
                 return Err(Error::model(format!("unknown color target {key}"))
                     .with_byte_opt(part.color_side_spans.get(&(decl_idx, target_idx)).copied()));
             }
+            if let Some((parent, child)) = key
+                .strip_suffix(".sides")
+                .and_then(|path| path.split_once('.'))
+            {
+                let is_direct_child = following.iter().any(|op| {
+                    matches!(op, Operation::Mirror { name, inputs, .. } if name == parent && inputs.iter().any(|input| input == child))
+                });
+                if !is_direct_child {
+                    return Err(Error::model(format!(
+                        "unknown direct mirror child {parent}.{child}"
+                    ))
+                    .with_byte_opt(part.color_side_spans.get(&(decl_idx, target_idx)).copied()));
+                }
+            }
             if let Some((_, selector)) = key.split_once(".side(") {
                 let query = selector
                     .trim_end_matches(')')
@@ -4933,6 +4947,17 @@ fn resolve(
                 })?;
         }
     }
+    for (&(decl_idx, target_idx), &byte) in &part.color_side_spans {
+        let key = &model.metadata.targeted_colors[decl_idx].0[target_idx];
+        if let Some(feature) = key.strip_suffix(".sides").filter(|path| path.contains('.')) {
+            let target = crate::ir::FaceTarget::Named {
+                feature: feature.to_owned(),
+                role: "sides".to_owned(),
+            };
+            crate::step::select::resolve_face_set_for_render(&solid, &target)
+                .map_err(|error| error.with_byte_opt(Some(byte)))?;
+        }
+    }
     let mut build_warnings: Vec<crate::BuildWarning> = model
         .metadata
         .warnings
@@ -4943,11 +4968,22 @@ fn resolve(
             byte: part.warning_spans.get(i).copied(),
         })
         .collect();
-    if let Some(&byte) = part.color_side_spans.values().next() {
-        build_warnings.push(crate::BuildWarning {
-            message: "indexed side colors are retained in the IR and previews; STEP export omits face appearance".into(),
-            byte: Some(byte),
-        });
+    for (suffix, description) in [
+        (".side(", "indexed side colors"),
+        (".sides", "mirror descendant side colors"),
+    ] {
+        if let Some((_, &byte)) =
+            part.color_side_spans
+                .iter()
+                .find(|((decl_idx, target_idx), _)| {
+                    model.metadata.targeted_colors[*decl_idx].0[*target_idx].contains(suffix)
+                })
+        {
+            build_warnings.push(crate::BuildWarning {
+                message: format!("{description} are retained in the IR and previews; STEP export omits face appearance"),
+                byte: Some(byte),
+            });
+        }
     }
     if let Some(byte) = part.procurement_span {
         build_warnings.push(crate::BuildWarning {

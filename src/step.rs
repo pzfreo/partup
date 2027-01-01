@@ -5092,10 +5092,19 @@ pub(crate) fn build_located_with_cache_opt(
                         return Err("mirror requires like additive or subtractive features".into());
                     }
                     tool.transform_similar([[x, 0., 0.], [0., y, 0.], [0., 0., z]], Vec3::ZERO)?;
+                    // Keep the ordinary mirror label and the direct reflected
+                    // child's face identity. Reuse the source role so later
+                    // copies/relabels still collapse to the same ordinary roles.
+                    let child = format!("{name}.{input}");
                     tool.rename_faces(|n| {
                         let mut label = n.clone();
                         label.feature = name.clone();
-                        [label]
+                        let descendant = (n.feature == *input).then(|| {
+                            let mut descendant = label.clone();
+                            descendant.feature = child.clone();
+                            descendant
+                        });
+                        std::iter::once(label).chain(descendant)
                     });
                     if tool.solid_ids().next().is_some() {
                         mirrored.push(tool);
