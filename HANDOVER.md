@@ -1353,3 +1353,27 @@ and located invalid-input diagnostics. Both fresh independent Astra reviewers
 passed. All seven newly passing source parts with publisher STEP matches,
 including the appropriate reflected variants, compare unchanged. A separately
 reproduced tangent-hole Boolean topology defect remains in the kernel queue.
+
+### Cylindrical size PMI (public corpus candidate)
+
+Pinned publisher sources and matching AP242 products establish unique cylindrical
+size witnesses and grouped surviving walls of straight circular cuts. Original
+annular, stepped, cross-drill, separated-wall and twin-bore controls verify
+nominal geometry, fit/deviation values and AP242 face association. The candidate
+is retained in the dedicated PMI track worktree for full corpus and independent
+review gates. See R114a and PROVENANCE for evidence and limits.
+
+The final release candidate passed formatting, locked strict Clippy, library and
+PMI integration tests and the complete non-timeout corpus sweep against the
+accepted hole-witness baseline. Thirty direct source parts and one dependent
+assembly newly pass and build, with no pass-to-fail regression or geometry
+telemetry drift. All 38 matched publisher component product variants agree on
+size dimensions and fit/deviation metadata. Full-shape and two wiper trim
+vertex differences are recorded separately in the external PMI track results.
+The isolated candidate passed both fresh independent Astra round-2 reviews.
+The publisher pattern-of-features association for disconnected bore segments is
+now emitted with separate member shape aspects, while connected fragments are
+kept as one feature. Reviewer B independently exercised disconnected segments,
+individual witnesses, mirrored and rotated geometry, both versions, assembly
+use and malformed diagnostics. The connected multi-kernel-face grouping branch
+was inspected but not independently exercised.

@@ -502,6 +502,7 @@ pub(crate) struct ResolvedCylinder {
     pub axis_point: [f64; 3],
     pub axis_dir: [f64; 3],
     pub axial_span: [f64; 2],
+    pub face_count: usize,
 }
 
 fn canonical_cylinder_axis(origin: Vec3, axis: Vec3) -> (Vec3, Vec3) {
@@ -717,6 +718,7 @@ pub(crate) fn resolve_pmi_cylinder(
             axis_point: array(pt),
             axis_dir: array(dir),
             axial_span: g.span,
+            face_count: g.faces.len(),
         }
     };
     let role_suffix = role.map(|r| format!(".{r}")).unwrap_or_default();

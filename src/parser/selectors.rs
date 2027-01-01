@@ -358,7 +358,7 @@ impl Reader<'_> {
                 role: None,
                 point,
             })
-        } else if matches!(face.role.as_str(), "sides" | "walls" | "wall") && self.take(".") {
+        } else if matches!(face.role.as_str(), "side" | "sides" | "walls" | "wall") && self.take(".") {
             self.expect("near")?;
             self.expect("(")?;
             let point = self.triple()?;
@@ -462,6 +462,10 @@ impl Reader<'_> {
             _ => return Err(self.error("unsupported PMI declaration")),
         };
         self.expect(")")?;
-        Ok(Requirement { name, target, kind })
+        Ok(Requirement {
+            name,
+            target,
+            kind,
+        })
     }
 }

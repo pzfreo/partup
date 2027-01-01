@@ -4078,10 +4078,10 @@ fn resolve(
     };
     let mut through = None;
     let mut single_bores = BTreeMap::<String, f64>::new();
-    let mut sweep_counts = BTreeMap::<&str, usize>::new();
+    let mut sweep_counts = BTreeMap::<String, usize>::new();
     for op in &following {
         if let Operation::Sweep(s) = op {
-            *sweep_counts.entry(s.feature.as_str()).or_default() += 1;
+            *sweep_counts.entry(s.feature.clone()).or_default() += 1;
         }
     }
     for op in &following {
@@ -4247,6 +4247,20 @@ fn resolve(
     })) {
         if let Some(d) = cylindrical_shaft_diameter(s) {
             cylindrical_shafts.insert(s.feature.clone(), d);
+        }
+    }
+    let mut size_bores = single_bores.clone();
+    let mut straight_size_axes = BTreeMap::new();
+    for op in &following {
+        if let Operation::Sweep(s) = op
+            && s.op == Boolean::Cut
+            && sweep_counts.get(s.feature.as_str()) == Some(&1)
+            && let Motion::Tube { points, spline: false, bend: None, bore: None } = &s.motion
+            && points.len() == 2
+            && let Some(diameter) = single_circle_diameter(&s.section)
+        {
+            size_bores.insert(s.feature.clone(), diameter);
+            straight_size_axes.insert(s.feature.clone(), [points[0], points[1]]);
         }
     }
     let hole_name = through.as_ref().map(|h| h.name.clone());
@@ -4574,6 +4588,7 @@ fn resolve(
                 diameter: f64,
                 internal: bool,
                 near: Option<[f64; 3]>,
+                witness: Option<[f64; 3]>,
                 axis: Option<([f64; 3], [f64; 3])>,
                 axial_span: Option<[f64; 2]>,
                 thickness: bool,
@@ -4588,20 +4603,33 @@ fn resolve(
                         point,
                     } => {
                         let pt = xyz(point, &env)?;
+                        let role_name = role.clone().unwrap_or_else(|| "near".to_owned());
+                        // An exact interior historical face witness preserves the
+                        // independently evidenced face identity, including inner
+                        // cylindrical side faces. The generalized upstream
+                        // resolver supplies the connected cylinder and owner.
+                        let exact = crate::step::select::size_witness(
+                            &solid, &req.name, feature, &role_name, pt,
+                        ).ok();
                         let cyl = crate::step::resolve_pmi_cylinder(
                             &solid,
                             feature,
-                            role.as_deref(),
+                            if exact.is_some() { None } else { role.as_deref() },
                             Some(pt),
                             &current_body,
                         )?;
-                        let role_name = role.clone().unwrap_or_else(|| "near".to_owned());
+                        if let Some((_, diameter, internal)) = exact
+                            && ((cyl.diameter - diameter).abs() > 1e-6 || cyl.internal != internal)
+                        {
+                            return Err(Error::model("size witness does not identify the resolved cylinder"));
+                        }
                         Ok(ResolvedSizeTarget {
                             feature: cyl.owner_feature,
                             role: role_name,
                             diameter: cyl.diameter,
                             internal: cyl.internal,
                             near: Some(pt),
+                            witness: (exact.is_some() && cyl.face_count == 1).then_some(pt),
                             axis: Some((cyl.axis_point, cyl.axis_dir)),
                             axial_span: Some(cyl.axial_span),
                             thickness: false,
@@ -4609,8 +4637,13 @@ fn resolve(
                     }
                     PmiTargetExpr::Named(face) => {
                         if matches!(face.role.as_str(), "wall" | "walls")
-                            && let Some(&diameter) = single_bores.get(&face.feature)
+                            && let Some(&diameter) = size_bores.get(&face.feature)
                         {
+                            if let Some(&axis) = straight_size_axes.get(&face.feature) {
+                                crate::step::select::straight_size_wall_group(
+                                    &solid, &req.name, &face.feature, &face.role, diameter, axis,
+                                )?;
+                            }
                             if !crate::step::has_surviving_cylinder(
                                 &solid,
                                 &face.feature,
@@ -4628,6 +4661,7 @@ fn resolve(
                                 diameter,
                                 internal: true,
                                 near: None,
+                                witness: None,
                                 axis: None,
                                 axial_span: None,
                                 thickness: false,
@@ -4652,6 +4686,7 @@ fn resolve(
                                 diameter,
                                 internal: false,
                                 near: None,
+                                witness: None,
                                 axis: None,
                                 axial_span: None,
                                 thickness: false,
@@ -4675,6 +4710,7 @@ fn resolve(
                                 diameter: sep,
                                 internal: false,
                                 near: None,
+                                witness: None,
                                 axis: None,
                                 axial_span: None,
                                 thickness: true,
@@ -4703,6 +4739,7 @@ fn resolve(
                                 diameter: cyl.diameter,
                                 internal: cyl.internal,
                                 near: None,
+                                witness: None,
                                 axis: Some((cyl.axis_point, cyl.axis_dir)),
                                 axial_span: Some(cyl.axial_span),
                                 thickness: false,
@@ -4803,6 +4840,7 @@ fn resolve(
                         diameter: t.diameter,
                         internal: t.internal,
                         near: t.near,
+                        witness: t.witness,
                         axis: t.axis,
                         axial_span: t.axial_span,
                         thickness: t.thickness,
@@ -4853,6 +4891,7 @@ fn resolve(
                         minus: minus_mm,
                         internal: t.internal,
                         near: t.near,
+                        witness: t.witness,
                         axis: t.axis,
                         axial_span: t.axial_span,
                         thickness: t.thickness,

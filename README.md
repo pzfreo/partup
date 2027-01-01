@@ -174,7 +174,7 @@ The [Partdown 2 reference](https://pzfreo.github.io/partup/partdown-2/reference/
 
 ### AP214 & AP242 STEP export
 
-Geometry defaults to **AP214** and automatically upgrades to **AP242** whenever semantic PMI (datums, ISO 286 fits, signed plus/minus size deviations, position and flatness tolerances, notes) or STEP part metadata (tapped-hole threads, material & density, designation, declared mass) is declared — or explicitly via `--ap242` / `--uuid-namespace UUID` (use `--no-uuids` to omit stable entity UUIDs; see [identity rules](https://github.com/pzfreo/partup/blob/main/docs/compatibility.md#ap242-identifiers)). Plain geometry files without those declarations stay on AP214 unchanged.
+Geometry defaults to **AP214** and automatically upgrades to **AP242** whenever semantic PMI (datums, ISO 286 fits, asymmetric plus/minus size deviations (including cylindrical face witnesses and straight path cut walls), position and flatness tolerances, notes) is declared — or explicitly via `--ap242` / `--uuid-namespace UUID` (use `--no-uuids` to omit stable entity UUIDs; see [identity rules](https://github.com/pzfreo/partup/blob/main/docs/compatibility.md#ap242-identifiers)).
 
 ```sh
 partup build examples/bearing.part -o bearing.step   # Auto-selects AP242 (Ø12 H7 bore, datum A, Ø0.05 position tol)

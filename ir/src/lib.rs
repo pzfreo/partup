@@ -712,6 +712,8 @@ pub struct SizeFit {
     pub name: String,
     pub feature: String,
     pub role: String,
+    /// Exact interior surface witness for export tagging, when resolved to a single face.
+    pub witness: Option<[f64; 3]>,
     pub class: String,
     pub diameter: f64,
     pub internal: bool,
@@ -738,6 +740,8 @@ pub struct SizeDeviation {
     pub name: String,
     pub feature: String,
     pub role: String,
+    /// Exact interior surface witness for export tagging, when resolved to a single face.
+    pub witness: Option<[f64; 3]>,
     pub diameter: f64,
     pub plus: f64,
     pub minus: f64,

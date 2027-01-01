@@ -5500,6 +5500,9 @@ pub(crate) fn export_ap242_from(
 ) -> crate::Result<String> {
     #[cfg(feature = "ap242")]
     {
+        if let Some(tagged) = crate::ap242::tagged_size_body(model, body)? {
+            return crate::ap242::convert(model, spring_step_from(model, &tagged, false)?, policy);
+        }
         if cavity::write(model, body)
             .map_err(|e| e.into_error().with_kind(ErrorKind::Export))?
             .is_none()
