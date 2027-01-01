@@ -2020,16 +2020,18 @@ fn parse_tracking_declarations(
                             if open.len() >= 64 {
                                 return Err(r.error("shell opening limit"));
                             }
-                            let face = r.face_ref()?;
-                            let near = if face.role == "near" {
-                                r.expect("(")?;
-                                let point = r.triple()?;
-                                r.expect(")")?;
-                                Some(point)
-                            } else {
-                                None
-                            };
-                            open.push((face, near));
+                            match r.shell_face_target()? {
+                                FaceTargetExpr::Named(face) => open.push((face, None)),
+                                FaceTargetExpr::Near { feature, point } => {
+                                    open.push((
+                                        FaceRef {
+                                            feature,
+                                            role: "near".into(),
+                                        },
+                                        Some(point),
+                                    ));
+                                }
+                            }
                             if !r.take("+") {
                                 break;
                             }
