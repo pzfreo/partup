@@ -395,10 +395,20 @@ impl Reader<'_> {
                 Transform::Grid(center, count, step)
             }
             "ring" => {
-                self.expect("center")?;
-                self.expect(":")?;
-                let c = self.coord()?;
-                self.arg("d")?;
+                let c = if self.take("center") {
+                    self.expect(":")?;
+                    let c = self.coord()?;
+                    self.arg("d")?;
+                    c
+                } else {
+                    let offset = self.offset();
+                    self.expect("d")?;
+                    self.expect(":")?;
+                    Box::new([0., 0.].map(|n| Expr {
+                        span: offset..offset,
+                        kind: ExprKind::Number(n),
+                    }))
+                };
                 let d = self.expr()?;
                 self.arg("count")?;
                 let n = self.expr()?;
