@@ -1591,3 +1591,41 @@ inferred from the shared evaluator. B exercised 22 novel valid probes, strict
 math checks, two assembly reports and 38 invalid spans across both versions
 and extreme scales. The frozen executable and final corpus results above
 are unchanged. Full locked workspace suite remains a shared Tier 2 gate.
+
+### Translation-only explicit placements (isolated candidate)
+
+All six pinned BeachMark3D manifest blobs and the matching Apache-2.0
+notice were verified, including the paired same-way assembly attachments.
+The pinned tree has no publisher STEP files. Identity orientation is an
+inferred right-handed default. Two original controls reproduce the missing
+syntax before editing, and malformed options give located diagnostics.
+The parser lowers origin-only placement into the existing explicit frame
+representation using world +Z and +X. Explicit axis grammar is retained.
+
+Candidate Tier 1 formatting, locked all-target Clippy, 108 library tests
+and 26 affected integration tests passed. The frozen release executable
+SHA-256 is `4aaedd3f8426ddb1c008097cdaab4f1f55ac0cfa23062fbc06f73f7d4e68dd02`.
+The six targeted newly passing parts all pass strict STEP verification;
+five rendered previews were inspected. The dependent Scotch-yoke assembly
+reaches an independent closure syntax diagnostic. No matching publication
+STEP exists. The complete 4,970-row sweep and blind independent reviews
+are pending, with results and separate review packets retained externally.
+
+The final exact eligible corpus sweep reports 4,037 passes, 907 failures,
+25 gone and one unchanged timeout. Six new passes, zero regressions and
+zero exact geometry telemetry drift. Final strict STEP verification confirms
+all six new parts. No publisher STEP matches were available. The code-only
+diff and frozen executable remained unchanged, and blind independent
+review packets are ready. No commit or merge yet.
+
+Accepted by two fresh independent reviewers using exact model
+`gpt-6.3-astra`: `/root/review_translation_a1` PASS and
+`/root/review_translation_b1` PASS. A verified six pinned sources and the
+assembly, Apache-2.0 and absence of published STEP. V3 syntax is observed,
+V2 support follows shared grammar, and same-way pairs alone cannot
+establish absolute roll because equal basis changes cancel. B independently
+checked 44 valid original strict-math probes and 40 invalid offending-line
+spans including both versions, mirrored placements, scales and assembly use.
+The six new passes, zero regressions and zero geometry drift stand, with
+frozen release SHA-256
+`4aaedd3f8426ddb1c008097cdaab4f1f55ac0cfa23062fbc06f73f7d4e68dd02`.

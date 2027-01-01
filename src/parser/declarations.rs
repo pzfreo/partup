@@ -369,6 +369,21 @@ impl Reader<'_> {
     pub(crate) fn explicit_place(&mut self) -> Result<Placement> {
         self.expect(":")?;
         let origin = self.triple()?;
+        self.skip();
+        if self.rest.starts_with(')') {
+            let span = self.offset()..self.offset();
+            let direction = |xyz: [f64; 3]| {
+                Box::new(xyz.map(|component| Expr {
+                    span: span.clone(),
+                    kind: ExprKind::Number(component),
+                }))
+            };
+            return Ok(Placement::Explicit {
+                origin,
+                z: direction([0., 0., 1.]),
+                x: Some(direction([1., 0., 0.])),
+            });
+        }
         for token in [",", "z", ":"] {
             self.expect(token)?;
         }
