@@ -8,6 +8,7 @@ pub enum ParameterType {
     Count,
     Ratio,
     Mass,
+    Area,
     Volume,
 }
 impl ParameterType {
@@ -20,6 +21,7 @@ impl ParameterType {
             Self::Count => "Count",
             Self::Ratio => "Ratio",
             Self::Mass => "Mass",
+            Self::Area => "Area",
             Self::Volume => "Volume",
         }
     }

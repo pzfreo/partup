@@ -1082,3 +1082,11 @@ point lists and vector arithmetic are separate unsupported cases. Non-mass,
 non-finite, nonpositive or malformed mass expressions return located errors.
 
 See the [pinned publisher evidence and limits](../PROVENANCE.md#calculated-mass-and-scalar-list-selections-2027-01-01).
+
+### Explicit square millimetre quantities
+
+The [pinned source evidence](../PROVENANCE.md#explicit-square-millimetre-quantities-2027-01-01) establishes Partdown 3 scalar quantity literals written `mm2`, including their use in volume/area quotients and square roots. Values carry length exponent two in canonical square millimetres. Existing arithmetic retains this dimension through multiplication, division, compatible addition, and square root. An area is incompatible with length, and negative square roots remain errors. V2 quantity literals, explicit `: area` parameters, V3 literal inference and canonical square-millimetre numeric overrides follow shared PartUp conventions. Parameter reports use `Area`. Additional area units and general exponent suffix syntax are unsupported.
+
+A separated `mm2` identifier followed by an assignment or other identifier-use token after whitespace or comments retains its existing grammar. Generated component stubs retain round-trippable canonical area defaults, including submicrometre-square values.
+
+An attached `mm2` suffix is an explicit quantity token, including before an assignment delimiter. A malformed attached quantity cannot turn into a feature declaration.

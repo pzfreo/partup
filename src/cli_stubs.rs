@@ -207,6 +207,10 @@ fn format_param_decl(version: LanguageVersion, name: &str, p: &MergedParam) -> S
         }
         (LanguageVersion::V3, ParameterType::Mass) => format!("  param {name} = {val} g"),
         (LanguageVersion::V2, ParameterType::Mass) => format!("  param {name}: mass = {val} g"),
+        (LanguageVersion::V3, ParameterType::Area) => format!("  param {name} = {} mm2", p.value),
+        (LanguageVersion::V2, ParameterType::Area) => {
+            format!("  param {name}: area = {} mm2", p.value)
+        }
         (LanguageVersion::V3, ParameterType::Volume) => format!("  param {name} = {val} mm3"),
         (LanguageVersion::V2, ParameterType::Volume) => {
             format!("  param {name}: volume = {val} mm3")
