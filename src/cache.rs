@@ -62,7 +62,7 @@ pub(crate) struct PrefixHit {
     pub(crate) named: BTreeMap<String, Brep>,
     pub(crate) feature_kinds: BTreeMap<String, Boolean>,
     pub(crate) topology: Option<Topology>,
-    pub(crate) warnings: Vec<(usize, String)>,
+    pub(crate) warnings: Vec<(Option<usize>, String)>,
 }
 
 struct CacheEntry {
@@ -76,7 +76,7 @@ struct CacheEntry {
     named: BTreeMap<String, Brep>,
     feature_kinds: BTreeMap<String, Boolean>,
     topology: Option<Topology>,
-    warnings: Vec<(usize, String)>,
+    warnings: Vec<(Option<usize>, String)>,
     approx_bytes: usize,
     last_used: u64,
     created_gen: u64,
@@ -356,7 +356,7 @@ impl IncrementalCache {
         named: &BTreeMap<String, Brep>,
         feature_kinds: &BTreeMap<String, Boolean>,
         topology: Option<Topology>,
-        warnings: &[(usize, String)],
+        warnings: &[(Option<usize>, String)],
         scope: CheckpointScope,
     ) {
         if self.max_entries == 0 || self.max_bytes == 0 || solid.solid_ids().next().is_none() {

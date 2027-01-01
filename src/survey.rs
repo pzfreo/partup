@@ -1018,7 +1018,11 @@ pub fn survey_step_bytes_part(
         .unwrap_or_else(|| name.to_owned());
 
     let hole_summary = build_hole_summary(&features);
-    let analysis = match springrep::step::read(bytes, &resolved_name) {
+    let analysis = match springrep::step::read_with(
+        bytes,
+        &resolved_name,
+        &springrep::step::ReadOptions::default().preserve(true),
+    ) {
         Ok(import) => {
             if let Some(idx) = part_index {
                 let def_count = loaded.part_defs.as_ref().map_or(0, Vec::len);

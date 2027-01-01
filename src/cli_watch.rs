@@ -743,6 +743,7 @@ fn execute_watch_cycle(
                 Err(e) => Err(e),
                 Ok(a) => {
                     assembly_collisions = a.collisions.clone();
+                    warnings.extend(a.warnings().iter().cloned());
                     if a.uses_facets {
                         warnings.push(FACETS_WARNING.to_owned());
                     }

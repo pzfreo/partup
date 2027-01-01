@@ -234,28 +234,28 @@ fn support_model(first: &SweepFeature, following: &[Operation]) -> Model {
 /// reuses the `Brep` constructed by `Loader::geometry` instead of rebuilding it twice (#206).
 #[derive(Default)]
 pub(crate) struct SiblingSolids {
-    entries: Vec<(u64, Model, Brep)>,
+    entries: Vec<(u64, Model, Brep, Vec<String>)>,
 }
 
 impl SiblingSolids {
-    pub(crate) fn insert(&mut self, model: &Model, solid: Brep) {
+    pub(crate) fn insert(&mut self, model: &Model, solid: Brep, warnings: Vec<String>) {
         let hash = crate::cache::model_ir_hash(model);
         if self
             .entries
             .iter()
-            .any(|(h, m, _)| *h == hash && m == model)
+            .any(|(h, m, _, _)| *h == hash && m == model)
         {
             return;
         }
-        self.entries.push((hash, model.clone(), solid));
+        self.entries.push((hash, model.clone(), solid, warnings));
     }
 
-    pub(crate) fn get(&self, model: &Model) -> Option<&Brep> {
+    pub(crate) fn get_with_warnings(&self, model: &Model) -> Option<(&Brep, &[String])> {
         let hash = crate::cache::model_ir_hash(model);
         self.entries
             .iter()
-            .find(|(h, m, _)| *h == hash && m == model)
-            .map(|(_, _, b)| b)
+            .find(|(h, m, _, _)| *h == hash && m == model)
+            .map(|(_, _, b, w)| (b, w.as_slice()))
     }
 }
 
@@ -264,7 +264,7 @@ struct CachedPrefix {
     solid: Brep,
     topology: Option<Topology>,
     scope: crate::cache::CheckpointScope,
-    warnings: Vec<(usize, String)>,
+    warnings: Vec<(Option<usize>, String)>,
 }
 
 /// Caches the intermediate B-rep (and lazily its topology) at a given
@@ -315,8 +315,8 @@ impl<'a> SupportCache<'a> {
         }
     }
 
-    pub(crate) fn insert_sibling(&mut self, model: &Model, solid: Brep) {
-        self.siblings.insert(model, solid);
+    pub(crate) fn insert_sibling(&mut self, model: &Model, solid: Brep, warnings: Vec<String>) {
+        self.siblings.insert(model, solid, warnings);
     }
 
     fn ensure_solid(
@@ -712,11 +712,13 @@ pub(crate) fn inspect(m: &mut Model, cache: SupportCache<'_>) -> Result<Brep, Bu
     inspect_with(m, cache, false).map(|(b, _)| b)
 }
 
+pub(crate) type IndexedWarnings = Vec<(Option<usize>, String)>;
+
 pub(crate) fn inspect_with(
     m: &mut Model,
     mut cache: SupportCache<'_>,
     allow_empty: bool,
-) -> Result<(Brep, Vec<(usize, String)>), BuildError> {
+) -> Result<(Brep, IndexedWarnings), BuildError> {
     let total_steps = 1 + m.following.len();
     let (b, topo, op_warnings) = match cache.cached.take() {
         Some(CachedPrefix {

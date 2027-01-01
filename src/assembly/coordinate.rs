@@ -402,6 +402,7 @@ fn estimate_instance_bytes(inst: &Instance) -> usize {
     }
     total += inst.mech.joints.len() * 128;
     total += inst.mass_entries.len() * 96;
+    total += inst.warnings.iter().map(|w| w.len() + 24).sum::<usize>();
     total.max(4096)
 }
 
@@ -1058,11 +1059,14 @@ impl CachedLoader<'_> {
                 joint_axis: None,
             };
             let entry = mech_audit::component_mass_from_part(m, &solid);
+            let comp_warnings =
+                super::format_component_warnings(&u.file, &text, compiled.warnings());
             let inst = Instance {
                 relationships: Relationships::new(),
                 physics: PhysicsMap::new(),
                 uses_facets: m.uses_facets(),
                 has_component_pmi: !m.pmi.is_empty(),
+                warnings: comp_warnings,
                 solid,
                 leaves: BTreeMap::new(),
                 frames: m.frames.clone(),
@@ -1100,7 +1104,8 @@ impl CachedLoader<'_> {
                     e.in_file(&u.file, &text)
                 })?;
             let has_component_pmi = !compiled.model().pmi.is_empty();
-            let (m, solid) = compiled.into_parts();
+            let (m, solid, raw_warnings) = compiled.into_parts_and_warnings();
+            let comp_warnings = super::format_component_warnings(&u.file, &text, &raw_warnings);
             let resolved_colors = crate::render::resolve_model_colors(&m, &solid);
             let leaf = LeafPart {
                 rel_id: String::new(),
@@ -1124,6 +1129,7 @@ impl CachedLoader<'_> {
                 physics: PhysicsMap::new(),
                 uses_facets: m.uses_facets(),
                 has_component_pmi,
+                warnings: comp_warnings,
                 solid,
                 leaves: BTreeMap::new(),
                 frames: m.frames,
@@ -1382,6 +1388,7 @@ fn integrate_assembly_inner(
     let mut grounded = false;
     let mut uses_facets = false;
     let mut has_component_pmi = false;
+    let mut warnings = Vec::new();
     let mut steps: Vec<PlacementStep> = Vec::with_capacity(pending.len());
     let mut step_meta: Vec<LoadedComponentMeta> = Vec::with_capacity(pending.len());
 
@@ -1413,6 +1420,7 @@ fn integrate_assembly_inner(
         let loaded = loader.load(&u)?;
         uses_facets |= loaded.instance.uses_facets;
         has_component_pmi |= loaded.instance.has_component_pmi;
+        super::push_unique_strings(&mut warnings, &loaded.instance.warnings);
         let cur_step_idx = steps.len();
         if let Some((j, reversed)) = picked {
             let (source_ep, target_ep) = if reversed {
@@ -1542,6 +1550,7 @@ fn integrate_assembly_inner(
         steps,
         uses_facets,
         has_component_pmi,
+        warnings,
     };
     prepared.validate_nested_poses_and_physics()?;
 
@@ -2024,6 +2033,7 @@ fn integrate_assembly_inner(
         parameters,
         uses_facets,
         has_component_pmi,
+        warnings: prepared.warnings,
         poses,
         active_pose: asm_options.pose.clone(),
         collisions: collisions.clone(),
