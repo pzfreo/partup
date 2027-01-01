@@ -53,12 +53,14 @@ fn explicit_and_inferred_lengths_share_geometry_and_range_checks() {
         assert!((m.measurements().volume - 90.).abs() < 1e-9);
         assert!(evaluate(&part, &BTreeMap::from([("width".into(), 13.)])).is_err());
     }
-    for value in ["8", "4 + 4", "8 inches", "8 in"] {
+    for value in ["8", "4 + 4", "8 inches", "8 ins"] {
         assert!(parse(&block.replace("8 mm", value)).is_err());
     }
     // 8 inches is legal syntax but outside the 4..12 mm range.
-    let large = parse(&block.replace("8 mm", "8 inch")).unwrap();
-    assert!(evaluate(&large, &Default::default()).is_err());
+    for suffix in ["inch", "in"] {
+        let large = parse(&block.replace("8 mm", &format!("8 {suffix}"))).unwrap();
+        assert!(evaluate(&large, &Default::default()).is_err());
+    }
     let imperial = block
         .replace("8 mm", "0.25 inch")
         .replace("in 4..", "in 0.125inch..")
@@ -666,4 +668,136 @@ part "MetaUnits" {
             assert!((mm.measurements().volume - 40. * std::f64::consts::PI).abs() < 1e-6);
         }
     }
+}
+
+#[test]
+fn v3_inch_abbreviation_and_range_keyword() {
+    let source = r#"partdown 3 part "Block" {
+      let min_width = 2 mm
+      param width = 0.4in in 0.2..0.6 in
+      param signed: length = 1 in -2..3
+      param legacy: length = 4 in min_width..8 mm
+      param offset = -0.5 in in -1..0 in
+      param computed: length = 1 in - 15.4 mm in 5..20 mm
+      sketch s on xy { p=rect(width, 0.2 in) }
+      body=extrude(s, 1 in - 15.4 mm)
+    }"#;
+    let m = evaluate(&parse(source).unwrap(), &Default::default()).unwrap();
+    // 0.4 * 25.4 by 0.2 * 25.4 by (25.4 - 15.4) mm.
+    for (actual, expected) in m.dimensions().into_iter().zip([10.16, 5.08, 10.]) {
+        assert!((actual - expected).abs() < 1e-9);
+    }
+    assert!((m.measurements().volume - 516.128).abs() < 1e-8);
+    let width = &m.parameters[0];
+    assert_eq!(width.range, [0.2 * 25.4, 0.6 * 25.4]);
+    assert_eq!(m.parameters[1].range, [-2., 3.]);
+    assert_eq!(m.parameters[2].range, [2., 8.]);
+    assert_eq!(m.parameters[3].range, [-25.4, 0.]);
+    assert_eq!(m.parameters[3].value, -12.7);
+    assert!((m.parameters[4].value - 10.).abs() < 1e-9);
+    assert!(
+        evaluate(
+            &parse(source).unwrap(),
+            &BTreeMap::from([("width".into(), 16.)])
+        )
+        .is_err()
+    );
+    for value in ["0.4ins", "0.4 inches", "0.4 in in", "1e308 in"] {
+        let invalid = source.replace("0.4in", value);
+        assert!(
+            parse(&invalid).unwrap_err().to_string().starts_with("3:"),
+            "{value}"
+        );
+    }
+    let missing_keyword = source.replace("param width = 0.4in in", "param width: length = 0.4in");
+    assert!(
+        parse(&missing_keyword)
+            .unwrap_err()
+            .to_string()
+            .starts_with("3:")
+    );
+    let v2 = source
+        .replace("partdown 3", "partdown 2")
+        .replace("param width =", "param width: length =");
+    assert!(parse(&v2).is_err());
+}
+
+#[test]
+fn v3_inch_assembly_override_and_print_layer() {
+    let dir = common::TempDir::new("inch_alias");
+    let pad = r#"partdown 2 part "Pad" {
+      param depth: length = 3 in 1..20
+      sketch s on xy { p=rect(3, 4) }
+      body=extrude(s, depth)
+    }"#;
+    fs::write(dir.join("pad.part"), pad).unwrap();
+    let source = r#"partdown 3 assembly "Root" {
+      param depth = 0.25 in in 0.2 in..0.5 in
+      use pad=part("pad.part",depth:depth)
+    }"#;
+    let assembly = compile_assembly(source, &dir.join("root.asm")).unwrap();
+    // 3 * 4 * (0.25 * 25.4) mm³.
+    assert!((assembly.measurements.volume - 76.2).abs() < 1e-8);
+    let print = pad.replace("partdown 2", "partdown 3").replace(
+        "param depth:",
+        "made by print(layer: 0.008 in) param depth:",
+    );
+    let m = evaluate(&parse(&print).unwrap(), &Default::default()).unwrap();
+    assert_eq!(m.metadata.routes[0].steps[0].layer_mm, Some(0.008 * 25.4));
+}
+
+#[test]
+fn inch_alias_preserves_range_bound_named_in_and_requires_separator() {
+    let input = r#"partdown 3 part "Control" {
+      let in = 5 mm
+      param depth: length = 6 in in - 2 mm..200 mm
+      sketch s on xy { p=rect(3,4) }
+      body=extrude(s,depth)
+    }"#;
+    let m = evaluate(&parse(input).unwrap(), &Default::default()).unwrap();
+    // 6 mm default, lower bound 5 - 2 = 3 mm.
+    assert_eq!(m.parameters[0].range, [3., 200.]);
+    assert!((m.measurements().volume - 72.).abs() < 1e-9);
+    let invalid = input.replace("6 in in - 2 mm", "3in (0)");
+    assert!(parse(&invalid).unwrap_err().to_string().starts_with("3:"));
+    let valid = invalid.replace("3in (0)", "3in in (0)");
+    let m = evaluate(&parse(&valid).unwrap(), &Default::default()).unwrap();
+    assert!((m.measurements().volume - 914.4).abs() < 1e-8);
+}
+
+#[test]
+fn inch_alias_disambiguates_inferred_and_callable_range_bounds() {
+    let input = r#"partdown 3 part "Control" {
+      let in = 9 mm
+      param height = 0.5 in in -1..2 in
+      sketch s on xy { p=rect(4,3) }
+      body=extrude(s,height)
+    }"#;
+    let m = evaluate(&parse(input).unwrap(), &Default::default()).unwrap();
+    assert_eq!(m.parameters[0].range, [-25.4, 50.8]);
+    assert!((m.measurements().volume - 152.4).abs() < 1e-8);
+    let typed = input.replace("height = 0.5 in in -1", "height: length = 0.5 in in (0)");
+    let m = evaluate(&parse(&typed).unwrap(), &Default::default()).unwrap();
+    assert_eq!(m.parameters[0].range, [0., 50.8]);
+    assert!((m.measurements().volume - 152.4).abs() < 1e-8);
+    let callable = typed
+        .replace("let in = 9 mm", "let in = formula(x, is: x + 2 mm)")
+        .replace("0.5 in in (0)..2 in", "6 in in (1 mm)..8 mm");
+    let m = evaluate(&parse(&callable).unwrap(), &Default::default()).unwrap();
+    assert_eq!(m.parameters[0].range, [3., 8.]);
+    assert!((m.measurements().volume - 72.).abs() < 1e-8);
+    let wrong_arity = typed.replace("let in = 9 mm", "let in = formula(x, y, is: x+y)");
+    let m = evaluate(&parse(&wrong_arity).unwrap(), &Default::default()).unwrap();
+    assert_eq!(m.parameters[0].range, [0., 50.8]);
+    assert!((m.measurements().volume - 152.4).abs() < 1e-8);
+}
+
+#[test]
+fn inch_alias_preserves_assignment_identifier_across_trivia() {
+    let source = r#"partdown 3 part "Control" {
+      let diameter = 6 in // feature identifier
+      = tube(along:[[0,0,0],[0,0,5]], d:diameter, bend:0)
+    }"#;
+    let m = evaluate(&parse(source).unwrap(), &Default::default()).unwrap();
+    assert!((m.measurements().volume - 45. * std::f64::consts::PI).abs() < 1e-8);
 }
