@@ -3597,14 +3597,29 @@ fn history<'a, 'c>(
                     wall,
                     name,
                     points,
+                    station_formula,
                     diameter,
                     bend,
                     cut,
                 } => {
-                    let points = points
-                        .iter()
-                        .map(|v| xyz(v, env))
-                        .collect::<Result<Vec<_>>>()?;
+                    let points = if let Some(call) = station_formula {
+                        let ExprKind::Call(id, args) = &call.kind else {
+                            return Err(Error::model("expected spatial station list formula call").with_byte(call.span.start));
+                        };
+                        let Some((params, Profile::WorldPointList(stations), captured)) = special.formulas.get(id) else {
+                            return Err(Error::model("expected spatial station list formula").with_byte(call.span.start));
+                        };
+                        if args.len() != params.len() || stations.len() < 2 {
+                            return Err(Error::model("invalid spatial station formula arity or path length").with_byte(call.span.start));
+                        }
+                        let mut local = captured.clone();
+                        for (param, arg) in params.iter().zip(args) {
+                            local.bind_formal(param, eval(arg, env)?);
+                        }
+                        stations.iter().map(|station| xyz(station, &local)).collect::<Result<Vec<_>>>()?
+                    } else {
+                        points.iter().map(|v| xyz(v, env)).collect::<Result<Vec<_>>>()?
+                    };
                     let diameter = length(diameter, env)?;
                     let bend = bend.as_ref().map(|e| length(e, env)).transpose()?;
                     // A two-point straight tube has no interior corner; accept explicit `bend: 0`.

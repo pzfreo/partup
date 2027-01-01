@@ -186,7 +186,7 @@ impl Env {
     pub(super) fn insert(&mut self, key: String, v: Value) -> Option<Value> {
         self.values.insert(key, v)
     }
-    fn bind_formal(&mut self, name: &str, value: Value) {
+    pub(super) fn bind_formal(&mut self, name: &str, value: Value) {
         let prefix = format!("{name}.");
         self.values.retain(|key, _| !key.starts_with(&prefix));
         self.functions
