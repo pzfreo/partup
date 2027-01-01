@@ -142,8 +142,11 @@ impl Value {
     }
 }
 
+type DeferredScalars = std::sync::Arc<dyn Fn(&str) -> Result<Option<Value>> + Send + Sync>;
+
 #[derive(Clone)]
 pub(crate) struct Env {
+    component_scalars: BTreeMap<String, DeferredScalars>,
     pub(super) version: crate::LanguageVersion,
     pub(super) arguments: BTreeMap<String, Overrides>,
     pub(super) values: BTreeMap<String, Value>,
@@ -157,6 +160,7 @@ impl Default for Env {
     fn default() -> Self {
         Self {
             version: crate::LanguageVersion::V2,
+            component_scalars: BTreeMap::new(),
             arguments: BTreeMap::new(),
             values: BTreeMap::new(),
             mass_g: None,
@@ -195,6 +199,31 @@ impl Env {
             captured: self.clone(),
         };
         self.functions.insert(name.into(), std::sync::Arc::new(f));
+    }
+    pub(crate) fn defer_component_scalars(
+        &mut self,
+        alias: String,
+        load: impl Fn() -> Result<BTreeMap<String, Value>> + Send + Sync + 'static,
+    ) {
+        let cached = std::sync::OnceLock::new();
+        self.component_scalars.insert(
+            alias,
+            std::sync::Arc::new(move |member| match cached.get_or_init(&load) {
+                Ok(values) => Ok(values.get(member).copied()),
+                Err(error) => Err(error.clone()),
+            }),
+        );
+    }
+    fn scalar_reference(&self, name: &str) -> Result<Option<Value>> {
+        if let Some(value) = self.get(name) {
+            return Ok(Some(*value));
+        }
+        if let Some((alias, member)) = name.split_once('.')
+            && let Some(load) = self.component_scalars.get(alias)
+        {
+            return load(member);
+        }
+        Ok(None)
     }
     pub(crate) fn argument(&self, e: &Expr) -> Result<Value> {
         eval(e, self)
@@ -534,8 +563,9 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value> {
             alternate: None,
             dim: None,
         },
-        ExprKind::Reference(id) => *env
-            .get(id)
+        ExprKind::Reference(id) => env
+            .scalar_reference(id)
+            .map_err(|error| error.with_byte(e.span.start))?
             .ok_or_else(|| err(&format!("unknown binding {id}")))?,
         ExprKind::Negate(a) => {
             let x = eval(a, env)?;

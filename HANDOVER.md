@@ -2106,3 +2106,32 @@ Formatting, strict locked Clippy, 109 library tests, 38 affected integration tes
 Final reconciled eligible sweep: 4,117 passes, 827 failures, 25 gone and one unchanged timeout. All four temporary timing differences resolved by sequential base/candidate reruns at the original 25-second timeout. There are 38 new passes, zero regressions and zero exact geometry or mass telemetry drift. All four original external controls also produce byte-identical STEP output on the accepted explicit-list binary and candidate shorthand. A supplemental high-resolution original-control `--verify` sequence was interrupted after its initial base success and identical candidate export due to runtime; the original integration strict readbacks and all 29 new corpus strict part builds and nine assembly build/info/readbacks passed. Blind A/B packet code diff SHA-256 `765bee30dac800dd67130b9afc7d776e812686fcf237439ed56541ff788c6862`. Candidate is ready for two independent Astra reviews. No commit, merge or push.
 
 Accepted round 1 by two fresh independent reviewers using exact model `gpt-6.3-astra`: `/root/review_uniform_a1` PASS and `/root/review_uniform_b1` PASS. Reviewer A verified all 55 pinned blobs, list-equivalent semantics and malformed diagnostics, with V2 inferred and no matched publisher STEP. Reviewer B verified seven original parts and an assembly, exact equivalent explicit-list topology, bounds, centroid and volume, analytic errors below 0.66%, 28 located invalid cases, six strict parts and assembly. Point tangency remains fused consistently in the pre-existing explicit-list kernel; optional large ellipsoid strict verification timed out in both spellings while ordinary export/readback agreed. All mandatory public gains (29 strict parts and nine assemblies) passed. This accepted change covers syntax normalization only. The two pre-existing explicit-list non-manifold parts and one dependent assembly remain kernel work. Final +38 gains, zero regressions or drift, frozen release SHA-256 `c3c6c3d879c16985c31646ea95a1e1b90c9dd3f4d100a9ce46c0fbc3ec410fbc`. Accepted for isolated branch integration.
+### Assembly component scalar namespace (isolated candidate)
+
+Verified 18 exact publisher consumer/provider blob pairs and pinned notices.
+The original V2/V3 controls fail before source edits at the located scalar
+reference. File-backed assembly parsing now registers lazy component scalar
+declaration namespaces after each use. The existing sibling declaration
+loader evaluates actual arguments and exported scalar values only when
+referenced. Ordinary, cached and nested geometry paths and contract parsing
+use the same file-backed namespace. Original controls pass independent
+box volume, placement, strict STEP, missing/forward/duplicate/range/type
+diagnostics, repeated copies, nested assemblies, component overrides and
+cyclic declaration resolution. No solver changes. Tier 1 pending.
+
+Initial Tier 1 formatting, strict all-target locked Clippy, 109 library tests
+and six original test groups pass. The added original repeated-provider
+control exercises top-level overrides, .part.txt lookup, scalar joint
+limits/pose and pathless pose inspection. Locked release SHA-256
+`27968c10b7e7bb1e5458deb299ff09c01100d3051ddccda4dad5127e4b3f8c30`.
+Full locked tests and exact 4,970-row sweep are running durably in external
+assembly-scalar-track-results. The targeted 18-source run has one pass
+(threaded closure); the other 17 reach further diagnostics. Its strict
+STEP build and readback pass. Same-revision publisher STEP has four solids
+and matching bounds, but one fewer face and 84.4748479 mm³ smaller total
+volume; full diff flags existing geometry differences. The preview and
+detailed placement correspondence still require inspection. Blind review
+packets contain base-only handover, exact source locator JSON and the
+code/test diff. No commit or push.
+
+Final independent full test sequence and doc tests completed successfully after resuming the interrupted test invocation. Exact 4,970 eligible rows: 4,080 pass, 864 fail, one timeout, 25 gone, +1, zero prior regressions or telemetry drift. The new assembly built and read back strictly; four publisher occurrence bounds match independently, with collar shape discrepancy retained. Fresh exact model `gpt-6.3-astra` reviewers `/root/sol_setup/assembly_scalar_a_recovery` and `/root/sol_setup/assembly_scalar_b_recovery` both PASS, separate base-only handover and blind packets. A verified 36 pinned blobs (18 pairs) and source-based scalar semantics; B independently built five original assemblies with exact default/override/nested/mirror/scale volume and position arithmetic, and located malformed/forward/duplicate references. Existing null-span wrong-dimension sibling override remains diagnosed. Nonblocking follow-up: contract assertions can inspect nested errors and actual arguments explicitly; provider declarations inherit existing sibling loader scope. Source-only semantics accepted. The publisher closure comparison flags the collar geometry, so this one new check pass is not a completed shape match.
