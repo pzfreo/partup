@@ -128,6 +128,40 @@ pub(crate) fn compile_component(
     compile_component_inner(part, overrides, source, true, options, None)
 }
 
+/// Resolve scalar exports using the existing sibling declaration evaluator.
+pub(crate) fn component_scalars(
+    root: &Path,
+    file: &str,
+    supplied_source: Option<&str>,
+    overrides: &Overrides,
+) -> Result<BTreeMap<String, Value>> {
+    let mut loader = Loader {
+        root,
+        stack: BTreeSet::new(),
+        remaining: MAX_SIBLING_READS,
+        max_import_bytes: None,
+        max_stl_triangles: None,
+    };
+    let text = match supplied_source {
+        Some(text) => text.to_owned(),
+        None => loader.open(file)?.1,
+    };
+    let result = (|| {
+        let (children, items, guards) = crate::parser::declarations_of(&text)?;
+        let ordered = ordered_import_count(&items, &guards, &children);
+        let inherited = loader.imports(&children, &[], &items, overrides, ordered)?;
+        let (values, ..) = bindings_with_guards(
+            &items, &guards, &children, overrides, inherited, true, false,
+        )?;
+        Ok(values
+            .values
+            .into_iter()
+            .filter(|(name, _)| !name.contains('.'))
+            .collect())
+    })();
+    result.map_err(|e: Error| e.in_file(file, &text))
+}
+
 const MAX_DEPENDENCY_DEPTH: usize = 16;
 const MAX_SIBLING_READS: usize = 1024;
 

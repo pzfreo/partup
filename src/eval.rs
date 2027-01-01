@@ -4206,7 +4206,7 @@ pub use imports::{
 };
 pub(crate) use imports::{
     compile_at_report_with_cache, compile_at_report_with_cache_options, compile_at_with_cache,
-    compile_component, resolve_sibling_file, validate_sibling_name,
+    compile_component, component_scalars, resolve_sibling_file, validate_sibling_name,
 };
 fn resolve(
     part: &Part,

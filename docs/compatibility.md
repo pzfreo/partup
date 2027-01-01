@@ -1105,3 +1105,18 @@ An attached `mm2` suffix is an explicit quantity token, including before an assi
 ### Uniform limb station diameters
 
 A scalar `d:diameter` supplies the same full diameter at every centre of a limb. A list containing exactly one three-axis diameter `d:[[dx,dy,dz]]` supplies that ellipsoid at each centre. These forms resolve to the same station data as explicitly repeating the diameter or triple for each centre. Flat lists remain per-station scalar diameters and require the same number of entries as centres. The published source establishes the uniform syntax; Partdown 2 support, existing sampled-field interpolation, and sampling accuracy are inferred. See the pinned uniform limb station sources in PROVENANCE.md.
+### Assembly component scalar references
+
+In Partdown 2 and 3, a file-backed assembly may refer to scalar declarations
+of an earlier `use alias = part(...)` in expressions such as instance
+arguments, assembly lets, frame coordinates and joint options. The
+declaration-only sibling loader uses the instance's actual arguments and
+preserves units and derived values. Each use has its own scalar namespace;
+repeated copies share the declared values. Geometry placement does not
+alter these values. A referenced provider is loaded lazily; unused
+components retain existing loading and diagnostic behavior, including
+zero-copy uses. Forward references, nested assembly scalar exports,
+non-scalar members and ambiguous indexed component overrides are
+unsupported. Pathless pose inspection has no sibling file context.
+See the 18 pinned source pairs in PROVENANCE.md; no publisher STEP pairing
+is claimed for this lexical rule.

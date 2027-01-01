@@ -1916,6 +1916,15 @@ fn joint(
     })
 }
 fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
+    parse_with_components(s, overrides, None, &BTreeMap::new())
+}
+
+fn parse_with_components(
+    s: &str,
+    overrides: &Overrides,
+    root: Option<&Path>,
+    component_overrides: &BTreeMap<String, ComponentOverride>,
+) -> Result<Plan> {
     let (doc, mut r) = document(s)?;
     if doc.kind != DocumentKind::Assembly {
         return Err(r.error("expected assembly, found part"));
@@ -2316,7 +2325,7 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
                     if nested {
                         nested_uses.insert(id.clone());
                     }
-                    uses.push(Use {
+                    let usage = Use {
                         id: id.clone(),
                         file,
                         nested,
@@ -2324,7 +2333,49 @@ fn parse(s: &str, overrides: &Overrides) -> Result<Plan> {
                         params,
                         mirror,
                         span: stmt_start,
-                    });
+                    };
+                    if let Some(root) = root
+                        && !nested
+                    {
+                        let root = root.to_path_buf();
+                        let file = usage.file.clone();
+                        let component = coordinate::match_override(
+                            &usage,
+                            component_overrides,
+                            &mut BTreeSet::new(),
+                        )
+                        .cloned();
+                        let indexed_override = (0..usage.copies).any(|index| {
+                            component_overrides.contains_key(&format!("{id}[{index}]"))
+                        });
+                        let mut params = usage.params.clone();
+                        if let Some(ov) = &component
+                            && ov.compiled.is_some()
+                            && params.is_empty()
+                        {
+                            params = numeric_overrides(&ov.compiled_overrides);
+                        }
+                        env.defer_component_scalars(id.clone(), move || {
+                            if indexed_override {
+                                return Err(Error::model("scalar reference to component with indexed overrides is ambiguous"));
+                            }
+                            if !validate_sibling_name(&file, &[".part"]) {
+                                return Err(Error::io("expected sibling component"));
+                            }
+                            if component.as_ref().is_some_and(|ov| ov.is_assembly) {
+                                return Err(Error::model(
+                                    "component override has mismatched document kind",
+                                ));
+                            }
+                            crate::eval::component_scalars(
+                                &root,
+                                &file,
+                                component.as_ref().map(|ov| ov.source.as_str()),
+                                &params,
+                            )
+                        });
+                    }
+                    uses.push(usage);
                 }
                 "joint" => {
                     let mut joint = joint(
@@ -3912,7 +3963,8 @@ impl Loader<'_> {
         }
         let text = fs::read_to_string(&path).map_err(|e| Error::from(e).with_file(&u.file))?;
         let (result, nested_proto) = if u.nested {
-            let sub = parse(&text, &u.params).map_err(|e| e.in_file(&u.file, &text))?;
+            let sub = parse_with_components(&text, &u.params, Some(self.root), &BTreeMap::new())
+                .map_err(|e| e.in_file(&u.file, &text))?;
             let sub_prepared = Arc::new(self.prepare(sub).map_err(|e| e.in_file(&u.file, &text))?);
             let (inst, _) = sub_prepared
                 .evaluate(&AssemblyOptions::default(), true)
@@ -4299,10 +4351,6 @@ fn compile_assembly_inner(
     enforce_checks: bool,
     options: &AssemblyOptions,
 ) -> Result<Assembly> {
-    let plan = parse(source, &numeric_overrides(overrides))?;
-    let version = plan.version;
-    let parameters = plan.parameters.clone();
-    let poses = plan.poses.clone();
     let (root, stack) = match path.canonicalize() {
         Ok(canon) if canon.is_dir() => (canon, BTreeSet::new()),
         Ok(canon) => {
@@ -4322,6 +4370,15 @@ fn compile_assembly_inner(
         }
         Err(e) => return Err(e.into()),
     };
+    let plan = parse_with_components(
+        source,
+        &numeric_overrides(overrides),
+        Some(&root),
+        &BTreeMap::new(),
+    )?;
+    let version = plan.version;
+    let parameters = plan.parameters.clone();
+    let poses = plan.poses.clone();
     let name = plan.name.clone();
     let mut loader = Loader {
         root: &root,
