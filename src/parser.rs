@@ -3148,8 +3148,10 @@ fn sketch(r: &mut Reader) -> Result<Sketch> {
     let id = r.ident()?.into();
     r.expect("on")?;
     use crate::ir::Plane;
+    let support_start = r.rest;
     let key = r.ident()?;
     let mut witnessed_side = None;
+    let mut support_witness = None;
     let support = if key == "place" {
         r.expect("(")?;
         r.expect("origin")?;
@@ -3166,10 +3168,26 @@ fn sketch(r: &mut Reader) -> Result<Sketch> {
             r.expect(")")?;
             witnessed_side = Some(start);
         }
-        Support::Face(FaceRef {
-            feature: key.into(),
-            role: role.into(),
-        })
+        r.skip();
+        if role == "near" || role == "side" && r.rest.starts_with('(') {
+            // Reuse the exact side selector and world witness grammar.
+            r.rest = support_start;
+            match r.shell_face_target()? {
+                FaceTargetExpr::Named(face) => Support::Face(face),
+                FaceTargetExpr::Near { feature, point } => {
+                    support_witness = Some(point);
+                    Support::Face(FaceRef {
+                        feature,
+                        role: "near".into(),
+                    })
+                }
+            }
+        } else {
+            Support::Face(FaceRef {
+                feature: key.into(),
+                role: role.into(),
+            })
+        }
     } else {
         if !matches!(key, "xy" | "xz" | "yz") {
             Support::Frame(key.into())
@@ -3186,6 +3204,21 @@ fn sketch(r: &mut Reader) -> Result<Sketch> {
         let n = r.expr()?;
         r.expect(")")?;
         Some(n)
+    } else {
+        None
+    };
+    let anchor = if r.take("at") {
+        if !matches!(support, Support::Face(_)) {
+            return Err(r.error("sketch at requires a physical face support"));
+        }
+        r.skip();
+        if r.rest.starts_with('[')
+            && let Some(pair) = r.try_parse(|r| r.coord())
+        {
+            Some(SketchAnchor::Planar(pair))
+        } else {
+            Some(SketchAnchor::World(r.triple()?))
+        }
     } else {
         None
     };
@@ -3209,6 +3242,8 @@ fn sketch(r: &mut Reader) -> Result<Sketch> {
         name: id,
         support,
         offset,
+        support_witness,
+        anchor,
         profile_name,
         profiles,
     })

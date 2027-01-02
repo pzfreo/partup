@@ -1342,13 +1342,64 @@ fn support_position(
         format!("{}.{}", face.feature, face.role)
     };
     let f = cache.plane(first, following, &key, drills, witness)?;
+    let (plane, w, top) =
+        principal_support(&f).ok_or_else(|| Error::model("expected a principal support plane"))?;
+    Ok((key, plane, w, top))
+}
+
+fn principal_support(frame: &Frame) -> Option<(Plane, f64, bool)> {
     for plane in [Plane::Xy, Plane::Xz, Plane::Yz] {
-        let [x, y, z] = plane.local(f.z);
+        let [x, y, z] = plane.local(frame.z);
         if x.hypot(y) < 1e-10 {
-            return Ok((key, plane, plane.local(f.origin)[2], z > 0.));
+            return Some((plane, plane.local(frame.origin)[2], z > 0.));
         }
     }
-    Err(Error::model("expected a principal support plane"))
+    None
+}
+
+// Orthogonally project the chosen world point (or the world origin)
+// onto the resolved plane. Its orientation comes from the existing
+// feature and support, never from the position of the anchor.
+fn project_sketch_frame(mut frame: Frame, anchor: [f64; 3]) -> Result<Frame> {
+    // A cardinal projection is an exact coordinate replacement. Never
+    // subtract a distant normal coordinate and then add it back.
+    if let Some(axis) =
+        (0..3).find(|&i| frame.z[i].abs() == 1. && (0..3).all(|j| i == j || frame.z[j] == 0.))
+    {
+        let normal = frame.origin[axis];
+        frame.origin = anchor;
+        frame.origin[axis] = normal;
+        return Ok(frame);
+    }
+    let dot =
+        |a: [f64; 3], b: [f64; 3]| -> f64 { a[0].mul_add(b[0], a[1].mul_add(b[1], a[2] * b[2])) };
+    let delta = std::array::from_fn(|i| frame.origin[i] - anchor[i]);
+    let d = dot(delta, frame.z);
+    let projected = std::array::from_fn(|i| d.mul_add(frame.z[i], anchor[i]));
+    // An oblique projection uses subtraction, a dot product, and a
+    // scaled addition. Reject unresolved cancellation in its normal
+    // coordinate, rather than silently locating a sketch off-plane.
+    // Zero normal coefficients impose no precision constraint on an
+    // otherwise large tangential coordinate.
+    let error_scale = (0..3)
+        .map(|i| frame.z[i].abs() * (delta[i].abs() + anchor[i].abs() + (d * frame.z[i]).abs()))
+        .sum::<f64>()
+        + d.abs();
+    let residual = dot(
+        std::array::from_fn(|i| projected[i] - frame.origin[i]),
+        frame.z,
+    )
+    .abs();
+    if !error_scale.is_finite()
+        || !residual.is_finite()
+        || residual + 32. * f64::EPSILON * error_scale > springrep::tol::LINEAR
+    {
+        return Err(Error::model(
+            "oblique sketch anchor projection cannot resolve the support plane",
+        ));
+    }
+    frame.origin = projected;
+    Ok(frame)
 }
 
 struct HistoryResult<'c> {
@@ -3019,18 +3070,91 @@ fn history<'a, 'c>(
                             (Plane::Xy, len(&s.offset, env)?, 1., None)
                         }
                         Support::Plane(p) => (*p, len(&s.offset, env)?, 1., None),
-                        Support::Face(face) if needs_topology_support(face, &features) => {
-                            let (key, plane, w, top) = support_position(
-                                face,
-                                first.as_ref(),
-                                &following,
-                                &reversed,
-                                None,
-                                None,
-                                &mut cache,
-                            )?;
-                            let sign = if top { 1. } else { -1. };
-                            (plane, w + sign * len(&s.offset, env)?, sign, Some(key))
+                        Support::Face(face)
+                            if needs_topology_support(face, &features)
+                                || s.anchor.is_some()
+                                || s.support_witness.is_some()
+                                || face.role.starts_with("side.") =>
+                        {
+                            let stock = first.as_ref().ok_or_else(|| Error::model("missing stock for support"))?;
+                            let (key, mut frame) = if let Some(witness) = &s.support_witness {
+                                cache.witnessed_sketch_plane(
+                                    stock,
+                                    &following,
+                                    &face.feature,
+                                    xyz(witness, env)?,
+                                )?
+                            } else {
+                                let key = if let Some(query) = face.role.strip_prefix("side.") {
+                                    let keys = resolve_named_side_keys(
+                                        &face.feature, query, env, first.as_ref(), &following,
+                                        &sketches, &sketch_supports, &svg_files, &special.formulas,
+                                        Some("sketch support"),
+                                    )?;
+                                    let [label] = keys.as_slice() else {
+                                        return Err(Error::model("expected a unique planar sketch side"));
+                                    };
+                                    format!("{}.{}", face.feature, label)
+                                } else if face.role == "floor" {
+                                    if !finite_floor(&following, &face.feature) {
+                                        return Err(Error::model("floor requires a blind cut"));
+                                    }
+                                    let role = if reversed.contains(&face.feature) { "start" } else { "end" };
+                                    format!("{}.{role}", face.feature)
+                                } else if matches!(face.role.as_str(), "start" | "end") {
+                                    cap_key(face, &reversed)?.0
+                                } else {
+                                    format!("{}.{}", face.feature, face.role)
+                                };
+                                let frame = cache.plane(stock, &following, &key, None, None)?;
+                                (key, frame)
+                            };
+                            let principal = principal_support(&frame);
+                            // New projected supports use the legacy principal
+                            // basis only for an actual cardinal normal.
+                            let cardinal = principal.filter(|_| {
+                                frame.z.iter().filter(|&&z| z.abs() == 1.).count() == 1
+                                    && frame.z.iter().all(|z| *z == 0. || z.abs() == 1.)
+                            });
+                            let anchor = match &s.anchor {
+                                Some(SketchAnchor::World(p)) => Some(xyz(p, env)?),
+                                Some(SketchAnchor::Planar(p)) => {
+                                    if cardinal.is_none() || [length(&p[0], env)?, length(&p[1], env)?] != [0., 0.] {
+                                        return Err(Error::model("expected a world point or zero principal sketch anchor"));
+                                    }
+                                    None
+                                }
+                                None => None,
+                            };
+                            if let Some((plane, w, top)) = principal
+                                && anchor.is_none()
+                                && s.support_witness.is_none()
+                                && !face.role.starts_with("side.")
+                            {
+                                let sign = if top { 1. } else { -1. };
+                                (plane, w + sign * len(&s.offset, env)?, sign, Some(key))
+                            } else {
+                                if let Some((plane, _, top)) = cardinal {
+                                    // Match the established right-handed physical cap basis.
+                                    let x = if !top && plane != Plane::Xy { -1. } else { 1. };
+                                    frame.x = plane.world([x, 0.], 0.);
+                                } else if key.rsplit_once('.').is_none_or(|(_, role)| !matches!(role, "start" | "end" | "top" | "bottom")) {
+                                    // Oblique sides of principal extrusions inherit the
+                                    // extrusion axis as their horizontal tangent.
+                                    let source = first.iter().chain(following.iter().filter_map(|op| {
+                                        if let Operation::Sweep(f) = op { Some(f.as_ref()) } else { None }
+                                    })).find(|f| f.feature == face.feature && f.motion == Motion::Linear)
+                                        .ok_or_else(|| Error::model("unknown oriented oblique sketch side"))?;
+                                    let x = source.plane.world([0., 0.], 1.);
+                                    if x.into_iter().zip(frame.z).map(|(a,b)| a*b).sum::<f64>().abs() > 1e-10 {
+                                        return Err(Error::model("unknown oriented oblique sketch side"));
+                                    }
+                                    frame.x = x;
+                                }
+                                let frame = project_sketch_frame(frame, anchor.unwrap_or([0.; 3]))?;
+                                placed.insert(s.name.clone(), frame);
+                                (Plane::Xy, len(&s.offset, env)?, 1., Some(key))
+                            }
                         }
                         Support::Face(face) => {
                             let (key, top) = cap_key(face, &reversed)?;
@@ -3052,6 +3176,7 @@ fn history<'a, 'c>(
                     let boundary = match (&s.support, &first) {
                         (Support::Face(face), Some(stock))
                             if following.is_empty()
+                                && !placed.contains_key(&s.name)
                                 && face.feature == stock.feature
                                 && stock.motion == Motion::Linear
                                 && stock.plane == plane =>
