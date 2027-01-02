@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## PartUp 0.2.34
+
+Patch release from main through 853638b. See CHANGELOG.md for AP242 semantic tapped-hole threads, expanded metric/Unified thread designations, STEP `material`/`designation`/`mass` metadata export, signed `plus:`/`minus:` limits, `.near(...)` / `.sides.near([...])` / inferred `.end` thickness in `size(...)`, and experimental `tolerance = thread(...)` (`#351`, PR `#355`), $G^1$ arc-fitted external involute gears (`gear(..., arcs: true|false)`) and Partdown 3 default curved teeth (`#51`, `#353`, PR `#354`), and OpenCASCADE STEP preservation hardening (`pzfreo/springrep@7df267f5`) with the permanent `occt` CI gate (PR `#349`). The 0.3.0 milestone remains separate.
+
 ## AP242 semantic threads, part metadata, signed size limits, and `.near(...)` size targets (#351, post-0.2.33)
 
 - **Shared thread designation parser & expanded `hole(..., thread: ...)` (`src/threads.rs`, `src/parser.rs`, `src/cli_docs.rs`)**:
