@@ -125,7 +125,17 @@ fn reduced_pairs(
             if requested_gap >= -LINEAR {
                 return None;
             }
-            let radius = largest_cent(requested, gap)?;
+            // Only equal-radius pairs establish the coarser lattice in
+            // the demonstrated decade. Its selection follows the bound
+            // on the monotone gap, independently of the requested radius.
+            let divisions =
+                if requested >= 1. && gap(1.)? > LINEAR && (requested < 10. || gap(10.)? < -LINEAR)
+                {
+                    10.
+                } else {
+                    100.
+                };
+            let radius = largest_radius(requested, divisions, gap)?;
             let (x, y) = setbacks(radius)?;
             let direction = (b - a) / length;
             let (rx, ry) = setbacks(requested)?;
@@ -163,7 +173,7 @@ fn reduced_pairs(
 // The established setbacks are monotone. Search the discrete radius
 // lattice for the greatest strictly positive remnant, including a
 // possible unreduced request (needed for the asymmetric neighbor).
-fn largest_cent(requested: f64, gap: impl Fn(f64) -> Option<f64>) -> Option<f64> {
+fn largest_radius(requested: f64, divisions: f64, gap: impl Fn(f64) -> Option<f64>) -> Option<f64> {
     let requested_gap = gap(requested)?;
     if requested_gap > LINEAR {
         return Some(requested);
@@ -171,33 +181,33 @@ fn largest_cent(requested: f64, gap: impl Fn(f64) -> Option<f64>) -> Option<f64>
     if requested_gap >= -LINEAR {
         return None;
     }
-    let cents = requested * 100.;
-    if !cents.is_finite() || !(1. ..9_007_199_254_740_991.).contains(&cents) {
+    let steps = requested * divisions;
+    if !steps.is_finite() || !(1. ..9_007_199_254_740_991.).contains(&steps) {
         return None;
     }
-    let mut upper = cents.floor() as u64;
-    if (upper + 1) as f64 / 100. <= requested {
+    let mut upper = steps.floor() as u64;
+    if (upper + 1) as f64 / divisions <= requested {
         upper += 1;
-    } else if upper as f64 / 100. > requested {
+    } else if upper as f64 / divisions > requested {
         upper -= 1;
     }
-    if upper == 0 || gap(0.01)? <= LINEAR {
+    if upper == 0 || gap(1. / divisions)? <= LINEAR {
         return None;
     }
     let mut lo = 1;
     let mut hi = upper + 1;
     while hi - lo > 1 {
         let mid = lo + (hi - lo) / 2;
-        if gap(mid as f64 / 100.)? > LINEAR {
+        if gap(mid as f64 / divisions)? > LINEAR {
             lo = mid;
         } else {
             hi = mid;
         }
     }
-    if hi <= upper && gap(hi as f64 / 100.)?.abs() <= LINEAR {
+    if hi <= upper && gap(hi as f64 / divisions)?.abs() <= LINEAR {
         return None;
     }
-    Some(lo as f64 / 100.)
+    Some(lo as f64 / divisions)
 }
 
 // Resolve a two-edge path only: the central convex line/line corner
@@ -297,7 +307,9 @@ fn resolve_links(shape: &Region, requested: f64, reductions: &mut [Reduction]) -
                 setback(carrier, next, false, radii[1])?,
             ])
         };
-        let radius = largest_cent(requested, |r| {
+        // No above-one asymmetric successor lattice is independently
+        // established. Retain the original centesimal search here.
+        let radius = largest_radius(requested, 100., |r| {
             let [x, y] = trims(pair(r))?;
             Some(length - x - y)
         })?;

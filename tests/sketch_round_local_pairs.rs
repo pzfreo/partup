@@ -227,3 +227,97 @@ fn linked_equal_priority_stays_unestablished() {
             .is_some()
     );
 }
+fn lattice_notch(version: u8, width: f64, requested: f64, scale: f64) -> String {
+    let half = width / 2.;
+    let x = 16. * scale;
+    let y = 14. * scale;
+    let bottom = 3. * scale;
+    let height = 2. * scale;
+    format!(
+        r#"partdown {version} part "Independent decimal radius notch" {{
+      sketch s on xy {{ p=polygon([[-{x},-{y}],[{x},-{y}],[{x},{y}],[{half},{y}],[{half},{bottom}],[-{half},{bottom}],[-{half},{y}],[-{x},{y}]]) q=round(p,{requested}) }}
+      body=extrude(s,{height})
+    }}"#
+    )
+}
+
+fn lattice_volume(width: f64, requested: f64, reduced: f64, scale: f64) -> f64 {
+    let area = 896. * scale * scale - width * 11. * scale
+        + (1. - PI / 4.) * (2. * reduced.powi(2) - 6. * requested.powi(2));
+    area * 2. * scale
+}
+
+#[test]
+fn above_one_radius_uses_tenth_lattice_when_reduced() {
+    // Exact half-width bounds 2.685 and 2.67. Both admit 2.6 mm,
+    // whereas 2.7 mm overlaps. The latter is an exact cent boundary
+    // but still strictly between adjacent points of its decimal lattice.
+    for (version, width) in [(2, 5.37), (3, 5.37)] {
+        let source = lattice_notch(version, width, 3.1, 1.);
+        rounded(
+            &source,
+            lattice_volume(width, 3.1, 2.6, 1.),
+            &[2.6, 2.6, 3.1, 3.1, 3.1, 3.1, 3.1, 3.1],
+        );
+    }
+}
+
+#[test]
+fn exact_cent_bound_between_tenths_is_feasible() {
+    for version in [2, 3] {
+        let width = 5.34;
+        let source = lattice_notch(version, width, 3.1, 1.);
+        rounded(
+            &source,
+            lattice_volume(width, 3.1, 2.6, 1.),
+            &[2.6, 2.6, 3.1, 3.1, 3.1, 3.1, 3.1, 3.1],
+        );
+    }
+}
+
+#[test]
+fn exact_tenth_contact_remains_unestablished() {
+    let source = lattice_notch(3, 5.4, 3.1, 1.);
+    assert!(
+        compile(&parse(&source).unwrap(), &Default::default())
+            .unwrap_err()
+            .byte_offset()
+            .is_some()
+    );
+}
+
+#[test]
+fn explicit_feasible_requested_radius_is_not_quantized() {
+    let source = lattice_notch(2, 5.37, 2.62, 1.);
+    rounded(&source, lattice_volume(5.37, 2.62, 2.62, 1.), &[2.62; 8]);
+}
+
+#[test]
+fn below_one_and_above_ten_keep_established_centesimal_behavior() {
+    let source = lattice_notch(3, 0.537, 0.31, 1.);
+    rounded(
+        &source,
+        lattice_volume(0.537, 0.31, 0.26, 1.),
+        &[0.26, 0.26, 0.31, 0.31, 0.31, 0.31, 0.31, 0.31],
+    );
+    let source = lattice_notch(3, 53.71, 31., 10.);
+    rounded(
+        &source,
+        lattice_volume(53.71, 31., 26.85, 10.),
+        &[26.85, 26.85, 31., 31., 31., 31., 31., 31.],
+    );
+}
+
+#[test]
+fn feasible_bound_not_requested_value_selects_decimal_decade() {
+    // A large request is reduced to a bound in the demonstrated decade.
+    // Wider surrounding material leaves the other six fillets independent.
+    for (width, reduced) in [(5.37, 2.6), (2.034, 1.), (19.98, 9.9)] {
+        let source = lattice_notch(3, width, 12., 3.);
+        rounded(
+            &source,
+            lattice_volume(width, 12., reduced, 3.),
+            &[reduced, reduced, 12., 12., 12., 12., 12., 12.],
+        );
+    }
+}
