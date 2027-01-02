@@ -122,14 +122,28 @@ fn cylindrical_requirements() {
 }
 
 #[test]
+fn approximate_witnesses_use_the_unique_upstream_near_cylinder() {
+    // The upstream near resolver admits a unique cylinder within its
+    // existing distance bound. Exact interior and boundary picks are
+    // still distinguished by the trimmed-face resolver.
+    for (source, diameter) in [
+        (RING.replace("[0,2,3]", "[0,3,3]"), 4.),
+        (TWIN.replace("[-5,1.5,2]", "[-5,2,2]"), 3.),
+    ] {
+        let m = evaluate(&parse(&source).unwrap(), &Default::default()).unwrap();
+        assert!(m.pmi.fits[0].internal);
+        assert_eq!(m.pmi.fits[0].diameter, diameter);
+        assert!(m.pmi.fits[0].witness.is_none());
+    }
+}
+
+#[test]
 fn invalid_witnesses() {
     for source in [
         RING.replace("[0,2,3]", "[0,2,0]"),
-        RING.replace("[0,2,3]", "[0,3,3]"),
         RING.replace("\"H7\"", "\"h7\""),
         STEPPED.replace("[0,5,7]", "[0,3,2]"),
         CROSS.replace("minus:0.02", "minus:-1"),
-        TWIN.replace("[-5,1.5,2]", "[-5,2,2]"),
         TWIN.replace("[-5,1.5,2]", "[-5,1.5,5]"),
         TWIN.replace("bore.walls.near", "stock.sides.near"),
         ROTATED

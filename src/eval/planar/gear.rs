@@ -163,20 +163,26 @@ pub(super) fn gear(
     let cos_cone = if cone == 0. { 1. } else { cone.cos() };
     // Full-depth rack undercut limit on Tredgold's virtual spur gear.
     let virtual_teeth = n as f64 / cos_cone;
-    let undercut_rhs = if shift > 0. { 2. * (1. - shift).max(0.) } else { 2. };
+    let undercut_rhs = if shift > 0. {
+        2. * (1. - shift).max(0.)
+    } else {
+        2.
+    };
     let below_rack = virtual_teeth * pressure.sin().powi(2) < undercut_rhs;
     // Native Partdown 3 low-tooth spur products without an arcs option
     // establish chordal conceptual teeth, even below rack undercut. Keep
     // that evidenced default distinct from explicit upstream arc modes
     // and its inferred curved default for other V3 gears.
-    let conceptual_low = requested_arcs.is_none()
-        && version == LanguageVersion::V3 && cone == 0. && below_rack;
+    let conceptual_low =
+        requested_arcs.is_none() && version == LanguageVersion::V3 && cone == 0. && below_rack;
     let arcs = requested_arcs.unwrap_or(version == LanguageVersion::V3 && !conceptual_low);
     if !(3..=128).contains(&n) || backlash < 0. {
         return Err(Error::model(if !arcs && !conceptual_low {
             "expected teeth above the rack undercut limit, at most 128, and nonnegative backlash"
-        } else {
+        } else if conceptual_low {
             "expected 3 to 128 teeth and nonnegative backlash"
+        } else {
+            "expected 3..=128 teeth and nonnegative backlash"
         }));
     }
     if !arcs && !conceptual_low && below_rack {
@@ -384,8 +390,27 @@ mod gear_tests {
     use super::*;
 
     #[allow(clippy::too_many_arguments)]
-    fn gear(n: usize, m: f64, backlash: f64, pressure: f64, phase: f64, shift: f64, cone: f64, arcs: bool) -> R<Region> {
-        super::gear(LanguageVersion::V2, n, m, backlash, pressure, phase, shift, cone, Some(arcs))
+    fn gear(
+        n: usize,
+        m: f64,
+        backlash: f64,
+        pressure: f64,
+        phase: f64,
+        shift: f64,
+        cone: f64,
+        arcs: bool,
+    ) -> R<Region> {
+        super::gear(
+            LanguageVersion::V2,
+            n,
+            m,
+            backlash,
+            pressure,
+            phase,
+            shift,
+            cone,
+            Some(arcs),
+        )
     }
 
     fn tip_chords(shape: &Region, pitch_r: f64) -> Vec<(V, V)> {

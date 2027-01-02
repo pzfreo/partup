@@ -4962,7 +4962,12 @@ fn resolve(
         if let Operation::Sweep(s) = op
             && s.op == Boolean::Cut
             && sweep_counts.get(s.feature.as_str()) == Some(&1)
-            && let Motion::Tube { points, spline: false, bend: None, bore: None } = &s.motion
+            && let Motion::Tube {
+                points,
+                spline: false,
+                bend: None,
+                bore: None,
+            } = &s.motion
             && points.len() == 2
             && let Some(diameter) = single_circle_diameter(&s.section)
         {
@@ -5375,6 +5380,16 @@ fn resolve(
                             Some(pt),
                             &current_body,
                         )?;
+                        if exact.is_none() && crate::step::select::has_exact_surface_hit(&solid, pt) {
+                            // Current-body aliases may identify an earlier owning
+                            // feature. Validate its actual trimmed interior as well.
+                            let (_, diameter, internal) = crate::step::select::size_witness(
+                                &solid, &req.name, &cyl.owner_feature, &role_name, pt,
+                            )?;
+                            if (cyl.diameter - diameter).abs() > 1e-6 || cyl.internal != internal {
+                                return Err(Error::model("size witness does not identify the resolved cylinder"));
+                            }
+                        }
                         if let Some((_, diameter, internal)) = exact
                             && ((cyl.diameter - diameter).abs() > 1e-6 || cyl.internal != internal)
                         {

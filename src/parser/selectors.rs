@@ -382,7 +382,9 @@ impl Reader<'_> {
         } else if self.take(".") {
             self.expect("near")?;
             if !matches!(face.role.as_str(), "side" | "sides" | "walls" | "wall") {
-                return Err(self.error("unsupported size witness role").with_unsupported_body());
+                return Err(self
+                    .error("unsupported size witness role")
+                    .with_unsupported_body());
             }
             self.expect("(")?;
             let point = self.triple()?;
@@ -492,13 +494,13 @@ impl Reader<'_> {
                     length,
                 }
             }
-            _ => return Err(self.error("unsupported PMI declaration").with_unsupported_body()),
+            _ => {
+                return Err(self
+                    .error("unsupported PMI declaration")
+                    .with_unsupported_body());
+            }
         };
         self.expect(")")?;
-        Ok(Requirement {
-            name,
-            target,
-            kind,
-        })
+        Ok(Requirement { name, target, kind })
     }
 }

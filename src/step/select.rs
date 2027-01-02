@@ -947,6 +947,13 @@ pub(super) fn require_stops(b: &Brep, selected: &BTreeSet<EdgeId>, fillet: bool)
     Ok(())
 }
 
+/// An exact geometric hit must not fall through to approximate near
+/// recovery when it lies on a trim edge or a different surface.
+pub(crate) fn has_exact_surface_hit(solid: &Brep, point: [f64; 3]) -> bool {
+    measure::face_at(solid, vector(point))
+        .is_some_and(|(_, distance)| distance <= springrep::tol::LINEAR)
+}
+
 /// Resolve an interior, feature-scoped size witness against the final stock.
 pub(crate) fn size_witness(
     solid: &Brep,
@@ -972,19 +979,6 @@ pub(crate) fn size_witness(
         )));
     };
     Ok((id, 2. * c.radius, face.reversed))
-}
-
-pub(crate) fn size_cylinder_faces<'a>(
-    solid: &'a Brep,
-    feature: &'a str,
-    diameter: f64,
-    internal: bool,
-) -> impl Iterator<Item = FaceId> + 'a {
-    solid.face_ids().filter(move |&id| {
-        let face = solid.face(id);
-        face.names.iter().any(|n| n.feature == feature && !matches!(n.face.as_str(), "start" | "end"))
-            && matches!(&face.surface, Surface::Cylinder(c) if (2. * c.radius - diameter).abs() <= 1e-6 && face.reversed == internal)
-    })
 }
 
 /// All surviving named wall fragments of a straight circular subtraction must

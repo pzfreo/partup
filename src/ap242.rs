@@ -1087,13 +1087,23 @@ fn label_faces(
         let (indices, key) = if fit.witness.is_some() {
             (
                 vec![named(original, source, &witness_tag(&fit.name))?],
-                format!("{}.size:{}", fit.feature, fit.name),
+                format!(
+                    "{}.{}",
+                    fit.feature,
+                    if fit.internal { "wall" } else { "sides" }
+                ),
             )
         } else {
             let role_label = if fit.internal { "wall" } else { "sides" };
             (
                 named_cylinder_faces(
-                    original, source, &fit.feature, fit.diameter, fit.internal, fit.axis, fit.axial_span,
+                    original,
+                    source,
+                    &fit.feature,
+                    fit.diameter,
+                    fit.internal,
+                    fit.axis,
+                    fit.axial_span,
                 )?,
                 format!("{}.{role_label}", fit.feature),
             )
@@ -1125,13 +1135,23 @@ fn label_faces(
         let (indices, key) = if dev.witness.is_some() {
             (
                 vec![named(original, source, &witness_tag(&dev.name))?],
-                format!("{}.size:{}", dev.feature, dev.name),
+                format!(
+                    "{}.{}",
+                    dev.feature,
+                    if dev.internal { "wall" } else { "sides" }
+                ),
             )
         } else {
             let role_label = if dev.internal { "wall" } else { "sides" };
             (
                 named_cylinder_faces(
-                    original, source, &dev.feature, dev.diameter, dev.internal, dev.axis, dev.axial_span,
+                    original,
+                    source,
+                    &dev.feature,
+                    dev.diameter,
+                    dev.internal,
+                    dev.axis,
+                    dev.axial_span,
                 )?,
                 format!("{}.{role_label}", dev.feature),
             )

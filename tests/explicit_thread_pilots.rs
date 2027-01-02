@@ -74,20 +74,8 @@ fn blind_non_xy_pilot_preserves_depth_and_metadata() {
 #[test]
 fn malformed_and_nonpositive_designations_are_diagnosed() {
     for d in [
-        "M10x0",
-        "M10x10",
-        "M10x11",
-        "M10x",
-        "M10x-1",
-        "M10x1x2",
-        "M10x1e0",
-        "M10X1",
-        "3/0-16",
-        "0/4-20",
-        "3/4-0",
-        "3/4--16",
-        "3/4-16-2",
-        "NaN",
+        "M10x0", "M10x10", "M10x11", "M10x", "M10x-1", "M10x1x2", "M10x1e0", "M10X1", "3/0-16",
+        "0/4-20", "3/4-0", "3/4--16", "3/4-16-2", "NaN",
     ] {
         let error = model(3, "xy", &format!("thread:\"{d}\""), None).expect_err(d);
         assert!(error.location().byte.is_some(), "{d}: {error}");
