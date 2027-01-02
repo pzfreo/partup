@@ -687,7 +687,12 @@ impl Reader<'_> {
                 let p = self.shape(depth + 1, 0)?;
                 let t = match kind {
                     "move" => {
-                        self.arg("by")?;
+                        self.expect(",")?;
+                        self.skip();
+                        if !self.rest.starts_with('[') {
+                            self.expect("by")?;
+                            self.expect(":")?;
+                        }
                         Transform::Move(self.coord()?)
                     }
                     "turn" | "rotate" => {
