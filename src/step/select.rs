@@ -120,6 +120,44 @@ fn matching_named_faces<'a>(
     })
 }
 
+/// All surviving fragments of one named planar PMI face must share an oriented plane.
+pub(crate) fn planar_pmi_faces(
+    solid: &Brep,
+    feature: &str,
+    role: &str,
+) -> crate::Result<Vec<FaceId>> {
+    let ids: Vec<_> = matching_named_faces(solid, feature, role).collect();
+    let mut support: Option<(Vec3, Vec3)> = None;
+    for &id in &ids {
+        let face = solid.face(id);
+        let Surface::Plane(plane) = &face.surface else {
+            return Err(Error::model(format!(
+                "{feature}.{role}: expected planar PMI face"
+            )));
+        };
+        let normal = if face.reversed {
+            -plane.frame.z
+        } else {
+            plane.frame.z
+        };
+        if let Some((origin, reference)) = support {
+            if (normal - reference).norm() > springrep::tol::ANGULAR
+                || reference.dot(plane.frame.origin - origin).abs() > springrep::tol::LINEAR
+            {
+                return Err(Error::model(format!(
+                    "{feature}.{role}: ambiguous noncoplanar PMI faces"
+                )));
+            }
+        } else {
+            support = Some((plane.frame.origin, normal));
+        }
+    }
+    if ids.is_empty() {
+        return Err(Error::model(format!("missing face {feature}.{role}")));
+    }
+    Ok(ids)
+}
+
 pub(crate) fn resolve_face_set_for_render(
     b: &Brep,
     target: &FaceTarget,

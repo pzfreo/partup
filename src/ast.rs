@@ -683,6 +683,7 @@ pub enum RequirementKind {
     Position {
         within: Expr,
         datum: String,
+        secondary_datum: Option<String>,
     },
     Flatness {
         within: Expr,

@@ -5023,6 +5023,8 @@ fn resolve(
         .unwrap_or_else(|| model.first.feature.clone());
     let mut pmi = Requirements::default();
     let mut req_names = BTreeSet::new();
+    let mut used_datum_faces = BTreeSet::new();
+    let mut used_flatness_faces = BTreeSet::new();
     let same_cyl_target = |a: Option<([f64; 3], [f64; 3])>,
                            da: f64,
                            span_a: Option<[f64; 2]>,
@@ -5308,38 +5310,32 @@ fn resolve(
             match &req.kind {
                 RequirementKind::Datum => {
                     let PmiTargetExpr::Named(face) = &req.target else {
-                        return Err(Error::model(format!(
-                            "{}: datum target must be a named planar cap (top, bottom, start, or end)",
-                            req.name
-                        )));
+                        return Err(Error::model(format!("{}: datum target must be a named planar face", req.name)));
                     };
-                    let cap = resolve_cap(face, "datum")?;
-                    let high = matches!(cap, Cap::Top | Cap::End);
-                    if pmi.datums.iter().any(|d| {
-                        d.feature == face.feature && matches!(d.cap, Cap::Top | Cap::End) == high
-                    }) {
-                        return Err(Error::model("duplicate datum face"));
-                    }
+                    let cap = if face.role == "front" { Cap::Front } else { resolve_cap(face, "datum")? };
                     let role = match cap {
                         Cap::Top => "top",
                         Cap::Bottom => "bottom",
                         Cap::Start => "start",
                         Cap::End => "end",
+                        Cap::Front => "front",
                     };
-                    let key = format!("{}.{role}", face.feature);
-                    model.topology.face(&key).map_err(Error::model)?;
+                    let ids = crate::step::select::planar_pmi_faces(&solid, &face.feature, role)?;
+                    if ids.iter().any(|id| used_datum_faces.contains(id)) {
+                        return Err(Error::model("duplicate datum face"));
+                    }
+                    used_datum_faces.extend(ids.iter().copied());
                     if !model.sweeps().any(|f| {
-                        f.feature == face.feature
-                            && f.op == Boolean::Add
-                            && f.motion == Motion::Linear
-                            && (f.plane == Plane::Xy || matches!(cap, Cap::Start | Cap::End))
+                        f.feature == face.feature && f.op == Boolean::Add && f.motion == Motion::Linear
+                            && (matches!(f.plane, Plane::Xy | Plane::Xz) || matches!(cap, Cap::Start | Cap::End))
                     }) {
-                        return Err(Error::model("datum requires a linear sweep cap"));
+                        return Err(Error::model("datum requires a linear sweep plane"));
                     }
                     pmi.datums.push(DatumFace {
                         feature: face.feature.clone(),
                         name: req.name.clone(),
                         cap,
+                        face_count: ids.len(),
                     });
                 }
                 RequirementKind::Fit(class) => {
@@ -5449,90 +5445,72 @@ fn resolve(
                         thickness: t.thickness,
                     });
                 }
-                RequirementKind::Position { within, datum } => {
-                    let PmiTargetExpr::Named(face) = &req.target else {
-                        return Err(Error::model(format!(
-                            "{}: position target must be a named hole wall",
-                            req.name
-                        )));
+                RequirementKind::Position { within, datum, secondary_datum } => {
+                    let (feature, role, witness) = match &req.target {
+                        PmiTargetExpr::Named(face) => (face.feature.clone(), face.role.clone(), None),
+                        PmiTargetExpr::Near { feature, role: Some(role), point } =>
+                            (feature.clone(), role.clone(), Some(xyz(point, &env)?)),
+                        _ => return Err(Error::model(format!("{}: position target must be a named hole wall", req.name))),
                     };
-                    let Some(&bore_diameter) = matches!(face.role.as_str(), "wall" | "walls")
-                        .then(|| single_bores.get(&face.feature))
-                        .flatten()
-                    else {
-                        return Err(Error::model(format!(
-                            "{}: unsupported position target {}.{} (use a named hole wall)",
-                            req.name, face.feature, face.role
-                        )));
+                    if !matches!(role.as_str(), "wall" | "walls") {
+                        return Err(Error::model(format!("{}: unsupported position target {}.{} (use a named hole wall)", req.name, feature, role)));
+                    }
+                    let bore_diameter = if let Some(point) = witness {
+                        let (_, diameter, internal) = crate::step::select::size_witness(&solid, &req.name, &feature, &role, point)?;
+                        if !internal {
+                            return Err(Error::model(format!("{}: position witness requires an internal cylindrical wall", req.name)));
+                        }
+                        diameter
+                    } else {
+                        let diameter = *single_bores.get(&feature).ok_or_else(|| Error::model(format!("{}: unsupported position target {}.{} (use a named hole wall)", req.name, feature, role)))?;
+                        if !crate::step::has_surviving_cylinder(&solid, &feature, diameter, true) {
+                            return Err(Error::model(format!("{}: no surviving cylindrical face for {}.wall", req.name, feature)));
+                        }
+                        diameter
                     };
                     if pmi.position.is_some() {
-                        return Err(Error::model(format!(
-                            "{}: duplicate position tolerance on {}.{}",
-                            req.name, face.feature, face.role
-                        )));
+                        return Err(Error::model(format!("{}: duplicate position tolerance on {}.{}", req.name, feature, role)));
                     }
-                    let index = pmi
-                        .datums
-                        .iter()
-                        .position(|d| &d.name == datum)
-                        .ok_or_else(|| Error::model(format!("unknown datum {datum}")))?;
-                    if !crate::step::has_surviving_cylinder(
-                        &solid,
-                        &face.feature,
-                        bore_diameter,
-                        true,
-                    ) {
-                        return Err(Error::model(format!(
-                            "{}: no surviving cylindrical face for {}.wall",
-                            req.name, face.feature
-                        )));
+                    let index = |name: &str| pmi.datums.iter().position(|d| d.name == name)
+                        .ok_or_else(|| Error::model(format!("unknown datum {name}")));
+                    let primary = index(datum)?;
+                    let secondary = secondary_datum.as_deref().map(index).transpose()?;
+                    if secondary == Some(primary) {
+                        return Err(Error::model("duplicate position datum"));
                     }
-                    pmi.position = Some(PositionZone {
-                        name: req.name.clone(),
-                        feature: face.feature.clone(),
-                        diameter: dim(within)?,
-                        bore_diameter,
-                        datum: index,
-                    });
+                    pmi.position = Some(PositionZone { name: req.name.clone(), feature, diameter: dim(within)?, bore_diameter, role, witness, datum: primary, secondary_datum: secondary });
                 }
                 RequirementKind::Flatness { within } => {
                     let PmiTargetExpr::Named(face) = &req.target else {
-                        return Err(Error::model(format!(
-                            "{}: flatness target must be a named planar cap (top, bottom, start, or end)",
-                            req.name
-                        )));
+                        return Err(Error::model(format!("{}: flatness target must be a named planar cap", req.name)));
                     };
                     let cap = resolve_cap(face, "flatness")?;
-                    let high = matches!(cap, Cap::Top | Cap::End);
-                    if pmi.flatness.iter().any(|f| {
-                        f.feature == face.feature && matches!(f.cap, Cap::Top | Cap::End) == high
-                    }) {
-                        return Err(Error::model(format!(
-                            "{}: duplicate flatness tolerance on {}.{}",
-                            req.name, face.feature, face.role
-                        )));
-                    }
                     let role = match cap {
                         Cap::Top => "top",
                         Cap::Bottom => "bottom",
                         Cap::Start => "start",
                         Cap::End => "end",
+                        Cap::Front => "front",
                     };
-                    let key = format!("{}.{role}", face.feature);
-                    model.topology.face(&key).map_err(Error::model)?;
+                    let ids = crate::step::select::planar_pmi_faces(&solid, &face.feature, role)?;
+                    if ids.iter().any(|id| used_flatness_faces.contains(id)) {
+                        return Err(Error::model(format!("{}: duplicate flatness tolerance on {}.{}", req.name, face.feature, role)));
+                    }
+                    used_flatness_faces.extend(ids.iter().copied());
                     if !model.sweeps().any(|f| {
-                        f.feature == face.feature
-                            && f.op == Boolean::Add
-                            && f.motion == Motion::Linear
-                            && (f.plane == Plane::Xy || matches!(cap, Cap::Start | Cap::End))
+                        f.feature == face.feature && f.op == Boolean::Add && f.motion == Motion::Linear
+                            && (matches!(f.plane, Plane::Xy | Plane::Xz) || matches!(cap, Cap::Start | Cap::End))
                     }) {
                         return Err(Error::model("flatness requires a linear sweep cap"));
                     }
+                    if ids.len() > 1 {
+                        build_warnings.push(crate::BuildWarning {
+                            message: format!("{}: coplanar flatness face group retained; COMMON_ZONE modifier semantics are not established", req.name),
+                            byte: req_span,
+                        });
+                    }
                     pmi.flatness.push(FlatnessZone {
-                        name: req.name.clone(),
-                        feature: face.feature.clone(),
-                        cap,
-                        within: dim(within)?,
+                        name: req.name.clone(), feature: face.feature.clone(), cap, within: dim(within)?, face_count: ids.len(),
                     });
                 }
                 RequirementKind::Thread {

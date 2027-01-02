@@ -440,8 +440,17 @@ impl Reader<'_> {
                     self.expect(t)?;
                 }
                 let datum = self.ident()?.into();
+                let secondary_datum = if self.take(",") {
+                    Some(self.ident()?.into())
+                } else {
+                    None
+                };
                 self.expect("]")?;
-                RequirementKind::Position { within, datum }
+                RequirementKind::Position {
+                    within,
+                    datum,
+                    secondary_datum,
+                }
             }
             (false, "flatness") => {
                 for t in [",", "within", ":"] {

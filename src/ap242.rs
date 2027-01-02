@@ -37,29 +37,36 @@ fn uda_set(
     set
 }
 
-fn named(part: &Part, doc: &Document, key: &str) -> Result<usize> {
-    let mut matches = (0..part.faces.len()).filter(|&i| {
-        let Some(src) = part.face_source(i) else {
-            return false;
-        };
-        let Some(RawEntity::Simple {
-            name, attributes, ..
-        }) = doc.get(src.entity)
-        else {
-            return false;
-        };
-        let Some(Attribute::String(names)) = attributes.first() else {
-            return false;
-        };
-        name == "ADVANCED_FACE" && names.split(';').any(|n| n == key)
-    });
-    let id = matches
-        .next()
-        .ok_or_else(|| format!("no face named {key}"))?;
-    if matches.next().is_some() {
-        return Err(format!("ambiguous face {key}").into());
+fn named_faces(part: &Part, doc: &Document, key: &str) -> Result<Vec<usize>> {
+    let matches: Vec<_> = (0..part.faces.len())
+        .filter(|&i| {
+            let Some(src) = part.face_source(i) else {
+                return false;
+            };
+            let Some(RawEntity::Simple {
+                name, attributes, ..
+            }) = doc.get(src.entity)
+            else {
+                return false;
+            };
+            let Some(Attribute::String(names)) = attributes.first() else {
+                return false;
+            };
+            name == "ADVANCED_FACE" && names.split(';').any(|n| n == key)
+        })
+        .collect();
+    if matches.is_empty() {
+        return Err(format!("no face named {key}").into());
     }
-    Ok(id)
+    Ok(matches)
+}
+
+fn named(part: &Part, doc: &Document, key: &str) -> Result<usize> {
+    let matches = named_faces(part, doc, key)?;
+    let [id] = matches.as_slice() else {
+        return Err(format!("ambiguous face {key}").into());
+    };
+    Ok(*id)
 }
 fn face_axial_span(part: &Part, face_idx: usize, pa: [f64; 3], da: [f64; 3]) -> Option<[f64; 2]> {
     let mut t_min = f64::INFINITY;
@@ -367,6 +374,53 @@ fn witness_tag(name: &str) -> String {
     format!("partup:size:{name}.face")
 }
 
+fn planar_tag(name: &str) -> String {
+    format!("partup:plane:{name}.face")
+}
+
+fn cap_role(cap: crate::ir::Cap) -> &'static str {
+    match cap {
+        crate::ir::Cap::Top => "top",
+        crate::ir::Cap::Bottom => "bottom",
+        crate::ir::Cap::Start => "start",
+        crate::ir::Cap::End => "end",
+        crate::ir::Cap::Front => "front",
+    }
+}
+
+fn planar_tag_required(m: &Model, feature: &str, cap: crate::ir::Cap, count: usize) -> bool {
+    count > 1
+        || cap == crate::ir::Cap::Front
+        || matches!(cap, crate::ir::Cap::Top | crate::ir::Cap::Bottom)
+            && m.sweeps()
+                .any(|f| f.feature == feature && f.plane != crate::ir::Plane::Xy)
+}
+
+fn planar_indices(
+    m: &Model,
+    part: &Part,
+    doc: &Document,
+    name: &str,
+    feature: &str,
+    cap: crate::ir::Cap,
+    count: usize,
+) -> Result<Vec<usize>> {
+    let ids = if planar_tag_required(m, feature, cap, count) {
+        named_faces(part, doc, &planar_tag(name))?
+    } else {
+        let suffix = match cap {
+            crate::ir::Cap::Top | crate::ir::Cap::End => "end",
+            crate::ir::Cap::Bottom | crate::ir::Cap::Start => "start",
+            crate::ir::Cap::Front => "front",
+        };
+        vec![named(part, doc, &format!("{feature}.{suffix}"))?]
+    };
+    if ids.len() != count {
+        return Err(format!("{name}: planar PMI face count changed").into());
+    }
+    Ok(ids)
+}
+
 pub(crate) fn tagged_size_body(
     m: &Model,
     body: &springrep::topo::Brep,
@@ -386,6 +440,16 @@ pub(crate) fn tagged_size_body(
                 &d.name, &d.feature, &d.role, d.witness, d.diameter, d.internal,
             )
         }))
+        .chain(m.pmi.position.iter().map(|z| {
+            (
+                &z.name,
+                &z.feature,
+                &z.role,
+                z.witness,
+                z.bore_diameter,
+                true,
+            )
+        }))
     {
         let Some(point) = point else { continue };
         let (id, selected_diameter, selected_internal) =
@@ -402,6 +466,37 @@ pub(crate) fn tagged_size_body(
             "face",
         ));
         copy.set_face_names(id, names);
+    }
+    for (name, feature, cap, count) in m
+        .pmi
+        .datums
+        .iter()
+        .map(|d| (&d.name, &d.feature, d.cap, d.face_count))
+        .chain(
+            m.pmi
+                .flatness
+                .iter()
+                .map(|d| (&d.name, &d.feature, d.cap, d.face_count)),
+        )
+    {
+        if !planar_tag_required(m, feature, cap, count) {
+            continue;
+        }
+        let ids = crate::step::select::planar_pmi_faces(body, feature, cap_role(cap))?;
+        if ids.len() != count {
+            return Err(crate::Error::model(format!(
+                "{name}: planar PMI face count changed"
+            )));
+        }
+        let copy = tagged.get_or_insert_with(|| body.clone());
+        for id in ids {
+            let mut names = copy.face(id).names.clone();
+            names.insert(springrep::topo::FaceName::new(
+                format!("partup:plane:{name}"),
+                "face",
+            ));
+            copy.set_face_names(id, names);
+        }
     }
     Ok(tagged)
 }
@@ -506,11 +601,16 @@ fn author(m: &Model, part: &Part, doc: &Document) -> Result<PartPmi> {
     let mut p = PartPmi::default();
     for face in &m.pmi.datums {
         let label = &face.name;
-        let key = match face.cap {
-            crate::ir::Cap::Top | crate::ir::Cap::End => format!("{}.end", face.feature),
-            crate::ir::Cap::Bottom | crate::ir::Cap::Start => format!("{}.start", face.feature),
-        };
-        let feature = attach(&mut p, named(part, doc, &key)?);
+        let indices = planar_indices(
+            m,
+            part,
+            doc,
+            &face.name,
+            &face.feature,
+            face.cap,
+            face.face_count,
+        )?;
+        let feature = attach_many(&mut p, &indices);
         p.datums
             .push(Datum::new(DatumLabel::new(label)?, Some(feature), vec![])?);
     }
@@ -642,7 +742,9 @@ fn author(m: &Model, part: &Part, doc: &Document) -> Result<PartPmi> {
                 .map(|h| h.name.as_str())
                 .ok_or("missing named bore")?
         };
-        let wall = if let Some(&existing) = bore_features.get(bore_name) {
+        let wall = if zone.witness.is_some() {
+            attach(&mut p, named(part, doc, &witness_tag(&zone.name))?)
+        } else if let Some(&existing) = bore_features.get(bore_name) {
             existing
         } else if m.hole.as_ref().is_some_and(|h| h.name == bore_name) {
             attach(&mut p, named(part, doc, &format!("{bore_name}.side"))?)
@@ -655,19 +757,30 @@ fn author(m: &Model, part: &Part, doc: &Document) -> Result<PartPmi> {
             GeometricTolerance::new(ToleranceKind::Position, ToleranceTarget::Feature(wall));
         pos.magnitude = Some(mm(zone.diameter)?);
         pos.zone = Some(Zone::new(ZoneForm::WithinACylinder));
-        let mut reference = Compartment::default();
-        reference
-            .references
-            .push(DatumReference::new(DatumId(zone.datum)));
-        pos.datums = Some(DatumSystem::new(vec![reference])?);
+        let compartments = std::iter::once(zone.datum)
+            .chain(zone.secondary_datum)
+            .map(|datum| {
+                let mut reference = Compartment::default();
+                reference
+                    .references
+                    .push(DatumReference::new(DatumId(datum)));
+                reference
+            })
+            .collect();
+        pos.datums = Some(DatumSystem::new(compartments)?);
         p.tolerances.push(pos);
     }
     for flat in &m.pmi.flatness {
-        let key = match flat.cap {
-            crate::ir::Cap::Top | crate::ir::Cap::End => format!("{}.end", flat.feature),
-            crate::ir::Cap::Bottom | crate::ir::Cap::Start => format!("{}.start", flat.feature),
-        };
-        let fid = attach(&mut p, named(part, doc, &key)?);
+        let indices = planar_indices(
+            m,
+            part,
+            doc,
+            &flat.name,
+            &flat.feature,
+            flat.cap,
+            flat.face_count,
+        )?;
+        let fid = attach_many(&mut p, &indices);
         let mut tol =
             GeometricTolerance::new(ToleranceKind::Flatness, ToleranceTarget::Feature(fid));
         tol.magnitude = Some(mm(flat.within)?);
@@ -1091,7 +1204,46 @@ fn label_faces(
             }
         }
     }
+    for (name, feature, cap, count) in m
+        .pmi
+        .datums
+        .iter()
+        .map(|d| (&d.name, &d.feature, d.cap, d.face_count))
+        .chain(
+            m.pmi
+                .flatness
+                .iter()
+                .map(|d| (&d.name, &d.feature, d.cap, d.face_count)),
+        )
+    {
+        if !planar_tag_required(m, feature, cap, count) {
+            continue;
+        }
+        let key = format!("{feature}.{}", cap_role(cap));
+        for i in planar_indices(m, original, source, name, feature, cap, count)? {
+            let entry = labels.entry(i).or_default();
+            if !entry.contains(&key) {
+                entry.push(key.clone());
+            }
+        }
+    }
     if let Some(zone) = &m.pmi.position
+        && zone.witness.is_some()
+    {
+        let i = named(original, source, &witness_tag(&zone.name))?;
+        let Surface::Cylinder { radius, .. } = &part.faces[i].surface else {
+            return Err("expected cylindrical position face".into());
+        };
+        if !part.faces[i].reversed || (2. * radius - zone.bore_diameter).abs() > 1e-6 {
+            return Err("position face geometry mismatch".into());
+        }
+        labels
+            .entry(i)
+            .or_default()
+            .push(format!("{}.position:{}", zone.feature, zone.name));
+    }
+    if let Some(zone) = &m.pmi.position
+        && zone.witness.is_none()
         && !zone.feature.is_empty()
         && !m.hole.as_ref().is_some_and(|h| h.name == zone.feature)
         && !m

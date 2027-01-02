@@ -739,12 +739,14 @@ pub enum Cap {
     Bottom,
     Start,
     End,
+    Front,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct DatumFace {
     pub feature: String,
     pub name: String,
     pub cap: Cap,
+    pub face_count: usize,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct SizeFit {
@@ -771,8 +773,11 @@ pub struct PositionZone {
     pub feature: String,
     pub diameter: f64,
     pub bore_diameter: f64,
-    /// Index in Requirements::datums.
+    pub role: String,
+    pub witness: Option<[f64; 3]>,
+    /// Primary and optional secondary datum indices in Requirements::datums.
     pub datum: usize,
+    pub secondary_datum: Option<usize>,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct SizeDeviation {
@@ -800,6 +805,7 @@ pub struct FlatnessZone {
     pub feature: String,
     pub cap: Cap,
     pub within: f64,
+    pub face_count: usize,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct ThreadRequirement {
