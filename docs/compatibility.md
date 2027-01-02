@@ -1248,3 +1248,7 @@ An additive `loft([...])` through four or more independently placed straight-edg
 ### Inline explicit helical sweep axis
 
 The existing `sweep` and `cut` helical forms accept an inline `about:place(origin:...,z:...,x:...)` in place of a named axis. The origin and normalized Z direction define the screw axis, with the explicit frame basis validated using the existing frame rules. Positive pitch and turn count advance along the positive axis for both angular hands; `hand:left` reverses rotation. Independently pinned source and native right-hand control establish the narrow semantics. Named and principal axes retain their existing behavior. Both supported versions share the grammar.
+
+### Indexed color-near points
+
+Partdown 2 and 3 accept `color feature.near([first, second, third][index])` when the alternatives each resolve to exactly three world-coordinate scalar components. Explicit triple alternatives are also accepted. The index is the existing zero-based count expression, and each coordinate uses the existing length context. All alternatives must have the right arity and compatible dimensions. The evaluated point reaches the existing color-specific face resolver as an ordinary witness, and declarations retain their existing paint order. See [publisher evidence](../PROVENANCE.md#indexed-world-coordinate-color-witnesses-2027-01-02).
