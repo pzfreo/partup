@@ -1287,3 +1287,7 @@ The centered rectangular-section recognition for this directed-start sweep uses 
 ### Plain through holes on explicit placed frames
 
 For Partdown 2 and 3, a plain depthless hole on an explicit placed frame can cut the positive-normal half-ray where the historical negative-normal cutter has no stock intersection. Each station retains its specified axis and diameter, and the through cutter reaches all stock on its selected side. If the negative-normal cutter intersects material or the intersection cannot be resolved, the historical direction remains. Named cap and principal-plane station support, explicit depth and counterbore/countersink semantics are unchanged. True misses remain errors. See [pinned evidence](../PROVENANCE.md#one-sided-placed-depthless-drilling-2027-01-02).
+
+### Filled lettering silhouettes
+
+For the existing bundled text faces, each glyph is validated as its own filled planar region. Placed glyph regions use material union where they overlap, retaining actual holes and preserving the specified advance alignment, cap-height convention and existing font assets. Genuinely disjoint glyph loops retain their previous geometry. Exact native font shapes and unavailable faces remain separate unresolved topics. See [pinned evidence and local mathematical validation](../PROVENANCE.md#filled-silhouette-union-for-embedded-lettering-2027-01-02).
