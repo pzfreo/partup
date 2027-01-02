@@ -10,12 +10,71 @@ use super::util::outward_plane_normal;
 use super::{Boolean, StepResult, each_solid_valid};
 use springrep::{
     geom::{Curve, Surface},
-    math::{Transform, Vec2, Vec3},
+    math::{Frame, Transform, Vec2, Vec3},
     measure,
+    profile::{NamedSegment, Profile, Segment},
     tol::LINEAR,
     topo::{Brep, FaceId},
 };
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_3, TAU};
+
+/// A full circular disc revolved around an exact in-plane diameter
+/// occupies the same closed ball as its positive radial semicircle.
+/// Sweep that meridian instead of the doubly covered full disk.
+pub(super) fn diameter_disc(
+    profile: &Profile,
+    plane: &Frame,
+    origin: [f64; 2],
+    direction: [f64; 2],
+    radians: f64,
+    feature: &str,
+) -> Option<springrep::Result<Brep>> {
+    let [outline] = profile.loops.as_slice() else {
+        return None;
+    };
+    let [edge] = outline.segments.as_slice() else {
+        return None;
+    };
+    let Segment::Circle { center, radius, .. } = edge.segment else {
+        return None;
+    };
+    let centered = (origin == [center.x, center.y])
+        || (direction[0] == 0. && direction[1].abs() == 1. && origin[0] == center.x)
+        || (direction[1] == 0. && direction[0].abs() == 1. && origin[1] == center.y);
+    if !centered || radians.abs() != TAU {
+        return None;
+    }
+    let build = || {
+        let axis = plane
+            .dir_to_world(Vec3::new(direction[0], direction[1], 0.))
+            .unit()
+            .ok_or_else(|| {
+                springrep::Error::InvalidInput("revolve axis has no direction".into())
+            })?;
+        let center = plane.at(center.x, center.y);
+        let meridian = Frame::new(center, plane.z, axis.cross(plane.z))?;
+        let half = Profile::outline(vec![
+            NamedSegment {
+                names: edge.names.clone(),
+                segment: Segment::Arc {
+                    center: Vec2::ZERO,
+                    radius,
+                    start: -FRAC_PI_2,
+                    sweep: std::f64::consts::PI,
+                },
+            },
+            NamedSegment {
+                names: Default::default(),
+                segment: Segment::Line {
+                    a: Vec2::new(0., radius),
+                    b: Vec2::new(0., -radius),
+                },
+            },
+        ]);
+        springrep::sweep::revolve(&half, &meridian, center, axis, radians, feature)
+    };
+    Some(build())
+}
 
 struct AxisymmetricInfo {
     /// Canonical point on the symmetry axis closest to the world origin.

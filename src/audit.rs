@@ -189,6 +189,36 @@ struct FaceMeshGroup {
     tris: Vec<Tri>,
 }
 
+fn explicit_periodic_rectangle(brep: &Brep, fid: FaceId) -> bool {
+    let face = brep.face(fid);
+    let [lp] = face.loops.as_slice() else {
+        return false;
+    };
+    let [a, b, c, d] = brep.lp(*lp).coedges.as_slice() else {
+        return false;
+    };
+    let (a, b, c, d) = (
+        brep.coedge(*a),
+        brep.coedge(*b),
+        brep.coedge(*c),
+        brep.coedge(*d),
+    );
+    if a.edge == b.edge
+        || a.edge != c.edge
+        || b.edge != d.edge
+        || a.reversed == c.reversed
+        || b.reversed == d.reversed
+    {
+        return false;
+    }
+    let (x, y) = (brep.edge(a.edge), brep.edge(b.edge));
+    !x.is_degenerate()
+        && !y.is_degenerate()
+        && x.start == x.end
+        && y.start == y.end
+        && x.start == y.start
+}
+
 fn shell_genus_brep(brep: &Brep, shell_id: ShellId) -> Option<usize> {
     let shell = brep.shell(shell_id);
     if shell.faces.is_empty() {
@@ -208,9 +238,14 @@ fn shell_genus_brep(brep: &Brep, shell_id: ShellId) -> Option<usize> {
             }
             continue;
         }
-        // Doubly periodic surfaces (e.g. a trimmed seamless torus without seam edges)
-        // can have intrinsic face genus > 0, so defer to closed manifold mesh fallback.
-        if face.surface.u_period().is_some() && face.surface.v_period().is_some() {
+        // A fully cut-open periodic rectangle with two explicit paired
+        // seam edges is an ordinary disk cell in the Euler characteristic.
+        // Other doubly periodic trimmed faces can have intrinsic genus;
+        // retain their manifold mesh fallback.
+        if face.surface.u_period().is_some()
+            && face.surface.v_period().is_some()
+            && !explicit_periodic_rectangle(brep, fid)
+        {
             return None;
         }
         // A genus-0 punctured disk with `b = face.loops.len()` boundary loops has chi = 2 - b.
@@ -273,7 +308,8 @@ fn shell_genus_mesh(brep: &Brep, shell_id: ShellId, cached_mesh: Option<&mesh::M
         let bb = measure::bbox(brep);
         let diag = bb.diagonal().max(1.0);
         let opts = mesh::MeshOptions::new((diag / 400.0).max(1e-4), 0.35);
-        match mesh::tessellate(brep, &opts) {
+        let faces: Vec<_> = shell_faces.iter().copied().collect();
+        match tessellate_complete_faces(brep, &faces, opts) {
             Ok(tm) => {
                 owned_mesh = tm;
                 &owned_mesh
@@ -1003,6 +1039,18 @@ struct PlaneFace {
     samples: Vec<Vec3>,
 }
 
+impl PlaneFace {
+    fn may_be_wall_target(&self, brep: &Brep, p: Vec3) -> bool {
+        let surface = &brep.face(self.id).surface;
+        let uv = surface.project(p);
+        let foot = surface.eval(uv.x, uv.y);
+        // Identical projection and distance calculation to face_at. If the
+        // target cannot meet the caller's distance requirement, its identity
+        // in the global nearest-face search cannot make this wall valid.
+        foot.dist(p) <= 1e-4
+    }
+}
+
 struct CylFace {
     id: FaceId,
     idx: usize,
@@ -1339,7 +1387,8 @@ fn measure_min_wall_single_solid(
             let mut verified = None;
             for &pt in &a.samples {
                 let other = pt - a.normal * thickness;
-                if let Some((hit_id, dist)) = measure::face_at(brep, other)
+                if b.may_be_wall_target(brep, other)
+                    && let Some((hit_id, dist)) = measure::face_at(brep, other)
                     && hit_id == b.id
                     && dist <= 1e-4
                     && segment_inside_solid(groups, pt, other)
@@ -1351,7 +1400,8 @@ fn measure_min_wall_single_solid(
             if verified.is_none() {
                 for &pt in &b.samples {
                     let other = pt - b.normal * thickness;
-                    if let Some((hit_id, dist)) = measure::face_at(brep, other)
+                    if a.may_be_wall_target(brep, other)
+                        && let Some((hit_id, dist)) = measure::face_at(brep, other)
                         && hit_id == a.id
                         && dist <= 1e-4
                         && segment_inside_solid(groups, other, pt)
@@ -1365,8 +1415,10 @@ fn measure_min_wall_single_solid(
                 let mid_overlap = (expanded_min + expanded_max) * 0.5;
                 let pa = mid_overlap - a.normal * (mid_overlap - a.origin).dot(a.normal);
                 let pb = pa - a.normal * thickness;
-                if let (Some((ha, da)), Some((hb, db))) =
-                    (measure::face_at(brep, pa), measure::face_at(brep, pb))
+                if a.may_be_wall_target(brep, pa)
+                    && b.may_be_wall_target(brep, pb)
+                    && let (Some((ha, da)), Some((hb, db))) =
+                        (measure::face_at(brep, pa), measure::face_at(brep, pb))
                     && ha == a.id
                     && da <= 1e-4
                     && hb == b.id
@@ -2468,6 +2520,36 @@ fn faces_with_zero_triangles(m: &mesh::Mesh, face_ids: &[FaceId]) -> BTreeSet<us
     missing
 }
 
+/// Retain the requested tessellation if all faces are present. Some very
+/// narrow periodic faces disappear when their feature width is below the
+/// whole-body chord deflection. A bounded finer retry can recover them
+/// without weakening the requested error or any subsequent mesh checks.
+fn tessellate_complete_faces(
+    brep: &Brep,
+    face_ids: &[FaceId],
+    opts: mesh::MeshOptions,
+) -> std::result::Result<mesh::Mesh, springrep::Error> {
+    let original = mesh::tessellate(brep, &opts)?;
+    if faces_with_zero_triangles(&original, face_ids).is_empty() {
+        return Ok(original);
+    }
+    let mut tolerance = opts.linear;
+    for _ in 0..6 {
+        tolerance *= 0.5;
+        if tolerance < springrep::tol::LINEAR {
+            break;
+        }
+        let finer = mesh::MeshOptions::new(tolerance, opts.angular);
+        if let Ok(candidate) = mesh::tessellate(brep, &finer)
+            && faces_with_zero_triangles(&candidate, face_ids).is_empty()
+        {
+            return Ok(candidate);
+        }
+    }
+    // Preserve the original missing-face evidence when no finer mesh works.
+    Ok(original)
+}
+
 /// Run standard + fine tessellation, untriangulated-face check, and per-solid
 /// mesh manifoldness/open-edge analysis. Returns `(cached_std_mesh, has_fatal_mesh_errors, mesh_checked)`.
 fn audit_tessellation_and_mesh(
@@ -2492,8 +2574,8 @@ fn audit_tessellation_and_mesh(
     // on meter-scale parts so springrep's per-face point cap is not tripped spuriously.
     let tol_fine = (diag * 0.002).clamp(1e-4, 0.01).max(diag * 1e-4);
 
-    let std_res = mesh::tessellate(brep, &mesh::MeshOptions::within(tol_std));
-    let fine_res = mesh::tessellate(brep, &mesh::MeshOptions::new(tol_fine, 0.2));
+    let std_res = tessellate_complete_faces(brep, face_ids, mesh::MeshOptions::within(tol_std));
+    let fine_res = tessellate_complete_faces(brep, face_ids, mesh::MeshOptions::new(tol_fine, 0.2));
 
     let mut has_fatal = false;
     let mut untriangulated: BTreeSet<usize> = BTreeSet::new();
@@ -3583,6 +3665,82 @@ where
 mod tests {
     use super::*;
     use crate::{compile, parse};
+
+    #[test]
+    fn separated_parallel_faces_in_notched_plate() {
+        // Six by four plate, 0.7 thick, with a two by two notch from the right:
+        // volume = (24 - 4) * 0.7 = 14; opposing plate faces are 0.7 apart.
+        let model = compile(
+            &parse(
+                r#"partdown 2 part "Notched" {
+                sketch s on xy { p = rect(6, 4) - rect(4, 2, center:[3,0]) }
+                body = extrude(s, 0.7)
+            }"#,
+            )
+            .unwrap(),
+            &Default::default(),
+        )
+        .unwrap();
+        assert!((measure::volume(model.solid()) - 14.0).abs() < 1e-9);
+        let rep = model.audit(&AuditOptions::default());
+        let wall = rep.min_wall.unwrap();
+        assert_eq!(wall.method, "analytic_plane_pair");
+        assert!((wall.min_thickness_mm - 0.7).abs() < 1e-9);
+        assert!(((wall.points_mm[0][2] - wall.points_mm[1][2]).abs() - 0.7).abs() < 1e-9);
+        assert_eq!(wall.solid, Some(0));
+    }
+
+    #[test]
+    fn planar_target_prefilter_preserves_exact_search_on_original_plate() {
+        let model = compile(
+            &parse(
+                r#"partdown 2 part "Plate" {
+                sketch s on xy { p = rect(6, 4, center:[-3, 2]) }
+                body = extrude(s, 0.7)
+            }"#,
+            )
+            .unwrap(),
+            &Default::default(),
+        )
+        .unwrap();
+        let brep = model.solid();
+        let mut rejected = 0;
+        let mut eligible = 0;
+        for fid in brep.face_ids() {
+            let Surface::Plane(plane) = &brep.face(fid).surface else {
+                continue;
+            };
+            let bb = measure::face_bbox(brep, fid);
+            let target = PlaneFace {
+                id: fid,
+                idx: 0,
+                origin: plane.frame.origin,
+                normal: plane.frame.z,
+                bb,
+                samples: Vec::new(),
+            };
+            let center = measure::face_centroid(brep, fid);
+            for u in [-100.0, -4.0, -3.0, -2.0, 0.0, 2.0, 3.0, 4.0, 100.0] {
+                for v in [-100.0, -2.0, 0.0, 2.0, 100.0] {
+                    for off in [0.0, 1e-8, 1e-4, 2e-4] {
+                        let pt =
+                            center + plane.frame.x * u + plane.frame.y * v + plane.frame.z * off;
+                        let hit = measure::face_at(brep, pt);
+                        let old_match = hit.is_some_and(|(id, dist)| id == fid && dist <= 1e-4);
+                        if !target.may_be_wall_target(brep, pt) {
+                            assert!(!old_match, "rejected exact target: {pt:?}");
+                            rejected += 1;
+                        }
+                        eligible += usize::from(old_match);
+                    }
+                }
+            }
+        }
+        // Off-plane probes rule out whole-solid searches, while the plate
+        // interiors and boundary probes still use the exact lookup.
+        assert!(rejected > 200);
+        assert!(eligible > 0);
+    }
 
     #[test]
     fn measures_exact_analytic_walls_for_plate_tube_edge_hole_and_web() {

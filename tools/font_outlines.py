@@ -1,4 +1,4 @@
-"""Regenerate the PartUp ASCII subsets from DejaVu 2.37 using fontTools."""
+"""Regenerate the PartUp lettering subsets from DejaVu 2.37 using fontTools."""
 import json
 import sys
 from pathlib import Path
@@ -54,7 +54,7 @@ def main(argv=None):
         glyphs = font.getGlyphSet()
         cap = font["glyf"]["H"].yMax
         records = {}
-        for code in range(32, 127):
+        for code in (*range(32, 127), 0x0106, 0x0143, 0x015A):
             glyph = glyphs[font.getBestCmap()[code]]
             pen = PolygonPen(glyphs)
             glyph.draw(pen)

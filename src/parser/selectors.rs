@@ -200,6 +200,12 @@ impl Reader<'_> {
         })
     }
     pub(super) fn face_target(&mut self) -> Result<FaceTargetExpr> {
+        self.face_target_with_index(false)
+    }
+    pub(super) fn shell_face_target(&mut self) -> Result<FaceTargetExpr> {
+        self.face_target_with_index(true)
+    }
+    fn face_target_with_index(&mut self, exact: bool) -> Result<FaceTargetExpr> {
         let mut face = self.face_ref()?;
         if face.role == "near" {
             self.expect("(")?;
@@ -212,20 +218,14 @@ impl Reader<'_> {
         } else if matches!(face.role.as_str(), "side" | "wall") && self.take("(") {
             let first = self.ident()?;
             let role = if matches!(first, "edge" | "seg") && self.take("[") {
-                let n = self.number()?;
-                if n.fract() != 0. || !(0. ..=1023.).contains(&n) {
-                    return Err(self.error("invalid side index"));
-                }
+                let n = self.target_side_index(exact)?;
                 self.expect("]")?;
                 format!("side.{first}.{n}")
             } else if self.take(".") {
                 let member = self.ident()?;
                 let key = if matches!(member, "edge" | "seg") {
                     self.expect("[")?;
-                    let n = self.number()?;
-                    if n.fract() != 0. || !(0. ..=1023.).contains(&n) {
-                        return Err(self.error("invalid side index"));
-                    }
+                    let n = self.target_side_index(exact)?;
                     self.expect("]")?;
                     format!("{member}.{n}")
                 } else {
@@ -241,6 +241,25 @@ impl Reader<'_> {
         } else {
             Ok(FaceTargetExpr::Named(face))
         }
+    }
+    fn target_side_index(&mut self, exact: bool) -> Result<String> {
+        if exact {
+            self.skip();
+            let digits = self.rest.bytes().take_while(u8::is_ascii_digit).count();
+            let (literal, rest) = self.rest.split_at(digits);
+            let index = literal
+                .parse::<usize>()
+                .ok()
+                .filter(|&n| n <= 1023)
+                .ok_or_else(|| self.error("invalid side index"))?;
+            self.rest = rest;
+            return Ok(index.to_string());
+        }
+        let n = self.number()?;
+        if n.fract() != 0. || !(0. ..=1023.).contains(&n) {
+            return Err(self.error("invalid side index"));
+        }
+        Ok(n.to_string())
     }
     pub(super) fn wrap_target(&mut self) -> Result<WrapTargetExpr> {
         let face = self.face_ref()?;
@@ -341,8 +360,10 @@ impl Reader<'_> {
             if terms.len() >= 256 {
                 return Err(self.error("edge selector limit"));
             }
-            let term = parse_one(self, true)?
-                .ok_or_else(|| self.error("unsupported combined edge selector"))?;
+            let term = parse_one(self, true)?.ok_or_else(|| {
+                self.error("unsupported combined edge selector")
+                    .with_unsupported_body()
+            })?;
             terms.push(term);
         }
         Ok(Some(terms))
@@ -358,8 +379,13 @@ impl Reader<'_> {
                 role: None,
                 point,
             })
-        } else if matches!(face.role.as_str(), "sides" | "walls" | "wall") && self.take(".") {
+        } else if self.take(".") {
             self.expect("near")?;
+            if !matches!(face.role.as_str(), "side" | "sides" | "walls" | "wall") {
+                return Err(self
+                    .error("unsupported size witness role")
+                    .with_unsupported_body());
+            }
             self.expect("(")?;
             let point = self.triple()?;
             self.expect(")")?;
@@ -416,8 +442,17 @@ impl Reader<'_> {
                     self.expect(t)?;
                 }
                 let datum = self.ident()?.into();
+                let secondary_datum = if self.take(",") {
+                    Some(self.ident()?.into())
+                } else {
+                    None
+                };
                 self.expect("]")?;
-                RequirementKind::Position { within, datum }
+                RequirementKind::Position {
+                    within,
+                    datum,
+                    secondary_datum,
+                }
             }
             (false, "flatness") => {
                 for t in [",", "within", ":"] {
@@ -459,7 +494,11 @@ impl Reader<'_> {
                     length,
                 }
             }
-            _ => return Err(self.error("unsupported PMI declaration")),
+            _ => {
+                return Err(self
+                    .error("unsupported PMI declaration")
+                    .with_unsupported_body());
+            }
         };
         self.expect(")")?;
         Ok(Requirement { name, target, kind })

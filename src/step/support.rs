@@ -419,6 +419,34 @@ impl<'a> SupportCache<'a> {
             .cloned()
             .ok_or_else(|| Error::model(format!("expected planar face {key}")))
     }
+    /// Resolve the actual historical face identity of a physical sketch
+    /// witness while retaining the independently selected planar frame.
+    pub(crate) fn witnessed_sketch_plane(
+        &mut self,
+        first: &SweepFeature,
+        following: &[Operation],
+        feature: &str,
+        point: [f64; 3],
+    ) -> crate::Result<(String, crate::ir::Frame)> {
+        let (solid, topology) = self.ensure_with_topology(first, following)?;
+        let frame = witnessed_face_plane(solid, feature, None, point)?;
+        let (face, _) = measure::face_at(solid, vector(point))
+            .ok_or_else(|| Error::model("expected a unique planar sketch support"))?;
+        let keys: Vec<_> = solid
+            .face(face)
+            .names
+            .iter()
+            .filter(|name| name.feature == feature)
+            .map(|name| format!("{feature}.{}", name.face))
+            .filter(|key| topology.faces.contains_key(key))
+            .collect();
+        let [key] = keys.as_slice() else {
+            return Err(Error::model(
+                "expected a unique planar sketch support identity",
+            ));
+        };
+        Ok((key.clone(), frame))
+    }
 }
 
 fn face_matches_role(
@@ -502,6 +530,7 @@ pub(crate) struct ResolvedCylinder {
     pub axis_point: [f64; 3],
     pub axis_dir: [f64; 3],
     pub axial_span: [f64; 2],
+    pub faces: Vec<springrep::topo::FaceId>,
 }
 
 fn canonical_cylinder_axis(origin: Vec3, axis: Vec3) -> (Vec3, Vec3) {
@@ -567,25 +596,22 @@ fn cylinder_face_axial_span(
 
 fn cylinder_face_distance(solid: &Brep, fid: springrep::topo::FaceId, p: Vec3) -> Option<f64> {
     let face = solid.face(fid);
-    let Surface::Cylinder(c) = &face.surface else {
+    let Surface::Cylinder(_) = &face.surface else {
         return None;
     };
-    let axis = c.frame.z.unit()?;
-    let rel = p - c.frame.origin;
-    let t = rel.dot(axis);
-    let radial = (rel - axis * t).norm();
-    let radial_err = (radial - c.radius).abs();
-    let Some([t_min, t_max]) = cylinder_face_axial_span(solid, fid, c.frame.origin, axis) else {
-        return Some(radial_err);
-    };
-    let axial_err = if t < t_min {
-        t_min - t
-    } else if t > t_max {
-        t - t_max
+    let uv = face.surface.project(p);
+    let foot = face.surface.eval(uv.x, uv.y);
+    // Cylinders with the same carrier and span can have disjoint angular
+    // trims. The orthogonal foot must lie on the actual trimmed face.
+    let distance = if matches!(
+        measure::face_at(solid, foot),
+        Some((hit, gap)) if hit == fid && gap <= springrep::tol::LINEAR
+    ) {
+        foot.dist(p)
     } else {
-        0.0
+        crate::inspect::min_face_loop_edge_dist(solid, fid, p)
     };
-    Some(radial_err.hypot(axial_err))
+    distance.is_finite().then_some(distance)
 }
 
 /// Resolve a PMI cylindrical target (named role or `.near([...])` / `.sides.near([...])`)
@@ -603,6 +629,7 @@ pub(crate) fn resolve_pmi_cylinder(
         _ => None,
     };
     let allow_any_body_feature = near.is_some() && feature == current_body;
+    let exact_side_role = role == Some("side");
     let owner_for_face = |fid: springrep::topo::FaceId| -> Option<String> {
         let face = solid.face(fid);
         if allow_any_body_feature {
@@ -717,6 +744,7 @@ pub(crate) fn resolve_pmi_cylinder(
             axis_point: array(pt),
             axis_dir: array(dir),
             axial_span: g.span,
+            faces: g.faces.clone(),
         }
     };
     let role_suffix = role.map(|r| format!(".{r}")).unwrap_or_default();
@@ -732,9 +760,16 @@ pub(crate) fn resolve_pmi_cylinder(
             ))
         };
         if let Some((hit_id, dist)) = measure::face_at(solid, p)
-            && dist <= 1e-3
+            && dist <= springrep::tol::LINEAR
         {
-            if let Some(g) = groups.iter().find(|g| g.faces.contains(&hit_id)) {
+            if let Some(g) = groups.iter().find(|g| g.faces.contains(&hit_id))
+                && (!exact_side_role
+                    || solid
+                        .face(hit_id)
+                        .names
+                        .iter()
+                        .any(|n| n.feature == g.owner && n.face == "side"))
+            {
                 return Ok(to_resolved(g));
             }
             let hit_face = solid.face(hit_id);
@@ -763,6 +798,11 @@ pub(crate) fn resolve_pmi_cylinder(
                     ))));
                 }
             }
+        }
+        if exact_side_role {
+            return Err(attach(Error::model(format!(
+                "{feature}.side.near({point:?}) requires an exact witness on the named side"
+            ))));
         }
         if groups.is_empty() {
             return Err(attach(Error::model(format!(
@@ -865,31 +905,43 @@ pub(crate) fn has_surviving_cylinder(
     diameter: f64,
     internal: bool,
 ) -> bool {
-    solid.face_ids().any(|id| {
-        let face = solid.face(id);
-        let owned = face
-            .names
-            .iter()
-            .any(|n| n.feature == feature && !matches!(n.face.as_str(), "start" | "end"));
-        if !owned {
-            return false;
-        }
-        let Surface::Cylinder(c) = &face.surface else {
-            return false;
-        };
-        let Some(axis) = c.frame.z.unit() else {
-            return false;
-        };
-        let face_internal = !select::cylinder_outward_sense(solid, id, c.frame.origin, axis);
-        face_internal == internal && (2. * c.radius - diameter).abs() <= 1e-4
-    })
+    !surviving_cylinder_faces(solid, feature, diameter, internal).is_empty()
+}
+
+pub(crate) fn surviving_cylinder_faces(
+    solid: &Brep,
+    feature: &str,
+    diameter: f64,
+    internal: bool,
+) -> Vec<springrep::topo::FaceId> {
+    solid
+        .face_ids()
+        .filter(|&id| {
+            let face = solid.face(id);
+            let owned = face
+                .names
+                .iter()
+                .any(|n| n.feature == feature && !matches!(n.face.as_str(), "start" | "end"));
+            if !owned {
+                return false;
+            }
+            let Surface::Cylinder(c) = &face.surface else {
+                return false;
+            };
+            let Some(axis) = c.frame.z.unit() else {
+                return false;
+            };
+            let face_internal = !select::cylinder_outward_sense(solid, id, c.frame.origin, axis);
+            face_internal == internal && (c.radius - diameter / 2.).abs() <= springrep::tol::LINEAR
+        })
+        .collect()
 }
 
 fn witnessed_plane(solid: &Brep, key: &str, point: [f64; 3]) -> crate::Result<crate::ir::Frame> {
     let (feature, role) = key
         .rsplit_once('.')
         .ok_or_else(|| Error::model("expected a named face"))?;
-    witnessed_face_plane(solid, feature, Some(role), point)
+    witnessed_face_plane(solid, feature, (role != "near").then_some(role), point)
 }
 
 pub(super) fn direction([x, y, z]: [f64; 3]) -> Option<&'static str> {
@@ -910,6 +962,8 @@ pub(super) fn verify_drill_cap(
     b: &Brep,
     drill: &crate::ir::DrillPattern,
     point: [f64; 3],
+    model: &Model,
+    op_index: usize,
 ) -> StepResult<()> {
     use springrep::tol::LINEAR;
     let interior = |p: Vec3| {
@@ -927,29 +981,146 @@ pub(super) fn verify_drill_cap(
         Error::kernel("expected an interior cap witness")
             .with_nearest(crate::inspect::nearest_faces(b, point, Some(feature), 5))
     })?;
-    let alias = matches!(role, "top" | "bottom" | "start" | "end").then_some(if drill.top {
-        "end"
-    } else {
-        "start"
-    });
+    let alias = (!drill.coplanar_witness && matches!(role, "top" | "bottom" | "start" | "end"))
+        .then_some(if drill.top { "end" } else { "start" });
     let face = b.face(selected);
     let Surface::Plane(p) = &face.surface else {
         return Err(Error::kernel("witness is outside the named cap")
             .with_nearest(crate::inspect::nearest_faces(b, point, Some(feature), 5))
             .into());
     };
-    if !face_matches_role(face, p, feature, role, alias) {
+    let matches = |f: &springrep::topo::Face, p: &springrep::geom::Plane| {
+        if role == "near" {
+            f.names.iter().any(|n| n.feature == feature)
+        } else {
+            face_matches_role(f, p, feature, role, alias)
+        }
+    };
+    if !matches(face, p) {
         return Err(Error::kernel("witness is outside the named cap")
             .with_nearest(crate::inspect::nearest_faces(b, point, Some(feature), 5))
             .into());
     }
-    for &center in &drill.centers {
-        if interior(vector(drill.plane.world(center, drill.start))) != Some(selected) {
-            return Err(
-                Error::kernel("drill centre is outside the selected cap fragment")
-                    .with_nearest(crate::inspect::nearest_faces(b, point, Some(feature), 5))
-                    .into(),
-            );
+    let normal = util::plane_normal(face, p);
+    // A named directional support can survive as several disconnected
+    // pieces of one physical plane. Historical start/end still match
+    // their exact normalized face label, even when the extrusion was
+    // reversed. Require the selected identity, not just coplanarity.
+    let directional = matches!(role, "top" | "bottom" | "left" | "right" | "front" | "back");
+    let selected_role = if face
+        .names
+        .iter()
+        .any(|n| n.feature == feature && n.face == role)
+    {
+        Some(role)
+    } else {
+        alias.filter(|&label| {
+            face.names
+                .iter()
+                .any(|n| n.feature == feature && n.face == label)
+        })
+    };
+    let named_fragments = !drill.coplanar_witness
+        && (directional || matches!(role, "start" | "end"))
+        && drill.centers.len() > 1
+        && b.solid_ids().count() == 1;
+    let named_matches = |other: &springrep::topo::Face, q: &springrep::geom::Plane| {
+        if !named_fragments {
+            return false;
+        }
+        if directional && direction(array(normal)) == Some(role) {
+            face_matches_role(other, q, feature, role, None)
+        } else {
+            selected_role.is_some_and(|role| {
+                other
+                    .names
+                    .iter()
+                    .any(|n| n.feature == feature && n.face == role)
+            })
+        }
+    };
+    let rejected = || {
+        StepError::from(
+            Error::kernel("drill centre is outside the selected cap fragment")
+                .with_nearest(crate::inspect::nearest_faces(b, point, Some(feature), 5)),
+        )
+    };
+    let hits: Vec<_> = drill
+        .centers
+        .iter()
+        .map(|&center| {
+            let center = vector(drill.plane.world(center, drill.start));
+            (center, interior(center))
+        })
+        .collect();
+    for &(_, hit) in &hits {
+        let same_plane = hit.is_some_and(|id| {
+            let other = b.face(id);
+            let Surface::Plane(q) = &other.surface else {
+                return false;
+            };
+            let same_identity = if drill.coplanar_witness {
+                matches(other, q)
+            } else {
+                named_matches(other, q)
+            };
+            same_identity
+                && (util::plane_normal(other, q) - normal).norm() <= 1e-12
+                && (q.frame.origin - p.frame.origin).dot(normal).abs() <= LINEAR
+        });
+        if hit != Some(selected) && !same_plane {
+            return Err(rejected());
+        }
+    }
+    if named_fragments && hits.iter().any(|&(_, hit)| hit != Some(selected)) {
+        if !hits.iter().any(|&(_, hit)| hit == Some(selected)) {
+            return Err(rejected());
+        }
+        // The independently evidenced named pattern crosses distinct
+        // original sweep faces. Rebuild the evaluated generating tool
+        // on demand, preserving existing behavior for a single face.
+        let source = if model.first.feature == feature {
+            Some(&model.first)
+        } else {
+            model.following[..op_index].iter().find_map(|op| match op {
+                Operation::Sweep(f) if f.feature == feature => Some(f.as_ref()),
+                _ => None,
+            })
+        }
+        .filter(|f| f.op == Boolean::Add && matches!(f.motion, Motion::Linear | Motion::Placed(_)))
+        .ok_or_else(rejected)?;
+        let stock =
+            super::sweep_with_body(source, None, None, None, feature).map_err(|_| rejected())?;
+        let original_face = |p: Vec3| {
+            let (id, d) = measure::face_at(&stock, p)?;
+            let face = stock.face(id);
+            let Surface::Plane(plane) = &face.surface else {
+                return None;
+            };
+            (d <= LINEAR
+                && !measure::edge_at(&stock, p).is_some_and(|(_, gap)| gap <= LINEAR)
+                && (util::plane_normal(face, plane) - normal).norm() <= 1e-12)
+                .then_some(id)
+        };
+        // Require an injective mapping for the entire pattern, not
+        // only a pairwise check against the chosen witness. Repeated
+        // centers on one final fragment share one original face; two
+        // distinct final fragments cannot share the same original face.
+        let witness = original_face(vector(point)).ok_or_else(rejected)?;
+        let mut original_by_final = BTreeMap::from([(selected, witness)]);
+        let mut final_by_original = BTreeMap::from([(witness, selected)]);
+        for (center, hit) in hits {
+            let final_face = hit.ok_or_else(rejected)?;
+            let original = original_face(center).ok_or_else(rejected)?;
+            if original_by_final
+                .insert(final_face, original)
+                .is_some_and(|other| other != original)
+                || final_by_original
+                    .insert(original, final_face)
+                    .is_some_and(|other| other != final_face)
+            {
+                return Err(rejected());
+            }
         }
     }
     Ok(())

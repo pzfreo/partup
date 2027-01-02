@@ -9,8 +9,21 @@ impl Reader<'_> {
         self.expect(":")
     }
     pub(super) fn coord(&mut self) -> R<Coord> {
-        // Split an indexed list of points into two scalar selections with
-        // the same index. The expression parser bounds depth and list size.
+        // A coordinate pair may itself contain scalar list selections.
+        if let Some(pair) = self.try_parse(|r| {
+            r.expect("[")?;
+            let x = r.expr()?;
+            r.expect(",")?;
+            let y = r.expr()?;
+            r.expect("]")?;
+            r.skip();
+            if r.rest.starts_with('[') {
+                return Err(r.error("expected coordinate pair"));
+            }
+            Ok(Box::new([x, y]))
+        }) {
+            return Ok(pair);
+        }
         let saved = self.rest;
         let nested = self.take("[") && self.take("[");
         self.rest = saved;
@@ -43,39 +56,74 @@ impl Reader<'_> {
             let start = self.offset();
             let mut name = self.ident()?.to_string();
             if self.formulas.contains_key(&name) && self.take("(") {
-                let mut args = vec![];
-                if !self.take(")") {
-                    loop {
-                        args.push(self.expr()?);
-                        if !self.take(",") {
-                            break;
-                        }
-                    }
-                    self.expect(")")?;
+                if self.world_formulas.contains(&name) {
+                    return Err(self.error("expected two-coordinate point formula"));
                 }
-                let args = std::sync::Arc::new(args);
-                return Ok(Box::new(["x", "y"].map(|axis| Expr {
-                    span: start..self.offset(),
-                    kind: ExprKind::PointComponent(format!("{name}.{axis}"), args.clone()),
-                })));
+                return self.point_formula_components(&name, start, ["x", "y"]);
             }
             if self.take(".") {
                 name.push('.');
                 name.push_str(self.ident()?);
             }
             if self.take("[") {
-                let n = self.number()?;
-                if n.fract() != 0. || n > 1023. {
-                    return Err(self.error("invalid point index"));
-                }
+                let index = self.expr()?;
                 self.expect("]")?;
-                name.push_str(&format!(".{n}"));
+                if let ExprKind::Number(n) = index.kind {
+                    if n.fract() != 0. || n > 1023. {
+                        return Err(self.error("invalid point index"));
+                    }
+                    name.push_str(&format!(".{n}"));
+                } else {
+                    let span = start..self.offset();
+                    let index = std::sync::Arc::new(index);
+                    return Ok(Box::new([0., 1.].map(|axis| Expr {
+                        span: span.clone(),
+                        kind: ExprKind::IndexedCoordinate(
+                            name.clone(),
+                            index.clone(),
+                            axis as usize,
+                        ),
+                    })));
+                }
             }
             Ok(Box::new(["x", "y"].map(|axis| Expr {
                 span: start..self.offset(),
                 kind: ExprKind::Reference(format!("{name}.{axis}")),
             })))
         }
+    }
+    // Preserve bare scalar coordinates and indexed alternatives; a mixed
+    // collection or singleton name has unambiguous list syntax.
+    pub(super) fn named_pair_placements(&mut self) -> R<Transform> {
+        self.expect("[")?;
+        let mut pairs = Vec::new();
+        let mut named = false;
+        let mut literal = false;
+        loop {
+            self.skip();
+            let start = self.offset();
+            let pair = if self.take("[") {
+                let x = self.expr()?;
+                self.expect(",")?;
+                let y = self.expr()?;
+                self.expect("]")?;
+                literal = true;
+                PlacementPair::Literal(Box::new([x, y]))
+            } else {
+                named = true;
+                PlacementPair::Named(self.ident()?.to_owned(), start)
+            };
+            pairs.push(pair);
+            if !self.take(",") {
+                break;
+            }
+        }
+        self.expect("]")?;
+        self.skip();
+        if !named || (!literal && pairs.len() != 1) || self.rest.starts_with('[') {
+            return Err(self.error("expected named and literal drilling pairs"));
+        }
+        Ok(Transform::NamedPairs(pairs))
     }
     pub(super) fn points(&mut self) -> R<Vec<Coord>> {
         self.expect("[")?;
@@ -237,6 +285,27 @@ impl Reader<'_> {
     pub(super) fn placements(&mut self) -> R<Transform> {
         self.skip();
         let mark = self.snapshot();
+        if let Some(choice) = self.try_parse(|r| {
+            r.expect("[")?;
+            r.skip();
+            if !r.rest.starts_with('[') {
+                return Err(r.error("expected literal placement alternatives"));
+            }
+            let mut choices = vec![r.positions_item()?];
+            while r.take(",") {
+                if choices.len() >= 128 {
+                    return Err(r.error("pattern choice limit"));
+                }
+                choices.push(r.positions_item()?);
+            }
+            r.expect("]")?;
+            r.expect("[")?;
+            let index = r.expr()?;
+            r.expect("]")?;
+            Ok(Transform::LiteralChoice(choices, index))
+        }) {
+            return Ok(choice);
+        }
         if self.take("[") {
             self.skip();
             if !self.rest.starts_with('[') {
@@ -286,7 +355,14 @@ impl Reader<'_> {
             self.expect("]")?;
             return Ok(Transform::World(pts));
         }
+        let start = self.offset();
         let k = self.ident()?;
+        if self.take(".") {
+            let member = self.ident()?;
+            self.qualified_placement_members
+                .push((k.to_owned(), member.to_owned()));
+            return Ok(Transform::QualifiedPoints(format!("{k}.{member}"), start));
+        }
         if !self.take("(") {
             return Ok(Transform::Named(k.into()));
         }
@@ -352,10 +428,20 @@ impl Reader<'_> {
                 Transform::Grid(center, count, step)
             }
             "ring" => {
-                self.expect("center")?;
-                self.expect(":")?;
-                let c = self.coord()?;
-                self.arg("d")?;
+                let c = if self.take("center") {
+                    self.expect(":")?;
+                    let c = self.coord()?;
+                    self.arg("d")?;
+                    c
+                } else {
+                    let offset = self.offset();
+                    self.expect("d")?;
+                    self.expect(":")?;
+                    Box::new([0., 0.].map(|n| Expr {
+                        span: offset..offset,
+                        kind: ExprKind::Number(n),
+                    }))
+                };
                 let d = self.expr()?;
                 self.arg("count")?;
                 let n = self.expr()?;
@@ -372,7 +458,7 @@ impl Reader<'_> {
                 }
                 Transform::Ring(c, d, n, start, step)
             }
-            _ => return Err(self.error("unsupported pattern")),
+            _ => return Err(self.error("unsupported pattern").with_unsupported_body()),
         };
         self.expect(")")?;
         Ok(pattern)
@@ -420,13 +506,26 @@ impl Reader<'_> {
                 let font = self.ident()?.to_owned();
                 self.arg("at")?;
                 let at = self.coord()?;
-                self.arg("align")?;
-                self.expect("center")?;
+                let align = if self.take(",") {
+                    self.expect("align")?;
+                    self.expect(":")?;
+                    self.skip();
+                    let value_start = self.offset();
+                    match self.ident()? {
+                        "left" => TextAlign::Left,
+                        "center" => TextAlign::Center,
+                        "right" => TextAlign::Right,
+                        _ => return Err(self.error_at(value_start, "invalid text alignment")),
+                    }
+                } else {
+                    TextAlign::Left
+                };
                 Profile::Text {
                     value,
                     height,
                     font,
                     at,
+                    align,
                 }
             }
             "gear" => {
@@ -472,7 +571,7 @@ impl Reader<'_> {
                         (Some(true), Some(true)) => "unsupported internal gear arcs convention",
                         _ => "unsupported internal gear option",
                     };
-                    return Err(self.error(msg));
+                    return Err(self.error(msg).with_unsupported_body());
                 }
                 Profile::Gear(Box::new(GearSpec {
                     teeth,
@@ -601,7 +700,12 @@ impl Reader<'_> {
                 let p = self.shape(depth + 1, 0)?;
                 let t = match kind {
                     "move" => {
-                        self.arg("by")?;
+                        self.expect(",")?;
+                        self.skip();
+                        if !self.rest.starts_with('[') {
+                            self.expect("by")?;
+                            self.expect(":")?;
+                        }
                         Transform::Move(self.coord()?)
                     }
                     "turn" | "rotate" => {
@@ -650,7 +754,9 @@ impl Reader<'_> {
                                     }
                                     "center" if center.is_none() => center = Some(self.coord()?),
                                     "jitter" => {
-                                        return Err(self.error("unsupported spread option jitter"));
+                                        return Err(self
+                                            .error("unsupported spread option jitter")
+                                            .with_unsupported_body());
                                     }
                                     _ => {
                                         return Err(self.error(&format!(
@@ -686,7 +792,11 @@ impl Reader<'_> {
                 }
                 Profile::Formula(kind.into(), args)
             }
-            _ => return Err(self.error(&format!("unsupported profile {kind}"))),
+            _ => {
+                return Err(self
+                    .error(&format!("unsupported profile {kind}"))
+                    .with_unsupported_body());
+            }
         };
         self.expect(")")?;
         Ok(p)

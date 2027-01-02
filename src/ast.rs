@@ -28,13 +28,19 @@ pub enum ThickSide {
 pub struct Part {
     pub version: crate::LanguageVersion,
     pub imports: Vec<Import>,
+    /// Alias and member pairs referenced by qualified planar placement expressions.
+    pub qualified_placement_members: Vec<(String, String)>,
     pub name: String,
     pub metadata: crate::ir::Metadata,
     /// Unevaluated `com` declaration; resolved into `Model::metadata.center_of_mass_mm` during evaluation.
     pub center_of_mass: Option<Box<[Expr; 3]>>,
+    /// Source locations for indexed and direct mirror descendant side selectors.
+    pub color_side_spans: std::collections::BTreeMap<(usize, usize), usize>,
     pub color_points: std::collections::BTreeMap<(usize, usize), [Expr; 3]>,
     pub frames: Vec<FrameDecl>,
     pub bindings: Vec<Binding>,
+    /// Length upper-bound guards within the declaration preamble.
+    pub scalar_guards: Vec<ScalarGuard>,
     pub history: Vec<Statement>,
     /// Zero-based UTF-8 byte offset of each entry in `history`.
     pub history_spans: Vec<usize>,
@@ -57,6 +63,33 @@ pub struct Part {
     pub capacity_limits: Vec<(FaceTargetExpr, Expr, usize)>,
     /// Zero-based UTF-8 byte offset of each part-level `warning "..."` entry in `metadata.warnings`.
     pub warning_spans: Vec<usize>,
+    /// Byte offset of the purchased component, stock or alternative declaration.
+    pub procurement_span: Option<usize>,
+}
+impl Part {
+    /// Ordered scalar declarations also reserve sibling aliases throughout
+    /// reached late bindings, regardless of whether the body builds geometry.
+    pub(crate) fn has_ordered_declarations(&self) -> bool {
+        ordered_preamble(&self.bindings, &self.scalar_guards) || self.has_late_mass()
+    }
+
+    pub(crate) fn has_late_mass(&self) -> bool {
+        self.history.iter().any(|s| matches!(s, Statement::Mass(_)))
+    }
+}
+
+pub(crate) fn ordered_preamble(bindings: &[Binding], guards: &[ScalarGuard]) -> bool {
+    !guards.is_empty() || bindings.iter().any(|b| matches!(b.kind, BindingKind::Mass))
+}
+
+#[derive(Debug, PartialEq)]
+pub struct ScalarGuard {
+    pub name: String,
+    pub limit: Expr,
+    pub byte: usize,
+    pub target_byte: usize,
+    pub preceding_bindings: usize,
+    pub preceding_imports: usize,
 }
 #[derive(Debug, PartialEq)]
 pub struct Binding {
@@ -67,6 +100,8 @@ pub struct Binding {
 #[derive(Debug, PartialEq)]
 pub enum BindingKind {
     Let,
+    /// A source-ordered mass declaration (no user-visible binding name).
+    Mass,
     Parameter {
         kind: crate::ir::ParameterType,
         range: Option<[Box<Expr>; 2]>,
@@ -84,8 +119,15 @@ pub struct SlabTool {
 pub enum SculptItem {
     Slab(Box<Slab>),
     Cut(Vec<SlabTool>, Expr),
+    SharpCut(Box<SculptItem>, Option<Expr>),
     Shape(Box<Brush>),
-    Group(Vec<SculptItem>, bool, Option<Expr>, Option<Box<[Expr; 3]>>),
+    Group(
+        Vec<SculptItem>,
+        bool,
+        Option<Expr>,
+        Option<Box<[Expr; 3]>>,
+        Option<Box<[Expr; 3]>>,
+    ),
     Call(String, Vec<Expr>),
 }
 #[derive(Debug, PartialEq)]
@@ -93,6 +135,8 @@ pub struct Brush {
     pub pair: bool,
     pub centers: Vec<[Expr; 3]>,
     pub sizes: Vec<Vec<Expr>>,
+    /// The sole size describes every centre, rather than one station.
+    pub uniform_size: bool,
     pub turn: Option<Box<[Expr; 3]>>,
     pub by: Option<Expr>,
     pub blend: Option<Expr>,
@@ -126,6 +170,19 @@ pub struct Sketch {
     pub profiles: Vec<(String, Profile)>,
     pub support: Support,
     pub offset: Option<Expr>,
+    pub support_witness: Option<Box<[Expr; 3]>>,
+    pub anchor: Option<SketchAnchor>,
+}
+#[derive(Debug, PartialEq)]
+pub enum SketchAnchor {
+    World(Box<[Expr; 3]>),
+    Planar(Coord),
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TextAlign {
+    Left,
+    Center,
+    Right,
 }
 #[derive(Debug, PartialEq)]
 pub enum Profile {
@@ -136,6 +193,7 @@ pub enum Profile {
         height: Expr,
         font: String,
         at: Coord,
+        align: TextAlign,
     },
     Plot {
         var: String,
@@ -156,7 +214,8 @@ pub enum Profile {
     Ellipse(Expr, Expr, Option<Coord>),
     Circle(Expr, bool, Options),
     Point([std::sync::Arc<Expr>; 2]),
-    Point3([std::sync::Arc<Expr>; 3]),
+    WorldPoint([std::sync::Arc<Expr>; 3]),
+    WorldPointList(Vec<[Expr; 3]>),
     Offset(Box<Profile>, Expr),
     Round(Box<Profile>, Expr),
     Polygon(Vec<Vertex>, Options),
@@ -205,10 +264,17 @@ pub enum ArcSpec {
     Radius(Expr, bool),
 }
 #[derive(Debug, PartialEq)]
+pub enum PlacementPair {
+    Literal(Coord),
+    Named(String, usize),
+}
+#[derive(Debug, PartialEq)]
 pub enum Transform {
     Choice(Vec<Transform>, Expr),
+    LiteralChoice(Vec<Transform>, Expr),
     World(Vec<[Expr; 3]>),
     Named(String),
+    QualifiedPoints(String, usize),
     Move(Coord),
     Turn(Expr),
     Mirror(bool),
@@ -216,6 +282,7 @@ pub enum Transform {
     Mirrored(Box<Transform>, String),
     Plot(String, Box<[Expr; 3]>, Coord),
     Repeat(Vec<Coord>),
+    NamedPairs(Vec<PlacementPair>),
     Spread {
         field: Box<Profile>,
         step: Expr,
@@ -296,6 +363,7 @@ pub enum DraftNeutral {
 }
 #[derive(Debug, PartialEq)]
 pub enum Statement {
+    Mass(Expr),
     Rib {
         name: String,
         ends: [Coord; 2],
@@ -393,6 +461,11 @@ pub enum Statement {
     Precision(String, Box<crate::ir::precise::Precision>),
     Sculpt(String, Box<Sculpt>),
     Sew(String, Vec<[Expr; 2]>),
+    SewGrid {
+        name: String,
+        grid: String,
+        cut: bool,
+    },
     Import {
         name: String,
         source: PartRef,
@@ -400,6 +473,7 @@ pub enum Statement {
         scale: Option<ImportScale>,
     },
     Split(String, crate::ir::Plane, Option<Expr>, Expr),
+    FrameCut(String, String),
     #[cfg(feature = "experimental")]
     DirectEdit {
         name: String,
@@ -464,6 +538,7 @@ pub enum Statement {
         name: String,
         inputs: Vec<String>,
         plane: crate::ir::Plane,
+        list: bool,
     },
     FaceOffset {
         name: String,
@@ -495,6 +570,7 @@ pub enum Statement {
         wall: Option<Expr>,
         name: String,
         points: Vec<[Expr; 3]>,
+        station_formula: Option<Box<Expr>>,
         diameter: Expr,
         bend: Option<Expr>,
         cut: bool,
@@ -527,7 +603,7 @@ pub enum Axis {
 pub struct SweepDecl {
     pub draft: Option<Expr>,
     pub wrap: Option<WrapTargetExpr>,
-    pub helix: Option<(Expr, Expr, String, bool)>,
+    pub helix: Option<(Expr, Expr, CoilAxis, bool)>,
     pub name: String,
     pub sketch: String,
     pub sweep: Sweep,
@@ -552,13 +628,23 @@ pub enum ExprKind {
     WorldPoints(Vec<[Expr; 3]>),
     Grid(Vec<Vec<[Expr; 3]>>),
     PlotGrid(Box<[(String, [Expr; 3]); 2]>, Box<[Expr; 3]>),
+    SewPlotRows(Box<(String, [Expr; 3])>, Vec<[Expr; 3]>),
     Pattern(Box<Transform>),
     Formula(Vec<String>, Box<Profile>),
     Points(Vec<Coord>),
     Number(f64),
     Quantity(f64, Unit),
+    /// Both parses of a compact deg/s expression, resolved in scalar scope.
+    RateOrDivision {
+        rate: Box<Expr>,
+        division: crate::Result<Box<Expr>>,
+    },
     Call(String, Vec<Expr>),
     Select(Vec<Expr>, std::sync::Arc<Expr>),
+    Index(String, Box<Expr>),
+    IndexComponent(String, Box<Expr>, Box<Expr>),
+    IndexedCoordinate(String, std::sync::Arc<Expr>, usize),
+    TripleComponent(String, usize),
     Pair(Box<[Expr; 2]>),
     Reference(String),
     Negate(Box<Expr>),
@@ -610,6 +696,7 @@ pub enum RequirementKind {
     Position {
         within: Expr,
         datum: String,
+        secondary_datum: Option<String>,
     },
     Flatness {
         within: Expr,
@@ -628,11 +715,13 @@ pub enum Unit {
     Cm,
     Metre,
     Inch,
+    Mm2,
     Mm3,
     Cm3,
     Ml,
     Litre,
     Degree,
+    DegreePerSecond,
     Radian,
     Gram,
     Kilogram,
@@ -649,12 +738,18 @@ pub struct FrameDecl {
     pub definition: Placement,
 }
 #[derive(Debug, PartialEq)]
+pub enum FacePlacementPoints {
+    Coordinates(Vec<Expr>),
+    Collection(Box<Transform>),
+}
+#[derive(Debug, PartialEq)]
 pub enum Placement {
     Track(String),
     Spin {
         seed: Box<Placement>,
         count: Expr,
         axis: usize,
+        step: Option<Box<Expr>>,
     },
     Explicit {
         origin: Box<[Expr; 3]>,
@@ -665,10 +760,17 @@ pub enum Placement {
         x: Option<Box<[Expr; 3]>>,
         support: FaceRef,
         near: Option<Box<[Expr; 3]>>,
-        at: Vec<Expr>,
+        at: FacePlacementPoints,
+    },
+    AxisUnion {
+        holes: Vec<String>,
+        support: FaceRef,
     },
     Axis {
         hole: String,
         support: FaceRef,
+        counterbore_index: Option<usize>,
+        near: Option<Box<[Expr; 3]>>,
+        x: Option<Box<[Expr; 3]>>,
     },
 }

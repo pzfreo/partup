@@ -4,9 +4,11 @@
 pub enum ParameterType {
     Length,
     Angle,
+    AngularSpeed,
     Count,
     Ratio,
     Mass,
+    Area,
     Volume,
 }
 impl ParameterType {
@@ -15,9 +17,11 @@ impl ParameterType {
         match self {
             Self::Length => "Length",
             Self::Angle => "Angle",
+            Self::AngularSpeed => "AngularSpeed",
             Self::Count => "Count",
             Self::Ratio => "Ratio",
             Self::Mass => "Mass",
+            Self::Area => "Area",
             Self::Volume => "Volume",
         }
     }
@@ -40,6 +44,8 @@ pub struct CircularTrack {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Metadata {
     pub tracks: std::collections::BTreeMap<String, CircularTrack>,
+    /// Named scalar angular-rate bindings in degrees per second.
+    pub angular_speeds_deg_per_s: std::collections::BTreeMap<String, f64>,
     /// Direct text profiles indexed by sketch and profile, with their face and literal.
     pub lettering: std::collections::BTreeMap<String, (String, String)>,
     /// Declared internal thread by feature. The solid contains the pilot only.
@@ -51,16 +57,34 @@ pub struct Metadata {
     /// World-space witnesses in mm keyed by (colour declaration, target) indices
     /// in targeted_colors. Metadata only, without selecting or colouring STEP faces.
     pub color_points_mm: std::collections::BTreeMap<(usize, usize), [f64; 3]>,
+    /// Evaluated generating face labels for indexed side colors, keyed by target.
+    pub color_side_labels: std::collections::BTreeMap<(usize, usize), Vec<String>>,
     pub targeted_colors: Vec<(Vec<String>, String)>,
     pub center_of_mass_mm: Option<[f64; 3]>,
     pub mass_g: Option<f64>,
+    /// A purchased component or stock for the primary fabrication route.
     pub bought: bool,
+    /// True when bought stock is processed by the primary manufacturing route.
+    pub bought_stock: bool,
+    /// Literal procurement note, separate from the designation.
+    pub procurement_note: Option<String>,
     pub alternative_bought: bool,
     pub designation: Option<String>,
-    /// Primary route first, followed by alternatives in declaration order.
+    /// Primary fabrication route first (unless the component itself is bought),
+    /// followed by alternative fabrication routes in declaration order.
     pub routes: Vec<Route>,
     /// Part-level author warnings declared via `warning "..."`.
     pub warnings: Vec<String>,
+}
+impl Metadata {
+    /// Primary fabrication route, if fabrication is the primary procurement intent.
+    pub fn primary_route(&self) -> Option<&Route> {
+        if self.bought && !self.bought_stock {
+            None
+        } else {
+            self.routes.first()
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Material {
@@ -74,6 +98,8 @@ pub struct Material {
 pub struct Route {
     pub color: Option<String>,
     pub steps: Vec<Process>,
+    /// Declared sheet stock thickness in millimetres, specific to this route.
+    pub sheet_thickness_mm: Option<f64>,
     pub material: Option<Material>,
     /// Future material intent, separate from the current material and explicit mass.
     pub planned_material: Option<Material>,
@@ -226,6 +252,7 @@ pub enum SculptOp {
         blend: f64,
     },
     Cut(Vec<BoxTool>, f64),
+    SharpCut(Brush),
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct BrushSlab {
@@ -260,6 +287,11 @@ pub enum Motion {
         scale: Option<[f64; 3]>,
         thick_front: f64,
         thick_back: f64,
+    },
+    /// Closed cubic tensor-product surface through parallel sampled rings.
+    SewGrid {
+        rows: Vec<Vec<[f64; 3]>>,
+        periodic_plot: bool,
     },
     /// Smooth interpolating B-spline sheet thickened along its normal.
     CurvedSkin {
@@ -305,6 +337,9 @@ pub enum Motion {
     /// Drill floor at base, extended outwards to clear the whole stock.
     PlacedBore(Frame),
     PlacedLoft {
+        sections: Vec<(Frame, Section)>,
+    },
+    PlacedPolygonLoft {
         sections: Vec<(Frame, Section)>,
     },
     LoftToPoint {
@@ -364,10 +399,17 @@ pub struct SweepFeature {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct DrillPattern {
-    /// Interior world point selecting a single cap fragment before drilling.
+    /// Interior world point selecting the cap or plane before drilling.
     pub witness: Option<[f64; 3]>,
+    /// An unqualified feature or floor witness may select coplanar fragments
+    /// owned by that same feature. Named directional witnesses select one face.
+    pub coplanar_witness: bool,
     /// Explicit entry plane for local centres, otherwise use the named cap.
     pub placement: Option<Frame>,
+    /// A plain depthless drill on an explicit placed frame may use the
+    /// opposite half-ray when the normal-directed historical ray has
+    /// no stock intersection.
+    pub occupied_side: bool,
     pub name: String,
     pub support: String,
     pub plane: Plane,
@@ -519,6 +561,10 @@ pub enum Operation {
         at: f64,
         positive: bool,
     },
+    FrameCut {
+        name: String,
+        frame: Frame,
+    },
     DirectEdit {
         name: String,
         action: String,
@@ -616,6 +662,7 @@ impl Operation {
             | Self::ChamferAlong { name, .. }
             | Self::SewCut { name, .. }
             | Self::Split { name, .. }
+            | Self::FrameCut { name, .. }
             | Self::CutTool { name, .. }
             | Self::Combine { name, .. } => name,
         }
@@ -697,18 +744,22 @@ pub enum Cap {
     Bottom,
     Start,
     End,
+    Front,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct DatumFace {
     pub feature: String,
     pub name: String,
     pub cap: Cap,
+    pub face_count: usize,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct SizeFit {
     pub name: String,
     pub feature: String,
     pub role: String,
+    /// Exact interior surface witness for export tagging, when resolved to a single face.
+    pub witness: Option<[f64; 3]>,
     pub class: String,
     pub diameter: f64,
     pub internal: bool,
@@ -727,14 +778,19 @@ pub struct PositionZone {
     pub feature: String,
     pub diameter: f64,
     pub bore_diameter: f64,
-    /// Index in Requirements::datums.
+    pub role: String,
+    pub witness: Option<[f64; 3]>,
+    /// Primary and optional secondary datum indices in Requirements::datums.
     pub datum: usize,
+    pub secondary_datum: Option<usize>,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct SizeDeviation {
     pub name: String,
     pub feature: String,
     pub role: String,
+    /// Exact interior surface witness for export tagging, when resolved to a single face.
+    pub witness: Option<[f64; 3]>,
     pub diameter: f64,
     pub plus: f64,
     pub minus: f64,
@@ -754,6 +810,7 @@ pub struct FlatnessZone {
     pub feature: String,
     pub cap: Cap,
     pub within: f64,
+    pub face_count: usize,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct ThreadRequirement {

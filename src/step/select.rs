@@ -120,6 +120,44 @@ fn matching_named_faces<'a>(
     })
 }
 
+/// All surviving fragments of one named planar PMI face must share an oriented plane.
+pub(crate) fn planar_pmi_faces(
+    solid: &Brep,
+    feature: &str,
+    role: &str,
+) -> crate::Result<Vec<FaceId>> {
+    let ids: Vec<_> = matching_named_faces(solid, feature, role).collect();
+    let mut support: Option<(Vec3, Vec3)> = None;
+    for &id in &ids {
+        let face = solid.face(id);
+        let Surface::Plane(plane) = &face.surface else {
+            return Err(Error::model(format!(
+                "{feature}.{role}: expected planar PMI face"
+            )));
+        };
+        let normal = if face.reversed {
+            -plane.frame.z
+        } else {
+            plane.frame.z
+        };
+        if let Some((origin, reference)) = support {
+            if (normal - reference).norm() > springrep::tol::ANGULAR
+                || reference.dot(plane.frame.origin - origin).abs() > springrep::tol::LINEAR
+            {
+                return Err(Error::model(format!(
+                    "{feature}.{role}: ambiguous noncoplanar PMI faces"
+                )));
+            }
+        } else {
+            support = Some((plane.frame.origin, normal));
+        }
+    }
+    if ids.is_empty() {
+        return Err(Error::model(format!("missing face {feature}.{role}")));
+    }
+    Ok(ids)
+}
+
 pub(crate) fn resolve_face_set_for_render(
     b: &Brep,
     target: &FaceTarget,
@@ -454,6 +492,52 @@ pub(super) fn resolve_with_warnings(
     resolve(b, name, set)
 }
 
+// A plane/cylinder straight generator with continuously coincident outward
+// normals is a smooth junction, not a physical edge for an implicit blend.
+fn tangent_plane_cylinder_generator(b: &Brep, id: EdgeId, a: FaceId, c: FaceId) -> bool {
+    let edge = b.edge(id);
+    let Some(springrep::geom::Curve::Line(line)) = &edge.curve else {
+        return false;
+    };
+    let (plane, cylinder) = match (&b.face(a).surface, &b.face(c).surface) {
+        (Surface::Plane(p), Surface::Cylinder(c)) | (Surface::Cylinder(c), Surface::Plane(p)) => {
+            (p, c)
+        }
+        _ => return false,
+    };
+    if line.dir.dot(plane.frame.z).abs() > springrep::tol::ANGULAR
+        || line.dir.cross(cylinder.frame.z).norm() > springrep::tol::ANGULAR
+    {
+        return false;
+    }
+    // The cylinder normal is constant along its generator. Check both
+    // trim corners and the midpoint against the actual analytic surfaces
+    // as well, so an approximate line cannot hide a changing normal.
+    for t in [
+        edge.range.0,
+        (edge.range.0 + edge.range.1) * 0.5,
+        edge.range.1,
+    ] {
+        let point = line.origin + line.dir * t;
+        let normal = |id| {
+            let f = b.face(id);
+            let uv = f.surface.project(point);
+            if f.surface.eval(uv.x, uv.y).dist(point) > springrep::tol::LINEAR {
+                return None;
+            }
+            let n = f.surface.normal(uv.x, uv.y);
+            Some(if f.reversed { -n } else { n })
+        };
+        let (Some(u), Some(v)) = (normal(a), normal(c)) else {
+            return false;
+        };
+        if u.dot(v) <= 0. || u.cross(v).norm() > springrep::tol::ANGULAR {
+            return false;
+        }
+    }
+    true
+}
+
 pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> StepResult<Vec<EdgeId>> {
     use springrep::pick;
     let filter = match set {
@@ -468,6 +552,26 @@ pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> StepResu
             pick::convex_edges(b)?.into_iter().collect::<BTreeSet<_>>(),
         )),
         _ => None,
+    };
+    let implicit_lateral_pair = match set {
+        EdgeSet::Faces {
+            first,
+            second,
+            convex: None,
+        } => {
+            let lateral = |role: &str| matches!(role, "sides" | "wall" | "walls");
+            matches!((first.0.as_slice(), second.0.as_slice()), ([(a, ar)], [(c, cr)]) if a != c && lateral(ar) && lateral(cr))
+        }
+        // The original sides/walls operand order lowers to Shared.
+        // Its implicit lateral meaning is identical to the reversed
+        // order, which lowers to Faces above.
+        EdgeSet::Shared {
+            first,
+            second,
+            lateral: true,
+            convex: None,
+        } => first != second,
+        _ => false,
     };
     if let EdgeSet::Faces { first, second, .. } = set {
         for (feature, role) in first.0.iter().chain(&second.0) {
@@ -594,6 +698,9 @@ pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> StepResu
         if let Some((want, convex)) = &filter
             && convex.contains(&id) != *want
         {
+            continue;
+        }
+        if implicit_lateral_pair && tangent_plane_cylinder_generator(b, id, a, c) {
             continue;
         }
         // A straight trim on a cone or cylinder follows a generator,
@@ -835,6 +942,87 @@ pub(super) fn require_stops(b: &Brep, selected: &BTreeSet<EdgeId>, fillet: bool)
             {
                 return Err("run_on:false cannot stop within a tangent or shallow chain".into());
             }
+        }
+    }
+    Ok(())
+}
+
+/// An exact geometric hit must not fall through to approximate near
+/// recovery when it lies on a trim edge or a different surface.
+pub(crate) fn has_exact_surface_hit(solid: &Brep, point: [f64; 3]) -> bool {
+    measure::face_at(solid, vector(point))
+        .is_some_and(|(_, distance)| distance <= springrep::tol::LINEAR)
+}
+
+/// Resolve an interior, feature-scoped size witness against the final stock.
+pub(crate) fn size_witness(
+    solid: &Brep,
+    name: &str,
+    feature: &str,
+    role: &str,
+    point: [f64; 3],
+) -> crate::Result<(FaceId, f64, bool)> {
+    let target = FaceTarget::Near {
+        feature: feature.to_owned(),
+        point,
+    };
+    let id = resolve_face_id(solid, name, &target, "")?;
+    if role != "near" && !matching_named_faces(solid, feature, role).any(|f| f == id) {
+        return Err(Error::model(format!(
+            "{name}: selected face does not match {feature}.{role}"
+        )));
+    }
+    let face = solid.face(id);
+    let Surface::Cylinder(c) = &face.surface else {
+        return Err(Error::model(format!(
+            "{name}: size witness requires a cylindrical face"
+        )));
+    };
+    if matches!(role, "wall" | "walls") && !face.reversed {
+        return Err(Error::model(format!(
+            "{name}: selected face does not match internal {feature}.{role}"
+        )));
+    }
+    Ok((id, 2. * c.radius, face.reversed))
+}
+
+/// All surviving named wall fragments of a straight circular subtraction must
+/// still lie on the original cutter cylinder. A later edit may have changed
+/// their shape, radius or axis, making a single unqualified dimension ambiguous.
+pub(crate) fn straight_size_wall_group(
+    solid: &Brep,
+    name: &str,
+    feature: &str,
+    role: &str,
+    diameter: f64,
+    axis: [[f64; 3]; 2],
+) -> crate::Result<()> {
+    let origin = vector(axis[0]);
+    let direction = (vector(axis[1]) - origin)
+        .unit()
+        .ok_or_else(|| Error::model("invalid size cutter axis"))?;
+    let mut faces = matching_named_faces(solid, feature, role).peekable();
+    if faces.peek().is_none() {
+        return Err(Error::model(format!(
+            "{name}: no surviving cylindrical face for {feature}.{role}"
+        )));
+    }
+    for id in faces {
+        let face = solid.face(id);
+        let Surface::Cylinder(c) = &face.surface else {
+            return Err(Error::model(format!(
+                "{name}: size wall group contains a noncylindrical face"
+            )));
+        };
+        let displacement = c.frame.origin - origin;
+        if !face.reversed
+            || (2. * c.radius - diameter).abs() > 1e-6
+            || direction.cross(c.frame.z).norm() > 1e-9
+            || direction.cross(displacement).norm() > 1e-6
+        {
+            return Err(Error::model(format!(
+                "{name}: size wall group must share one internal cylinder"
+            )));
         }
     }
     Ok(())

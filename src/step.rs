@@ -3,6 +3,7 @@ mod cap_finish;
 mod cavity;
 pub(crate) use cavity::check_bounds;
 mod circular_loft;
+mod closed_tube;
 #[cfg(feature = "experimental")]
 mod edit;
 mod ellipse;
@@ -12,12 +13,14 @@ mod horn;
 mod lens;
 mod loft_clean;
 mod miter;
+mod nonparallel_loft;
 mod parabola;
 mod partition;
 #[cfg(feature = "experimental")]
 mod precision;
 mod prism;
 mod prisms;
+mod rectangle_cell;
 mod revolve;
 pub(crate) mod rib;
 mod ridge;
@@ -25,7 +28,9 @@ mod rolling;
 mod scallop;
 pub(crate) mod select;
 mod separated;
+mod sew_grid;
 mod sheet_import;
+mod shell_inset;
 mod skin;
 pub(crate) mod smooth;
 mod support;
@@ -47,7 +52,8 @@ use springrep::{
 };
 pub(crate) use support::{
     DrillPoints, SupportCache, has_surviving_cylinder, inspect_with,
-    resolve_extrusion_thickness_caps, resolve_pmi_cylinder, witnessed_face_plane,
+    resolve_extrusion_thickness_caps, resolve_pmi_cylinder, surviving_cylinder_faces,
+    witnessed_face_plane,
 };
 use support::{coplanar_support_plane, direction, topology, verify_drill_cap};
 
@@ -302,6 +308,85 @@ fn collinear_spline_direction(pts: &[Vec3]) -> StepResult<Option<(Vec3, f64)>> {
     }
 }
 
+fn sweep_closed_spline_tube(
+    profile: &Profile,
+    points: &[Vec3],
+    radius: f64,
+    name: &str,
+) -> StepResult<Brep> {
+    use springrep::geom::{BSpline, Curve};
+    let original = BSpline::interpolate_periodic(points)?;
+    let domain = original.domain();
+    let path = Curve::BSpline(original.clone());
+    closed_tube::validate(&original, radius)?;
+    // The following period represents the exact same locus. Using its
+    // parameter range avoids a whole-domain zero-displacement straight
+    // shortcut and enables the kernel's periodic circular seam correction.
+    let range = (domain.1, domain.1 + (domain.1 - domain.0));
+    let z = path
+        .d1(range.0)
+        .1
+        .unit()
+        .ok_or("degenerate spline tangent")?;
+    let start = Frame::new(points[0], z, z.any_perpendicular())?;
+    let attempt =
+        |path: &Curve| springrep::sweep::along_curve(profile, &start, path, range, 0., name);
+    let failure = match attempt(&path) {
+        Ok(body) => return Ok(body),
+        Err(err) if is_sweep_fit_limit(&err) => err,
+        Err(err) => return Err(err.into()),
+    };
+
+    // Refining a periodic cubic by inserting a parameter and its exact point
+    // preserves the unique interpolant. This concentrates kernel fitting
+    // intervals in difficult spans without changing the specified rail.
+    let mut params = vec![domain.0];
+    params.extend(original.breakpoints(domain.0, domain.1));
+    params.push(domain.1);
+    let mut stations = points.to_vec();
+    let mut scores = Vec::new();
+    for w in params.windows(2) {
+        let mut tangents = Vec::new();
+        for j in 0..=16 {
+            let t = w[0] + (w[1] - w[0]) * f64::from(j) / 16.;
+            tangents.push(path.d1(t).1.unit().ok_or("degenerate spline tangent")?);
+        }
+        let score = tangents
+            .windows(3)
+            .map(|x| (x[0] - x[1] * 2. + x[2]).norm())
+            .fold(0., f64::max);
+        scores.push((score, (w[0] + w[1]) * 0.5));
+    }
+    scores.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // Try extra exact knots in the most difficult original spans. The
+    // kernel's fitting error limit is unchanged, and attempts are bounded.
+    for (_, mid) in scores.into_iter().take(4) {
+        let i = params.partition_point(|&t| t < mid);
+        if i == 0 || i == params.len() || params[i] == mid {
+            continue;
+        }
+        params.insert(i, mid);
+        stations.insert(i, original.eval(mid));
+        let refined = BSpline::interpolate_periodic_at(&stations, &params)?;
+        // Cubic coefficient equivalence follows from comparing four points
+        // in each refined span. Reject numerically unstable refinement.
+        for w in params.windows(2) {
+            for k in 0..4 {
+                let t = w[0] + (w[1] - w[0]) * f64::from(k) / 3.;
+                if original.eval(t).dist(refined.eval(t)) > springrep::tol::LINEAR / 8. {
+                    return Err("unstable periodic spline refinement".into());
+                }
+            }
+        }
+        match attempt(&Curve::BSpline(refined)) {
+            Ok(body) => return Ok(body),
+            Err(err) if is_sweep_fit_limit(&err) => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Err(failure.into())
+}
+
 fn is_sweep_fit_limit(err: &springrep::Error) -> bool {
     if !matches!(err, springrep::Error::Numerical(_)) {
         return false;
@@ -443,6 +528,212 @@ fn end_frame_of_sweep_chunk(
         }
     }
     Some(frame_b)
+}
+
+// Half of the larger neighbouring representable spacing bounds an
+// input coordinate's rounding cell, including at binary binades.
+fn coordinate_cell(value: f64) -> f64 {
+    (value.next_up() - value).max(value - value.next_down()) * 0.5
+}
+
+// A centred, straight-sided rectangular section that starts on a skew
+// chord constrains the initial rail tangent to its directed normal.
+fn clamped_section_tangent(profile: &Profile, sketch: &Frame, pts: &[Vec3]) -> Option<Vec3> {
+    let [outline] = profile.loops.as_slice() else {
+        return None;
+    };
+    if outline.segments.len() != 4 || pts.len() < 2 {
+        return None;
+    }
+    let mut corners = [Vec2::ZERO; 4];
+    for (corner, segment) in corners.iter_mut().zip(&outline.segments) {
+        let springrep::profile::Segment::Line { a, .. } = segment.segment else {
+            return None;
+        };
+        *corner = a;
+    }
+    // Canonicalize the cyclic order for classification only. This
+    // makes even boundary cases invariant under starting index or
+    // winding; the actual profile and its source labels are unchanged.
+    let order = |a: Vec2, b: Vec2| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y));
+    let start = (0..4).min_by(|&i, &j| order(corners[i], corners[j]))?;
+    let forward = order(corners[(start + 1) % 4], corners[(start + 3) % 4]).is_lt();
+    let corners: [Vec2; 4] =
+        std::array::from_fn(|i| corners[(start + i * if forward { 1 } else { 3 }) % 4]);
+    let linear = springrep::tol::LINEAR;
+    // Retain finite, resolvable input coordinates and represented
+    // nondegenerate sides. Orthogonality and opposite-side equality
+    // are resolved solely by the exact joint-cell feasibility test.
+    // A normalized dot estimate can amplify a rounded short side's
+    // input error onto a long side and reject a valid thin rectangle.
+    if corners
+        .iter()
+        .flat_map(|p| [coordinate_cell(p.x), coordinate_cell(p.y)])
+        .any(|error| !error.is_finite() || error > linear)
+        || (0..4).any(|i| {
+            let length = (corners[(i + 1) % 4] - corners[i]).norm();
+            !length.is_finite() || length <= linear
+        })
+    {
+        return None;
+    }
+    if !rectangle_cell::centered(corners, sketch, pts[0]) {
+        return None;
+    }
+    let chord = (pts[1] - pts[0]).unit()?;
+    let advance = chord.dot(sketch.z);
+    if advance.abs() <= springrep::tol::ANGULAR
+        || chord.cross(sketch.z).norm() <= springrep::tol::ANGULAR
+    {
+        return None;
+    }
+    Some(sketch.z * advance.signum())
+}
+
+/// A two-station clamped cubic is planar; its rotation-minimizing
+/// frame preserves the section's support along the inward curvature
+/// normal throughout the bend. Check that continuous support against
+/// the smallest radius, not just the sampled stations of the sweep.
+fn check_two_station_curvature(
+    profile: &Profile,
+    sketch: &Frame,
+    pts: &[Vec3],
+    tangent: Vec3,
+) -> StepResult<()> {
+    let chord = pts[1] - pts[0];
+    let length = chord.norm();
+    let d = chord / length;
+    let inward = (d - tangent * d.dot(tangent))
+        .unit()
+        .ok_or("cannot determine two-station bend direction")?;
+    let base = (sketch.origin - pts[0]).dot(inward);
+    let ux = sketch.x.dot(inward);
+    let uy = sketch.y.dot(inward);
+    let mut support = f64::NEG_INFINITY;
+    for segment in &profile.loops[0].segments {
+        let springrep::profile::Segment::Line { a, .. } = segment.segment else {
+            return Err("expected rectangular two-station section".into());
+        };
+        support = support.max((base + a.x * ux + a.y * uy).abs());
+    }
+
+    // Normalize lengths by the chord. For q=1-t, the velocity is
+    // k+b*q² and acceleration is -2*b*q. Set s=q². Curvature squared
+    // is proportional to s/(aa+bb*s+cc*s²)^3. Its derivative has
+    // numerator aa-2*bb*s-5*cc*s², with exactly one positive root.
+    let k = d * 1.5 - tangent * 0.5;
+    let b = (tangent - d) * 1.5;
+    let aa = k.dot(k);
+    let bb = 2. * k.dot(b);
+    let cc = b.dot(b);
+    let discriminant = (bb * bb + 5. * cc * aa).sqrt();
+    let root = if bb >= 0. {
+        aa / (bb + discriminant)
+    } else {
+        (discriminant - bb) / (5. * cc)
+    };
+    let s = root.clamp(0., 1.);
+    let speed = (k + b * s).norm();
+    let inverse_radius = 2. * k.cross(b).norm() * s.sqrt() / (speed * speed * speed);
+    let ratio = (support / length) * inverse_radius;
+    // A small arithmetic guard rejects numerically unresolved equality;
+    // the actual represented profile and all other tolerances are unchanged.
+    if !ratio.is_finite() || ratio >= 1. - 64. * f64::EPSILON {
+        return Err("two-station spline section reaches or exceeds the minimum bend radius".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn translated_rectangle_rejects_resolvable_skew_and_center_displacement() {
+    let frame = Frame::new(Vec3::ZERO, Vec3::new(0., 0., 1.), Vec3::new(1., 0., 0.)).unwrap();
+    let center = 1234.5;
+    let corners = [
+        Vec2::new(center - 0.00034, -0.00026),
+        Vec2::new(center + 0.00034, -0.00026),
+        Vec2::new(center + 0.00034, 0.00026),
+        Vec2::new(center - 0.00034, 0.00026),
+    ];
+    let profile = |points: [Vec2; 4]| {
+        Profile::outline(
+            (0..4)
+                .map(|i| {
+                    NamedSegment::new(
+                        springrep::profile::Segment::Line {
+                            a: points[i],
+                            b: points[(i + 1) % 4],
+                        },
+                        format!("edge_{i}"),
+                    )
+                })
+                .collect(),
+        )
+    };
+    let pts = [
+        Vec3::new(center, 0., 0.),
+        Vec3::new(center + 3., 0., 4.),
+        Vec3::new(center, 0., 8.),
+    ];
+    assert!(clamped_section_tangent(&profile(corners), &frame, &pts).is_some());
+    let mut skew = corners;
+    for (i, point) in skew.iter_mut().enumerate() {
+        point.x += if i < 2 { -1e-9 } else { 1e-9 };
+    }
+    assert!(clamped_section_tangent(&profile(skew), &frame, &pts).is_none());
+    let mut displaced_vertex = corners;
+    displaced_vertex[3].x += 1e-9;
+    assert!(clamped_section_tangent(&profile(displaced_vertex), &frame, &pts).is_none());
+    let mut displaced_center = pts;
+    displaced_center[0].x += 1e-9;
+    assert!(clamped_section_tangent(&profile(corners), &frame, &displaced_center).is_none());
+
+    // A small but representable Y displacement cannot be excused by
+    // unrelated large X-coordinate rounding. The result must also be
+    // identical under a cyclic permutation of the same outline.
+    let x = 10000.;
+    let mut skew_y = [
+        Vec2::new(x - 0.012, -0.008),
+        Vec2::new(x + 0.012, -0.008),
+        Vec2::new(x + 0.012, 0.008),
+        Vec2::new(x - 0.012, 0.008 + 8e-12),
+    ];
+    let rail = [
+        Vec3::new(x, 2e-12, 0.),
+        Vec3::new(x + 3., 2e-12, 4.),
+        Vec3::new(x, 2e-12, 8.),
+    ];
+    for _ in 0..4 {
+        assert!(clamped_section_tangent(&profile(skew_y), &frame, &rail).is_none());
+        skew_y.rotate_left(1);
+    }
+    let x = 1e6;
+    let p = Profile::rect(Vec2::new(x, 0.), 0.6, 0.3);
+    let rail = [
+        Vec3::new(x, 6e-10, 0.),
+        Vec3::new(x + 3., 6e-10, 4.),
+        Vec3::new(x, 6e-10, 8.),
+    ];
+    assert!(clamped_section_tangent(&p, &frame, &rail).is_none());
+
+    // Exact decimal half-edges (0.84,1.12), (-.000096,.000072).
+    // The previous normalized dot prefilter loses the valid thin
+    // rectangle at these independently translated coordinates.
+    let thin = profile([
+        Vec2::new(747693.929096, 1226884.496928),
+        Vec2::new(747695.609096, 1226886.736928),
+        Vec2::new(747695.608904, 1226886.737072),
+        Vec2::new(747693.928904, 1226884.497072),
+    ]);
+    let rail = [
+        Vec3::new(747694.769, 1226885.617, 0.),
+        Vec3::new(747697.769, 1226885.617, 4.),
+        Vec3::new(747694.769, 1226885.617, 8.),
+    ];
+    assert_eq!(
+        clamped_section_tangent(&thin, &frame, &rail),
+        Some(Vec3::new(0., 0., 1.))
+    );
 }
 
 struct SplineSweepSpec<'a> {
@@ -1132,6 +1423,13 @@ fn sweep_with_body_warnings(
         }
         return Ok(solid);
     }
+    if let Motion::SewGrid {
+        rows,
+        periodic_plot,
+    } = &model.motion
+    {
+        return sew_grid::build(rows, *periodic_plot, &model.feature);
+    }
     if let Motion::CurvedSkin {
         rows,
         thick_front,
@@ -1229,6 +1527,18 @@ fn sweep_with_body_warnings(
             &model.feature,
         )?);
     }
+    if let Motion::PlacedPolygonLoft { sections } = &model.motion {
+        let mut levels = Vec::with_capacity(sections.len());
+        for (f, s) in sections {
+            let basis = Frame::new(vector(f.origin), vector(f.z), vector(f.x))?;
+            let mut profiles = profiles_for(s)?;
+            if profiles.len() != 1 {
+                return Err("placed polygon loft requires one island per section".into());
+            }
+            levels.push(springrep::loft::Section::new(profiles.remove(0), basis));
+        }
+        return loft_clean::build_nonparallel_polygon_loft(&levels, &model.feature);
+    }
     if let Motion::PlacedLoft { sections } = &model.motion {
         let mut items = Vec::with_capacity(sections.len());
         for (f, s) in sections {
@@ -1300,6 +1610,20 @@ fn sweep_with_body_warnings(
         if *spline {
             let pts = points.iter().copied().map(vector).collect::<Vec<_>>();
             let _ = collinear_spline_direction(&pts)?;
+            if pts.first() == pts.last() {
+                if bore.is_some() {
+                    return Err("closed spline tube with bore is not supported".into());
+                }
+                let Section::Circle { diameter } = model.section else {
+                    return Err("closed spline tube requires a circular section".into());
+                };
+                return sweep_closed_spline_tube(
+                    &profile,
+                    &pts[..pts.len() - 1],
+                    diameter * 0.5,
+                    &model.feature,
+                );
+            }
             let curve = smooth::interpolate_natural_cubic(&pts)?;
             let range = curve.domain();
             let path = springrep::geom::Curve::BSpline(curve);
@@ -1330,7 +1654,8 @@ fn sweep_with_body_warnings(
             if delta.dot(sketch.z).abs() > 1e-5 {
                 return Err("path must start on its sketch plane".into());
             }
-            if let Some((dir, _)) = collinear_spline_direction(&pts)?
+            let collinear = collinear_spline_direction(&pts)?;
+            if let Some((dir, _)) = collinear
                 && sketch.z.cross(dir).norm() <= springrep::tol::ANGULAR
             {
                 let dist = (pts[pts.len() - 1] - pts[0]).dot(sketch.z);
@@ -1341,7 +1666,20 @@ fn sweep_with_body_warnings(
                     &model.feature,
                 )?);
             }
-            let curve = smooth::interpolate_natural_cubic(&pts)?;
+            // A two-station spline with a skew first chord is still a
+            // cubic when the rectangular section fixes its initial
+            // normal. Longer genuinely collinear paths retain their
+            // existing treatment; normal-aligned paths returned above.
+            let curve = if (collinear.is_none() || pts.len() == 2)
+                && let Some(tangent) = clamped_section_tangent(profile, &sketch, &pts)
+            {
+                if pts.len() == 2 {
+                    check_two_station_curvature(profile, &sketch, &pts, tangent)?;
+                }
+                smooth::interpolate_clamped_start_cubic(&pts, tangent)?
+            } else {
+                smooth::interpolate_natural_cubic(&pts)?
+            };
             let range = curve.domain();
             let path = springrep::geom::Curve::BSpline(curve);
             return sweep_along_spline(profile, &sketch, &path, range, &model.feature, true);
@@ -1390,14 +1728,22 @@ fn sweep_with_body_warnings(
             direction,
             radians,
             ..
-        } => springrep::sweep::revolve(
-            p,
-            &base,
-            base.at(origin[0], origin[1]),
-            base.dir_to_world(Vec3::new(direction[0], direction[1], 0.)),
-            radians,
-            &model.feature,
-        ),
+        } => {
+            if let Some(sphere) =
+                revolve::diameter_disc(p, &base, origin, direction, radians, &model.feature)
+            {
+                sphere
+            } else {
+                springrep::sweep::revolve(
+                    p,
+                    &base,
+                    base.at(origin[0], origin[1]),
+                    base.dir_to_world(Vec3::new(direction[0], direction[1], 0.)),
+                    radians,
+                    &model.feature,
+                )
+            }
+        }
         Motion::Draft { angle, down, .. } => {
             let blank = extrude(p, &base, height, &model.feature)?;
             let walls = blank
@@ -1474,6 +1820,56 @@ fn retry_revolution_cut(m: &Model, stock: &Brep, tool: &Brep, op: Boolean) -> Op
         origin, axis, FRAC_PI_2,
     ));
     combine(&rotated, tool, op).ok()
+}
+
+// Select the opposite half-ray only after establishing that the
+// original finite cutter has no material intersection. The normal
+// directed legacy ray still takes precedence when both sides contain
+// stock or when the intersection cannot be resolved.
+fn occupied_side_drill(
+    stock: &Brep,
+    bounds: springrep::math::Aabb,
+    entry: &Frame,
+    radius: f64,
+    reach: f64,
+    name: &str,
+) -> StepResult<Brep> {
+    let backward = springrep::primitive::cylinder(entry, radius, reach, name)?;
+    let normal = -entry.z;
+    // Conservative stock box support in the opposite direction.
+    let extreme = Vec3::new(
+        if normal.x >= 0. {
+            bounds.max.x
+        } else {
+            bounds.min.x
+        },
+        if normal.y >= 0. {
+            bounds.max.y
+        } else {
+            bounds.min.y
+        },
+        if normal.z >= 0. {
+            bounds.max.z
+        } else {
+            bounds.min.z
+        },
+    );
+    if (extreme - entry.origin).dot(normal) <= 0. {
+        return Ok(backward);
+    }
+    let other = Frame::new(entry.origin, normal, entry.x)?;
+    let forward = springrep::primitive::cylinder(&other, radius, reach, name)?;
+    if !aabb_intersects(&bounds, &hull_bbox(&forward), 0.) {
+        return Ok(backward);
+    }
+    if !aabb_intersects(&bounds, &hull_bbox(&backward), 0.)
+        || boolean_result(stock, &backward, Boolean::Intersect)
+            .is_ok_and(|hit| hit.solid_ids().next().is_none())
+    {
+        Ok(forward)
+    } else {
+        Ok(backward)
+    }
 }
 
 fn combine(a: &Brep, b: &Brep, op: Boolean) -> StepResult<Brep> {
@@ -1639,6 +2035,7 @@ fn is_batchable_sweep(f: &SweepFeature, batch_op: Boolean, needed: &BTreeSet<&st
             f.motion,
             Motion::Wrap { .. }
                 | Motion::StepSheet { .. }
+                | Motion::SewGrid { .. }
                 | Motion::CurvedSkin { .. }
                 | Motion::CurvedSurfaceCut { .. }
         ),
@@ -1653,6 +2050,7 @@ fn is_batchable_sweep(f: &SweepFeature, batch_op: Boolean, needed: &BTreeSet<&st
                 | Motion::StepStock(..)
                 | Motion::StepStockScaled { .. }
                 | Motion::StepSheet { .. }
+                | Motion::SewGrid { .. }
                 | Motion::CurvedSkin { .. }
                 | Motion::CurvedSurfaceCut { .. }
                 | Motion::Mesh(_)
@@ -2924,6 +3322,45 @@ fn mesh_solid_direct_outcome(facets: &[[[f64; 3]; 3]]) -> DirectMeshOutcome {
         );
     }
 
+    let components = match mesh_components(welded_pos.len(), &clean_tris) {
+        Ok(components) => components,
+        Err(message) => return DirectMeshOutcome::NeedsFallback(message),
+    };
+    // Fast path: single closed oriented 2-manifold sheet.
+    if components.len() == 1 {
+        let (vol, _, _) = mesh_component_stats(&welded_pos, &clean_tris, &components[0]);
+        if vol < -1e-12 {
+            return DirectMeshOutcome::Rejected("STL mesh component is turned inside out".into());
+        }
+        if vol <= 1e-12 {
+            return DirectMeshOutcome::Rejected("STL mesh component has near-zero volume".into());
+        }
+        let mut points = Vec::with_capacity(vert_count);
+        let mut triangles = Vec::with_capacity(facets.len());
+        for (i, facet) in facets.iter().enumerate() {
+            let base = (i * 3) as u32;
+            points.push(vector(facet[0]));
+            points.push(vector(facet[1]));
+            points.push(vector(facet[2]));
+            triangles.push([base, base + 1, base + 2]);
+        }
+        return match springrep::mesh::solid(&points, &triangles) {
+            Ok(b) => DirectMeshOutcome::Built(Box::new(b)),
+            Err(e) => DirectMeshOutcome::NeedsFallback(e.to_string()),
+        };
+    }
+
+    build_mesh_components(&welded_pos, &clean_tris, components, false)
+}
+
+// A closed indexed surface consists of edge-connected, consistently oriented
+// sheets. A disconnected fan at a vertex is not a manifold surface. The raw
+// STL converter supplies its welded indices; sampled surfaces supply their
+// existing indices directly.
+fn mesh_components(
+    vertex_count: usize,
+    clean_tris: &[[usize; 3]],
+) -> std::result::Result<Vec<Vec<usize>>, String> {
     #[derive(Clone, Copy)]
     struct EdgeSlot {
         t0: usize,
@@ -2975,7 +3412,7 @@ fn mesh_solid_direct_outcome(facets: &[[[f64; 3]; 3]]) -> DirectMeshOutcome {
         }
     }
     if open_edges > 0 || non_manifold_edges > 0 || inconsistent_edges > 0 {
-        return DirectMeshOutcome::NeedsFallback(format!(
+        return Err(format!(
             "STL mesh is not a closed oriented 2-manifold ({open_edges} open edge(s), {non_manifold_edges} non-manifold edge(s), {inconsistent_edges} inconsistently oriented edge(s))"
         ));
     }
@@ -2983,8 +3420,8 @@ fn mesh_solid_direct_outcome(facets: &[[[f64; 3]; 3]]) -> DirectMeshOutcome {
     // Verify each welded vertex has a single connected 1-ring triangle fan so
     // vertex-pinched shells (sharing a vertex but zero edges) are not silently split
     // into separate solids that hide `non_manifold_mesh_vertices`.
-    let mut vert_deg = vec![0usize; welded_pos.len()];
-    let mut seed_tri = vec![usize::MAX; welded_pos.len()];
+    let mut vert_deg = vec![0usize; vertex_count];
+    let mut seed_tri = vec![usize::MAX; vertex_count];
     for (ti, &[a, b, c]) in clean_tris.iter().enumerate() {
         for v in [a, b, c] {
             vert_deg[v] += 1;
@@ -3025,7 +3462,7 @@ fn mesh_solid_direct_outcome(facets: &[[[f64; 3]; 3]]) -> DirectMeshOutcome {
         }
     }
     if non_manifold_verts > 0 {
-        return DirectMeshOutcome::NeedsFallback(format!(
+        return Err(format!(
             "STL mesh has {non_manifold_verts} non-manifold vertex/vertices with >1 disconnected triangle fan"
         ));
     }
@@ -3059,49 +3496,41 @@ fn mesh_solid_direct_outcome(facets: &[[[f64; 3]; 3]]) -> DirectMeshOutcome {
         components.push(tris);
     }
 
-    let component_stats = |tris: &[usize]| -> (f64, Vec3, Vec3) {
-        let p_ref = welded_pos[clean_tris[tris[0]][0]];
-        let mut vol6 = 0.0_f64;
-        let mut bmin = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
-        let mut bmax = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for &ti in tris {
-            let [a, b, c] = clean_tris[ti];
-            let pa = welded_pos[a];
-            let pb = welded_pos[b];
-            let pc = welded_pos[c];
-            for p in [pa, pb, pc] {
-                bmin = Vec3::new(bmin.x.min(p.x), bmin.y.min(p.y), bmin.z.min(p.z));
-                bmax = Vec3::new(bmax.x.max(p.x), bmax.y.max(p.y), bmax.z.max(p.z));
-            }
-            vol6 += (pa - p_ref).dot((pb - p_ref).cross(pc - p_ref));
-        }
-        (vol6 / 6.0, bmin, bmax)
-    };
+    Ok(components)
+}
 
-    // Fast path: single closed oriented 2-manifold sheet.
-    if components.len() == 1 {
-        let (vol, _, _) = component_stats(&components[0]);
-        if vol < -1e-12 {
-            return DirectMeshOutcome::Rejected("STL mesh component is turned inside out".into());
+fn mesh_component_stats(
+    welded_pos: &[Vec3],
+    clean_tris: &[[usize; 3]],
+    tris: &[usize],
+) -> (f64, Vec3, Vec3) {
+    let p_ref = welded_pos[clean_tris[tris[0]][0]];
+    let mut vol6 = 0.0_f64;
+    let mut bmin = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let mut bmax = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for &ti in tris {
+        let [a, b, c] = clean_tris[ti];
+        let pa = welded_pos[a];
+        let pb = welded_pos[b];
+        let pc = welded_pos[c];
+        for p in [pa, pb, pc] {
+            bmin = Vec3::new(bmin.x.min(p.x), bmin.y.min(p.y), bmin.z.min(p.z));
+            bmax = Vec3::new(bmax.x.max(p.x), bmax.y.max(p.y), bmax.z.max(p.z));
         }
-        if vol <= 1e-12 {
-            return DirectMeshOutcome::Rejected("STL mesh component has near-zero volume".into());
-        }
-        let mut points = Vec::with_capacity(vert_count);
-        let mut triangles = Vec::with_capacity(facets.len());
-        for (i, facet) in facets.iter().enumerate() {
-            let base = (i * 3) as u32;
-            points.push(vector(facet[0]));
-            points.push(vector(facet[1]));
-            points.push(vector(facet[2]));
-            triangles.push([base, base + 1, base + 2]);
-        }
-        return match springrep::mesh::solid(&points, &triangles) {
-            Ok(b) => DirectMeshOutcome::Built(Box::new(b)),
-            Err(e) => DirectMeshOutcome::NeedsFallback(e.to_string()),
-        };
+        vol6 += (pa - p_ref).dot((pb - p_ref).cross(pc - p_ref));
     }
+    (vol6 / 6.0, bmin, bmax)
+}
 
+// Preserve the established raw STL recovery and volume tolerance. For a
+// compiler-generated sampled surface, a cavity must attach as a distinct
+// enclosed shell and retain its signed volume.
+fn build_mesh_components(
+    welded_pos: &[Vec3],
+    clean_tris: &[[usize; 3]],
+    components: Vec<Vec<usize>>,
+    sampled: bool,
+) -> DirectMeshOutcome {
     // Multi-component path: separate exterior solids (V > 0) and interior void cavities (V < 0).
     struct CompInfo {
         tris: Vec<usize>,
@@ -3112,8 +3541,12 @@ fn mesh_solid_direct_outcome(facets: &[[[f64; 3]; 3]]) -> DirectMeshOutcome {
     let mut outers: Vec<CompInfo> = Vec::new();
     let mut voids: Vec<CompInfo> = Vec::new();
     for tris in components {
-        let (vol, bmin, bmax) = component_stats(&tris);
-        if vol.abs() <= 1e-12 {
+        let (vol, bmin, bmax) = mesh_component_stats(welded_pos, clean_tris, &tris);
+        if if sampled {
+            !vol.is_finite() || vol == 0.
+        } else {
+            vol.abs() <= 1e-12
+        } {
             return DirectMeshOutcome::Rejected("STL mesh component has near-zero volume".into());
         }
         let info = CompInfo {
@@ -3132,6 +3565,14 @@ fn mesh_solid_direct_outcome(facets: &[[[f64; 3]; 3]]) -> DirectMeshOutcome {
         return DirectMeshOutcome::Rejected("STL mesh component is turned inside out".into());
     }
 
+    let outer_count = outers.len();
+    let void_count = voids.len();
+    let signed_volume = outers.iter().chain(&voids).map(|c| c.vol).sum::<f64>();
+    let absolute_volume = outers
+        .iter()
+        .chain(&voids)
+        .map(|c| c.vol.abs())
+        .sum::<f64>();
     // Sort exteriors smallest-volume first so each void attaches to its tightest enclosing body.
     outers.sort_by(|a, b| a.vol.total_cmp(&b.vol));
 
@@ -3143,7 +3584,7 @@ fn mesh_solid_direct_outcome(facets: &[[[f64; 3]; 3]]) -> DirectMeshOutcome {
     }
     let mut built_outers: Vec<BuiltOuter> = Vec::with_capacity(outers.len());
     for outer in &outers {
-        match build_component_mesh_solid(&welded_pos, &outer.tris, &clean_tris, false) {
+        match build_component_mesh_solid(welded_pos, &outer.tris, clean_tris, false) {
             Ok(brep) => built_outers.push(BuiltOuter {
                 brep,
                 bmin: outer.bmin,
@@ -3167,7 +3608,7 @@ fn mesh_solid_direct_outcome(facets: &[[[f64; 3]; 3]]) -> DirectMeshOutcome {
     for void_comp in &voids {
         let void_abs_vol = void_comp.vol.abs();
         let void_brep =
-            match build_component_mesh_solid(&welded_pos, &void_comp.tris, &clean_tris, true) {
+            match build_component_mesh_solid(welded_pos, &void_comp.tris, clean_tris, true) {
                 Ok(b) => b,
                 Err(e) => return DirectMeshOutcome::NeedsFallback(e.to_string()),
             };
@@ -3184,7 +3625,18 @@ fn mesh_solid_direct_outcome(facets: &[[[f64; 3]; 3]]) -> DirectMeshOutcome {
                 Ok(diff) => {
                     let vol_after = measure::volume(&diff);
                     let removed = vol_before - vol_after;
-                    if (removed - void_abs_vol).abs() <= 1e-2 * void_abs_vol.max(1e-3) {
+                    let valid = if sampled {
+                        let before = crate::audit::topology_of(&outer.brep);
+                        let after = crate::audit::topology_of(&diff);
+                        let tolerance = 1e-8 * void_abs_vol + 128. * f64::EPSILON * vol_before;
+                        (removed - void_abs_vol).abs() <= tolerance
+                            && after.solids == before.solids
+                            && after.shells == before.shells + 1
+                            && after.voids == before.voids + 1
+                    } else {
+                        (removed - void_abs_vol).abs() <= 1e-2 * void_abs_vol.max(1e-3)
+                    };
+                    if valid {
                         outer.brep = diff;
                         outer.vol = vol_after;
                         attached = true;
@@ -3218,7 +3670,102 @@ fn mesh_solid_direct_outcome(facets: &[[[f64; 3]; 3]]) -> DirectMeshOutcome {
             issues[0]
         ));
     }
+    if sampled {
+        let topology = crate::audit::topology_of(&combined);
+        if topology.solids != outer_count
+            || topology.voids != void_count
+            || topology.shells != outer_count + void_count
+            || (measure::volume(&combined) - signed_volume).abs() > 1e-8 * absolute_volume
+        {
+            return DirectMeshOutcome::Rejected(
+                "sampled mesh lost a material or void shell".into(),
+            );
+        }
+    }
     DirectMeshOutcome::Built(Box::new(combined))
+}
+
+// The original whole-mesh builder welds coincident coordinates at LINEAR.
+// Distinct component indices must not conceal a physical point pinch when
+// those sheets are now constructed in separate B-reps.
+fn sampled_components_touch(
+    points: &[Vec3],
+    triangles: &[[usize; 3]],
+    components: &[Vec<usize>],
+) -> bool {
+    use std::collections::HashMap;
+    let mut owners = vec![usize::MAX; points.len()];
+    for (owner, component) in components.iter().enumerate() {
+        for &face in component {
+            for index in triangles[face] {
+                owners[index] = owner;
+            }
+        }
+    }
+    let tolerance = springrep::tol::LINEAR;
+    let cell = |value: f64| (value / tolerance).floor() as i64;
+    let mut cells = HashMap::<[i64; 3], Vec<usize>>::new();
+    for (index, (&point, &owner)) in points.iter().zip(&owners).enumerate() {
+        if owner == usize::MAX {
+            continue;
+        }
+        let key = [cell(point.x), cell(point.y), cell(point.z)];
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let (Some(x), Some(y), Some(z)) = (
+                        key[0].checked_add(dx),
+                        key[1].checked_add(dy),
+                        key[2].checked_add(dz),
+                    ) else {
+                        continue;
+                    };
+                    if cells.get(&[x, y, z]).is_some_and(|indices| {
+                        indices.iter().any(|&other| {
+                            owners[other] != owner && (point - points[other]).norm() <= tolerance
+                        })
+                    }) {
+                        return true;
+                    }
+                }
+            }
+        }
+        cells.entry(key).or_default().push(index);
+    }
+    false
+}
+
+fn sampled_mesh_solid(points: &[Vec3], triangles: &[[u32; 3]]) -> StepResult<Brep> {
+    let indexed: Vec<_> = triangles.iter().map(|t| t.map(|i| i as usize)).collect();
+    if indexed.is_empty() {
+        return Err("sampled sculpt mesh has no boundary triangles".into());
+    }
+    let mut components = mesh_components(points.len(), &indexed).map_err(|message| {
+        StepError::from(format!(
+            "unresolved sampled boundary at this sampling detail: {}",
+            message.replace("STL mesh", "sampled sculpt mesh")
+        ))
+    })?;
+    if components.len() == 1 {
+        // Preserve the original indexed single-shell conversion.
+        return Ok(springrep::mesh::solid(points, triangles)?);
+    }
+    if sampled_components_touch(points, &indexed, &components) {
+        return Err(
+            "unresolved contact between sampled boundary sheets at this sampling detail".into(),
+        );
+    }
+    // Preserve face order within each sampled component rather than using
+    // breadth-first traversal order.
+    for component in &mut components {
+        component.sort_unstable();
+    }
+    match build_mesh_components(points, &indexed, components, true) {
+        DirectMeshOutcome::Built(brep) => Ok(*brep),
+        DirectMeshOutcome::Rejected(message) | DirectMeshOutcome::NeedsFallback(message) => {
+            Err(message.replace("STL", "sampled sculpt mesh").into())
+        }
+    }
 }
 
 fn mesh_solid_direct(facets: &[[[f64; 3]; 3]]) -> StepResult<Brep> {
@@ -4044,6 +4591,31 @@ pub(crate) fn build_located_with_cache_opt(
                 }
                 result
             }
+            Operation::FrameCut { name, frame } => {
+                let bb = hull_bbox(&solid);
+                let size = (bb.max - bb.min).norm() + 1.;
+                let center = (bb.min + bb.max) * 0.5;
+                let normal = vector(frame.z);
+                let signed = normal.dot(center - vector(frame.origin));
+                let plane_center = center - normal * signed;
+                let h = size + signed.abs();
+                let tool_frame = Frame::new(
+                    plane_center - normal * h,
+                    normal,
+                    vector(frame.x),
+                )?;
+                let tool = extrude(
+                    &Profile::rect(Vec2::ZERO, size * 2., size * 2.),
+                    &tool_frame,
+                    h,
+                    name,
+                )?;
+                let result = combine(&solid, &tool, Boolean::Intersect)?;
+                if needed.contains(name.as_str()) {
+                    named.insert(name.clone(), result.clone());
+                }
+                result
+            }
             #[cfg(not(feature = "experimental"))]
             Operation::DirectEdit { .. } | Operation::PointFinish { .. } => {
                 return Err(Error::feature_disabled(crate::EXPERIMENTAL_DISABLED).into());
@@ -4238,6 +4810,13 @@ pub(crate) fn build_located_with_cache_opt(
                     springrep::blend::chamfer_edges(&solid, &selected, *radius, name).or_else(
                         |err| {
                             transition::chamfer(&solid, &selected, *radius, name)
+                                .or_else(|| {
+                                    if !*stop_at_ends && matches!(&err, springrep::Error::Unsupported(_)) {
+                                        transition::rounded_rim_chamfer(&solid, &selected, *radius, name)
+                                    } else {
+                                        Fallback::NotApplicable
+                                    }
+                                })
                                 .or_else(|| prism::finish(&solid, edges, *radius, name, false))
                                 .or_else(|| match bevel_base(m, op_index, *radius) {
                                     Ok(body) => {
@@ -4518,11 +5097,14 @@ pub(crate) fn build_located_with_cache_opt(
                 result
             }
             Operation::Drill(p) => {
-                if p.placement.is_none() && !topology(&solid, m).faces.contains_key(&p.support) {
+                if p.placement.is_none()
+                    && !(p.coplanar_witness && p.witness.is_some() && p.support.ends_with(".near"))
+                    && !topology(&solid, m).faces.contains_key(&p.support)
+                {
                     return Err(format!("missing hole support {}", p.support).into());
                 }
                 if let Some(point) = p.witness {
-                    verify_drill_cap(&solid, p, point)?;
+                    verify_drill_cap(&solid, p, point, m, op_index)?;
                 }
                 feature_kinds.insert(p.name.clone(), Boolean::Cut);
                 let mut result = solid;
@@ -4587,6 +5169,8 @@ pub(crate) fn build_located_with_cache_opt(
                                 )?;
                                 combine(&pilot, &cone, Boolean::Add)?
                             }
+                        } else if p.occupied_side {
+                            occupied_side_drill(&result, bb, &entry, radius, total_depth, &p.name)?
                         } else {
                             springrep::primitive::cylinder(&entry, radius, total_depth, &p.name)?
                         };
@@ -4770,6 +5354,11 @@ pub(crate) fn build_located_with_cache_opt(
                         let face = solid.face(id);
                         let role = util::outward_plane_normal(face)
                             .and_then(|n| direction(array(n)));
+                        if let Some(keys) = cap.strip_prefix("label.") {
+                            return face.names.iter().any(|f| {
+                                f.feature == feat && keys.split('|').any(|key| f.face == key)
+                            });
+                        }
                         face.names.iter().any(|f| {
                             f.feature == feat
                                 && (f.face == cap
@@ -4782,6 +5371,9 @@ pub(crate) fn build_located_with_cache_opt(
                     let id = matches.next().ok_or("missing shell opening")?;
                     if matches.next().is_some() || faces.contains(&id) {
                         return Err("ambiguous or duplicate shell opening".into());
+                    }
+                    if cap.starts_with("label.") && !matches!(solid.face(id).surface, Surface::Plane(_)) {
+                        return Err("named shell side must be planar".into());
                     }
                     faces.push(id);
                 }
@@ -4837,6 +5429,13 @@ pub(crate) fn build_located_with_cache_opt(
                             && m.hole.is_none()
                             && let Some(recovered) =
                                 revolve::closed_shell_cavity(&solid, &m.first, *wall, name)
+                        {
+                            recovered?
+                        } else if except.is_empty()
+                            && caps.len() == 1
+                            && caps[0].1.starts_with("label.")
+                            && let Some(recovered) =
+                                shell_inset::cavity(&solid, m, op_index, &faces, *wall, name)
                         {
                             recovered?
                         } else if !matches!(err, springrep::Error::InvalidInput(_))
@@ -4918,6 +5517,11 @@ pub(crate) fn build_located_with_cache_opt(
                 if !changes.is_empty() {
                     result = offset_faces_bounded(&result, &changes, name)?;
                 }
+                for (i, (_, kind)) in caps.iter().enumerate() {
+                    if kind.starts_with("label.") {
+                        shell_inset::validate_opening(&solid, &result, &faces, faces[i])?;
+                    }
+                }
                 if needed.contains(name.as_str()) {
                     named.insert(name.clone(), result.clone());
                 }
@@ -4941,10 +5545,19 @@ pub(crate) fn build_located_with_cache_opt(
                         return Err("mirror requires like additive or subtractive features".into());
                     }
                     tool.transform_similar([[x, 0., 0.], [0., y, 0.], [0., 0., z]], Vec3::ZERO)?;
+                    // Keep the ordinary mirror label and the direct reflected
+                    // child's face identity. Reuse the source role so later
+                    // copies/relabels still collapse to the same ordinary roles.
+                    let child = format!("{name}.{input}");
                     tool.rename_faces(|n| {
                         let mut label = n.clone();
                         label.feature = name.clone();
-                        [label]
+                        let descendant = (n.feature == *input).then(|| {
+                            let mut descendant = label.clone();
+                            descendant.feature = child.clone();
+                            descendant
+                        });
+                        std::iter::once(label).chain(descendant)
                     });
                     if tool.solid_ids().next().is_some() {
                         mirrored.push(tool);
@@ -5100,6 +5713,13 @@ pub(crate) fn build_located_with_cache_opt(
                 } else {
                     let chamfer_fallbacks = |e: springrep::Error| {
                         cap_finish::overlapping_circle_union_finish(&finish_ctx)
+                            .or_else(|| {
+                                if matches!(&e, springrep::Error::Unsupported(_)) {
+                                    transition::rounded_rim_chamfer(&solid, &selected, *radius, name)
+                                } else {
+                                    Fallback::NotApplicable
+                                }
+                            })
                             .or_else(|| cap_finish::spline_cap_chamfer(&finish_ctx, &e))
                             .or_else(|| {
                                 blend_options_fallback(
@@ -5497,6 +6117,9 @@ pub(crate) fn export_ap242_from(
 ) -> crate::Result<String> {
     #[cfg(feature = "ap242")]
     {
+        if let Some(tagged) = crate::ap242::tagged_size_body(model, body)? {
+            return crate::ap242::convert(model, spring_step_from(model, &tagged, false)?, policy);
+        }
         if cavity::write(model, body)
             .map_err(|e| e.into_error().with_kind(ErrorKind::Export))?
             .is_none()
@@ -5680,5 +6303,45 @@ mod rail_tests {
             (hull.max.z - hull.min.z) < 4.0,
             "trimmed spherical cap hull blew up to full sphere: {hull:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod sampled_mesh_tests {
+    use super::{Vec3, sampled_mesh_solid};
+
+    #[test]
+    fn separate_indices_cannot_hide_a_geometrically_pinched_boundary() {
+        let points = [
+            Vec3::ZERO,
+            Vec3::X,
+            Vec3::Y,
+            Vec3::Z,
+            Vec3::ZERO,
+            -Vec3::X,
+            -Vec3::Y,
+            -Vec3::Z,
+        ];
+        // Two outward tetrahedra in opposite octants. Their independent
+        // vertex indices refer to the same physical origin, a point-only
+        // material contact with two disconnected surface fans.
+        let faces = [
+            [0, 2, 1],
+            [0, 1, 3],
+            [0, 3, 2],
+            [1, 2, 3],
+            [4, 5, 6],
+            [4, 7, 5],
+            [4, 6, 7],
+            [5, 7, 6],
+        ];
+        assert!(sampled_mesh_solid(&points, &faces).is_err());
+        // A translation gives a true positive separation and two solids.
+        let mut separated = points;
+        for p in &mut separated[4..] {
+            *p -= Vec3::X * 0.1;
+        }
+        let solid = sampled_mesh_solid(&separated, &faces).unwrap();
+        assert_eq!(solid.solid_ids().count(), 2);
     }
 }

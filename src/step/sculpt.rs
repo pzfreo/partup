@@ -3,8 +3,11 @@
 use super::*;
 use crate::ir::{BoxTool, Plane, SculptOp};
 use springrep::profile::region::Region;
+mod sharp_cut;
+mod spline_region;
+
 enum SculptShape {
-    Regions(Vec<Region>),
+    Regions(Vec<Region>, f64),
     Ellipses(Vec<(Vec2, [f64; 2], f64)>),
 }
 
@@ -143,6 +146,10 @@ fn approximate_ellipses(profile: &springrep::profile::Profile) -> springrep::pro
 }
 
 fn regions(s: &Section) -> StepResult<SculptShape> {
+    regions_with_splines(s, None)
+}
+
+fn regions_with_splines(s: &Section, detail: Option<f64>) -> StepResult<SculptShape> {
     if let Section::Ellipse { center, radii } = *s {
         return Ok(SculptShape::Ellipses(vec![(
             Vec2::new(center[0], center[1]),
@@ -160,12 +167,19 @@ fn regions(s: &Section) -> StepResult<SculptShape> {
                 .collect(),
         ));
     }
-    Ok(SculptShape::Regions(
-        profiles_for(s)?
-            .iter()
-            .map(|p| Ok(Region::of(&approximate_ellipses(p))?))
-            .collect::<StepResult<Vec<_>>>()?,
-    ))
+    let mut shapes = Vec::new();
+    let mut padding = 0.0_f64;
+    for p in profiles_for(s)? {
+        let profile = approximate_ellipses(&p);
+        let (profile, error) = if let Some(detail) = detail {
+            spline_region::approximate(profile, detail)?
+        } else {
+            (profile, 0.)
+        };
+        padding = padding.max(error);
+        shapes.push(Region::of(&profile)?);
+    }
+    Ok(SculptShape::Regions(shapes, padding))
 }
 // Include the entire supporting circle for arcs so no extremum is lost.
 fn extent_points(shape: &SculptShape) -> Vec<Vec2> {
@@ -182,16 +196,23 @@ fn extent_points(shape: &SculptShape) -> Vec<Vec2> {
                 ]
             })
             .collect(),
-        SculptShape::Regions(shapes) => shapes
-            .iter()
-            .flat_map(|region| region.segs())
-            .flat_map(|seg| match seg.geom {
-                springrep::profile::region::Geom::Line { a, b } => [a, b],
-                springrep::profile::region::Geom::Arc { c, r, .. } => {
-                    [c - Vec2::new(r, r), c + Vec2::new(r, r)]
-                }
-            })
-            .collect(),
+        SculptShape::Regions(shapes, padding) => {
+            let points = shapes
+                .iter()
+                .flat_map(|region| region.segs())
+                .flat_map(|seg| match seg.geom {
+                    springrep::profile::region::Geom::Line { a, b } => [a, b],
+                    springrep::profile::region::Geom::Arc { c, r, .. } => {
+                        [c - Vec2::new(r, r), c + Vec2::new(r, r)]
+                    }
+                });
+            if *padding == 0. {
+                points.collect()
+            } else {
+                let pad = Vec2::new(*padding, *padding);
+                points.flat_map(|p| [p - pad, p + pad]).collect()
+            }
+        }
     }
 }
 fn distance(shape: &SculptShape, p: Vec2) -> f64 {
@@ -200,7 +221,7 @@ fn distance(shape: &SculptShape, p: Vec2) -> f64 {
             .iter()
             .map(|&(center, radii, turn)| ellipse_signed_distance(p, center, radii, turn))
             .fold(f64::INFINITY, f64::min),
-        SculptShape::Regions(shapes) => shapes
+        SculptShape::Regions(shapes, _) => shapes
             .iter()
             .map(|r| {
                 let d = r
@@ -230,7 +251,7 @@ pub(super) fn build(m: &Model) -> StepResult<Brep> {
     if m.hole.is_some() {
         return Err("named holes on sculpts unsupported".into());
     }
-    let slab = regions(&m.first.section)?;
+    let slab = regions_with_splines(&m.first.section, Some(detail))?;
     let mut low = [f64::INFINITY; 3];
     let mut high = [f64::NEG_INFINITY; 3];
     let mut extend = |q: [f64; 3]| {
@@ -410,7 +431,7 @@ fn surface(
         }
         simplify::reduce(&points, &mut faces, h);
     }
-    Ok(springrep::mesh::solid(&points, &faces)?)
+    super::sampled_mesh_solid(&points, &faces)
 }
 
 // Evaluate a swept, variable-radius ellipsoid in coordinates scaled by
@@ -427,16 +448,25 @@ struct Prepared<'a> {
     children: Vec<Prepared<'a>>,
 }
 impl<'a> Prepared<'a> {
-    fn new(source: &'a crate::ir::Brush) -> StepResult<Self> {
+    fn new(source: &'a crate::ir::Brush, detail: f64) -> StepResult<Self> {
         let slab = source
             .slab
             .as_ref()
-            .map(|s| SlabField::new(&s.section, s.plane, s.height, s.radius, source.blend))
+            .map(|s| {
+                SlabField::new(
+                    &s.section,
+                    s.plane,
+                    s.height,
+                    s.radius,
+                    source.blend,
+                    detail,
+                )
+            })
             .transpose()?;
         let children = source
             .children
             .iter()
-            .map(Self::new)
+            .map(|child| Self::new(child, detail))
             .collect::<StepResult<_>>()?;
         Ok(Self {
             source,
@@ -476,14 +506,40 @@ fn world_point(mut p: P, turn: P) -> P {
     }
     p
 }
+// Groups support a single right-handed local rotation. Exact cardinal
+// angles retain the precise coordinate swaps of an explicitly placed brush.
+fn group_point(mut p: P, turn: P, inverse: bool) -> P {
+    let Some((axis, &angle)) = turn.iter().enumerate().find(|(_, a)| **a != 0.) else {
+        return p;
+    };
+    let a = if inverse { -angle } else { angle };
+    let cardinal = a.rem_euclid(std::f64::consts::TAU);
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let (s, c) = if cardinal == 0. {
+        (0., 1.)
+    } else if cardinal == quarter {
+        (1., 0.)
+    } else if cardinal == std::f64::consts::PI {
+        (0., -1.)
+    } else if cardinal == 3. * quarter {
+        (-1., 0.)
+    } else {
+        a.sin_cos()
+    };
+    let (i, j) = ((axis + 1) % 3, (axis + 2) % 3);
+    (p[i], p[j]) = (p[i] * c - p[j] * s, p[j] * c + p[i] * s);
+    p
+}
+
 fn single(node: &Prepared, mut p: P) -> f64 {
     let b = node.source;
     if !node.children.is_empty() {
         for (x, t) in p.iter_mut().zip(b.origin) {
             *x -= t;
         }
+        let local = group_point(p, b.turn, true);
         return node.children.iter().fold(f64::INFINITY, |d, c| {
-            union_distance(d, brush(c, p), c.source.blend)
+            union_distance(d, brush(c, local), c.source.blend)
         });
     }
     if let Some(s) = &node.slab {
@@ -559,6 +615,22 @@ fn bounds(node: &Prepared) -> (P, P) {
             high[k] = high[k].max(c[k] + b.blend);
         }
     }
+    if !node.children.is_empty() && b.turn != [0.; 3] {
+        let (lo, hi) = (low, high);
+        low = [f64::INFINITY; 3];
+        high = [f64::NEG_INFINITY; 3];
+        for &x in &[lo[0], hi[0]] {
+            for &y in &[lo[1], hi[1]] {
+                for &z in &[lo[2], hi[2]] {
+                    let p = group_point([x, y, z], b.turn, false);
+                    for k in 0..3 {
+                        low[k] = low[k].min(p[k]);
+                        high[k] = high[k].max(p[k]);
+                    }
+                }
+            }
+        }
+    }
     for k in 0..3 {
         low[k] += b.origin[k];
         high[k] += b.origin[k];
@@ -584,6 +656,7 @@ impl SlabField {
         height: f64,
         radius: f64,
         blend: f64,
+        detail: f64,
     ) -> StepResult<Self> {
         // Centred slabs are invariant under reversal of their plane normal.
         let axes = match plane {
@@ -592,7 +665,7 @@ impl SlabField {
             Plane::Xz => [0, 2, 1],
         };
         Ok(Self {
-            shapes: regions(section)?,
+            shapes: regions_with_splines(section, Some(detail))?,
             axes,
             middle: 0.,
             half: height / 2.,
@@ -832,26 +905,69 @@ impl Grid {
     }
 }
 pub(super) fn sample(m: &Model) -> StepResult<Brep> {
+    sample_with_detail(m, None)
+}
+
+fn sample_with_detail(m: &Model, retry_detail: Option<(f64, u8)>) -> StepResult<Brep> {
+    let retry_count = retry_detail.map_or(0, |(_, count)| count);
+    let has_sharp = matches!(&m.first.motion, Motion::Limbs(ops, _, _) if ops.iter().any(|op| matches!(op, SculptOp::SharpCut(_))));
     if m.hole.is_some() {
         return Err("unsupported sampled hole".into());
     }
     let mut additions = BTreeMap::new();
     let mut grid = match &m.first.motion {
         Motion::Limbs(ops, h, round) => {
+            let requested = retry_detail.map_or(*h, |(detail, _)| detail).min(*h);
+            let seed_preview = if has_sharp {
+                round
+                    .map(|r| {
+                        SlabField::new(
+                            &m.first.section,
+                            m.first.plane,
+                            m.first.height,
+                            r,
+                            0.,
+                            requested,
+                        )
+                    })
+                    .transpose()?
+            } else {
+                None
+            };
+            let sharp_stock = if ops.iter().all(|op| matches!(op, SculptOp::SharpCut(_))) {
+                seed_preview.as_ref().and_then(sharp_cut::rectangular_stock)
+            } else {
+                None
+            };
+            let detail = if has_sharp {
+                sharp_cut::sampling_detail(ops, requested, seed_preview.as_ref(), sharp_stock)?
+            } else {
+                requested
+            };
             let mut a = [f64::INFINITY; 3];
             let mut c = [f64::NEG_INFINITY; 3];
             let seed = round
-                .map(|r| SlabField::new(&m.first.section, m.first.plane, m.first.height, r, 0.))
+                .map(|r| {
+                    SlabField::new(
+                        &m.first.section,
+                        m.first.plane,
+                        m.first.height,
+                        r,
+                        0.,
+                        detail,
+                    )
+                })
                 .transpose()?;
             if let Some(s) = &seed {
                 s.extend(&mut a, &mut c);
             }
             let mut slabs = Vec::new();
             let mut brushes = Vec::new();
+            let mut cutters = Vec::new();
             for op in ops {
                 match op {
                     SculptOp::Paint(b) => {
-                        let prepared = Prepared::new(b)?;
+                        let prepared = Prepared::new(b, detail)?;
                         let (l, u) = bounds(&prepared);
                         brushes.push(prepared);
                         for k in 0..3 {
@@ -866,11 +982,13 @@ pub(super) fn sample(m: &Model) -> StepResult<Brep> {
                         radius,
                         blend,
                     } => {
-                        let slab = SlabField::new(section, *plane, *height, *radius, *blend)?;
+                        let slab =
+                            SlabField::new(section, *plane, *height, *radius, *blend, detail)?;
                         slab.extend(&mut a, &mut c);
                         slabs.push(slab);
                     }
                     SculptOp::Cut(..) => {}
+                    SculptOp::SharpCut(b) => cutters.push(Prepared::new(b, detail)?),
                     _ => return Err("unsupported sculpt operation".into()),
                 }
             }
@@ -882,7 +1000,8 @@ pub(super) fn sample(m: &Model) -> StepResult<Brep> {
                     && f.motion == Motion::Linear
                     && f.support.is_none()
                 {
-                    let mut field = SlabField::new(&f.section, f.plane, f.height.abs(), 0., 0.)?;
+                    let mut field =
+                        SlabField::new(&f.section, f.plane, f.height.abs(), 0., 0., detail)?;
                     field.middle = f.plane.world([0., 0.], f.base + f.height / 2.)[field.axes[2]];
                     field.extend(&mut a, &mut c);
                     additions.insert(i, field);
@@ -904,22 +1023,64 @@ pub(super) fn sample(m: &Model) -> StepResult<Brep> {
                     _ => {}
                 }
             }
-            let mut grid = Grid::new(a, c, *h)?;
+            let mut grid = Grid::new(a, c, detail)?;
+            let mut active = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
             if let Some(s) = seed {
+                if has_sharp {
+                    s.extend(&mut active.0, &mut active.1);
+                }
                 s.paint(&mut grid)?;
             }
             let mut fields = slabs.into_iter();
             let mut brushes = brushes.into_iter();
+            let mut cutters = cutters.into_iter();
+            let mut prior_cuts = Vec::new();
+            let stock_sphere = sharp_cut::stock_sphere(ops, round.is_some());
             for op in ops {
                 match op {
                     SculptOp::Paint(_) => {
-                        grid.paint(&brushes.next().ok_or("missing brush field")?, max_blend)?
+                        let brush = brushes.next().ok_or("missing brush field")?;
+                        if has_sharp {
+                            sharp_cut::extend_material(
+                                &mut active,
+                                bounds(&brush),
+                                sharp_cut::brush_blend_bound(brush.source),
+                            );
+                            prior_cuts.clear();
+                        }
+                        grid.paint(&brush, max_blend)?;
                     }
-                    SculptOp::Slab { .. } => fields
-                        .next()
-                        .ok_or("missing slab field")?
-                        .paint(&mut grid)?,
+                    SculptOp::Slab { .. } => {
+                        let slab = fields.next().ok_or("missing slab field")?;
+                        if has_sharp {
+                            let mut range = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+                            slab.extend(&mut range.0, &mut range.1);
+                            sharp_cut::extend_material(&mut active, range, slab.blend);
+                            prior_cuts.clear();
+                        }
+                        slab.paint(&mut grid)?;
+                    }
                     SculptOp::Cut(tools, blend) => grid.subtract_boxes(tools, *blend),
+                    SculptOp::SharpCut(b) => {
+                        let cutter = cutters.next().ok_or("missing sharp cut field")?;
+                        if !sharp_cut::disjoint_sphere(stock_sphere, b)
+                            && !prior_cuts
+                                .iter()
+                                .any(|&previous| sharp_cut::dominated(previous, b))
+                        {
+                            if let Err(err) = grid.subtract_sharp(&cutter, max_blend, active) {
+                                if retry_count < 2 {
+                                    return sample_with_detail(
+                                        m,
+                                        Some((detail / 2., retry_count + 1)),
+                                    )
+                                    .or(Err(err));
+                                }
+                                return Err(err);
+                            }
+                            prior_cuts.push(b);
+                        }
+                    }
                     _ => return Err("unsupported sculpt operation".into()),
                 }
             }
@@ -939,7 +1100,15 @@ pub(super) fn sample(m: &Model) -> StepResult<Brep> {
         *v = v.clamp(-grid.h * 2., grid.h * 2.);
     }
     grid.resolve_saddles();
-    surface(grid.lo, grid.size, grid.h, grid.v, true)
+    let spacing = grid.h;
+    let result = surface(grid.lo, grid.size, spacing, grid.v, true);
+    if result.is_err() && has_sharp && retry_count < 2 {
+        // Up to two bounded finer retries are confined to the new explicit sharp
+        // cutting path. If it cannot be represented, retain the located
+        // original failure rather than exporting an unresolved boundary.
+        return sample_with_detail(m, Some((spacing / 2., retry_count + 1))).or(result);
+    }
+    result
 }
 
 /// Reconstruct a closed B-rep solid from raw triangle facets via voxel
@@ -1147,6 +1316,53 @@ impl Grid {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn group_rotation_preserves_the_child_distance_field() {
+        use super::*;
+        let ball = |center, radius| crate::ir::Brush {
+            origin: [0.; 3],
+            slab: None,
+            pair: false,
+            children: vec![],
+            stations: vec![(center, [radius; 3])],
+            turn: [0.; 3],
+            by: None,
+            blend: 0.,
+        };
+        let angle = std::f64::consts::PI / 6.;
+        let (s, c) = angle.sin_cos();
+        let placed = |[x, y, z]: P| [6. + x * c + z * s, 5. + y, 3. + z * c - x * s];
+        let group = crate::ir::Brush {
+            origin: [6., 5., 3.],
+            slab: None,
+            pair: false,
+            children: vec![ball([-3., 1., 0.], 0.65), ball([2., -1., 1.], 0.9)],
+            stations: vec![],
+            turn: [0., angle, 0.],
+            by: None,
+            blend: 0.,
+        };
+        let a = ball(placed([-3., 1., 0.]), 0.65);
+        let b = ball(placed([2., -1., 1.]), 0.9);
+        let (group, a, b) = (
+            Prepared::new(&group, 0.04).unwrap(),
+            Prepared::new(&a, 0.04).unwrap(),
+            Prepared::new(&b, 0.04).unwrap(),
+        );
+        for x in 1..11 {
+            for y in 1..10 {
+                for z in 0..8 {
+                    let p = [
+                        f64::from(x) * 0.89,
+                        f64::from(y) * 0.97,
+                        f64::from(z) * 0.73,
+                    ];
+                    assert!((brush(&group, p) - brush(&a, p).min(brush(&b, p))).abs() < 1e-12);
+                }
+            }
+        }
+    }
+
     use super::*;
 
     fn box_facets(lo: P, hi: P) -> Vec<[P; 3]> {

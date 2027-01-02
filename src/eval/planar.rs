@@ -3,6 +3,7 @@
 mod ellipse;
 mod gear;
 mod lettering;
+mod local_round;
 mod svg;
 use super::math::*;
 use crate::{
@@ -268,6 +269,145 @@ fn convex_inset(lp: &Loop, distance: f64) -> Option<Region> {
     plain_loop(&points).ok()
 }
 
+// For a convex tangent arc of radius r<=distance, its inward-shifted
+// supporting inequalities are redundant given the two adjacent shifted
+// line supports. Replace only this arc by the original tangent
+// intersection before applying the existing exact offset construction.
+fn convex_round_inset(lp: &Loop, distance: f64) -> Option<Region> {
+    use springrep::tol::{ANGULAR, LINEAR};
+    let n = lp.segs.len();
+    if !(3..=8192).contains(&n) || !distance.is_finite() || distance <= 0. {
+        return None;
+    }
+    let mut corners = Vec::new();
+    for (i, seg) in lp.segs.iter().enumerate() {
+        let g = &seg.geom;
+        let prev = &lp.segs[(i + n - 1) % n].geom;
+        let next = &lp.segs[(i + 1) % n].geom;
+        match *g {
+            Geom::Line { .. } => {
+                if matches!(next, Geom::Line { .. }) && g.tangent(1.).cross(next.tangent(0.)) < 0. {
+                    return None;
+                }
+            }
+            Geom::Arc { r, sweep, .. } => {
+                if !(0. < sweep && sweep < PI)
+                    || !matches!((prev, next), (Geom::Line { .. }, Geom::Line { .. }))
+                {
+                    return None;
+                }
+                let u = prev.tangent(1.);
+                let v = next.tangent(0.);
+                if u.dist(g.tangent(0.)) > ANGULAR || v.dist(g.tangent(1.)) > ANGULAR {
+                    return None;
+                }
+                if r <= distance {
+                    let det = u.cross(v);
+                    if det <= ANGULAR {
+                        return None;
+                    }
+                    let corner = g.start() + u * ((g.end() - g.start()).cross(v) / det);
+                    if (corner - prev.start()).dot(u) <= LINEAR
+                        || (next.end() - corner).dot(v) <= LINEAR
+                    {
+                        return None;
+                    }
+                    corners.push((i, corner));
+                }
+            }
+        }
+    }
+    if corners.is_empty() {
+        return None;
+    }
+    let mut segs: Vec<_> = lp.segs.iter().cloned().map(Some).collect();
+    for (i, corner) in corners {
+        let before = segs[(i + n - 1) % n].as_mut()?;
+        let Geom::Line { b, .. } = &mut before.geom else {
+            return None;
+        };
+        *b = corner;
+        let after = segs[(i + 1) % n].as_mut()?;
+        let Geom::Line { a, .. } = &mut after.geom else {
+            return None;
+        };
+        *a = corner;
+        segs[i] = None;
+    }
+    let sharp = Region {
+        loops: vec![Loop {
+            segs: segs.into_iter().flatten().collect(),
+        }],
+    };
+    let boundary = &sharp.loops[0].segs;
+    if boundary
+        .iter()
+        .any(|s| !s.geom.len().is_finite() || s.geom.len() <= LINEAR)
+    {
+        return None;
+    }
+    sharp.check_simple().ok()?;
+    let inset = sharp.offset(-distance).ok()?;
+    let result = &inset.loops[0].segs;
+    // Keep the established local adjacency, with no novel support
+    // changes. The underlying offset checks orientation and simplicity.
+    if result.len() != boundary.len() {
+        return None;
+    }
+    for (source, target) in boundary.iter().zip(result) {
+        match (&source.geom, &target.geom) {
+            (Geom::Line { a, .. }, Geom::Line { a: b, .. }) => {
+                let tangent = source.geom.tangent(0.);
+                if tangent.dist(target.geom.tangent(0.)) > ANGULAR
+                    || (tangent.cross(*b - *a) - distance).abs() > LINEAR
+                {
+                    return None;
+                }
+            }
+            (Geom::Arc { c, r, a0, sweep }, Geom::Arc { c: d, r: q, .. }) => {
+                if c.dist(*d) > LINEAR || (r - distance - q).abs() > LINEAR {
+                    return None;
+                }
+                let expected = Geom::Arc {
+                    c: *c,
+                    r: r - distance,
+                    a0: *a0,
+                    sweep: *sweep,
+                };
+                if target.geom.start().dist(expected.start()) > LINEAR
+                    || target.geom.end().dist(expected.end()) > LINEAR
+                {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    // All final geometry must satisfy every shifted straight support.
+    // For circular segments the maximum signed projection can occur
+    // inside the arc, not only at its vertices.
+    for line in boundary {
+        if let Geom::Line { a, .. } = line.geom {
+            let tangent = line.geom.tangent(0.);
+            let side = |p: V| tangent.cross(p - a) - distance;
+            for edge in result {
+                let g = &edge.geom;
+                if side(g.start()) < -LINEAR || side(g.end()) < -LINEAR {
+                    return None;
+                }
+                if let Geom::Arc { c, r, .. } = *g {
+                    let p = c - tangent.perp() * r;
+                    let t = g.param(p);
+                    if (0.0..=1.0).contains(&t) && side(p) < -LINEAR {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+    Some(inset)
+}
+
 // A concave tangent fillet vanishes once its parallel reaches the
 // centre. Extend its two straight tangents to the original sharp corner,
 // then offset the equivalent sharp profile by the full distance.
@@ -414,7 +554,7 @@ fn offset(region: Region, d: f64) -> R<Region> {
             return Err(err);
         };
         if d < 0. {
-            convex_inset(lp, -d)
+            convex_inset(lp, -d).or_else(|| convex_round_inset(lp, -d))
         } else {
             unround(lp, d)
         }
@@ -1997,7 +2137,27 @@ impl SketchEval<'_> {
             .map(|e| self.radians(e))
             .transpose()?
             .unwrap_or(0.);
-        Ok(transform(polygon(v, &corners)?, center, turn, false))
+        let region = if corners.is_empty()
+            && (3..=1024).contains(&v.len())
+            && (v.windows(2).any(|pair| pair[0] == pair[1]) || v.first() == v.last())
+        {
+            // Repeated stations have exactly zero edge length. Retain the
+            // original source indices of every surviving boundary edge.
+            let edges: Vec<_> = v
+                .iter()
+                .zip(v.iter().cycle().skip(1))
+                .enumerate()
+                .filter(|(_, (a, b))| a != b)
+                .map(|(i, (&a, &b))| (Geom::Line { a, b }, Some(i.to_string())))
+                .collect();
+            if edges.len() < 3 {
+                return Err(Error::model("invalid number of nonzero polygon edges"));
+            }
+            checked_outline_tagged(edges, || None)?
+        } else {
+            polygon(v, &corners)?
+        };
+        Ok(transform(region, center, turn, false))
     }
     fn arc(&self, a: V, b: V, spec: &ArcSpec) -> R<Geom> {
         let d = b - a;
@@ -2526,6 +2686,20 @@ impl SketchEval<'_> {
             Ok(())
         };
         match t {
+            LiteralChoice(items, i) => {
+                let index = typed(i, self.env, ParameterType::Count)?;
+                if index < 0. || index >= items.len() as f64 {
+                    return Err(Error::model("invalid pattern index").with_byte(i.span.start));
+                }
+                let mut selected = Vec::new();
+                for (j, item) in items.iter().enumerate() {
+                    let points = self.positions_at(item, depth + 1)?;
+                    if j == index as usize {
+                        selected = points;
+                    }
+                }
+                return Ok(selected);
+            }
             Choice(items, i) => {
                 let index = typed(i, self.env, ParameterType::Count)?;
                 if index < 0. {
@@ -2554,15 +2728,13 @@ impl SketchEval<'_> {
             }
             Plot(var, range, point) => {
                 let [a, b, n] = range.as_ref();
-                let (a, b, n) = (scalar(a, self.env)?, scalar(b, self.env)?, self.count(n)?);
+                let (a, b, kind) = plot_bounds(a, b, self.env)?;
+                let n = self.count(n)?;
                 let mut local = self.env.clone();
                 for i in 0..n {
                     local.insert(
                         var.clone(),
-                        parameter(
-                            a + (b - a) * i as f64 / (n - 1).max(1) as f64,
-                            ParameterType::Ratio,
-                        )?,
+                        parameter(a + (b - a) * i as f64 / (n - 1).max(1) as f64, kind)?,
                     );
                     add(V::new(
                         length(&point[0], &local)?,
@@ -2570,13 +2742,23 @@ impl SketchEval<'_> {
                     ))?;
                 }
             }
-            Named(key) => {
+            Named(key) | QualifiedPoints(key, _) => {
+                let byte = match t {
+                    QualifiedPoints(_, byte) => *byte,
+                    _ => 0,
+                };
+                if matches!(t, QualifiedPoints(..)) && !self.env.contains_key(&format!("{key}.0.x"))
+                {
+                    return Err(
+                        Error::model(format!("unknown placement pattern {key}")).with_byte(byte)
+                    );
+                }
                 for i in 0..=1024 {
                     if !self.env.contains_key(&format!("{key}.{i}.x")) {
                         break;
                     }
                     let coord = ["x", "y"].map(|axis| Expr {
-                        span: 0..0,
+                        span: byte..byte,
                         kind: ExprKind::Reference(format!("{key}.{i}.{axis}")),
                     });
                     add(self.p(&coord)?)?;
@@ -2585,6 +2767,30 @@ impl SketchEval<'_> {
             Repeat(pts) => {
                 for pt in pts {
                     add(self.p(pt)?)?;
+                }
+            }
+            NamedPairs(pairs) => {
+                for pair in pairs {
+                    let point = match pair {
+                        PlacementPair::Literal(coord) => self.p(coord)?,
+                        PlacementPair::Named(name, byte) => {
+                            if !self.env.contains_key(&format!("{name}.$0"))
+                                || !self.env.contains_key(&format!("{name}.$1"))
+                                || self.env.contains_key(&format!("{name}.$2"))
+                            {
+                                return Err(Error::model(format!(
+                                    "expected bound coordinate pair {name}"
+                                ))
+                                .with_byte(*byte));
+                            }
+                            let coord = ["x", "y"].map(|axis| Expr {
+                                span: *byte..*byte + name.len(),
+                                kind: ExprKind::Reference(format!("{name}.{axis}")),
+                            });
+                            self.p(&coord)?
+                        }
+                    };
+                    add(point)?;
                 }
             }
             Spread {
@@ -2693,7 +2899,8 @@ impl SketchEval<'_> {
                 height,
                 font,
                 at,
-            } => lettering::region(value, font, self.positive(height)?, self.p(at)?),
+                align,
+            } => lettering::region(value, font, self.positive(height)?, self.p(at)?, *align),
             Profile::Import {
                 file,
                 width,
@@ -2747,10 +2954,8 @@ impl SketchEval<'_> {
             }
             Profile::Gear(spec) => {
                 let m = self.positive(&spec.module)?;
-                let arcs = spec
-                    .arcs
-                    .unwrap_or(self.env.version == crate::LanguageVersion::V3);
                 gear(
+                    self.env.version,
                     self.count(&spec.teeth)?,
                     m,
                     spec.backlash
@@ -2778,7 +2983,7 @@ impl SketchEval<'_> {
                         .map(|e| self.radians(e))
                         .transpose()?
                         .unwrap_or(0.),
-                    arcs,
+                    spec.arcs,
                 )
             }
             Profile::Outline => {
@@ -2858,7 +3063,7 @@ impl SketchEval<'_> {
                 ellipse_biarc_region(center, [self.positive(w)? / 2., self.positive(h)? / 2.])
             }
             Profile::Plot { .. } => Err(Error::model("plot requires sew")),
-            Profile::Point(_) | Profile::Point3(_) => {
+            Profile::Point(_) | Profile::WorldPoint(_) | Profile::WorldPointList(_) => {
                 Err(Error::model("point formula needs a vertex context"))
             }
             Profile::Offset(p, d) => offset(child(p)?, length(d, self.env)?),
@@ -2895,11 +3100,13 @@ impl SketchEval<'_> {
                         }
                     }
                 }
-                for (a, b) in pairs {
-                    if let Err(err) = shape.fillet(&a, &b, radius)
-                        && !fillet_across_spline_run(&mut shape, &a, &b, radius)
+                let original = shape.clone();
+                for (a, b) in &pairs {
+                    if let Err(err) = shape.fillet(a, b, radius)
+                        && !fillet_across_spline_run(&mut shape, a, b, radius)
                     {
-                        return Err(error(err));
+                        return local_round::retry(&original, &pairs, radius)
+                            .ok_or_else(|| error(err));
                     }
                 }
                 Ok(shape)

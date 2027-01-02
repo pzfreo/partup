@@ -2,16 +2,19 @@
 use crate::{Error, Result, ast::*, ir::ParameterType};
 use std::collections::BTreeMap;
 
-type Dimension = [i32; 4];
-const LENGTH: Dimension = [1, 0, 0, 0];
-const VOLUME: Dimension = [3, 0, 0, 0];
-const ANGLE: Dimension = [0, 1, 0, 0];
-const MASS: Dimension = [0, 0, 1, 0];
-const FORCE: Dimension = [0, 0, 0, 1];
-const TORQUE: Dimension = [1, 0, 0, 1];
-const LINEAR_STIFFNESS: Dimension = [-1, 0, 0, 1];
-const ANGULAR_STIFFNESS: Dimension = [1, -1, 0, 1];
-const SCALAR: Dimension = [0, 0, 0, 0];
+// Dimension powers: length, angle, mass, force, time.
+type Dimension = [i32; 5];
+const LENGTH: Dimension = [1, 0, 0, 0, 0];
+const AREA: Dimension = [2, 0, 0, 0, 0];
+const VOLUME: Dimension = [3, 0, 0, 0, 0];
+const ANGLE: Dimension = [0, 1, 0, 0, 0];
+const ANGULAR_SPEED: Dimension = [0, 1, 0, 0, -1];
+const MASS: Dimension = [0, 0, 1, 0, 0];
+const FORCE: Dimension = [0, 0, 0, 1, 0];
+const TORQUE: Dimension = [1, 0, 0, 1, 0];
+const LINEAR_STIFFNESS: Dimension = [-1, 0, 0, 1, 0];
+const ANGULAR_STIFFNESS: Dimension = [1, -1, 0, 1, 0];
+const SCALAR: Dimension = [0, 0, 0, 0, 0];
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Value {
     n: f64,
@@ -20,6 +23,9 @@ pub(crate) struct Value {
     // Keep the ordinary scaling interpretation until a use requires the other.
     alternate: Option<Dimension>,
     pitch: bool,
+    // A scalar quotient can denote length at a direct length consumer.
+    // Do not propagate this context through ordinary products.
+    contextual_length: bool,
 }
 pub(crate) type Overrides = BTreeMap<String, Value>;
 
@@ -33,6 +39,7 @@ pub(crate) fn numeric_overrides(raw: &BTreeMap<String, f64>) -> Overrides {
                 Value {
                     n,
                     pitch: false,
+                    contextual_length: false,
                     alternate: None,
                     dim: None,
                 },
@@ -45,7 +52,14 @@ impl Value {
     /// Deterministic key representation with `-0.0` normalized to `+0.0`.
     pub(crate) fn canonical_key(self) -> String {
         let n = if self.n == 0.0 { 0.0 } else { self.n };
-        format!("{n:?}|{:?}|{:?}|{}", self.dim, self.alternate, self.pitch)
+        format!(
+            "{n:?}|{:?}|{:?}|{}|{}",
+            self.dim, self.alternate, self.pitch, self.contextual_length
+        )
+    }
+
+    pub(super) fn angular_speed_deg_per_s(self) -> Option<f64> {
+        (self.dim == Some(ANGULAR_SPEED)).then_some(self.n)
     }
 
     pub(crate) fn as_f64(self) -> f64 {
@@ -54,7 +68,9 @@ impl Value {
 
     pub(crate) fn for_kind(self, kind: ParameterType) -> Result<f64> {
         let expected = parameter(self.n, kind)?;
-        if kind == ParameterType::Count && self.pitch {
+        if (kind == ParameterType::Count && self.pitch)
+            || (kind == ParameterType::Length && self.contextual_length)
+        {
             return Ok(self.n);
         }
         if self.dim.is_some() && self.dim != expected.dim && self.alternate != expected.dim {
@@ -117,8 +133,10 @@ impl Value {
     pub(crate) fn inferred_parameter(self) -> (ParameterType, f64, bool) {
         match self.dim {
             Some(LENGTH) => (ParameterType::Length, self.n, true),
+            Some(AREA) => (ParameterType::Area, self.n, true),
             Some(VOLUME) => (ParameterType::Volume, self.n, true),
             Some(ANGLE) => (ParameterType::Angle, self.n, true),
+            Some(ANGULAR_SPEED) => (ParameterType::AngularSpeed, self.n, true),
             Some(MASS) => (ParameterType::Mass, self.n, true),
             Some(SCALAR) => {
                 if self.n.fract() == 0.0 && self.n.abs() <= 9_007_199_254_740_991.0 {
@@ -133,11 +151,15 @@ impl Value {
     }
 }
 
+type DeferredScalars = std::sync::Arc<dyn Fn(&str) -> Result<Option<Value>> + Send + Sync>;
+
 #[derive(Clone)]
 pub(crate) struct Env {
+    component_scalars: BTreeMap<String, DeferredScalars>,
     pub(super) version: crate::LanguageVersion,
     pub(super) arguments: BTreeMap<String, Overrides>,
     pub(super) values: BTreeMap<String, Value>,
+    pub(super) mass_g: Option<f64>,
     pub(super) plotted: std::collections::BTreeSet<String>,
     functions: BTreeMap<String, std::sync::Arc<Function>>,
     calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -147,8 +169,10 @@ impl Default for Env {
     fn default() -> Self {
         Self {
             version: crate::LanguageVersion::V2,
+            component_scalars: BTreeMap::new(),
             arguments: BTreeMap::new(),
             values: BTreeMap::new(),
+            mass_g: None,
             plotted: std::collections::BTreeSet::new(),
             functions: BTreeMap::new(),
             calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -171,6 +195,15 @@ impl Env {
     pub(super) fn insert(&mut self, key: String, v: Value) -> Option<Value> {
         self.values.insert(key, v)
     }
+    pub(super) fn bind_formal(&mut self, name: &str, value: Value) {
+        let prefix = format!("{name}.");
+        self.values.retain(|key, _| !key.starts_with(&prefix));
+        self.functions
+            .retain(|key, _| key != name && !key.starts_with(&prefix));
+        self.component_scalars.remove(name);
+        self.plotted.remove(name);
+        self.insert(name.into(), value);
+    }
     pub(super) fn new() -> Self {
         Self::default()
     }
@@ -184,6 +217,31 @@ impl Env {
             captured: self.clone(),
         };
         self.functions.insert(name.into(), std::sync::Arc::new(f));
+    }
+    pub(crate) fn defer_component_scalars(
+        &mut self,
+        alias: String,
+        load: impl Fn() -> Result<BTreeMap<String, Value>> + Send + Sync + 'static,
+    ) {
+        let cached = std::sync::OnceLock::new();
+        self.component_scalars.insert(
+            alias,
+            std::sync::Arc::new(move |member| match cached.get_or_init(&load) {
+                Ok(values) => Ok(values.get(member).copied()),
+                Err(error) => Err(error.clone()),
+            }),
+        );
+    }
+    fn scalar_reference(&self, name: &str) -> Result<Option<Value>> {
+        if let Some(value) = self.get(name) {
+            return Ok(Some(*value));
+        }
+        if let Some((alias, member)) = name.split_once('.')
+            && let Some(load) = self.component_scalars.get(alias)
+        {
+            return load(member);
+        }
+        Ok(None)
     }
     pub(crate) fn argument(&self, e: &Expr) -> Result<Value> {
         eval(e, self)
@@ -200,13 +258,51 @@ fn compatible(x: Value, y: Value) -> Result<Option<Dimension>> {
         if y.alternate == x.dim {
             return Ok(x.dim);
         }
+        if (x.contextual_length && y.dim == Some(LENGTH))
+            || (y.contextual_length && x.dim == Some(LENGTH))
+        {
+            return Ok(Some(LENGTH));
+        }
         return Err(Error::model("incompatible dimensions"));
     }
     Ok(x.dim.or(y.dim))
 }
+pub(super) fn merge_selection_dimension(
+    value: &mut Value,
+    other: Value,
+    byte: usize,
+) -> Result<()> {
+    value.dim = compatible(*value, other).map_err(|err| err.with_byte(byte))?;
+    value.alternate = None;
+    value.pitch = false;
+    value.contextual_length = false;
+    Ok(())
+}
+pub(super) fn selected_point_component(
+    env: &Env,
+    name: &str,
+    row: usize,
+    field: &str,
+    byte: usize,
+) -> Result<Value> {
+    let mut value = *env
+        .get(&format!("{name}.{row}.{field}"))
+        .ok_or_else(|| Error::model("index outside list").with_byte(byte))?;
+    for other in 0.. {
+        if !env.contains_key(&format!("{name}.{other}.x")) {
+            break;
+        }
+        if other != row
+            && let Some(alternative) = env.get(&format!("{name}.{other}.{field}"))
+        {
+            merge_selection_dimension(&mut value, *alternative, byte)?;
+        }
+    }
+    Ok(value)
+}
 fn combine(a: Dimension, b: Dimension, divide: bool) -> Result<Dimension> {
     let mut d = SCALAR;
-    for i in 0..4 {
+    for i in 0..d.len() {
         d[i] = if divide {
             a[i].checked_sub(b[i])
         } else {
@@ -241,14 +337,88 @@ fn product(x: Value, y: Value, divide: bool) -> Result<Value> {
         _ => None,
     };
     Ok(Value {
-        // A pitch is contextual only at a count binding. Propagating this
+        // A pitch is contextual at count bindings and floor. Propagating this
         // alternative into products would turn width*(width/2) into a length.
         pitch: divide && x.dim == Some(LENGTH) && y.dim.is_none(),
+        contextual_length: false,
         alternate,
         n: if divide { x.n / y.n } else { x.n * y.n },
         dim,
     })
 }
+// A bare radius may multiply a typed length in a squared-length sum inside
+// sqrt. Restrict this alternative to a direct literal or untyped binding;
+// ordinary multiplication, and roots of individual lengths, are unchanged.
+fn squared_length_term(expr: &Expr, env: &Env) -> Result<Value> {
+    let ExprKind::Binary(left, Op::Multiply, right) = &expr.kind else {
+        return eval(expr, env);
+    };
+    let (x, y) = (eval(left, env)?, eval(right, env)?);
+    let contextual = |term: &Expr, value: Value| {
+        value.dim.is_none() && matches!(term.kind, ExprKind::Number(_) | ExprKind::Reference(_))
+    };
+    let mut value = product(x, y, false).map_err(|err| err.with_byte(expr.span.start))?;
+    if value.alternate.is_none()
+        && ((x.dim == Some(LENGTH) && contextual(right, y))
+            || (y.dim == Some(LENGTH) && contextual(left, x)))
+    {
+        value.alternate = Some(AREA);
+    }
+    if !value.n.is_finite() {
+        return Err(Error::model("non-finite result").with_byte(expr.span.start));
+    }
+    Ok(value)
+}
+
+fn sqrt_argument(expr: &Expr, env: &Env) -> Result<Value> {
+    let ExprKind::Binary(left, op @ (Op::Add | Op::Subtract), right) = &expr.kind else {
+        return eval(expr, env);
+    };
+    let (x, y) = (
+        squared_length_term(left, env)?,
+        squared_length_term(right, env)?,
+    );
+    let value = Value {
+        n: if *op == Op::Add { x.n + y.n } else { x.n - y.n },
+        dim: compatible(x, y).map_err(|err| err.with_byte(expr.span.start))?,
+        alternate: None,
+        pitch: false,
+        contextual_length: false,
+    };
+    if !value.n.is_finite() {
+        return Err(Error::model("non-finite result").with_byte(expr.span.start));
+    }
+    Ok(value)
+}
+
+// In a product divided by a sum or difference of the same two bindings,
+// a bare operand takes the typed length's unit in the denominator. The
+// corresponding numerator can consistently use that unit as well.
+fn matching_length_quotient(numerator: &Expr, denominator: &Expr, env: &Env) -> bool {
+    let ExprKind::Binary(a, Op::Multiply, b) = &numerator.kind else {
+        return false;
+    };
+    let ExprKind::Binary(c, Op::Add | Op::Subtract, d) = &denominator.kind else {
+        return false;
+    };
+    let [
+        ExprKind::Reference(a),
+        ExprKind::Reference(b),
+        ExprKind::Reference(c),
+        ExprKind::Reference(d),
+    ] = [&a.kind, &b.kind, &c.kind, &d.kind]
+    else {
+        return false;
+    };
+    if !((a == c && b == d) || (a == d && b == c)) {
+        return false;
+    }
+    matches!(
+        (env.get(a).map(|v| v.dim), env.get(b).map(|v| v.dim)),
+        (Some(Some(LENGTH)), Some(None)) | (Some(None), Some(Some(LENGTH)))
+    )
+}
+
 fn reserve_call(calls: &std::sync::atomic::AtomicUsize) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
     let mut current = calls.load(Relaxed);
@@ -260,7 +430,7 @@ fn reserve_call(calls: &std::sync::atomic::AtomicUsize) -> bool {
     }
     false
 }
-fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value> {
+pub(super) fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value> {
     if let Some(f) = env.functions.get(name) {
         if f.params.len() != args.len() || env.depth >= 24 || !reserve_call(&env.calls) {
             return Err(Error::model(
@@ -270,7 +440,7 @@ fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value> {
         let mut local = f.captured.clone();
         local.depth = env.depth + 1;
         for (k, arg) in f.params.iter().zip(args) {
-            local.insert(k.clone(), eval(arg, env)?);
+            local.bind_formal(k, eval(arg, env)?);
         }
         return eval(&f.body, &local);
     }
@@ -287,6 +457,7 @@ fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value> {
             Ok(Value {
                 n,
                 pitch: false,
+                contextual_length: false,
                 alternate: None,
                 dim: Some(SCALAR),
             })
@@ -300,6 +471,7 @@ fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value> {
             Ok(Value {
                 n: y.n.atan2(x.n).to_degrees(),
                 pitch: false,
+                contextual_length: false,
                 alternate: None,
                 dim: Some(ANGLE),
             })
@@ -314,18 +486,20 @@ fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value> {
             Ok(Value {
                 n: r.to_degrees(),
                 pitch: false,
+                contextual_length: false,
                 alternate: None,
                 dim: Some(ANGLE),
             })
         }
         ("sqrt", [a]) => {
-            let v = eval(a, env)?;
+            let v = sqrt_argument(a, env)?;
             if v.n < 0. || v.dim.is_some_and(|d| d.iter().any(|p| p % 2 != 0)) {
                 return Err(Error::model("invalid square root"));
             }
             Ok(Value {
                 n: v.n.sqrt(),
                 pitch: false,
+                contextual_length: false,
                 alternate: None,
                 dim: v.dim.map(|d| d.map(|p| p / 2)),
             })
@@ -342,18 +516,29 @@ fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value> {
                 n: v.n.round(),
                 dim: v.dim.map(|_| SCALAR),
                 pitch: false,
+                contextual_length: false,
                 alternate: None,
             })
         }
-        ("floor", [a]) => {
+        ("floor" | "ceil", [a]) => {
             let v = eval(a, env)?;
-            if v.dim.is_some_and(|d| d != SCALAR) && v.alternate != Some(SCALAR) {
-                return Err(Error::model("floor requires a scalar"));
+            // Floor can quantize a length by a contextual bare pitch, just
+            // as a count binding can. Ceiling retains its existing scalar rules.
+            if v.dim.is_some_and(|d| d != SCALAR)
+                && v.alternate != Some(SCALAR)
+                && !(name == "floor" && v.pitch)
+            {
+                return Err(Error::model(format!("{name} requires a scalar")));
             }
             Ok(Value {
-                n: v.n.floor(),
+                n: if name == "floor" {
+                    v.n.floor()
+                } else {
+                    v.n.ceil()
+                },
                 dim: v.dim.map(|_| SCALAR),
                 pitch: false,
+                contextual_length: false,
                 alternate: None,
             })
         }
@@ -379,6 +564,7 @@ fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value> {
                         acc.n.max(y.n)
                     },
                     pitch: false,
+                    contextual_length: false,
                     alternate,
                     dim,
                 };
@@ -396,19 +582,30 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value> {
         ExprKind::Number(n) => Value {
             n: *n,
             pitch: false,
+            contextual_length: false,
             alternate: None,
             dim: None,
         },
+        ExprKind::RateOrDivision { rate, division } => {
+            let expression = if env.contains_key("s") {
+                division.as_ref().map_err(Clone::clone)?
+            } else {
+                rate
+            };
+            eval(expression, env)?
+        }
         ExprKind::Quantity(n, u) => {
             let (n, d) = match u {
                 Unit::Mm => (*n, LENGTH),
                 Unit::Cm => (n * 10., LENGTH),
                 Unit::Metre => (n * 1000., LENGTH),
                 Unit::Inch => (n * 25.4, LENGTH),
+                Unit::Mm2 => (*n, AREA),
                 Unit::Mm3 => (*n, VOLUME),
                 Unit::Cm3 | Unit::Ml => (n * 1000., VOLUME),
                 Unit::Litre => (n * 1_000_000., VOLUME),
                 Unit::Degree => (*n, ANGLE),
+                Unit::DegreePerSecond => (*n, ANGULAR_SPEED),
                 Unit::Radian => (n.to_degrees(), ANGLE),
                 Unit::Gram => (*n, MASS),
                 Unit::Kilogram => (n * 1000., MASS),
@@ -424,6 +621,7 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value> {
             Value {
                 n,
                 pitch: false,
+                contextual_length: false,
                 alternate: None,
                 dim: Some(d),
             }
@@ -439,6 +637,7 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value> {
         | ExprKind::Function(..)
         | ExprKind::WorldPoints(_)
         | ExprKind::PlotGrid(..)
+        | ExprKind::SewPlotRows(..)
         | ExprKind::Grid(_)
         | ExprKind::Pattern(_)
         | ExprKind::Points(_)
@@ -461,17 +660,122 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value> {
                     compatible(selected, value).map_err(|s| s.with_byte(e.span.start))?;
                 selected.alternate = None;
                 selected.pitch = false;
+                selected.contextual_length = false;
             }
             selected
+        }
+        ExprKind::TripleComponent(name, axis) => {
+            // Tuple bindings register their scalar components under numeric
+            // keys; require exactly three, including unselected alternatives.
+            if !(0..3).all(|i| env.contains_key(&format!("{name}.${i}")))
+                || env.contains_key(&format!("{name}.$3"))
+            {
+                return Err(err(&format!("expected bound coordinate triple {name}")));
+            }
+            *env.get(&format!("{name}.${axis}"))
+                .ok_or_else(|| err("expected coordinate triple component"))?
+        }
+        ExprKind::IndexedCoordinate(name, index, axis) => {
+            let i = typed(index, env, ParameterType::Count)?;
+            if i < 0. {
+                return Err(err("index outside list"));
+            }
+            let field = ["x", "y"][*axis];
+            selected_point_component(env, name, i as usize, field, e.span.start)?
+        }
+        ExprKind::IndexComponent(name, index, axis) => {
+            let i = typed(index, env, ParameterType::Count)?;
+            let j = typed(axis, env, ParameterType::Count)?;
+            if i < 0. || j < 0. {
+                return Err(err("index outside list"));
+            }
+            let field = match j as usize {
+                0 => "x".into(),
+                1 => "y".into(),
+                2 => "z".into(),
+                _ => (j as usize).to_string(),
+            };
+            if matches!(index.kind, ExprKind::Number(_)) && matches!(axis.kind, ExprKind::Number(_))
+            {
+                *env.get(&format!("{name}.{}.{field}", i as usize))
+                    .ok_or_else(|| err("index outside list"))?
+            } else {
+                // Select the complete row before selecting its component.
+                let mut row = Vec::new();
+                for axis in ["x", "y", "z"] {
+                    if env.contains_key(&format!("{name}.{}.{axis}", i as usize)) {
+                        row.push(selected_point_component(
+                            env,
+                            name,
+                            i as usize,
+                            axis,
+                            e.span.start,
+                        )?);
+                    }
+                }
+                let mut value = *row
+                    .get(j as usize)
+                    .ok_or_else(|| err("index outside list"))?;
+                if !matches!(axis.kind, ExprKind::Number(_)) {
+                    for (component, other) in row.into_iter().enumerate() {
+                        if component != j as usize {
+                            merge_selection_dimension(&mut value, other, e.span.start)?;
+                        }
+                    }
+                }
+                value
+            }
+        }
+        ExprKind::Index(name, index) => {
+            let i = typed(index, env, ParameterType::Count)?;
+            let field = match i as usize {
+                0 => "x".into(),
+                1 => "y".into(),
+                2 => "z".into(),
+                _ => (i as usize).to_string(),
+            };
+            let component = format!("{name}.{field}");
+            if let Some(value) = env
+                .get(&component)
+                .filter(|_| matches!(index.kind, ExprKind::Number(_)))
+            {
+                // Retain the legacy literal coordinate accessor.
+                *value
+            } else if env.contains_key(&format!("{name}.$0")) {
+                if i < 0. {
+                    return Err(err("index outside list"));
+                }
+                let mut value = *env
+                    .get(&format!("{name}.${}", i as usize))
+                    .ok_or_else(|| err("index outside list"))?;
+                let mut j = 0usize;
+                while let Some(item) = env.get(&format!("{name}.${j}")) {
+                    if j != i as usize {
+                        value.dim =
+                            compatible(value, *item).map_err(|s| s.with_byte(e.span.start))?;
+                        value.alternate = None;
+                        value.pitch = false;
+                        value.contextual_length = false;
+                    }
+                    j += 1;
+                }
+                value
+            } else if matches!(index.kind, ExprKind::Number(_)) {
+                return Err(err(&format!("unknown binding {component}")));
+            } else {
+                return Err(err(&format!("unknown list {name}")));
+            }
         }
         ExprKind::Reference(id) if id == "pi" && !env.contains_key(id) => Value {
             n: std::f64::consts::PI,
             pitch: false,
+            contextual_length: false,
             alternate: None,
             dim: None,
         },
-        ExprKind::Reference(id) => *env
-            .get(id)
+        ExprKind::Reference(id) => env
+            .scalar_reference(id)
+            .map_err(|error| error.with_byte(e.span.start))?
             .ok_or_else(|| err(&format!("unknown binding {id}")))?,
         ExprKind::Negate(a) => {
             let x = eval(a, env)?;
@@ -483,11 +787,21 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value> {
                 Op::Add | Op::Subtract => Value {
                     n: if *op == Op::Add { x.n + y.n } else { x.n - y.n },
                     pitch: false,
+                    contextual_length: false,
                     alternate: None,
                     dim: compatible(x, y).map_err(|s| s.with_byte(e.span.start))?,
                 },
                 Op::Multiply | Op::Divide => {
-                    product(x, y, *op == Op::Divide).map_err(|s| s.with_byte(e.span.start))?
+                    let divide = *op == Op::Divide;
+                    let mut value = product(x, y, divide).map_err(|s| s.with_byte(e.span.start))?;
+                    if divide
+                        && value.dim == Some(SCALAR)
+                        && value.alternate.is_none()
+                        && matching_length_quotient(a, b, env)
+                    {
+                        value.contextual_length = true;
+                    }
+                    value
                 }
             }
         }
@@ -505,14 +819,17 @@ pub(super) fn parameter(n: f64, kind: ParameterType) -> Result<Value> {
     }
     let d = match kind {
         ParameterType::Length => LENGTH,
+        ParameterType::Area => AREA,
         ParameterType::Volume => VOLUME,
         ParameterType::Angle => ANGLE,
+        ParameterType::AngularSpeed => ANGULAR_SPEED,
         ParameterType::Mass => MASS,
         _ => SCALAR,
     };
     Ok(Value {
         n,
         pitch: false,
+        contextual_length: false,
         alternate: None,
         dim: Some(d),
     })
@@ -522,9 +839,136 @@ pub(super) fn typed(e: &Expr, env: &Env, kind: ParameterType) -> Result<f64> {
         .for_kind(kind)
         .map_err(|err| err.with_byte(e.span.start))
 }
+pub(super) fn declared_mass(e: &Expr, env: &Env) -> Result<f64> {
+    let value = eval(e, env)?;
+    if value.dim != Some(MASS) && value.alternate != Some(MASS) {
+        return Err(Error::model("expected mass in g or kg").with_byte(e.span.start));
+    }
+    if value.n <= 0. {
+        return Err(Error::model("expected positive value").with_byte(e.span.start));
+    }
+    Ok(value.n)
+}
 pub(super) fn length(e: &Expr, env: &Env) -> Result<f64> {
     typed(e, env, ParameterType::Length)
 }
+// Plot parameters are either ratios or angles. Bare bounds acquire the
+// other bound's context; explicitly incompatible quantities remain errors.
+// Establish an inclusive full-turn seam before treating differing
+// floating trigonometric endpoint coordinates as roundoff. The symbolic
+// classes describe only the endpoint difference: a repeated value, one
+// angular turn, or a ratio that differs by 360. Scalar formulas use the
+// same lexical captured environments as evaluation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Endpoint {
+    Repeats,
+    AngleTurn,
+    RatioTurn,
+    Unknown,
+}
+
+fn endpoint(
+    expr: &Expr,
+    env: &Env,
+    formals: &BTreeMap<String, Endpoint>,
+    depth: usize,
+) -> Endpoint {
+    use Endpoint::*;
+    if depth >= 24 {
+        return Unknown;
+    }
+    let classify = |e| endpoint(e, env, formals, depth);
+    let one_degree = |e: &Expr| matches!(e.kind, ExprKind::Quantity(1., Unit::Degree));
+    match &expr.kind {
+        ExprKind::Number(_) | ExprKind::Quantity(..) => Repeats,
+        ExprKind::Reference(name) => formals.get(name).copied().unwrap_or(Repeats),
+        ExprKind::Index(name, index)
+            if !formals.contains_key(name) && classify(index) == Repeats =>
+        {
+            Repeats
+        }
+        ExprKind::Negate(e) => classify(e),
+        ExprKind::Binary(a, op, b) => {
+            let left = classify(a);
+            let right = classify(b);
+            match (left, op, right) {
+                (Repeats, _, Repeats) => Repeats,
+                (RatioTurn, Op::Multiply, Repeats) if one_degree(b) => AngleTurn,
+                (Repeats, Op::Multiply, RatioTurn) if one_degree(a) => AngleTurn,
+                (AngleTurn, Op::Add | Op::Subtract, Repeats)
+                | (Repeats, Op::Add | Op::Subtract, AngleTurn) => AngleTurn,
+                _ => Unknown,
+            }
+        }
+        ExprKind::Call(name, args) => {
+            let classes: Vec<_> = args.iter().map(classify).collect();
+            if classes.iter().all(|&c| c == Repeats) {
+                Repeats
+            } else if let Some(f) = env.functions.get(name) {
+                if f.params.len() != classes.len() {
+                    return Unknown;
+                }
+                let bindings = f.params.iter().cloned().zip(classes).collect();
+                // Mirror scalar invocation's lexical hiding of an
+                // exact formal name and its member namespace. The
+                // placeholder values are never evaluated by the proof.
+                let mut local = f.captured.clone();
+                for name in &f.params {
+                    local.bind_formal(
+                        name,
+                        Value {
+                            n: 0.,
+                            dim: Some(SCALAR),
+                            pitch: false,
+                            contextual_length: false,
+                            alternate: None,
+                        },
+                    );
+                }
+                endpoint(&f.body, &local, &bindings, depth + 1)
+            } else if matches!(name.as_str(), "sin" | "cos") && classes == [AngleTurn] {
+                Repeats
+            } else {
+                Unknown
+            }
+        }
+        _ => Unknown,
+    }
+}
+
+pub(super) fn repeating_plot_endpoint(
+    expr: &Expr,
+    env: &Env,
+    variable: &str,
+    kind: ParameterType,
+) -> bool {
+    let class = match kind {
+        ParameterType::Angle => Endpoint::AngleTurn,
+        ParameterType::Ratio => Endpoint::RatioTurn,
+        _ => return false,
+    };
+    let formals = BTreeMap::from([(variable.to_owned(), class)]);
+    endpoint(expr, env, &formals, 0) == Endpoint::Repeats
+}
+
+pub(super) fn plot_bounds(a: &Expr, b: &Expr, env: &Env) -> Result<(f64, f64, ParameterType)> {
+    let start = eval(a, env)?;
+    let end = eval(b, env)?;
+    let kind = if start.dim == Some(ANGLE) || end.dim == Some(ANGLE) {
+        ParameterType::Angle
+    } else {
+        ParameterType::Ratio
+    };
+    Ok((
+        start
+            .for_kind(kind)
+            .map_err(|err| err.with_byte(a.span.start))?,
+        end.for_kind(kind)
+            .map_err(|err| err.with_byte(b.span.start))?,
+        kind,
+    ))
+}
+
 pub(super) fn scalar(e: &Expr, env: &Env) -> Result<f64> {
     typed(e, env, ParameterType::Ratio)
 }

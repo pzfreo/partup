@@ -128,6 +128,40 @@ pub(crate) fn compile_component(
     compile_component_inner(part, overrides, source, true, options, None)
 }
 
+/// Resolve scalar exports using the existing sibling declaration evaluator.
+pub(crate) fn component_scalars(
+    root: &Path,
+    file: &str,
+    supplied_source: Option<&str>,
+    overrides: &Overrides,
+) -> Result<BTreeMap<String, Value>> {
+    let mut loader = Loader {
+        root,
+        stack: BTreeSet::new(),
+        remaining: MAX_SIBLING_READS,
+        max_import_bytes: None,
+        max_stl_triangles: None,
+    };
+    let text = match supplied_source {
+        Some(text) => text.to_owned(),
+        None => loader.open(file)?.1,
+    };
+    let result = (|| {
+        let (children, items, guards) = crate::parser::declarations_of(&text, &[])?;
+        let ordered = ordered_import_count(&items, &guards, &children);
+        let inherited = loader.imports(&children, &[], &items, overrides, ordered, &[])?;
+        let (values, ..) = bindings_with_guards(
+            &items, &guards, &children, overrides, inherited, true, false,
+        )?;
+        Ok(values
+            .values
+            .into_iter()
+            .filter(|(name, _)| !name.contains('.'))
+            .collect())
+    })();
+    result.map_err(|e: Error| e.in_file(file, &text))
+}
+
 const MAX_DEPENDENCY_DEPTH: usize = 16;
 const MAX_SIBLING_READS: usize = 1024;
 
@@ -153,6 +187,7 @@ fn sculpt_item_has_svg_import(item: &SculptItem) -> bool {
             .iter()
             .any(|(_, p)| profile_has_svg_import(p)),
         SculptItem::Group(items, ..) => items.iter().any(sculpt_item_has_svg_import),
+        SculptItem::SharpCut(item, _) => sculpt_item_has_svg_import(item),
         _ => false,
     }
 }
@@ -289,6 +324,14 @@ pub(super) fn sibling(root: &Path, file: &str) -> Result<std::path::PathBuf> {
             }
         })
 }
+fn ordered_import_count(items: &[Binding], guards: &[ScalarGuard], imports: &[Import]) -> usize {
+    let mass = items
+        .iter()
+        .position(|b| matches!(b.kind, BindingKind::Mass));
+    let mass_imports = mass.map_or(0, |index| imports.partition_point(|i| i.preceding <= index));
+    mass_imports.max(guards.last().map_or(0, |guard| guard.preceding_imports))
+}
+
 pub(super) struct Loader<'a> {
     pub(super) root: &'a Path,
     stack: BTreeSet<std::path::PathBuf>,
@@ -325,7 +368,19 @@ impl Loader<'_> {
         incremental: Option<&mut crate::cache::IncrementalCache>,
         allow_empty: bool,
     ) -> Result<crate::Compiled> {
-        let env = self.imports(&part.imports, &part.import_spans, &part.bindings, overrides)?;
+        let ordered_imports = if part.has_late_mass() {
+            part.imports.len()
+        } else {
+            ordered_import_count(&part.bindings, &part.scalar_guards, &part.imports)
+        };
+        let env = self.imports(
+            &part.imports,
+            &part.import_spans,
+            &part.bindings,
+            overrides,
+            ordered_imports,
+            &part.qualified_placement_members,
+        )?;
         resolve(
             part,
             overrides,
@@ -372,10 +427,13 @@ impl Loader<'_> {
         spans: &[usize],
         parent: &[Binding],
         overrides: &Overrides,
+        ordered_imports: usize,
+        placement_members: &[(String, String)],
     ) -> Result<Env> {
         let mut env = Env::new();
         for (idx, import) in list.iter().enumerate() {
             let span = spans.get(idx).copied();
+            let ordered = idx < ordered_imports;
             let (id, file) = (&import.alias, &import.file);
             let mut args = BTreeMap::new();
             if !import.arguments.is_empty() {
@@ -387,8 +445,23 @@ impl Loader<'_> {
                     .filter(|(k, _)| prefix.iter().any(|b| &b.name == *k))
                     .map(|(k, v)| (k.clone(), *v))
                     .collect();
-                let (scope, ..) =
-                    bindings(prefix, &supplied, env.clone()).map_err(|e| e.with_byte_opt(span))?;
+                let scope = if ordered {
+                    let (scope, ..) = bindings_with_guards(
+                        prefix,
+                        &[],
+                        &list[..idx],
+                        &supplied,
+                        env.clone(),
+                        false,
+                        true,
+                    )
+                    .map_err(|e| e.with_byte_opt(span))?;
+                    scope
+                } else {
+                    let (scope, ..) = bindings(prefix, &supplied, env.clone())
+                        .map_err(|e| e.with_byte_opt(span))?;
+                    scope
+                };
                 for (k, e) in &import.arguments {
                     let arg = scope.argument(e).map_err(|err| err.with_byte_opt(span))?;
                     if args.insert(k.clone(), arg).is_some() {
@@ -396,28 +469,80 @@ impl Loader<'_> {
                     }
                 }
             }
-            let (path, text) = self.open(file).map_err(|e| e.with_byte_opt(span))?;
-            let (children, items) =
-                crate::parser::declarations_of(&text).map_err(|e| e.in_file(file, &text))?;
-            let inherited = self
-                .imports(&children, &[], &items, &args)
-                .map_err(|e| e.in_file(file, &text))?;
-            let (values, _, _) =
-                bindings(&items, &args, inherited).map_err(|e| e.in_file(file, &text))?;
+            let requested: Vec<_> = placement_members
+                .iter()
+                .filter(|(alias, _)| alias == id)
+                .map(|(_, member)| member.as_str())
+                .collect();
+            let values = self
+                .declarations(file, &args, ordered, &requested)
+                .map_err(|e| e.with_byte_opt(span))?;
             env.arguments.insert(id.clone(), args);
             for (name, value) in values.values {
                 if !name.contains('.')
-                    || name
-                        .split_once('.')
-                        .is_some_and(|(_, s)| matches!(s, "x" | "y"))
+                    || name.split_once('.').is_some_and(|(_, s)| {
+                        matches!(s, "x" | "y") || s.starts_with('$') || point_list_field(s)
+                    })
                 {
                     env.insert(format!("{id}.{name}"), value);
                 }
             }
-            self.stack.remove(&path);
         }
         Ok(env)
     }
+
+    /// Evaluate declarations without constructing sibling geometry, including
+    /// when a source-ordered tool alias is used in a placement expression.
+    fn declarations(
+        &mut self,
+        file: &str,
+        args: &Overrides,
+        ordered: bool,
+        requested_points: &[&str],
+    ) -> Result<Env> {
+        let (path, text) = self.open(file)?;
+        let result = (|| {
+            let (children, items, guards) =
+                crate::parser::declarations_of(&text, requested_points)?;
+            let child_ordered_imports = if ordered {
+                children.len()
+            } else {
+                ordered_import_count(&items, &guards, &children)
+            };
+            let inherited =
+                self.imports(&children, &[], &items, args, child_ordered_imports, &[])?;
+            let (values, _, _, _) =
+                bindings_with_guards(&items, &guards, &children, args, inherited, true, ordered)?;
+            Ok(values)
+        })();
+        self.stack.remove(&path);
+        result.map_err(|e: Error| e.in_file(file, &text))
+    }
+
+    pub(super) fn placement_declarations(
+        &mut self,
+        alias: &str,
+        file: &str,
+        args: &Overrides,
+        env: &mut Env,
+        requested: &[&str],
+    ) -> Result<()> {
+        let values = self.declarations(file, args, false, requested)?;
+        for (name, value) in values.values {
+            if let Some((_, suffix)) = name.split_once('.')
+                && point_list_field(suffix)
+            {
+                env.insert(format!("{alias}.{name}"), value);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn point_list_field(suffix: &str) -> bool {
+    suffix
+        .split_once('.')
+        .is_some_and(|(index, axis)| index.parse::<usize>().is_ok() && matches!(axis, "x" | "y"))
 }
 
 pub(super) fn stl(

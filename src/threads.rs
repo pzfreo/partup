@@ -257,7 +257,7 @@ pub(crate) fn parse_thread_spec(raw: &str) -> Result<ThreadSpec, String> {
             }
             let major_mm = round4(d);
             let pitch_mm = round4(p);
-            let pilot_mm = round4(d - p);
+            let pilot_mm = d - p;
             let qualifier = format!("M{}x{}", fmt_num(major_mm), fmt_num(pitch_mm));
             return validate_physical_spec(
                 build_spec(
@@ -350,11 +350,19 @@ pub(crate) fn parse_thread_spec(raw: &str) -> Result<ThreadSpec, String> {
     {
         return Err(err());
     }
-    let pilot_mm = round4(major_mm - pitch_mm);
     let tpi_u32 = if (tpi - tpi.round()).abs() < 1e-9 && tpi >= 1.0 {
         Some(tpi.round() as u32)
     } else {
         None
+    };
+    // The independently verified explicit-pitch geometry uses D - P
+    // without metadata rounding. For integral TPI, subtract the two
+    // exact rational inch quantities before converting to millimetres.
+    let pilot_mm = if let Some(t) = tpi_u32.filter(|&t| t as f64 == tpi) {
+        let difference = u64::from(num) * u64::from(t) - u64::from(den);
+        difference as f64 / (u64::from(den) * u64::from(t)) as f64 * 25.4
+    } else {
+        major_mm - pitch_mm
     };
     let series = series_opt.unwrap_or_else(|| {
         tpi_u32

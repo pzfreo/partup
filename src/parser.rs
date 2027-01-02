@@ -13,10 +13,58 @@ use crate::{Error, Result};
 pub(crate) struct Reader<'a> {
     version: LanguageVersion,
     nodes: usize,
+    rate_suffixes: usize,
+    legacy_rate_division: bool,
+    parameter_default: Option<bool>,
+    mass_units: bool,
+    in_binding: Option<InBinding>,
     formulas: std::collections::BTreeMap<String, usize>,
+    world_formulas: std::collections::BTreeSet<String>,
     source: &'a str,
     rest: &'a str,
     context: Vec<String>,
+    qualified_placement_members: Vec<(String, String)>,
+}
+
+#[derive(Clone, Copy)]
+enum InBinding {
+    Value,
+    Function(usize),
+}
+impl InBinding {
+    fn from_expr(expr: &Expr) -> Self {
+        match &expr.kind {
+            ExprKind::Function(args, _) => Self::Function(args.len()),
+            _ => Self::Value,
+        }
+    }
+
+    fn accepts(self, expr: &Expr) -> bool {
+        match (self, &leading_expr(expr).kind) {
+            (
+                Self::Value,
+                ExprKind::Reference(name)
+                | ExprKind::Index(name, _)
+                | ExprKind::IndexComponent(name, _, _),
+            ) => name == "in" || name.starts_with("in."),
+            (Self::Function(arity), ExprKind::Call(name, args)) => {
+                name == "in" && args.len() == arity
+            }
+            _ => false,
+        }
+    }
+}
+
+// Lookahead examines the leading source operand, independently of evaluation.
+// Both readings of a compact rate share that operand; either can represent it.
+fn leading_expr(mut expr: &Expr) -> &Expr {
+    loop {
+        expr = match &expr.kind {
+            ExprKind::Binary(left, _, _) => left,
+            ExprKind::RateOrDivision { rate, division } => division.as_ref().unwrap_or(rate),
+            _ => return expr,
+        };
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -24,6 +72,8 @@ pub(super) struct Snapshot<'a> {
     rest: &'a str,
     nodes: usize,
     context_len: usize,
+    rate_suffixes: usize,
+    qualified_placements_len: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -32,13 +82,18 @@ impl<'a> Reader<'a> {
             rest: self.rest,
             nodes: self.nodes,
             context_len: self.context.len(),
+            rate_suffixes: self.rate_suffixes,
+            qualified_placements_len: self.qualified_placement_members.len(),
         }
     }
 
     pub(super) fn restore(&mut self, snap: Snapshot<'a>) {
         self.rest = snap.rest;
         self.nodes = snap.nodes;
+        self.rate_suffixes = snap.rate_suffixes;
         self.context.truncate(snap.context_len);
+        self.qualified_placement_members
+            .truncate(snap.qualified_placements_len);
     }
 
     pub(super) fn in_context<T>(
@@ -69,8 +124,15 @@ impl<'a> Reader<'a> {
             rest: source,
             version: LanguageVersion::V2,
             nodes: 0,
+            rate_suffixes: 0,
+            legacy_rate_division: false,
+            parameter_default: None,
+            mass_units: false,
+            in_binding: None,
             formulas: Default::default(),
+            world_formulas: Default::default(),
             context: Vec::new(),
+            qualified_placement_members: Vec::new(),
         }
     }
 
@@ -99,9 +161,27 @@ impl<'a> Reader<'a> {
     fn binding_value(&mut self, name: &str) -> Result<Expr> {
         let start = self.offset();
         let mark = self.snapshot();
+        self.skip();
+        if self.rest.starts_with('[')
+            && let Some(selected) = self.try_parse(|r| {
+            r.expect("[")?;
+            r.expect("[")?;
+            r.restore(mark);
+            let e = r.expr()?;
+            if matches!(&e.kind, ExprKind::Select(items, _) if items.iter().all(|item| matches!(item.kind, ExprKind::Pair(_) | ExprKind::Triple(_) | ExprKind::List(_)))) {
+                Ok(e)
+            } else {
+                Err(r.error("expected selected list"))
+            }
+        }) {
+            return Ok(selected);
+        }
         if self.take("[") && self.take("[") {
             self.skip();
-            if self.rest.starts_with('[') {
+            if self.rest.starts_with('[') && self.try_parse(|r| r.unindexed_triple()).is_some() {
+                self.restore(mark);
+                self.expect("[")?;
+                self.expect("[")?;
                 let mut rows = vec![];
                 let mut count = 0;
                 loop {
@@ -142,7 +222,7 @@ impl<'a> Reader<'a> {
             let inner = self.snapshot();
             if self.take("[") {
                 self.restore(inner);
-                if let Some(p) = self.try_parse(|r| r.triple()) {
+                if let Some(p) = self.try_parse(|r| r.unindexed_triple()) {
                     let mut points = vec![*p];
                     while self.take(",") {
                         if points.len() >= 1024 {
@@ -274,14 +354,9 @@ impl<'a> Reader<'a> {
                 let expr = r.expr()?;
                 // Reject profile `round(shape, r)` (2+ args) while allowing scalar `round(x)`
                 // and parameters named `round` (`formula(round, is: round + 1)`).
-                fn is_profile_round_head(e: &Expr) -> bool {
-                    match &e.kind {
-                        ExprKind::Call(n, a) if n == "round" => a.len() != 1,
-                        ExprKind::Binary(lhs, _, _) => is_profile_round_head(lhs),
-                        _ => false,
-                    }
-                }
-                if head == Some("round") && is_profile_round_head(&expr) {
+                if head == Some("round")
+                    && matches!(&leading_expr(&expr).kind, ExprKind::Call(n, a) if n == "round" && a.len() != 1)
+                {
                     return Err(r.error("expected profile round"));
                 }
                 r.expect(")")?;
@@ -305,17 +380,30 @@ impl<'a> Reader<'a> {
                 point,
             }
         } else if self.rest.starts_with('[') {
-            let coords = self.vector()?;
-            match coords.len() {
-                2 => {
-                    let pair: [Expr; 2] = coords.try_into().unwrap();
-                    Profile::Point(pair.map(std::sync::Arc::new))
+            if let Some(points) = self.try_parse(|r| {
+                r.expect("[")?;
+                let mut points = Vec::new();
+                loop {
+                    r.skip();
+                    if !r.rest.starts_with('[') {
+                        return Err(r.error("expected spatial station triple"));
+                    }
+                    points.push(*r.unindexed_triple()?);
+                    if points.len() > 256 {
+                        return Err(r.error("tube path limit"));
+                    }
+                    if !r.take(",") {
+                        break;
+                    }
                 }
-                3 => {
-                    let triple: [Expr; 3] = coords.try_into().unwrap();
-                    Profile::Point3(triple.map(std::sync::Arc::new))
-                }
-                _ => return Err(self.error("expected 2D or 3D point formula")),
+                r.expect("]")?;
+                Ok(points)
+            }) {
+                Profile::WorldPointList(points)
+            } else if let Some(point) = self.try_parse(|r| r.unindexed_triple()) {
+                Profile::WorldPoint((*point).map(std::sync::Arc::new))
+            } else {
+                Profile::Point((*self.coord()?).map(std::sync::Arc::new))
             }
         } else {
             self.shape(0, 0)?
@@ -323,6 +411,9 @@ impl<'a> Reader<'a> {
         self.expect(")")?;
         if self.formulas.insert(name.into(), args.len()).is_some() {
             return Err(self.error("duplicate formula"));
+        }
+        if matches!(body, Profile::WorldPoint(_)) {
+            self.world_formulas.insert(name.into());
         }
         Ok(Expr {
             span: start..self.offset(),
@@ -348,21 +439,124 @@ impl<'a> Reader<'a> {
 
     pub(super) fn take_unit(&mut self, unit: &str) -> bool {
         let saved = self.rest;
+        if self.mass_units && matches!(unit, "g" | "kg") {
+            self.skip();
+        }
         let trimmed = self.rest.trim_start_matches([' ', '\t']);
         let Some(tail) = trimmed.strip_prefix(unit) else {
+            self.rest = saved;
             return false;
         };
         if tail.starts_with(ident_char) {
+            self.rest = saved;
             return false;
         }
         // Do not consume a following statement or named-argument identifier
         // (e.g. `let d = 4 g = tube(...)` or `layer: 0.2 walls: 3`) as a unit.
-        let after = tail.trim_start_matches([' ', '\t']);
+        let after = if self.mass_units && matches!(unit, "g" | "kg") {
+            self.rest = tail;
+            self.skip();
+            self.rest
+        } else {
+            tail.trim_start_matches([' ', '\t'])
+        };
         if after.starts_with(['=', ':', '(']) {
             self.rest = saved;
             return false;
         }
         self.rest = tail;
+        true
+    }
+
+    fn take_area_unit(&mut self) -> bool {
+        // An attached suffix is a quantity, never a following identifier.
+        if let Some(tail) = self.rest.strip_prefix("mm2")
+            && !tail.starts_with(ident_char)
+        {
+            self.rest = tail;
+            return true;
+        }
+        let before = self.snapshot();
+        if !self.take_unit("mm2") {
+            return false;
+        }
+        // A separated identifier can name a following feature even when
+        // the assignment token is separated from the name by a comment.
+        let after = self.snapshot();
+        self.skip();
+        let following_identifier = self.rest.starts_with(['=', ':', '(']);
+        self.restore(after);
+        if following_identifier {
+            self.restore(before);
+            return false;
+        }
+        true
+    }
+
+    fn take_rate_unit(&mut self) -> bool {
+        if self.legacy_rate_division {
+            return false;
+        }
+        let before = self.snapshot();
+        if !self.take_unit("deg/s") {
+            return false;
+        }
+        // Qualified or indexed identifiers belong to the legacy expression.
+        let qualified = self.rest.starts_with('.') && !self.rest.starts_with("..");
+        let after = self.snapshot();
+        self.skip();
+        let continued_reference = self.rest.starts_with(['[', '(']);
+        self.restore(after);
+        if qualified || continued_reference {
+            self.restore(before);
+            return false;
+        }
+        self.rate_suffixes += 1;
+        true
+    }
+    pub(super) fn take_inch_unit(&mut self) -> bool {
+        if self.version != LanguageVersion::V3 {
+            return false;
+        }
+        if self.take_unit("inch") {
+            return true;
+        }
+        // The attached spelling is lexically a quantity even before a
+        // parenthesis. The spaced spelling may be a range keyword.
+        if let Some(tail) = self.rest.strip_prefix("in")
+            && !tail.starts_with(ident_char)
+        {
+            self.rest = tail;
+            return true;
+        }
+        let before = self.snapshot();
+        if !self.take_unit("in") {
+            return false;
+        }
+        let after = self.snapshot();
+        self.skip();
+        let following_identifier = self.rest.starts_with(['=', ':', '(']);
+        self.restore(after);
+        if following_identifier {
+            self.restore(before);
+            return false;
+        }
+        if let Some(typed) = self.parameter_default {
+            // Probe both readings of the range separator without recursively
+            // probing inside a bound. An untyped bare default cannot infer
+            // a parameter dimension, so a viable repeated keyword wins.
+            self.parameter_default = None;
+            let repeated = self.take("in") && self.expr().is_ok() && self.take("..");
+            self.restore(after);
+            let legacy = self.expr();
+            let range = legacy.is_ok_and(|bound| {
+                (!repeated || (typed && self.in_binding.is_some_and(|b| b.accepts(&bound))))
+                    && self.take("..")
+            });
+            self.parameter_default = Some(typed);
+            self.restore(if range { before } else { after });
+            return !range;
+        }
         true
     }
 
@@ -384,6 +578,19 @@ impl<'a> Reader<'a> {
             return false;
         }
         self.rest = tail;
+        true
+    }
+    // Some declaration keywords also name features when followed by an assignment.
+    fn take_declaration(&mut self, token: &str) -> bool {
+        let mark = self.snapshot();
+        if !self.take(token) {
+            return false;
+        }
+        self.skip();
+        if self.rest.starts_with('=') {
+            self.restore(mark);
+            return false;
+        }
         true
     }
     pub(crate) fn expect(&mut self, token: &str) -> Result<()> {
@@ -470,13 +677,15 @@ impl<'a> Reader<'a> {
         let (value, tail) = self.rest.split_at(n);
         if tail.starts_with(ident_char)
             && ![
-                "deg", "rad", "mm3", "cm3", "mm", "cm", "mL", "m", "L", "inch", "kg", "g", "Nm",
-                "N",
+                "deg", "rad", "mm2", "mm3", "cm3", "mm", "cm", "mL", "m", "L", "inch", "kg", "g",
+                "Nm", "N", "in",
             ]
             .iter()
             .any(|unit| {
-                tail.strip_prefix(unit)
-                    .is_some_and(|t| !t.starts_with(ident_char))
+                (*unit != "in" || self.version == LanguageVersion::V3)
+                    && tail
+                        .strip_prefix(unit)
+                        .is_some_and(|t| !t.starts_with(ident_char))
             })
         {
             return Err(self.error("unexpected numeric suffix"));
@@ -526,6 +735,39 @@ impl<'a> Reader<'a> {
         self.expr()
     }
     fn binary(&mut self, min: u8, depth: usize) -> Result<Expr> {
+        if min != 0 || self.legacy_rate_division {
+            return self.binary_inner(min, depth);
+        }
+        let before = self.snapshot();
+        let rate = self.binary_inner(min, depth)?;
+        if self.rate_suffixes == before.rate_suffixes {
+            return Ok(rate);
+        }
+        // Preserve the old parse of the whole precedence tier. A bound
+        // divisor may change association (e.g. a / 90deg/s), and nested
+        // expression scopes already carry their own alternatives.
+        let after = self.snapshot();
+        self.restore(before);
+        self.legacy_rate_division = true;
+        let division = self.binary_inner(min, depth).and_then(|division| {
+            if self.rest.len() == after.rest.len() {
+                Ok(Box::new(division))
+            } else {
+                Err(self.error("unexpected continuation of compact degree division"))
+            }
+        });
+        self.legacy_rate_division = false;
+        self.restore(after);
+        self.rate_suffixes = before.rate_suffixes;
+        Ok(Expr {
+            span: rate.span.clone(),
+            kind: ExprKind::RateOrDivision {
+                rate: Box::new(rate),
+                division,
+            },
+        })
+    }
+    fn binary_inner(&mut self, min: u8, depth: usize) -> Result<Expr> {
         if depth == 0 {
             self.nodes = 0;
         }
@@ -575,11 +817,13 @@ impl<'a> Reader<'a> {
         } else if self.rest.starts_with(|c: char| c.is_ascii_digit()) {
             let n = self.number()?;
             let rest = self.rest;
-            let unit = if self.version == LanguageVersion::V3 && self.take_unit("inch") {
+            let unit = if self.take_inch_unit() {
                 if !(n * 25.4).is_finite() {
                     return Err(self.error("inch length overflow"));
                 }
                 Some(Unit::Inch)
+            } else if self.take_area_unit() {
+                Some(Unit::Mm2)
             } else if self.take_unit("mm3") {
                 Some(Unit::Mm3)
             } else if self.take_unit("cm3") {
@@ -594,6 +838,8 @@ impl<'a> Reader<'a> {
                 Some(Unit::Cm)
             } else if self.take_unit("m") {
                 Some(Unit::Metre)
+            } else if self.take_rate_unit() {
+                Some(Unit::DegreePerSecond)
             } else if self.take_unit("deg") {
                 Some(Unit::Degree)
             } else if self.take_unit("rad") {
@@ -643,28 +889,20 @@ impl<'a> Reader<'a> {
                 };
                 let end = self.rest;
                 if self.take("[") {
-                    let index = self.number()?;
-                    if index.fract() != 0. || index > 1023. {
-                        return Err(self.error("invalid point index"));
-                    }
+                    let index = self.binary(0, depth + 1)?;
                     self.expect("]")?;
-                    let (prefix, axis) = if self.take("[") {
-                        let axis = self.number()?;
+                    if self.take("[") {
+                        let axis = self.binary(0, depth + 1)?;
                         self.expect("]")?;
-                        (format!("{id}.{index}"), axis)
+                        ExprKind::IndexComponent(id, Box::new(index), Box::new(axis))
+                    } else if let ExprKind::Number(n) = index.kind {
+                        if n.fract() != 0. || n > 1023. {
+                            return Err(self.error("invalid point index"));
+                        }
+                        ExprKind::Index(id, Box::new(index))
                     } else {
-                        (id, index)
-                    };
-                    if axis.fract() != 0. || axis > 1023. {
-                        return Err(self.error("invalid coordinate index"));
+                        ExprKind::Index(id, Box::new(index))
                     }
-                    let field = match axis as usize {
-                        0 => "x".into(),
-                        1 => "y".into(),
-                        2 => "z".into(),
-                        _ => axis.to_string(),
-                    };
-                    ExprKind::Reference(format!("{prefix}.{field}"))
                 } else {
                     self.rest = end;
                     ExprKind::Reference(id)
@@ -714,10 +952,16 @@ fn literal_unit(e: &Expr) -> Option<Unit> {
     match &e.kind {
         ExprKind::Quantity(_, u) => Some(*u),
         ExprKind::Negate(inner) => literal_unit(inner),
+        ExprKind::RateOrDivision { rate, .. } => literal_unit(rate),
         _ => None,
     }
 }
 fn apply_unit_to_bare_literal(e: &mut Expr, unit: Unit) {
+    // Degrees per second are canonical; a bare lower bound already acquires
+    // the declared type. The compact upper expression may be legacy division.
+    if unit == Unit::DegreePerSecond {
+        return;
+    }
     match &mut e.kind {
         ExprKind::Number(n) => e.kind = ExprKind::Quantity(*n, unit),
         ExprKind::Negate(inner) => apply_unit_to_bare_literal(inner, unit),
@@ -731,11 +975,14 @@ struct Header {
     name: String,
     metadata: Metadata,
     center_of_mass: Option<Box<[Expr; 3]>>,
+    color_side_spans: std::collections::BTreeMap<(usize, usize), usize>,
     color_points: std::collections::BTreeMap<(usize, usize), [Expr; 3]>,
     bindings: Vec<Binding>,
+    scalar_guards: Vec<ScalarGuard>,
     frames: Vec<FrameDecl>,
     frame_spans: Vec<usize>,
     warning_spans: Vec<usize>,
+    procurement_span: Option<usize>,
 }
 pub(crate) fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> Result<Binding> {
     let id = r.ident()?.to_owned();
@@ -745,9 +992,11 @@ pub(crate) fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> 
         Some(match r.ident()? {
             "length" => ParameterType::Length,
             "angle" => ParameterType::Angle,
+            "angular_speed" => ParameterType::AngularSpeed,
             "count" => ParameterType::Count,
             "ratio" => ParameterType::Ratio,
             "mass" => ParameterType::Mass,
+            "area" => ParameterType::Area,
             "volume" => ParameterType::Volume,
             _ => return Err(r.error("unsupported parameter type")),
         })
@@ -756,7 +1005,10 @@ pub(crate) fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> 
     };
     r.expect("=")?;
     let value = if param {
-        r.expr()?
+        r.parameter_default = Some(ty.is_some());
+        let result = r.expr();
+        r.parameter_default = None;
+        result?
     } else {
         r.binding_value(&id)?
     };
@@ -766,7 +1018,7 @@ pub(crate) fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> 
             .ok_or_else(|| {
                 r.error_at(
                     value.span.start,
-                    "cannot infer parameter type: use an explicit type or a literal with a length, angle, mass, or volume unit",
+                    "cannot infer parameter type: use an explicit type or a literal with a length, angle, angular speed, mass, area, or volume unit",
                 )
             })?;
         let range = if r.take("in") {
@@ -790,13 +1042,16 @@ pub(crate) fn binding(r: &mut Reader, version: LanguageVersion, param: bool) -> 
     } else {
         BindingKind::Let
     };
+    if id == "in" {
+        r.in_binding = Some(InBinding::from_expr(&value));
+    }
     Ok(Binding {
         name: id,
         value,
         kind,
     })
 }
-fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>)> {
+fn header(source: &str) -> Result<(Header, Reader<'_>)> {
     let (doc, mut r) = version::document(source)?;
     if doc.kind != DocumentKind::Part {
         return Err(r.error("expected part, found assembly"));
@@ -805,27 +1060,47 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>)>
     let name = r.string()?;
     r.expect("{")?;
     let mut bindings = vec![];
+    let mut scalar_guards = vec![];
     let mut imports = vec![];
     let mut import_spans = vec![];
     let mut metadata = Metadata::default();
     let mut center_of_mass = None;
+    let mut color_side_spans = Default::default();
     let mut color_points = Default::default();
     let mut frames = vec![];
     let mut frame_spans = vec![];
     let mut warning_spans = vec![];
+    let mut procurement_span = None;
+    let mut mass_seen = false;
     loop {
         r.skip();
         let stmt_start = r.byte_offset();
+        if r.take_declaration("mass") {
+            if mass_seen {
+                return Err(r.error("duplicate property"));
+            }
+            mass_seen = true;
+            if let Some(value) = r.mass_expression(&mut metadata)? {
+                bindings.push(Binding {
+                    name: String::new(),
+                    value,
+                    kind: BindingKind::Mass,
+                });
+            }
+            continue;
+        }
         if r.metadata(
             &mut metadata,
             &mut color_points,
+            &mut color_side_spans,
             &mut center_of_mass,
             &mut warning_spans,
+            &mut procurement_span,
             stmt_start,
         )? {
             continue;
         }
-        if r.take("frame") {
+        if r.take_declaration("frame") {
             frames.push(r.frame()?);
             frame_spans.push(stmt_start);
             continue;
@@ -855,25 +1130,27 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>)>
             import_spans.push(stmt_start);
             continue;
         }
+        if r.take("check") {
+            r.skip();
+            let target_byte = r.byte_offset();
+            let name = r.ident()?.to_owned();
+            r.expect("<=")?;
+            scalar_guards.push(ScalarGuard {
+                name,
+                limit: r.expr()?,
+                byte: stmt_start,
+                target_byte,
+                preceding_bindings: bindings.len(),
+                preceding_imports: imports.len(),
+            });
+            continue;
+        }
         let param = r.take("param");
         if !param && !r.take("let") {
             break;
         }
         bindings.push(binding(&mut r, version, param)?);
     }
-    // The first operation may also be a free-standing round sweep.
-    let before = r.rest;
-    if !declarations_only && !r.take("sketch") {
-        r.ident()?;
-        r.expect("=")?;
-        if r.take("precisionSweep") || r.take("readStep") {
-            r.require_experimental()?;
-        } else if !r.take("import") && !r.take("sculpt") && !r.take("skin") {
-            r.expect("tube")?;
-        }
-        r.expect("(")?;
-    }
-    r.rest = before;
     Ok((
         Header {
             version,
@@ -883,26 +1160,71 @@ fn header(source: &str, declarations_only: bool) -> Result<(Header, Reader<'_>)>
             metadata,
             center_of_mass,
             color_points,
+            color_side_spans,
             bindings,
+            scalar_guards,
             frames,
             frame_spans,
             warning_spans,
+            procurement_span,
         },
         r,
     ))
 }
+// Only these opening operations can start the supported solid history.
+// Keep the reader at the beginning of the body for the shared parser.
+fn first_operation_gate(r: &mut Reader<'_>) -> Result<()> {
+    let mark = r.snapshot();
+    let result = (|| {
+        if !r.take("sketch") {
+            r.ident()?;
+            r.expect("=")?;
+            if r.take("precisionSweep") || r.take("readStep") {
+                r.require_experimental()?;
+            } else if !r.take("import") && !r.take("sculpt") && !r.take("skin") && !r.take("sew") {
+                r.expect("tube")?;
+            }
+            r.expect("(")?;
+        }
+        Ok(())
+    })();
+    r.restore(mark);
+    result
+}
+
 pub(crate) struct Preamble {
     pub bindings: Vec<Binding>,
+    pub scalar_guards: Vec<ScalarGuard>,
     pub center_of_mass: Option<Box<[Expr; 3]>>,
 }
 pub(crate) fn preamble_declarations(source: &str) -> Result<Preamble> {
-    let (head, _) = header(source, false)?;
+    let (head, mut r) = header(source)?;
+    first_operation_gate(&mut r)?;
     Ok(Preamble {
         bindings: head.bindings,
+        scalar_guards: head.scalar_guards,
         center_of_mass: head.center_of_mass,
     })
 }
 pub fn parse(source: &str) -> Result<Part> {
+    parse_tracking_declarations(source, &mut DeclarationProgress::default(), false, &[])
+}
+
+#[derive(Default)]
+struct DeclarationProgress {
+    end: Option<usize>,
+    point_end: Option<usize>,
+    header_points: bool,
+    declaration_error: bool,
+    strict_body: bool,
+}
+
+fn parse_tracking_declarations(
+    source: &str,
+    progress: &mut DeclarationProgress,
+    declaration_read: bool,
+    requested_points: &[&str],
+) -> Result<Part> {
     let (
         Header {
             version,
@@ -912,13 +1234,31 @@ pub fn parse(source: &str) -> Result<Part> {
             mut metadata,
             mut center_of_mass,
             mut color_points,
+            mut color_side_spans,
             bindings,
+            scalar_guards,
             mut frames,
             mut frame_spans,
             mut warning_spans,
+            mut procurement_span,
         },
         mut r,
-    ) = header(source, false)?;
+    ) = header(source)?;
+    let mut mass_seen =
+        metadata.mass_g.is_some() || bindings.iter().any(|b| matches!(b.kind, BindingKind::Mass));
+    let mut ordered_scope = ordered_preamble(&bindings, &scalar_guards);
+    progress.strict_body = mass_seen || ordered_scope || progress.header_points;
+    let first_gate_error = first_operation_gate(&mut r).err();
+    if let Some(error) = &first_gate_error
+        && !(declaration_read && progress.strict_body)
+    {
+        return Err(error.clone());
+    }
+    // When a strict sibling read encounters a non-stock first operation,
+    // use the actual statement parser to distinguish a malformed known
+    // operation from a genuine unsupported construct. A successfully parsed
+    // operation still has to satisfy the original first-stock restriction.
+
     let mut history = vec![];
     let mut history_spans = vec![];
     let mut edge_lets = std::collections::BTreeSet::new();
@@ -940,11 +1280,25 @@ pub fn parse(source: &str) -> Result<Part> {
         }
         r.skip();
         let stmt_start = r.byte_offset();
+        let previous_history_len = history.len();
+        // Keep the reached declaration prefix available to the sibling loader
+        // if a later geometry statement cannot be parsed.
+        let mark = r.snapshot();
+        let declaration = r.take("param") || r.take_declaration("mass");
+        r.restore(mark);
+        let mark = r.snapshot();
+        let reached_binding =
+            (progress.header_points || progress.point_end.is_some()) && r.take("let");
+        r.restore(mark);
+        progress.declaration_error = declaration || reached_binding;
+        // Once a mass, late typed declaration, or planar point-list declaration
+        // has been reached, only explicitly unsupported geometry permits fallback.
+        progress.strict_body |= declaration || progress.point_end.is_some();
         if r.take("}") {
             break;
         }
         'stmt: {
-            if r.take("frame") {
+            if r.take_declaration("frame") {
                 frames.push(r.frame()?);
                 frame_spans.push(stmt_start);
             } else if r.take("use") {
@@ -961,11 +1315,24 @@ pub fn parse(source: &str) -> Result<Part> {
                 }
                 r.expect(")")?;
                 history.push(Statement::Tool(id, file, params));
+            } else if r.take_declaration("mass") {
+                if mass_seen {
+                    return Err(r.error("duplicate property"));
+                }
+                mass_seen = true;
+                let value = r.mass_expression(&mut metadata)?;
+                if let Some(value) = value {
+                    history.push(Statement::Mass(value));
+                } else {
+                    break 'stmt;
+                }
             } else if r.metadata(
                 &mut metadata,
                 &mut color_points,
+                &mut color_side_spans,
                 &mut center_of_mass,
                 &mut warning_spans,
+                &mut procurement_span,
                 stmt_start,
             )? {
                 break 'stmt;
@@ -1041,6 +1408,9 @@ pub fn parse(source: &str) -> Result<Part> {
                 } else {
                     edge_lets.remove(&id);
                     let value = r.binding_value(&id)?;
+                    if id == "in" {
+                        r.in_binding = Some(InBinding::from_expr(&value));
+                    }
                     history.push(Statement::Let(id, value));
                 }
             } else if r.take("sketch") {
@@ -1048,7 +1418,7 @@ pub fn parse(source: &str) -> Result<Part> {
                 if let Support::Frame(key) = &s.support
                     && !frames.iter().any(|f| f.name == *key)
                 {
-                    return Err(r.error("unknown sketch frame"));
+                    return Err(r.error("unknown sketch frame").with_unsupported_body());
                 }
                 for (name, shape) in &s.profiles {
                     if let Profile::Text { value, font, .. } = shape {
@@ -1077,7 +1447,7 @@ pub fn parse(source: &str) -> Result<Part> {
                             "xy" => Plane::Xy,
                             "xz" => Plane::Xz,
                             "yz" => Plane::Yz,
-                            _ => return Err(r.error("expected rib plane")),
+                            _ => return Err(r.error("expected rib plane").with_unsupported_body()),
                         };
                         let offset = if r.take("(") {
                             let n = r.expr()?;
@@ -1123,6 +1493,45 @@ pub fn parse(source: &str) -> Result<Part> {
                             neutral,
                         });
                     }
+                    "sew" => {
+                        r.expect("[")?;
+                        let mark = r.snapshot();
+                        let grid = if r.take("plot") && r.take("(") {
+                            r.restore(mark);
+                            let start = r.offset();
+                            r.expect("plot")?;
+                            let axis = r.plot_range()?;
+                            r.expect("[")?;
+                            let mut row = vec![*r.triple()?];
+                            while r.take(",") {
+                                if row.len() >= 256 {
+                                    return Err(r.error("sew section point limit"));
+                                }
+                                row.push(*r.triple()?);
+                            }
+                            r.expect("]")?;
+                            r.expect(")")?;
+                            let key = format!("sew:{name}");
+                            history.push(Statement::Let(
+                                key.clone(),
+                                Expr {
+                                    span: start..r.offset(),
+                                    kind: ExprKind::SewPlotRows(Box::new(axis), row),
+                                },
+                            ));
+                            key
+                        } else {
+                            r.restore(mark);
+                            r.ident()?.to_owned()
+                        };
+                        r.expect("]")?;
+                        r.expect(")")?;
+                        history.push(Statement::SewGrid {
+                            name,
+                            grid,
+                            cut: false,
+                        });
+                    }
                     "skin" => {
                         r.skip();
                         let grid = if version == LanguageVersion::V3 && r.rest.starts_with('[') {
@@ -1150,7 +1559,9 @@ pub fn parse(source: &str) -> Result<Part> {
                             if side == "inside" {
                                 inside = true;
                             } else {
-                                return Err(r.error(&format!("unsupported skin side {side}")));
+                                return Err(r
+                                    .error(&format!("unsupported skin side {side}"))
+                                    .with_unsupported_body());
                             }
                         }
                         r.expect(")")?;
@@ -1205,6 +1616,13 @@ pub fn parse(source: &str) -> Result<Part> {
                             let Some(detail) = detail else {
                                 return Err(r.error("missing sculpt detail"));
                             };
+                            if blend.is_none()
+                                && brushes
+                                    .iter()
+                                    .any(|item| matches!(item, SculptItem::SharpCut(_, None)))
+                            {
+                                return Err(r.error("omitted single-brush cut blend requires an explicit zero sculpt blend"));
+                            }
                             let blend = blend.unwrap_or_else(|| Expr {
                                 span: r.offset()..r.offset(),
                                 kind: ExprKind::Number(0.),
@@ -1337,7 +1755,20 @@ pub fn parse(source: &str) -> Result<Part> {
                             "xy" => crate::ir::Plane::Xy,
                             "yz" => crate::ir::Plane::Yz,
                             "xz" => crate::ir::Plane::Xz,
-                            _ => return Err(r.error("expected principal plane")),
+                            frame
+                                if op == "cut"
+                                    && how == "above"
+                                    && frames.iter().any(|f| f.name == frame) =>
+                            {
+                                r.expect(")")?;
+                                history.push(Statement::FrameCut(name, frame.to_owned()));
+                                break 'stmt;
+                            }
+                            _ => {
+                                return Err(r
+                                    .error("expected principal plane")
+                                    .with_unsupported_body());
+                            }
                         };
                         let offset = if r.take("(") {
                             let e = r.expr()?;
@@ -1415,7 +1846,9 @@ pub fn parse(source: &str) -> Result<Part> {
                             if side == "inside" {
                                 inside = true;
                             } else {
-                                return Err(r.error(&format!("unsupported skin side {side}")));
+                                return Err(r
+                                    .error(&format!("unsupported skin side {side}"))
+                                    .with_unsupported_body());
                             }
                         }
                         r.expect(")")?;
@@ -1430,6 +1863,18 @@ pub fn parse(source: &str) -> Result<Part> {
                     "cut" if r.take("sew") => {
                         r.expect(":")?;
                         r.expect("[")?;
+                        r.skip();
+                        if !r.rest.starts_with('[') {
+                            let grid = r.ident()?.to_owned();
+                            r.expect("]")?;
+                            r.expect(")")?;
+                            history.push(Statement::SewGrid {
+                                name,
+                                grid,
+                                cut: true,
+                            });
+                            break 'stmt;
+                        }
                         let mut strips = vec![];
                         loop {
                             r.expect("[")?;
@@ -1648,16 +2093,18 @@ pub fn parse(source: &str) -> Result<Part> {
                             if open.len() >= 64 {
                                 return Err(r.error("shell opening limit"));
                             }
-                            let face = r.face_ref()?;
-                            let near = if face.role == "near" {
-                                r.expect("(")?;
-                                let point = r.triple()?;
-                                r.expect(")")?;
-                                Some(point)
-                            } else {
-                                None
-                            };
-                            open.push((face, near));
+                            match r.shell_face_target()? {
+                                FaceTargetExpr::Named(face) => open.push((face, None)),
+                                FaceTargetExpr::Near { feature, point } => {
+                                    open.push((
+                                        FaceRef {
+                                            feature,
+                                            role: "near".into(),
+                                        },
+                                        Some(point),
+                                    ));
+                                }
+                            }
                             if !r.take("+") {
                                 break;
                             }
@@ -1696,11 +2143,19 @@ pub fn parse(source: &str) -> Result<Part> {
                     }
                     "spin" | "repeat" | "mirror" => {
                         let mut inputs = vec![];
+                        let list = op == "mirror" && r.take("[");
                         loop {
-                            inputs.push(r.ident()?.to_owned());
-                            if !r.take("+") {
+                            let input = r.ident()?.to_owned();
+                            if list && inputs.contains(&input) {
+                                return Err(r.error("duplicate mirror list operand"));
+                            }
+                            inputs.push(input);
+                            if !r.take(if list { "," } else { "+" }) {
                                 break;
                             }
+                        }
+                        if list {
+                            r.expect("]")?;
                         }
                         if op != "mirror" {
                             r.expect(",")?;
@@ -1780,13 +2235,18 @@ pub fn parse(source: &str) -> Result<Part> {
                                 "xy" => Plane::Xy,
                                 "xz" => Plane::Xz,
                                 "yz" => Plane::Yz,
-                                _ => return Err(r.error("expected coordinate plane")),
+                                _ => {
+                                    return Err(r
+                                        .error("expected coordinate plane")
+                                        .with_unsupported_body());
+                                }
                             };
                             r.expect(")")?;
                             history.push(Statement::Mirror {
                                 name,
                                 inputs,
                                 plane,
+                                list,
                             });
                         }
                     }
@@ -1886,21 +2346,34 @@ pub fn parse(source: &str) -> Result<Part> {
                         };
                         let spline = positional || (coil.is_none() && r.take("spline"));
                         let mut points = vec![];
+                        let mut station_formula = None;
                         if coil.is_none() {
                             if spline {
                                 r.expect("(")?;
                             }
-                            r.expect("[")?;
-                            loop {
-                                points.push(*r.triple()?);
-                                if points.len() > 256 {
-                                    return Err(r.error("tube path limit"));
+                            r.skip();
+                            if spline && op == "tube" && !r.rest.starts_with('[') {
+                                let call = r.expr()?;
+                                if !matches!(&call.kind, ExprKind::Call(_, _)) {
+                                    return Err(r.error_at(
+                                        call.span.start,
+                                        "expected spatial station list formula call",
+                                    ));
                                 }
-                                if !r.take(",") {
-                                    break;
+                                station_formula = Some(Box::new(call));
+                            } else {
+                                r.expect("[")?;
+                                loop {
+                                    points.push(*r.triple()?);
+                                    if points.len() > 256 {
+                                        return Err(r.error("tube path limit"));
+                                    }
+                                    if !r.take(",") {
+                                        break;
+                                    }
                                 }
+                                r.expect("]")?;
                             }
-                            r.expect("]")?;
                             if spline {
                                 r.expect(")")?;
                             }
@@ -1939,6 +2412,7 @@ pub fn parse(source: &str) -> Result<Part> {
                                 wall,
                                 name,
                                 points,
+                                station_formula,
                                 diameter: diameter.unwrap(),
                                 bend,
                                 cut: op == "cut",
@@ -2213,13 +2687,18 @@ pub fn parse(source: &str) -> Result<Part> {
                                     r.expect("(")?;
                                     let key = r.ident()?;
                                     edges.push(EdgeTerm::Set(r.edge_set(true, key)?.ok_or_else(
-                                        || r.error("unsupported combined edge selector"),
+                                        || {
+                                            r.error("unsupported combined edge selector")
+                                                .with_unsupported_body()
+                                        },
                                     )?));
                                     r.expect(")")?;
                                 } else {
                                     let alias = r.ident()?;
                                     if !edge_lets.contains(alias) {
-                                        return Err(r.error("unsupported combined edge selector"));
+                                        return Err(r
+                                            .error("unsupported combined edge selector")
+                                            .with_unsupported_body());
                                     }
                                     edges.push(EdgeTerm::Alias(alias.to_owned()));
                                 }
@@ -2376,25 +2855,47 @@ pub fn parse(source: &str) -> Result<Part> {
                         } else {
                             (None, None)
                         };
+                        let mut unsupported_named_side = None;
                         let role = if placement.is_none() && station.is_none() && r.take(".") {
                             let role = r.ident()?;
                             if role == "side" && r.take("(") {
-                                r.expect("edge")?;
-                                r.expect("[")?;
-                                let n = r.number()?;
-                                if n.fract() != 0. || n > 1023. {
-                                    return Err(r.error("invalid side index"));
+                                r.skip();
+                                let side_start = r.byte_offset();
+                                if let Some(member) = r.try_parse(|r| {
+                                    let profile = r.ident()?;
+                                    r.expect(".")?;
+                                    let member = r.ident()?;
+                                    if !matches!(member, "top" | "bottom" | "left" | "right") {
+                                        return Err(r.error("expected named profile side"));
+                                    }
+                                    r.expect(")")?;
+                                    Ok(format!("side.{profile}.{member}"))
+                                }) {
+                                    unsupported_named_side = Some(side_start);
+                                    member
+                                } else {
+                                    r.expect("edge")?;
+                                    r.expect("[")?;
+                                    let n = r.number()?;
+                                    if n.fract() != 0. || n > 1023. {
+                                        return Err(r.error("invalid side index"));
+                                    }
+                                    r.expect("]")?;
+                                    r.expect(")")?;
+                                    format!("side.edge.{n}")
                                 }
-                                r.expect("]")?;
-                                r.expect(")")?;
-                                format!("side.edge.{n}")
                             } else {
                                 role.to_string()
                             }
                         } else {
                             String::new()
                         };
-                        let witness = if matches!(
+                        let witness = if role == "near" {
+                            r.expect("(")?;
+                            let point = r.triple()?;
+                            r.expect(")")?;
+                            Some(point)
+                        } else if matches!(
                             role.as_str(),
                             "top"
                                 | "bottom"
@@ -2404,6 +2905,7 @@ pub fn parse(source: &str) -> Result<Part> {
                                 | "left"
                                 | "front"
                                 | "back"
+                                | "floor"
                         ) && r.take(".")
                         {
                             r.expect("near")?;
@@ -2420,14 +2922,17 @@ pub fn parse(source: &str) -> Result<Part> {
                             r.expect(t)?;
                         }
                         let start = r.snapshot();
-                        let mut simple = r.take("[") && !r.take("[") && {
+                        let named_pairs = r.try_parse(|r| r.named_pair_placements());
+                        let mut simple = named_pairs.is_none() && r.take("[") && !r.take("[") && {
                             let mark = r.snapshot();
                             let is_formula = r.ident().is_ok_and(|id| r.formulas.contains_key(id))
                                 && r.take("(");
                             r.restore(mark);
                             !is_formula
                         };
-                        let mut at = if simple {
+                        let mut at = if let Some(pairs) = named_pairs {
+                            pairs
+                        } else if simple {
                             r.restore(start);
                             if let Some(c) = r.try_parse(|r| r.coord()) {
                                 Transform::Repeat(vec![c])
@@ -2483,6 +2988,11 @@ pub fn parse(source: &str) -> Result<Part> {
                             (Some(d), Some(h)) if sink.is_none() => Some(Box::new([d, h])),
                             _ => return Err(r.error("expected counterbore diameter and depth")),
                         };
+                        if let Some(byte) = unsupported_named_side {
+                            return Err(r
+                                .error_at(byte, "unsupported named profile side hole support")
+                                .with_unsupported_body());
+                        }
                         if simple
                             && witness.is_none()
                             && bore.is_none()
@@ -2592,23 +3102,58 @@ pub fn parse(source: &str) -> Result<Part> {
                             });
                         }
                     }
-                    _ => return Err(r.error(&format!("unsupported solid operation {op}"))),
+                    _ => {
+                        return Err(r
+                            .error(&format!("unsupported solid operation {op}"))
+                            .with_unsupported_body());
+                    }
                 }
             }
         }
+        if let Some(error) = first_gate_error {
+            return Err(error);
+        }
+        let new_statements = &history[previous_history_len..];
+        ordered_scope |= new_statements
+            .iter()
+            .any(|s| matches!(s, Statement::Mass(_)));
+        let reached_let = new_statements
+            .iter()
+            .any(|s| matches!(s, Statement::Let(..)));
+        if declaration
+            || ((ordered_scope
+                || progress.end.is_some()
+                || progress.point_end.is_some()
+                || progress.header_points)
+                && reached_let)
+        {
+            progress.end = Some(r.byte_offset());
+        }
+        if new_statements
+            .iter()
+            .any(|statement| point_list_declaration(statement, requested_points))
+        {
+            progress.point_end = Some(r.byte_offset());
+        }
+        progress.declaration_error = false;
         r.context.clear();
         while history_spans.len() < history.len() {
             history_spans.push(stmt_start);
         }
     }
+    if let Some(error) = first_gate_error {
+        return Err(error);
+    }
     debug_assert_eq!(history.len(), history_spans.len());
     r.skip();
     if !r.rest.is_empty() {
+        progress.declaration_error = true;
         return Err(r.error("unexpected trailing input"));
     }
     Ok(Part {
         version,
         imports,
+        qualified_placement_members: r.qualified_placement_members,
         import_spans,
         name,
         metadata,
@@ -2616,7 +3161,9 @@ pub fn parse(source: &str) -> Result<Part> {
         frames,
         frame_spans,
         color_points,
+        color_side_spans,
         bindings,
+        scalar_guards,
         history,
         history_spans,
         hole,
@@ -2628,6 +3175,7 @@ pub fn parse(source: &str) -> Result<Part> {
         min_wall_limits,
         capacity_limits,
         warning_spans,
+        procurement_span,
     })
 }
 
@@ -2635,7 +3183,10 @@ fn sketch(r: &mut Reader) -> Result<Sketch> {
     let id = r.ident()?.into();
     r.expect("on")?;
     use crate::ir::Plane;
+    let support_start = r.rest;
     let key = r.ident()?;
+    let mut witnessed_side = None;
+    let mut support_witness = None;
     let support = if key == "place" {
         r.expect("(")?;
         r.expect("origin")?;
@@ -2643,10 +3194,35 @@ fn sketch(r: &mut Reader) -> Result<Sketch> {
         r.expect(")")?;
         Support::Placed(Box::new(place))
     } else if r.take(".") {
-        Support::Face(FaceRef {
-            feature: key.into(),
-            role: r.ident()?.into(),
-        })
+        let role = r.ident()?;
+        if role == "sides" && r.take(".") {
+            let start = r.byte_offset();
+            r.expect("near")?;
+            r.expect("(")?;
+            r.unindexed_triple()?;
+            r.expect(")")?;
+            witnessed_side = Some(start);
+        }
+        r.skip();
+        if role == "near" || role == "side" && r.rest.starts_with('(') {
+            // Reuse the exact side selector and world witness grammar.
+            r.rest = support_start;
+            match r.shell_face_target()? {
+                FaceTargetExpr::Named(face) => Support::Face(face),
+                FaceTargetExpr::Near { feature, point } => {
+                    support_witness = Some(point);
+                    Support::Face(FaceRef {
+                        feature,
+                        role: "near".into(),
+                    })
+                }
+            }
+        } else {
+            Support::Face(FaceRef {
+                feature: key.into(),
+                role: role.into(),
+            })
+        }
     } else {
         if !matches!(key, "xy" | "xz" | "yz") {
             Support::Frame(key.into())
@@ -2666,6 +3242,21 @@ fn sketch(r: &mut Reader) -> Result<Sketch> {
     } else {
         None
     };
+    let anchor = if r.take("at") {
+        if !matches!(support, Support::Face(_)) {
+            return Err(r.error("sketch at requires a physical face support"));
+        }
+        r.skip();
+        if r.rest.starts_with('[')
+            && let Some(pair) = r.try_parse(|r| r.coord())
+        {
+            Some(SketchAnchor::Planar(pair))
+        } else {
+            Some(SketchAnchor::World(r.triple()?))
+        }
+    } else {
+        None
+    };
     r.expect("{")?;
     let mut profiles = vec![];
     loop {
@@ -2676,11 +3267,18 @@ fn sketch(r: &mut Reader) -> Result<Sketch> {
             break;
         }
     }
+    if let Some(start) = witnessed_side {
+        return Err(r
+            .error_at(start, "unsupported witnessed sketch support")
+            .with_unsupported_body());
+    }
     let profile_name = profiles.last().unwrap().0.clone();
     Ok(Sketch {
         name: id,
         support,
         offset,
+        support_witness,
+        anchor,
         profile_name,
         profiles,
     })
@@ -2708,6 +3306,7 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl> {
         at: None,
         angle: None,
     };
+    let mut seen = std::collections::BTreeSet::new();
     if kind == "extrude" {
         r.expect(",")?;
         let mark = r.rest;
@@ -2715,8 +3314,8 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl> {
             r.rest = mark;
         }
         result.height = Some(r.expr()?);
+        seen.insert("height");
     }
-    let mut seen = std::collections::BTreeSet::new();
     while r.take(",") {
         let key = r.ident()?;
         if !seen.insert(key) {
@@ -2754,7 +3353,15 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl> {
                 for t in [",", "about", ":"] {
                     r.expect(t)?;
                 }
-                let about = r.ident()?.to_owned();
+                let axis_name = r.ident()?.to_owned();
+                let about = if axis_name == "place" && r.take("(") {
+                    r.expect("origin")?;
+                    let placement = r.explicit_place()?;
+                    r.expect(")")?;
+                    CoilAxis::Placed(Box::new(placement))
+                } else {
+                    CoilAxis::Named(axis_name)
+                };
                 let left = if r.take(",") {
                     r.expect("hand")?;
                     r.expect(":")?;
@@ -2790,7 +3397,11 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl> {
             }
             "at" if kind != "extrude" => result.at = Some(r.expr()?),
             "angle" if kind != "extrude" => result.angle = Some(r.expr()?),
-            _ => return Err(r.error(&format!("unsupported {kind} option {key}"))),
+            _ => {
+                return Err(r
+                    .error(&format!("unsupported {kind} option {key}"))
+                    .with_unsupported_body());
+            }
         }
     }
     r.expect(")")?;
@@ -2827,11 +3438,26 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl> {
     Ok(result)
 }
 
-type Declarations = (Vec<Import>, Vec<Binding>);
-pub(crate) fn declarations_of(source: &str) -> Result<Declarations> {
-    let (h, mut r) = header(source, true)?;
+fn point_list_value(value: &Expr) -> bool {
+    matches!(value.kind, ExprKind::Points(_) | ExprKind::Pattern(_))
+}
+
+fn point_list_declaration(statement: &Statement, requested_points: &[&str]) -> bool {
+    matches!(statement, Statement::Let(name, value) if requested_points.contains(&name.as_str()) && point_list_value(value))
+}
+
+type Declarations = (Vec<Import>, Vec<Binding>, Vec<ScalarGuard>);
+pub(crate) fn declarations_of(source: &str, requested_points: &[&str]) -> Result<Declarations> {
+    let (h, mut r) = header(source)?;
     let opening = r.rest;
-    if !r.take("sketch") && !r.take("}") {
+    if r.take("}") {
+        r.skip();
+        if !r.rest.is_empty() {
+            return Err(r.error("unexpected trailing input"));
+        }
+        return Ok((h.imports, h.bindings, h.scalar_guards));
+    }
+    if !r.take("sketch") {
         r.ident()?;
         r.expect("=")?;
         r.ident()?;
@@ -2843,17 +3469,49 @@ pub(crate) fn declarations_of(source: &str) -> Result<Declarations> {
     // Late parameters may depend on earlier lets. Read actual statements
     // in order, without building any child geometry. Keep declaration-only
     // imports available for siblings whose bodies are outside the subset.
-    if opening.contains("param")
-        && let Ok(part) = parse(source)
-        && part
-            .history
+    let mut progress = DeclarationProgress {
+        header_points: h
+            .bindings
             .iter()
-            .any(|s| matches!(s, Statement::Parameter(_)))
-    {
+            .any(|b| requested_points.contains(&b.name.as_str()) && point_list_value(&b.value)),
+        ..Default::default()
+    };
+    let parsed = match parse_tracking_declarations(source, &mut progress, true, requested_points) {
+        Ok(part) => Some((part, None)),
+        Err(error)
+            if progress.declaration_error
+                || (progress.strict_body && !error.is_unsupported_body()) =>
+        {
+            return Err(error);
+        }
+        Err(_) => progress
+            .end
+            .max(progress.point_end)
+            .map(|end| parse(&format!("{}\n}}", &source[..end])).map(|part| (part, Some(end))))
+            .transpose()?,
+    };
+    if let Some((part, remaining)) = parsed {
+        let ordered = part.has_ordered_declarations()
+            || progress.point_end.is_some()
+            || progress.header_points
+            || part
+                .history
+                .iter()
+                .any(|s| matches!(s, Statement::Parameter(_)));
+        if !ordered {
+            let mut bindings = h.bindings;
+            legacy_point_bindings(opening, &mut bindings);
+            return Ok((h.imports, bindings, h.scalar_guards));
+        }
         let mut items = part.bindings;
         for statement in part.history {
             match statement {
                 Statement::Parameter(b) => items.push(*b),
+                Statement::Mass(value) => items.push(Binding {
+                    name: String::new(),
+                    value,
+                    kind: BindingKind::Mass,
+                }),
                 Statement::Let(name, value) => items.push(Binding {
                     name,
                     value,
@@ -2862,11 +3520,20 @@ pub(crate) fn declarations_of(source: &str) -> Result<Declarations> {
                 _ => {}
             }
         }
-        return Ok((part.imports, items));
+        if let Some(end) = remaining {
+            legacy_point_bindings(&source[end..], &mut items);
+        }
+        return Ok((part.imports, items, part.scalar_guards));
     }
-    // Capture self-contained point literals declared between features.
     let mut bindings = h.bindings;
-    for line in opening.lines() {
+    legacy_point_bindings(opening, &mut bindings);
+    Ok((h.imports, bindings, h.scalar_guards))
+}
+
+// Preserve the established declaration-only fallback for literal point pairs,
+// including those beyond an unsupported geometry statement.
+fn legacy_point_bindings(source: &str, bindings: &mut Vec<Binding>) {
+    for line in source.lines() {
         let mut q = Reader::new(line);
         if q.take("let")
             && let Ok(key) = q.ident()
@@ -2889,7 +3556,6 @@ pub(crate) fn declarations_of(source: &str) -> Result<Declarations> {
             }
         }
     }
-    Ok((h.imports, bindings))
 }
 
 #[cfg(test)]
