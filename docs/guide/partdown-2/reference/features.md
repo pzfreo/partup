@@ -9,6 +9,8 @@ cut(sketch [, depth: length] [, from: length] [, outside: bool] [, down: bool | 
 cut(sketch, depth: length [, from: length] [, down: bool], draft: angle)
 revolve(sketch, axis: x|y|pair [, at: length] [, angle: angle])
 cut(sketch, axis: x|y|pair [, at: length] [, angle: angle] [, outside: bool])
+revolve(sketch, axis: [pair,pair] [, angle: 360deg|-360deg])
+cut(sketch, axis: [pair,pair] [, angle: 360deg|-360deg] [, outside: bool])
 principal = (xy | xz | yz) [(offset)]
 split(by: principal, half: 0|1)
 cut(above: principal) | cut(below: principal)
@@ -120,7 +122,7 @@ part "Intersection cut" {
 
 ## Additive and subtractive turns
 
-`revolve(sketch,axis:y,at:k)` rotates around local x = k. Local Y in an XZ sketch points along world Z. For axis X the offset sets y. Omit `angle` for 360 degrees. About local +Y, a positive quarter-turn carries the positive X radius toward the sketch normal. A negative one takes it the other way. The same rule applies after placement and to cuts. Do not combine an axis with linear depth or direction flags. Use `cut` with an axis to remove a turned tool.
+`revolve(sketch,axis:y,at:k)` rotates around local x = k. Local Y in an XZ sketch points along world Z. For axis X the offset sets y. Omit `angle` for 360 degrees. About local +Y, a positive quarter-turn carries the positive X radius toward the sketch normal. A negative one takes it the other way. The same rule applies after placement and to cuts. Do not combine an axis with linear depth or direction flags. Use `cut` with an axis to remove a turned tool. A two-point axis such as `axis: [[-2,7],[3,7]]` defines a translated line in the sketch plane. This form supports complete turns in either direction and cannot also specify `at:`. Reversing the two points preserves the complete solid.
 
 **`turn.part`**
 

@@ -178,7 +178,7 @@ assembly \"Unit\" {
         summary: "Axisymmetric solid or cut of revolution",
         syntax: "<name> = revolve(<sketch>, axis: x|y|[dx, dy][, at: <len>][, angle: <angle>])",
         example: "partdown 2\npart \"Hub\" {\n  sketch prof on xz {\n    p = move(rect(10, 20), by: [15, 10])\n  }\n  hub = revolve(prof, axis: y)\n}",
-        notes: "Profile must lie on one side of the revolution axis. Omit `angle:` for a full 360 deg turn.",
+        notes: "Profile must lie on one side of the revolution axis. Omit `angle:` for a full 360 deg turn. A translated in-plane line `axis: [[u0,v0],[u1,v1]]` supports full turns only, without a separate `at:`.",
     },
     DocTopic {
         topic: "loft",

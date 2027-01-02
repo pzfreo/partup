@@ -598,6 +598,7 @@ pub enum Axis {
     X,
     Y,
     Vector(Coord),
+    Line([Coord; 2]),
 }
 #[derive(Debug, PartialEq)]
 pub struct SweepDecl {

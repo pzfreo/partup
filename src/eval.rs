@@ -29,6 +29,79 @@ pub fn check_preamble(source: &str) -> Result<()> {
     }
     Ok(())
 }
+// Pick an actual section point as the local reference for a complete
+// revolution. The axis anchor should remain close to the section even
+// when both user-supplied endpoints are many orders of magnitude away.
+fn section_reference(section: &Section) -> Point {
+    match section {
+        Section::InsetEllipse(oval, _)
+        | Section::NotchedRect(_, oval)
+        | Section::RectUnion(_, oval) => oval.center,
+        Section::OrientedEllipses(items) => items.first().map_or([0.; 2], |(oval, _)| oval.center),
+        Section::EllipticRegion { outer, .. } => outer.center,
+        Section::SplinePath(runs) => runs
+            .first()
+            .and_then(|run| run.points.first())
+            .copied()
+            .unwrap_or([0.; 2]),
+        Section::PeriodicSpline(points) => points.first().copied().unwrap_or([0.; 2]),
+        Section::Ellipse { center, .. } => *center,
+        Section::Contours(islands) => match islands
+            .first()
+            .and_then(|island| island.first())
+            .and_then(|outline| outline.first())
+        {
+            Some(crate::ir::Edge::Line(a, _)) => *a,
+            Some(crate::ir::Edge::Arc { center, .. }) => *center,
+            _ => [0.; 2],
+        },
+        _ => [0.; 2],
+    }
+}
+
+fn two_point_revolve_axis(a: Point, b: Point, reference: Point) -> Result<(Point, Point)> {
+    use num_rational::BigRational as Rational;
+    use num_traits::{Signed, ToPrimitive, Zero};
+    let invalid = || Error::model("invalid or unrepresentable two-point revolution axis");
+    let pair = |[x, y]: Point| -> Result<[Rational; 2]> {
+        Ok([
+            Rational::from_float(x).ok_or_else(invalid)?,
+            Rational::from_float(y).ok_or_else(invalid)?,
+        ])
+    };
+    let a = pair(a)?;
+    let b = pair(b)?;
+    let reference = pair(reference)?;
+    let d = [&b[0] - &a[0], &b[1] - &a[1]];
+    let major = usize::from(d[1].abs() > d[0].abs());
+    if d[major].is_zero() {
+        return Err(invalid());
+    }
+    let minor = 1 - major;
+    // Use the exact dyadic input coordinates to project the reference
+    // onto the line. This avoids far-endpoint cancellation and yields
+    // the identical rational point for either endpoint order.
+    let t = (&d[0] * (&reference[0] - &a[0]) + &d[1] * (&reference[1] - &a[1]))
+        / (&d[0] * &d[0] + &d[1] * &d[1]);
+    let origin_exact = [&a[0] + &t * &d[0], &a[1] + &t * &d[1]];
+    let origin = [
+        origin_exact[0].to_f64().ok_or_else(invalid)?,
+        origin_exact[1].to_f64().ok_or_else(invalid)?,
+    ];
+    // Canonical positive dominant component for a complete turn.
+    // Form the exact ratio before converting, so huge endpoint
+    // differences need never be represented as a floating vector.
+    let ratio = (&d[minor] / &d[major]).to_f64().ok_or_else(invalid)?;
+    let norm = 1.0_f64.hypot(ratio);
+    let mut direction = [0.; 2];
+    direction[major] = 1. / norm;
+    direction[minor] = ratio / norm;
+    if origin.into_iter().chain(direction).any(|v| !v.is_finite()) {
+        return Err(invalid());
+    }
+    Ok((origin, direction))
+}
+
 type Formulas<'a> = BTreeMap<String, (&'a [String], &'a Profile, Env)>;
 #[derive(Default)]
 struct Special<'a> {
@@ -4336,6 +4409,14 @@ fn history<'a, 'c>(
                         let (mut origin, mut direction) = match axis {
                             Axis::X => ([0., at], [1., 0.]),
                             Axis::Y => ([at, 0.], [0., 1.]),
+                            Axis::Line([first, second]) => {
+                                if decl.at.is_some() {
+                                    return Err(Error::model("a two-point revolution axis already specifies its origin"));
+                                }
+                                let a = [length(&first[0], env)?, length(&first[1], env)?];
+                                let b = [length(&second[0], env)?, length(&second[1], env)?];
+                                two_point_revolve_axis(a, b, section_reference(section))?
+                            }
                             Axis::Vector(v) => {
                                 let (x, y) = (scalar(&v[0], env)?, scalar(&v[1], env)?);
                                 let n = x.hypot(y);
@@ -4361,6 +4442,9 @@ fn history<'a, 'c>(
                             .map(|e| typed(e, env, ParameterType::Angle))
                             .transpose()?
                             .unwrap_or(360.);
+                        if matches!(axis, Axis::Line(_)) && degrees.abs() != 360. {
+                            return Err(Error::model("two-point revolution axes currently support only complete turns"));
+                        }
                         if degrees == 0. || degrees.abs() > 360. {
                             return Err(Error::model(
                                 "turn must be nonzero and at most 360 degrees",

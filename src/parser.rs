@@ -3391,6 +3391,27 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl> {
                     Axis::X
                 } else if r.take("y") {
                     Axis::Y
+                } else if let Some(line) = r.try_parse(|r| {
+                    r.expect("[")?;
+                    r.skip();
+                    if !r.rest.starts_with('[') {
+                        return Err(r.error("expected two planar axis points"));
+                    }
+                    let first = r.coord()?;
+                    r.expect(",")?;
+                    r.skip();
+                    if !r.rest.starts_with('[') {
+                        return Err(r.error("expected two planar axis points"));
+                    }
+                    let second = r.coord()?;
+                    r.expect("]")?;
+                    r.skip();
+                    if r.rest.starts_with('[') {
+                        return Err(r.error("expected two unindexed planar axis points"));
+                    }
+                    Ok([first, second])
+                }) {
+                    Axis::Line(line)
                 } else {
                     Axis::Vector(r.coord()?)
                 })
