@@ -28,6 +28,7 @@ mod rolling;
 mod scallop;
 pub(crate) mod select;
 mod separated;
+mod sew_grid;
 mod sheet_import;
 mod shell_inset;
 mod skin;
@@ -1421,6 +1422,13 @@ fn sweep_with_body_warnings(
         }
         return Ok(solid);
     }
+    if let Motion::SewGrid {
+        rows,
+        periodic_plot,
+    } = &model.motion
+    {
+        return sew_grid::build(rows, *periodic_plot, &model.feature);
+    }
     if let Motion::CurvedSkin {
         rows,
         thick_front,
@@ -2026,6 +2034,7 @@ fn is_batchable_sweep(f: &SweepFeature, batch_op: Boolean, needed: &BTreeSet<&st
             f.motion,
             Motion::Wrap { .. }
                 | Motion::StepSheet { .. }
+                | Motion::SewGrid { .. }
                 | Motion::CurvedSkin { .. }
                 | Motion::CurvedSurfaceCut { .. }
         ),
@@ -2040,6 +2049,7 @@ fn is_batchable_sweep(f: &SweepFeature, batch_op: Boolean, needed: &BTreeSet<&st
                 | Motion::StepStock(..)
                 | Motion::StepStockScaled { .. }
                 | Motion::StepSheet { .. }
+                | Motion::SewGrid { .. }
                 | Motion::CurvedSkin { .. }
                 | Motion::CurvedSurfaceCut { .. }
                 | Motion::Mesh(_)

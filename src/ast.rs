@@ -461,6 +461,11 @@ pub enum Statement {
     Precision(String, Box<crate::ir::precise::Precision>),
     Sculpt(String, Box<Sculpt>),
     Sew(String, Vec<[Expr; 2]>),
+    SewGrid {
+        name: String,
+        grid: String,
+        cut: bool,
+    },
     Import {
         name: String,
         source: PartRef,

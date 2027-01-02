@@ -35,6 +35,7 @@ struct Special<'a> {
     formulas: Formulas<'a>,
     world: BTreeMap<String, Vec<[f64; 3]>>,
     grids: BTreeMap<String, Vec<Vec<[f64; 3]>>>,
+    periodic_plots: BTreeSet<String>,
 }
 
 fn ensure_binding_available(name: &str, env: &Env, special: &Special<'_>) -> Result<()> {
@@ -195,22 +196,37 @@ fn bind_special<'a>(
         }
         ExprKind::PlotGrid(axes, point) => {
             let [(row, outer), (column, inner)] = axes.as_ref();
-            fn stations(e: &[Expr; 3], env: &Env) -> Result<Vec<Value>> {
+            fn stations(e: &[Expr; 3], env: &Env) -> Result<(Vec<Value>, bool, ParameterType)> {
                 let (a, b, kind) = plot_bounds(&e[0], &e[1], env)?;
                 let n = typed(&e[2], env, ParameterType::Count)? as usize;
                 if !(2..=8192).contains(&n) || a == b {
                     return Err(Error::model("invalid plot grid range"));
                 }
-                (0..n)
-                    .map(|i| parameter(a + (b - a) * i as f64 / (n - 1) as f64, kind))
-                    .collect()
+                let span = b - a;
+                let values = (0..n)
+                    .map(|i| parameter(a + span * i as f64 / (n - 1) as f64, kind))
+                    .collect::<Result<Vec<_>>>()?;
+                // Error-free TwoDiff: span+residual is the exact
+                // represented endpoint difference. A rounded partial
+                // turn must not certify periodic closure.
+                let a_virtual = b - span;
+                let b_virtual = span + a_virtual;
+                let residual = (b - b_virtual) + (a_virtual - a);
+                let full_turn = span.abs() == 360. && residual == 0.;
+                Ok((values, full_turn, kind))
             }
-            let values = stations(outer, env)?;
+            let (values, _, _) = stations(outer, env)?;
             let mut rows: Vec<Vec<[f64; 3]>> = Vec::new();
             let mut scope = env.clone();
+            let mut periodic = true;
+            let mut proof_kind = None;
             for v in &values {
                 scope.insert(row.clone(), *v);
-                let columns = stations(inner, &scope)?;
+                // Reuse the evaluated inner range, preserving the
+                // existing scalar formula expansion budget exactly.
+                let (columns, full_turn, kind) = stations(inner, &scope)?;
+                periodic &= full_turn && proof_kind.is_none_or(|k| k == kind);
+                proof_kind = Some(kind);
                 if columns.len() * values.len() > 16384
                     || rows.first().is_some_and(|r| r.len() != columns.len())
                 {
@@ -223,6 +239,20 @@ fn bind_special<'a>(
                     points.push(xyz(point, &local)?);
                 }
                 rows.push(points);
+            }
+            // A proof is needed only when the evaluated full-turn grid
+            // has a nonexact seam. Evaluate the original grid first, so
+            // its formula budget and errors precede symbolic analysis.
+            // The proof depends on the fixed lexical formula scope and
+            // the inner bound dimension, not the row's scalar value.
+            if periodic
+                && rows.iter().any(|row| row.first() != row.last())
+                && let Some(kind) = proof_kind
+                && point
+                    .iter()
+                    .all(|e| math::repeating_plot_endpoint(e, &scope, column, kind))
+            {
+                special.periodic_plots.insert(name.into());
             }
             special.grids.insert(name.into(), rows);
         }
@@ -2251,6 +2281,33 @@ fn history<'a, 'c>(
                         op: Boolean::Add,
                         support: None,
                     });
+                }
+                Statement::SewGrid { name, grid, cut } => {
+                    if (*cut && first.is_none()) || !names.insert(name.clone()) {
+                        return Err(Error::model("sew requires a unique name and existing stock for cutting"));
+                    }
+                    let rows = special.grids.get(grid).ok_or_else(|| Error::model("unknown sew grid"))?;
+                    let f = SweepFeature {
+                        feature: name.clone(),
+                        sketch: grid.clone(),
+                        profile: grid.clone(),
+                        section: Section::Contours(vec![]),
+                        plane: Plane::Xy,
+                        base: 0.,
+                        height: 0.,
+                        sweep_dir: 0,
+                        motion: Motion::SewGrid {
+                            rows: rows.clone(),
+                            periodic_plot: special.periodic_plots.contains(grid),
+                        },
+                        op: if *cut { Boolean::Cut } else { Boolean::Add },
+                        support: None,
+                    };
+                    if first.is_none() {
+                        first = Some(f);
+                    } else {
+                        following.push(Operation::Sweep(Box::new(f)))
+                    }
                 }
                 Statement::Sew(name, strips) => {
                     if first.is_none()

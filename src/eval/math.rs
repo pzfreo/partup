@@ -853,6 +853,103 @@ pub(super) fn length(e: &Expr, env: &Env) -> Result<f64> {
 }
 // Plot parameters are either ratios or angles. Bare bounds acquire the
 // other bound's context; explicitly incompatible quantities remain errors.
+// Establish an inclusive full-turn seam before treating differing
+// floating trigonometric endpoint coordinates as roundoff. The symbolic
+// classes describe only the endpoint difference: a repeated value, one
+// angular turn, or a ratio that differs by 360. Scalar formulas use the
+// same lexical captured environments as evaluation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Endpoint {
+    Repeats,
+    AngleTurn,
+    RatioTurn,
+    Unknown,
+}
+
+fn endpoint(
+    expr: &Expr,
+    env: &Env,
+    formals: &BTreeMap<String, Endpoint>,
+    depth: usize,
+) -> Endpoint {
+    use Endpoint::*;
+    if depth >= 24 {
+        return Unknown;
+    }
+    let classify = |e| endpoint(e, env, formals, depth);
+    let one_degree = |e: &Expr| matches!(e.kind, ExprKind::Quantity(1., Unit::Degree));
+    match &expr.kind {
+        ExprKind::Number(_) | ExprKind::Quantity(..) => Repeats,
+        ExprKind::Reference(name) => formals.get(name).copied().unwrap_or(Repeats),
+        ExprKind::Index(name, index)
+            if !formals.contains_key(name) && classify(index) == Repeats =>
+        {
+            Repeats
+        }
+        ExprKind::Negate(e) => classify(e),
+        ExprKind::Binary(a, op, b) => {
+            let left = classify(a);
+            let right = classify(b);
+            match (left, op, right) {
+                (Repeats, _, Repeats) => Repeats,
+                (RatioTurn, Op::Multiply, Repeats) if one_degree(b) => AngleTurn,
+                (Repeats, Op::Multiply, RatioTurn) if one_degree(a) => AngleTurn,
+                (AngleTurn, Op::Add | Op::Subtract, Repeats)
+                | (Repeats, Op::Add | Op::Subtract, AngleTurn) => AngleTurn,
+                _ => Unknown,
+            }
+        }
+        ExprKind::Call(name, args) => {
+            let classes: Vec<_> = args.iter().map(classify).collect();
+            if classes.iter().all(|&c| c == Repeats) {
+                Repeats
+            } else if let Some(f) = env.functions.get(name) {
+                if f.params.len() != classes.len() {
+                    return Unknown;
+                }
+                let bindings = f.params.iter().cloned().zip(classes).collect();
+                // Mirror scalar invocation's lexical hiding of an
+                // exact formal name and its member namespace. The
+                // placeholder values are never evaluated by the proof.
+                let mut local = f.captured.clone();
+                for name in &f.params {
+                    local.bind_formal(
+                        name,
+                        Value {
+                            n: 0.,
+                            dim: Some(SCALAR),
+                            pitch: false,
+                            contextual_length: false,
+                            alternate: None,
+                        },
+                    );
+                }
+                endpoint(&f.body, &local, &bindings, depth + 1)
+            } else if matches!(name.as_str(), "sin" | "cos") && classes == [AngleTurn] {
+                Repeats
+            } else {
+                Unknown
+            }
+        }
+        _ => Unknown,
+    }
+}
+
+pub(super) fn repeating_plot_endpoint(
+    expr: &Expr,
+    env: &Env,
+    variable: &str,
+    kind: ParameterType,
+) -> bool {
+    let class = match kind {
+        ParameterType::Angle => Endpoint::AngleTurn,
+        ParameterType::Ratio => Endpoint::RatioTurn,
+        _ => return false,
+    };
+    let formals = BTreeMap::from([(variable.to_owned(), class)]);
+    endpoint(expr, env, &formals, 0) == Endpoint::Repeats
+}
+
 pub(super) fn plot_bounds(a: &Expr, b: &Expr, env: &Env) -> Result<(f64, f64, ParameterType)> {
     let start = eval(a, env)?;
     let end = eval(b, env)?;

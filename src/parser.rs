@@ -1181,7 +1181,7 @@ fn first_operation_gate(r: &mut Reader<'_>) -> Result<()> {
             r.expect("=")?;
             if r.take("precisionSweep") || r.take("readStep") {
                 r.require_experimental()?;
-            } else if !r.take("import") && !r.take("sculpt") && !r.take("skin") {
+            } else if !r.take("import") && !r.take("sculpt") && !r.take("skin") && !r.take("sew") {
                 r.expect("tube")?;
             }
             r.expect("(")?;
@@ -1491,6 +1491,17 @@ fn parse_tracking_declarations(
                             faces,
                             angle,
                             neutral,
+                        });
+                    }
+                    "sew" => {
+                        r.expect("[")?;
+                        let grid = r.ident()?.to_owned();
+                        r.expect("]")?;
+                        r.expect(")")?;
+                        history.push(Statement::SewGrid {
+                            name,
+                            grid,
+                            cut: false,
                         });
                     }
                     "skin" => {
@@ -1824,6 +1835,18 @@ fn parse_tracking_declarations(
                     "cut" if r.take("sew") => {
                         r.expect(":")?;
                         r.expect("[")?;
+                        r.skip();
+                        if !r.rest.starts_with('[') {
+                            let grid = r.ident()?.to_owned();
+                            r.expect("]")?;
+                            r.expect(")")?;
+                            history.push(Statement::SewGrid {
+                                name,
+                                grid,
+                                cut: true,
+                            });
+                            break 'stmt;
+                        }
                         let mut strips = vec![];
                         loop {
                             r.expect("[")?;
