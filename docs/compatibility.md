@@ -1317,3 +1317,7 @@ Cross-fragment named drilling requires a multi-center pattern anchored in its wi
 ### Precomposed accented lettering
 
 In Partdown 2 and 3, the existing explicit-face `text` repertoire includes printable ASCII and the three precomposed uppercase characters Ć, Ń and Ś. The existing bundled bold, sans and serif DejaVu subsets use unchanged cap scaling, advances, polygon tolerance and limits. Detached acute marks are positive ink regions. Unrecognized codepoints, including decomposed combining sequences, retain the unsupported-character diagnostic. The native source directly evidences bold and detached acute marks. The two other bundled faces use their corresponding existing DejaVu outlines as an implementation inference. Exact publisher font outlines and general Unicode shaping remain unresolved. See [pinned evidence](../PROVENANCE.md#precomposed-accented-lettering-2027-01-02).
+
+### Contextual warning feature name
+
+Partdown 2 and 3 accept `warning = extrude(...)` as a normal feature assignment. Quoted `warning "message"` statements retain their metadata and diagnostics, as do procurement-route warnings. The equals token (including intervening whitespace or comments) distinguishes the feature assignment. Native evidence directly establishes the feature in Partdown 3; shared syntax supports the Partdown 2 inference. See [pinned source and publisher STEP](../PROVENANCE.md#contextual-warning-feature-identifier-2027-01-02).

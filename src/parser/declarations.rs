@@ -342,7 +342,7 @@ impl Reader<'_> {
                 let value = self.string()?;
                 self.set(&mut m.designation, value)?
             };
-        } else if self.take("warning") {
+        } else if self.take_declaration("warning") {
             let value = self.string()?;
             m.warnings.push(value);
             warning_spans.push(stmt_start);
