@@ -330,6 +330,50 @@ fn product(x: Value, y: Value, divide: bool) -> Result<Value> {
         dim,
     })
 }
+// A bare radius may multiply a typed length in a squared-length sum inside
+// sqrt. Restrict this alternative to a direct literal or untyped binding;
+// ordinary multiplication, and roots of individual lengths, are unchanged.
+fn squared_length_term(expr: &Expr, env: &Env) -> Result<Value> {
+    let ExprKind::Binary(left, Op::Multiply, right) = &expr.kind else {
+        return eval(expr, env);
+    };
+    let (x, y) = (eval(left, env)?, eval(right, env)?);
+    let contextual = |term: &Expr, value: Value| {
+        value.dim.is_none() && matches!(term.kind, ExprKind::Number(_) | ExprKind::Reference(_))
+    };
+    let mut value = product(x, y, false).map_err(|err| err.with_byte(expr.span.start))?;
+    if value.alternate.is_none()
+        && ((x.dim == Some(LENGTH) && contextual(right, y))
+            || (y.dim == Some(LENGTH) && contextual(left, x)))
+    {
+        value.alternate = Some(AREA);
+    }
+    if !value.n.is_finite() {
+        return Err(Error::model("non-finite result").with_byte(expr.span.start));
+    }
+    Ok(value)
+}
+
+fn sqrt_argument(expr: &Expr, env: &Env) -> Result<Value> {
+    let ExprKind::Binary(left, op @ (Op::Add | Op::Subtract), right) = &expr.kind else {
+        return eval(expr, env);
+    };
+    let (x, y) = (
+        squared_length_term(left, env)?,
+        squared_length_term(right, env)?,
+    );
+    let value = Value {
+        n: if *op == Op::Add { x.n + y.n } else { x.n - y.n },
+        dim: compatible(x, y).map_err(|err| err.with_byte(expr.span.start))?,
+        alternate: None,
+        pitch: false,
+    };
+    if !value.n.is_finite() {
+        return Err(Error::model("non-finite result").with_byte(expr.span.start));
+    }
+    Ok(value)
+}
+
 fn reserve_call(calls: &std::sync::atomic::AtomicUsize) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
     let mut current = calls.load(Relaxed);
@@ -400,7 +444,7 @@ pub(super) fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value> {
             })
         }
         ("sqrt", [a]) => {
-            let v = eval(a, env)?;
+            let v = sqrt_argument(a, env)?;
             if v.n < 0. || v.dim.is_some_and(|d| d.iter().any(|p| p % 2 != 0)) {
                 return Err(Error::model("invalid square root"));
             }
