@@ -717,6 +717,11 @@ pub struct FrameDecl {
     pub definition: Placement,
 }
 #[derive(Debug, PartialEq)]
+pub enum FacePlacementPoints {
+    Coordinates(Vec<Expr>),
+    Collection(Box<Transform>),
+}
+#[derive(Debug, PartialEq)]
 pub enum Placement {
     Track(String),
     Spin {
@@ -734,7 +739,7 @@ pub enum Placement {
         x: Option<Box<[Expr; 3]>>,
         support: FaceRef,
         near: Option<Box<[Expr; 3]>>,
-        at: Vec<Expr>,
+        at: FacePlacementPoints,
     },
     AxisUnion {
         holes: Vec<String>,

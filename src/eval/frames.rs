@@ -318,6 +318,58 @@ fn drill_axis_frames(p: &DrillPattern, offset: f64, sign: f64) -> impl Iterator<
     })
 }
 
+fn project_face_pair(mut f: Frame, a: f64, b: f64) -> Result<Frame> {
+    let k =
+        f.z.iter()
+            .position(|v| v.abs() > 1. - 1e-8)
+            .ok_or_else(|| Error::model("oblique frame needs explicit placement"))?;
+    let plane = [Plane::Yz, Plane::Xz, Plane::Xy][k];
+    let lower = plane.local(f.z)[2] < 0.;
+    let (a, b) = if lower {
+        if k == 2 { (a, -b) } else { (-a, b) }
+    } else {
+        (a, b)
+    };
+    f.origin = match k {
+        0 => [f.origin[0], a, b],
+        1 => [a, f.origin[1], b],
+        _ => [a, b, f.origin[2]],
+    };
+    Ok(f)
+}
+
+// A small angular error can still be significant across a long placement span.
+fn project_collection_pair(f: &Frame, a: f64, b: f64) -> Result<Frame> {
+    let projected = project_face_pair(f.clone(), a, b)?;
+    let distance: f64 = projected
+        .origin
+        .iter()
+        .zip(f.origin)
+        .zip(f.z)
+        .map(|((p, o), n)| (p - o) * n)
+        .sum();
+    if !distance.is_finite() || distance.abs() > springrep::tol::LINEAR {
+        return Err(Error::model("oblique frame needs explicit placement"));
+    }
+    Ok(projected)
+}
+
+fn frame_x(f: &mut Frame, x: Option<&[Expr; 3]>, env: &Env) -> Result<()> {
+    if let Some(dir) = x {
+        let dir = unit([
+            scalar(&dir[0], env)?,
+            scalar(&dir[1], env)?,
+            scalar(&dir[2], env)?,
+        ])?;
+        let dot: f64 = dir.iter().zip(f.z).map(|(a, b)| a * b).sum();
+        if dot.abs() > 1. - 1e-12 {
+            return Err(Error::model("parallel frame directions"));
+        }
+        f.x = unit(std::array::from_fn(|i| dir[i] - dot * f.z[i]))?;
+    }
+    Ok(())
+}
+
 type Frames = (BTreeMap<String, Frame>, BTreeMap<String, Vec<Frame>>);
 pub(super) fn frames(
     part: &Part,
@@ -473,7 +525,17 @@ pub(super) fn frames(
                     at,
                     x,
                 } => {
-                    let mut f = if let Some(pt) = near {
+                    let mut f = if support.role == "counterbore_floor"
+                        && matches!(at, FacePlacementPoints::Collection(_))
+                        && near.is_none()
+                    {
+                        let drill = model.following.iter().find_map(|op| match op {
+                            Operation::Drill(p) if p.name == support.feature => Some(p),
+                            _ => None,
+                        }).ok_or_else(|| Error::model("unknown counterbore pattern"))?;
+                        let floors = counterbore_frames(drill, None, solid)?;
+                        floors.into_iter().next().ok_or_else(|| Error::model("missing counterbore floor"))?
+                    } else if let Some(pt) = near {
                         let point = xyz(pt, env)?;
                         let resolved_role = if support.role == "near" {
                             None
@@ -541,6 +603,39 @@ pub(super) fn frames(
                             cap(support)?
                         }
                     };
+                    let at = match at {
+                        FacePlacementPoints::Coordinates(at) => at,
+                        FacePlacementPoints::Collection(pattern) => {
+                            // Test the transverse components directly: a dot product near one
+                            // can conceal a tilt that changes the heights of distinct points.
+                            let cardinal = (0..3).any(|k| {
+                                f.z[(k + 1) % 3].hypot(f.z[(k + 2) % 3])
+                                    <= springrep::tol::ANGULAR
+                            });
+                            if !cardinal {
+                                return Err(Error::model("oblique frame needs explicit placement"));
+                            }
+                            if let Transform::Named(name) = pattern.as_ref()
+                                && env.contains_key(&format!("{name}.$0"))
+                            {
+                                if support.role == "counterbore_floor" {
+                                    return Err(Error::model("expected counterbore floor point collection"));
+                                }
+                                let pair = Transform::NamedPairs(vec![PlacementPair::Named(name.clone(), frame_span.unwrap_or(0))]);
+                                let points = planar::centers(&pair, env)?;
+                                let [a, b] = points[0];
+                                f = project_collection_pair(&f, a, b)?;
+                                frame_x(&mut f, x.as_deref(), env)?;
+                                out.insert(decl.name.clone(), f);
+                                return Ok(());
+                            }
+                            let points = planar::centers(pattern, env)?;
+                            frame_x(&mut f, x.as_deref(), env)?;
+                            let group = points.into_iter().map(|[a, b]| project_collection_pair(&f, a, b)).collect::<Result<Vec<_>>>()?;
+                            sets.insert(decl.name.clone(), group);
+                            return Ok(());
+                        }
+                    };
                     if !(2..=3).contains(&at.len()) {
                         return Err(Error::model("expected 2 or 3 coordinates"));
                     }
@@ -564,34 +659,9 @@ pub(super) fn frames(
                             f.origin = std::array::from_fn(|i| point[i] - dist * f.z[i]);
                         }
                     } else {
-                        let k = cardinal.ok_or_else(|| {
-                            Error::model("oblique frame needs explicit placement")
-                        })?;
-                        let plane = [Plane::Yz, Plane::Xz, Plane::Xy][k];
-                        let lower = plane.local(f.z)[2] < 0.;
-                        let (a, b) = if lower {
-                            if k == 2 { (a, -b) } else { (-a, b) }
-                        } else {
-                            (a, b)
-                        };
-                        f.origin = match k {
-                            0 => [f.origin[0], a, b],
-                            1 => [a, f.origin[1], b],
-                            _ => [a, b, f.origin[2]],
-                        };
+                        f = project_face_pair(f, a, b)?;
                     }
-                    if let Some(dir) = x {
-                        let dir = unit([
-                            scalar(&dir[0], env)?,
-                            scalar(&dir[1], env)?,
-                            scalar(&dir[2], env)?,
-                        ])?;
-                        let dot: f64 = dir.iter().zip(f.z).map(|(a, b)| a * b).sum();
-                        if dot.abs() > 1. - 1e-12 {
-                            return Err(Error::model("parallel frame directions"));
-                        }
-                        f.x = unit(std::array::from_fn(|i| dir[i] - dot * f.z[i]))?;
-                    }
+                    frame_x(&mut f, x.as_deref(), env)?;
                     f
                 }
                 Placement::AxisUnion { holes, support } => {

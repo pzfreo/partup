@@ -692,10 +692,46 @@ impl Reader<'_> {
                         .error_at(start, "unsupported face frame array")
                         .with_unsupported_body());
                 }
+                self.skip();
+                let at = if self.rest.starts_with('[') {
+                    if let Some(points) = self.try_parse(|r| {
+                        r.expect("[")?;
+                        let mut points = Vec::new();
+                        loop {
+                            r.skip();
+                            if !r.rest.starts_with('[') {
+                                return Err(r.error("expected planar point collection"));
+                            }
+                            points.push(r.coord()?);
+                            if !r.take(",") {
+                                break;
+                            }
+                        }
+                        r.expect("]")?;
+                        r.skip();
+                        if !r.rest.starts_with([',', ')']) {
+                            return Err(r.error("expected end of point collection"));
+                        }
+                        Ok(points)
+                    }) {
+                        FacePlacementPoints::Collection(Box::new(Transform::Repeat(points)))
+                    } else {
+                        FacePlacementPoints::Coordinates(self.vector()?)
+                    }
+                } else {
+                    let pattern = self.placements()?;
+                    if !matches!(
+                        pattern,
+                        Transform::Named(_) | Transform::Row(..) | Transform::Grid(..)
+                    ) {
+                        return Err(self.error_at(start, "expected planar point collection"));
+                    }
+                    FacePlacementPoints::Collection(Box::new(pattern))
+                };
                 Placement::Face {
                     support,
                     near,
-                    at: self.vector()?,
+                    at,
                     x: if self.take(",") {
                         self.expect("x")?;
                         self.expect(":")?;
