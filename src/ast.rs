@@ -171,6 +171,12 @@ pub struct Sketch {
     pub support: Support,
     pub offset: Option<Expr>,
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TextAlign {
+    Left,
+    Center,
+    Right,
+}
 #[derive(Debug, PartialEq)]
 pub enum Profile {
     Outline,
@@ -180,6 +186,7 @@ pub enum Profile {
         height: Expr,
         font: String,
         at: Coord,
+        align: TextAlign,
     },
     Plot {
         var: String,

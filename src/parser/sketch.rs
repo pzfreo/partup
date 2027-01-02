@@ -506,13 +506,26 @@ impl Reader<'_> {
                 let font = self.ident()?.to_owned();
                 self.arg("at")?;
                 let at = self.coord()?;
-                self.arg("align")?;
-                self.expect("center")?;
+                let align = if self.take(",") {
+                    self.expect("align")?;
+                    self.expect(":")?;
+                    self.skip();
+                    let value_start = self.offset();
+                    match self.ident()? {
+                        "left" => TextAlign::Left,
+                        "center" => TextAlign::Center,
+                        "right" => TextAlign::Right,
+                        _ => return Err(self.error_at(value_start, "invalid text alignment")),
+                    }
+                } else {
+                    TextAlign::Left
+                };
                 Profile::Text {
                     value,
                     height,
                     font,
                     at,
+                    align,
                 }
             }
             "gear" => {
