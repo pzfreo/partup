@@ -23,6 +23,9 @@ pub(crate) struct Value {
     // Keep the ordinary scaling interpretation until a use requires the other.
     alternate: Option<Dimension>,
     pitch: bool,
+    // A scalar quotient can denote length at a direct length consumer.
+    // Do not propagate this context through ordinary products.
+    contextual_length: bool,
 }
 pub(crate) type Overrides = BTreeMap<String, Value>;
 
@@ -36,6 +39,7 @@ pub(crate) fn numeric_overrides(raw: &BTreeMap<String, f64>) -> Overrides {
                 Value {
                     n,
                     pitch: false,
+                    contextual_length: false,
                     alternate: None,
                     dim: None,
                 },
@@ -48,7 +52,10 @@ impl Value {
     /// Deterministic key representation with `-0.0` normalized to `+0.0`.
     pub(crate) fn canonical_key(self) -> String {
         let n = if self.n == 0.0 { 0.0 } else { self.n };
-        format!("{n:?}|{:?}|{:?}|{}", self.dim, self.alternate, self.pitch)
+        format!(
+            "{n:?}|{:?}|{:?}|{}|{}",
+            self.dim, self.alternate, self.pitch, self.contextual_length
+        )
     }
 
     pub(super) fn angular_speed_deg_per_s(self) -> Option<f64> {
@@ -61,7 +68,9 @@ impl Value {
 
     pub(crate) fn for_kind(self, kind: ParameterType) -> Result<f64> {
         let expected = parameter(self.n, kind)?;
-        if kind == ParameterType::Count && self.pitch {
+        if (kind == ParameterType::Count && self.pitch)
+            || (kind == ParameterType::Length && self.contextual_length)
+        {
             return Ok(self.n);
         }
         if self.dim.is_some() && self.dim != expected.dim && self.alternate != expected.dim {
@@ -249,6 +258,11 @@ fn compatible(x: Value, y: Value) -> Result<Option<Dimension>> {
         if y.alternate == x.dim {
             return Ok(x.dim);
         }
+        if (x.contextual_length && y.dim == Some(LENGTH))
+            || (y.contextual_length && x.dim == Some(LENGTH))
+        {
+            return Ok(Some(LENGTH));
+        }
         return Err(Error::model("incompatible dimensions"));
     }
     Ok(x.dim.or(y.dim))
@@ -261,6 +275,7 @@ pub(super) fn merge_selection_dimension(
     value.dim = compatible(*value, other).map_err(|err| err.with_byte(byte))?;
     value.alternate = None;
     value.pitch = false;
+    value.contextual_length = false;
     Ok(())
 }
 pub(super) fn selected_point_component(
@@ -325,6 +340,7 @@ fn product(x: Value, y: Value, divide: bool) -> Result<Value> {
         // A pitch is contextual at count bindings and floor. Propagating this
         // alternative into products would turn width*(width/2) into a length.
         pitch: divide && x.dim == Some(LENGTH) && y.dim.is_none(),
+        contextual_length: false,
         alternate,
         n: if divide { x.n / y.n } else { x.n * y.n },
         dim,
@@ -367,11 +383,40 @@ fn sqrt_argument(expr: &Expr, env: &Env) -> Result<Value> {
         dim: compatible(x, y).map_err(|err| err.with_byte(expr.span.start))?,
         alternate: None,
         pitch: false,
+        contextual_length: false,
     };
     if !value.n.is_finite() {
         return Err(Error::model("non-finite result").with_byte(expr.span.start));
     }
     Ok(value)
+}
+
+// In a product divided by a sum or difference of the same two bindings,
+// a bare operand takes the typed length's unit in the denominator. The
+// corresponding numerator can consistently use that unit as well.
+fn matching_length_quotient(numerator: &Expr, denominator: &Expr, env: &Env) -> bool {
+    let ExprKind::Binary(a, Op::Multiply, b) = &numerator.kind else {
+        return false;
+    };
+    let ExprKind::Binary(c, Op::Add | Op::Subtract, d) = &denominator.kind else {
+        return false;
+    };
+    let [
+        ExprKind::Reference(a),
+        ExprKind::Reference(b),
+        ExprKind::Reference(c),
+        ExprKind::Reference(d),
+    ] = [&a.kind, &b.kind, &c.kind, &d.kind]
+    else {
+        return false;
+    };
+    if !((a == c && b == d) || (a == d && b == c)) {
+        return false;
+    }
+    matches!(
+        (env.get(a).map(|v| v.dim), env.get(b).map(|v| v.dim)),
+        (Some(Some(LENGTH)), Some(None)) | (Some(None), Some(Some(LENGTH)))
+    )
 }
 
 fn reserve_call(calls: &std::sync::atomic::AtomicUsize) -> bool {
@@ -412,6 +457,7 @@ pub(super) fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value> {
             Ok(Value {
                 n,
                 pitch: false,
+                contextual_length: false,
                 alternate: None,
                 dim: Some(SCALAR),
             })
@@ -425,6 +471,7 @@ pub(super) fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value> {
             Ok(Value {
                 n: y.n.atan2(x.n).to_degrees(),
                 pitch: false,
+                contextual_length: false,
                 alternate: None,
                 dim: Some(ANGLE),
             })
@@ -439,6 +486,7 @@ pub(super) fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value> {
             Ok(Value {
                 n: r.to_degrees(),
                 pitch: false,
+                contextual_length: false,
                 alternate: None,
                 dim: Some(ANGLE),
             })
@@ -451,6 +499,7 @@ pub(super) fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value> {
             Ok(Value {
                 n: v.n.sqrt(),
                 pitch: false,
+                contextual_length: false,
                 alternate: None,
                 dim: v.dim.map(|d| d.map(|p| p / 2)),
             })
@@ -467,6 +516,7 @@ pub(super) fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value> {
                 n: v.n.round(),
                 dim: v.dim.map(|_| SCALAR),
                 pitch: false,
+                contextual_length: false,
                 alternate: None,
             })
         }
@@ -488,6 +538,7 @@ pub(super) fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value> {
                 },
                 dim: v.dim.map(|_| SCALAR),
                 pitch: false,
+                contextual_length: false,
                 alternate: None,
             })
         }
@@ -513,6 +564,7 @@ pub(super) fn call(name: &str, args: &[Expr], env: &Env) -> Result<Value> {
                         acc.n.max(y.n)
                     },
                     pitch: false,
+                    contextual_length: false,
                     alternate,
                     dim,
                 };
@@ -530,6 +582,7 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value> {
         ExprKind::Number(n) => Value {
             n: *n,
             pitch: false,
+            contextual_length: false,
             alternate: None,
             dim: None,
         },
@@ -568,6 +621,7 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value> {
             Value {
                 n,
                 pitch: false,
+                contextual_length: false,
                 alternate: None,
                 dim: Some(d),
             }
@@ -605,6 +659,7 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value> {
                     compatible(selected, value).map_err(|s| s.with_byte(e.span.start))?;
                 selected.alternate = None;
                 selected.pitch = false;
+                selected.contextual_length = false;
             }
             selected
         }
@@ -688,6 +743,7 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value> {
                             compatible(value, *item).map_err(|s| s.with_byte(e.span.start))?;
                         value.alternate = None;
                         value.pitch = false;
+                        value.contextual_length = false;
                     }
                     j += 1;
                 }
@@ -701,6 +757,7 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value> {
         ExprKind::Reference(id) if id == "pi" && !env.contains_key(id) => Value {
             n: std::f64::consts::PI,
             pitch: false,
+            contextual_length: false,
             alternate: None,
             dim: None,
         },
@@ -718,11 +775,21 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value> {
                 Op::Add | Op::Subtract => Value {
                     n: if *op == Op::Add { x.n + y.n } else { x.n - y.n },
                     pitch: false,
+                    contextual_length: false,
                     alternate: None,
                     dim: compatible(x, y).map_err(|s| s.with_byte(e.span.start))?,
                 },
                 Op::Multiply | Op::Divide => {
-                    product(x, y, *op == Op::Divide).map_err(|s| s.with_byte(e.span.start))?
+                    let divide = *op == Op::Divide;
+                    let mut value = product(x, y, divide).map_err(|s| s.with_byte(e.span.start))?;
+                    if divide
+                        && value.dim == Some(SCALAR)
+                        && value.alternate.is_none()
+                        && matching_length_quotient(a, b, env)
+                    {
+                        value.contextual_length = true;
+                    }
+                    value
                 }
             }
         }
@@ -750,6 +817,7 @@ pub(super) fn parameter(n: f64, kind: ParameterType) -> Result<Value> {
     Ok(Value {
         n,
         pitch: false,
+        contextual_length: false,
         alternate: None,
         dim: Some(d),
     })
