@@ -549,6 +549,10 @@ pub enum Operation {
         at: f64,
         positive: bool,
     },
+    FrameCut {
+        name: String,
+        frame: Frame,
+    },
     DirectEdit {
         name: String,
         action: String,
@@ -646,6 +650,7 @@ impl Operation {
             | Self::ChamferAlong { name, .. }
             | Self::SewCut { name, .. }
             | Self::Split { name, .. }
+            | Self::FrameCut { name, .. }
             | Self::CutTool { name, .. }
             | Self::Combine { name, .. } => name,
         }

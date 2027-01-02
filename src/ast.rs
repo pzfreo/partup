@@ -441,6 +441,7 @@ pub enum Statement {
         scale: Option<ImportScale>,
     },
     Split(String, crate::ir::Plane, Option<Expr>, Expr),
+    FrameCut(String, String),
     #[cfg(feature = "experimental")]
     DirectEdit {
         name: String,

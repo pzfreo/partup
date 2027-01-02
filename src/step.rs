@@ -4193,6 +4193,31 @@ pub(crate) fn build_located_with_cache_opt(
                 }
                 result
             }
+            Operation::FrameCut { name, frame } => {
+                let bb = hull_bbox(&solid);
+                let size = (bb.max - bb.min).norm() + 1.;
+                let center = (bb.min + bb.max) * 0.5;
+                let normal = vector(frame.z);
+                let signed = normal.dot(center - vector(frame.origin));
+                let plane_center = center - normal * signed;
+                let h = size + signed.abs();
+                let tool_frame = Frame::new(
+                    plane_center - normal * h,
+                    normal,
+                    vector(frame.x),
+                )?;
+                let tool = extrude(
+                    &Profile::rect(Vec2::ZERO, size * 2., size * 2.),
+                    &tool_frame,
+                    h,
+                    name,
+                )?;
+                let result = combine(&solid, &tool, Boolean::Intersect)?;
+                if needed.contains(name.as_str()) {
+                    named.insert(name.clone(), result.clone());
+                }
+                result
+            }
             #[cfg(not(feature = "experimental"))]
             Operation::DirectEdit { .. } | Operation::PointFinish { .. } => {
                 return Err(Error::feature_disabled(crate::EXPERIMENTAL_DISABLED).into());

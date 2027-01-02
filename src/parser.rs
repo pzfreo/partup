@@ -1716,6 +1716,15 @@ fn parse_tracking_declarations(
                             "xy" => crate::ir::Plane::Xy,
                             "yz" => crate::ir::Plane::Yz,
                             "xz" => crate::ir::Plane::Xz,
+                            frame
+                                if op == "cut"
+                                    && how == "above"
+                                    && frames.iter().any(|f| f.name == frame) =>
+                            {
+                                r.expect(")")?;
+                                history.push(Statement::FrameCut(name, frame.to_owned()));
+                                break 'stmt;
+                            }
                             _ => {
                                 return Err(r
                                     .error("expected principal plane")

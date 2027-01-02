@@ -2650,6 +2650,15 @@ fn history<'a, 'c>(
                         fillet: *fillet,
                     });
                 }
+                Statement::FrameCut(name, frame_name) => {
+                    if first.is_none() || !names.insert(name.clone()) {
+                        return Err(Error::model("expected frame cut with solid stock"));
+                    }
+                    let def = part.frames.iter().find(|f| f.name == *frame_name)
+                        .ok_or_else(|| Error::model(format!("unknown cut frame {frame_name}")))?;
+                    let frame = explicit_frame(&def.definition, env)?;
+                    following.push(Operation::FrameCut { name: name.clone(), frame });
+                }
                 Statement::Split(name, plane, offset, half) => {
                     let side = scalar(half, env)?;
                     if first.is_none() || !names.insert(name.clone()) || !(side == 0. || side == 1.)
