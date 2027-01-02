@@ -419,6 +419,34 @@ impl<'a> SupportCache<'a> {
             .cloned()
             .ok_or_else(|| Error::model(format!("expected planar face {key}")))
     }
+    /// Resolve the actual historical face identity of a physical sketch
+    /// witness while retaining the independently selected planar frame.
+    pub(crate) fn witnessed_sketch_plane(
+        &mut self,
+        first: &SweepFeature,
+        following: &[Operation],
+        feature: &str,
+        point: [f64; 3],
+    ) -> crate::Result<(String, crate::ir::Frame)> {
+        let (solid, topology) = self.ensure_with_topology(first, following)?;
+        let frame = witnessed_face_plane(solid, feature, None, point)?;
+        let (face, _) = measure::face_at(solid, vector(point))
+            .ok_or_else(|| Error::model("expected a unique planar sketch support"))?;
+        let keys: Vec<_> = solid
+            .face(face)
+            .names
+            .iter()
+            .filter(|name| name.feature == feature)
+            .map(|name| format!("{feature}.{}", name.face))
+            .filter(|key| topology.faces.contains_key(key))
+            .collect();
+        let [key] = keys.as_slice() else {
+            return Err(Error::model(
+                "expected a unique planar sketch support identity",
+            ));
+        };
+        Ok((key.clone(), frame))
+    }
 }
 
 fn face_matches_role(

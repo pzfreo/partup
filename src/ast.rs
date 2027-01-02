@@ -170,6 +170,13 @@ pub struct Sketch {
     pub profiles: Vec<(String, Profile)>,
     pub support: Support,
     pub offset: Option<Expr>,
+    pub support_witness: Option<Box<[Expr; 3]>>,
+    pub anchor: Option<SketchAnchor>,
+}
+#[derive(Debug, PartialEq)]
+pub enum SketchAnchor {
+    World(Box<[Expr; 3]>),
+    Planar(Coord),
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TextAlign {

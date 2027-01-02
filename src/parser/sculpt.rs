@@ -57,6 +57,8 @@ impl Reader<'_> {
             profiles: vec![(name.to_owned(), shape)],
             support: Support::Plane(plane),
             offset: None,
+            support_witness: None,
+            anchor: None,
         };
         Ok(Slab {
             outline,
