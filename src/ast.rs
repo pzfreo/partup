@@ -713,6 +713,10 @@ pub enum Placement {
         near: Option<Box<[Expr; 3]>>,
         at: Vec<Expr>,
     },
+    AxisUnion {
+        holes: Vec<String>,
+        support: FaceRef,
+    },
     Axis {
         hole: String,
         support: FaceRef,

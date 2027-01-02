@@ -1243,3 +1243,7 @@ The existing `sweep` and `cut` helical forms accept an inline `about:place(origi
 ### Indexed color-near points
 
 Partdown 2 and 3 accept `color feature.near([first, second, third][index])` when the alternatives each resolve to exactly three world-coordinate scalar components. Explicit triple alternatives are also accepted. The index is the existing zero-based count expression, and each coordinate uses the existing length context. All alternatives must have the right arity and compatible dimensions. The evaluated point reaches the existing color-specific face resolver as an ordinary witness, and declarations retain their existing paint order. See [publisher evidence](../PROVENANCE.md#indexed-world-coordinate-color-witnesses-2027-01-02).
+
+### Combined drilling axis frame sets
+
+Partdown 2 and 3 accept `frame seats = axis(first + second, at: stock.bottom)` for distinct named drilling patterns sharing the same surviving direct planar entry cap. The resulting set concatenates each operand's existing axis frames in source order, preserving its internal center order and orientation. Explicit placed or witnessed supports, indexed counterbore selectors, different entry caps, missing patterns and duplicate operands remain diagnosed in this form. See [pinned source and native assembly evidence](../PROVENANCE.md#ordered-combined-drilling-axis-frame-sets-2027-01-02).

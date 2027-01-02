@@ -569,7 +569,14 @@ impl Reader<'_> {
             }
         } else if self.take("axis") {
             self.expect("(")?;
-            let hole = self.ident()?.into();
+            let mut holes = vec![self.ident()?.to_owned()];
+            while self.take("+") {
+                let name = self.ident()?.to_owned();
+                if holes.contains(&name) {
+                    return Err(self.error("duplicate hole in combined axis"));
+                }
+                holes.push(name);
+            }
             for token in [",", "at", ":"] {
                 self.expect(token)?;
             }
@@ -607,11 +614,22 @@ impl Reader<'_> {
             } else {
                 None
             };
-            Placement::Axis {
-                hole,
-                support: FaceRef { feature, role },
-                counterbore_index,
-                near,
+            let support = FaceRef { feature, role };
+            if holes.len() == 1 {
+                Placement::Axis {
+                    hole: holes.pop().unwrap(),
+                    support,
+                    counterbore_index,
+                    near,
+                }
+            } else {
+                if counterbore_index.is_some()
+                    || near.is_some()
+                    || !matches!(support.role.as_str(), "top" | "bottom" | "start" | "end")
+                {
+                    return Err(self.error("combined axis requires a common direct planar cap"));
+                }
+                Placement::AxisUnion { holes, support }
             }
         } else {
             self.expect("place")?;
