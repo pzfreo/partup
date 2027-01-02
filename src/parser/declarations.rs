@@ -283,7 +283,7 @@ impl Reader<'_> {
                             key.push_str(".sides");
                             color_side_spans
                                 .insert((m.targeted_colors.len(), targets.len()), target_start);
-                        } else if role == "side" && self.take("(") {
+                        } else if matches!(role, "side" | "wall") && self.take("(") {
                             let first = self.ident()?;
                             key.push('(');
                             key.push_str(first);
@@ -312,7 +312,11 @@ impl Reader<'_> {
                             self.rest = rest;
                             self.expect("]")?;
                             self.expect(")")?;
-                            key.push_str(&format!("[{index}])"));
+                            if role == "wall" {
+                                key.push_str(&format!("[{literal}])"));
+                            } else {
+                                key.push_str(&format!("[{index}])"));
+                            }
                             color_side_spans
                                 .insert((m.targeted_colors.len(), targets.len()), target_start);
                         } else if role == "near" && self.take("(") {

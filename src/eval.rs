@@ -4304,7 +4304,10 @@ fn history<'a, 'c>(
                     .with_byte_opt(part.color_side_spans.get(&(decl_idx, target_idx)).copied()));
                 }
             }
-            if let Some((_, selector)) = key.split_once(".side(") {
+            if let Some((_, selector)) = key
+                .split_once(".side(")
+                .or_else(|| key.split_once(".wall("))
+            {
                 let query = selector
                     .trim_end_matches(')')
                     .replace('[', ".")
@@ -4836,6 +4839,7 @@ fn resolve(
         .collect();
     for (suffix, description) in [
         (".side(", "indexed side colors"),
+        (".wall(", "indexed wall colors"),
         (".sides", "mirror descendant side colors"),
     ] {
         if let Some((_, &byte)) =
