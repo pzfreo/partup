@@ -269,6 +269,145 @@ fn convex_inset(lp: &Loop, distance: f64) -> Option<Region> {
     plain_loop(&points).ok()
 }
 
+// For a convex tangent arc of radius r<=distance, its inward-shifted
+// supporting inequalities are redundant given the two adjacent shifted
+// line supports. Replace only this arc by the original tangent
+// intersection before applying the existing exact offset construction.
+fn convex_round_inset(lp: &Loop, distance: f64) -> Option<Region> {
+    use springrep::tol::{ANGULAR, LINEAR};
+    let n = lp.segs.len();
+    if !(3..=8192).contains(&n) || !distance.is_finite() || distance <= 0. {
+        return None;
+    }
+    let mut corners = Vec::new();
+    for (i, seg) in lp.segs.iter().enumerate() {
+        let g = &seg.geom;
+        let prev = &lp.segs[(i + n - 1) % n].geom;
+        let next = &lp.segs[(i + 1) % n].geom;
+        match *g {
+            Geom::Line { .. } => {
+                if matches!(next, Geom::Line { .. }) && g.tangent(1.).cross(next.tangent(0.)) < 0. {
+                    return None;
+                }
+            }
+            Geom::Arc { r, sweep, .. } => {
+                if !(0. < sweep && sweep < PI)
+                    || !matches!((prev, next), (Geom::Line { .. }, Geom::Line { .. }))
+                {
+                    return None;
+                }
+                let u = prev.tangent(1.);
+                let v = next.tangent(0.);
+                if u.dist(g.tangent(0.)) > ANGULAR || v.dist(g.tangent(1.)) > ANGULAR {
+                    return None;
+                }
+                if r <= distance {
+                    let det = u.cross(v);
+                    if det <= ANGULAR {
+                        return None;
+                    }
+                    let corner = g.start() + u * ((g.end() - g.start()).cross(v) / det);
+                    if (corner - prev.start()).dot(u) <= LINEAR
+                        || (next.end() - corner).dot(v) <= LINEAR
+                    {
+                        return None;
+                    }
+                    corners.push((i, corner));
+                }
+            }
+        }
+    }
+    if corners.is_empty() {
+        return None;
+    }
+    let mut segs: Vec<_> = lp.segs.iter().cloned().map(Some).collect();
+    for (i, corner) in corners {
+        let before = segs[(i + n - 1) % n].as_mut()?;
+        let Geom::Line { b, .. } = &mut before.geom else {
+            return None;
+        };
+        *b = corner;
+        let after = segs[(i + 1) % n].as_mut()?;
+        let Geom::Line { a, .. } = &mut after.geom else {
+            return None;
+        };
+        *a = corner;
+        segs[i] = None;
+    }
+    let sharp = Region {
+        loops: vec![Loop {
+            segs: segs.into_iter().flatten().collect(),
+        }],
+    };
+    let boundary = &sharp.loops[0].segs;
+    if boundary
+        .iter()
+        .any(|s| !s.geom.len().is_finite() || s.geom.len() <= LINEAR)
+    {
+        return None;
+    }
+    sharp.check_simple().ok()?;
+    let inset = sharp.offset(-distance).ok()?;
+    let result = &inset.loops[0].segs;
+    // Keep the established local adjacency, with no novel support
+    // changes. The underlying offset checks orientation and simplicity.
+    if result.len() != boundary.len() {
+        return None;
+    }
+    for (source, target) in boundary.iter().zip(result) {
+        match (&source.geom, &target.geom) {
+            (Geom::Line { a, .. }, Geom::Line { a: b, .. }) => {
+                let tangent = source.geom.tangent(0.);
+                if tangent.dist(target.geom.tangent(0.)) > ANGULAR
+                    || (tangent.cross(*b - *a) - distance).abs() > LINEAR
+                {
+                    return None;
+                }
+            }
+            (Geom::Arc { c, r, a0, sweep }, Geom::Arc { c: d, r: q, .. }) => {
+                if c.dist(*d) > LINEAR || (r - distance - q).abs() > LINEAR {
+                    return None;
+                }
+                let expected = Geom::Arc {
+                    c: *c,
+                    r: r - distance,
+                    a0: *a0,
+                    sweep: *sweep,
+                };
+                if target.geom.start().dist(expected.start()) > LINEAR
+                    || target.geom.end().dist(expected.end()) > LINEAR
+                {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    // All final geometry must satisfy every shifted straight support.
+    // For circular segments the maximum signed projection can occur
+    // inside the arc, not only at its vertices.
+    for line in boundary {
+        if let Geom::Line { a, .. } = line.geom {
+            let tangent = line.geom.tangent(0.);
+            let side = |p: V| tangent.cross(p - a) - distance;
+            for edge in result {
+                let g = &edge.geom;
+                if side(g.start()) < -LINEAR || side(g.end()) < -LINEAR {
+                    return None;
+                }
+                if let Geom::Arc { c, r, .. } = *g {
+                    let p = c - tangent.perp() * r;
+                    let t = g.param(p);
+                    if (0.0..=1.0).contains(&t) && side(p) < -LINEAR {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+    Some(inset)
+}
+
 // A concave tangent fillet vanishes once its parallel reaches the
 // centre. Extend its two straight tangents to the original sharp corner,
 // then offset the equivalent sharp profile by the full distance.
@@ -415,7 +554,7 @@ fn offset(region: Region, d: f64) -> R<Region> {
             return Err(err);
         };
         if d < 0. {
-            convex_inset(lp, -d)
+            convex_inset(lp, -d).or_else(|| convex_round_inset(lp, -d))
         } else {
             unround(lp, d)
         }
