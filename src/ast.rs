@@ -667,9 +667,18 @@ pub struct Requirement {
 pub enum RequirementKind {
     Datum,
     Fit(String),
-    PlusMinus { plus: Expr, minus: Expr },
-    Position { within: Expr, datum: String },
-    Flatness { within: Expr },
+    PlusMinus {
+        plus: Expr,
+        minus: Expr,
+    },
+    Position {
+        within: Expr,
+        datum: String,
+        secondary_datum: Option<String>,
+    },
+    Flatness {
+        within: Expr,
+    },
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]

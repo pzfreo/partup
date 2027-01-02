@@ -374,7 +374,7 @@ impl Reader<'_> {
         let op = self.ident()?;
         self.expect("(")?;
         let target = self.face_ref()?;
-        let witness = if !datum && op == "size" {
+        let witness = if !datum && matches!(op, "size" | "position") {
             if target.role == "near" {
                 self.expect("(")?;
                 let point = self.triple()?;
@@ -432,8 +432,17 @@ impl Reader<'_> {
                     self.expect(t)?;
                 }
                 let datum = self.ident()?.into();
+                let secondary_datum = if self.take(",") {
+                    Some(self.ident()?.into())
+                } else {
+                    None
+                };
                 self.expect("]")?;
-                RequirementKind::Position { within, datum }
+                RequirementKind::Position {
+                    within,
+                    datum,
+                    secondary_datum,
+                }
             }
             (false, "flatness") => {
                 for t in [",", "within", ":"] {
