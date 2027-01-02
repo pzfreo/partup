@@ -1247,3 +1247,7 @@ Partdown 2 and 3 accept `color feature.near([first, second, third][index])` when
 ### Combined drilling axis frame sets
 
 Partdown 2 and 3 accept `frame seats = axis(first + second, at: stock.bottom)` for distinct named drilling patterns sharing the same surviving direct planar entry cap. The resulting set concatenates each operand's existing axis frames in source order, preserving its internal center order and orientation. Explicit placed or witnessed supports, indexed counterbore selectors, different entry caps, missing patterns and duplicate operands remain diagnosed in this form. See [pinned source and native assembly evidence](../PROVENANCE.md#ordered-combined-drilling-axis-frame-sets-2027-01-02).
+
+### Indexed cut-wall color
+
+Partdown 2 and 3 accept `color cut_feature.wall(profile.seg[n]) "#RRGGBB"` and the existing indexed edge spelling. The `wall` alias uses the same exact source-profile identity and surviving-face checks as `side`, preserves the supplied wall selector spelling, including leading-zero indices, in the evaluated metadata, and retains declaration-order painting in the preview. Consumed, missing and ambiguous faces or malformed indices remain errors. STEP face appearance retains its existing omission warning. See [pinned publisher evidence](../PROVENANCE.md#indexed-cut-wall-color-selector-2027-01-02).
