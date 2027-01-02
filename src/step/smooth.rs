@@ -203,6 +203,67 @@ pub(super) fn interpolate_natural_cubic(pts: &[Vec3]) -> StepResult<BSpline> {
     let d0 = (pts[1] - pts[0]) / h[0] - m1 * (h[0] / 6.0);
     let dn = (pts[n] - pts[n - 1]) / h[n - 1] + m_last * (h[n - 1] / 6.0);
 
+    interpolate_cubic_ends(pts, &h, &s, d0, dn)
+}
+
+/// Chord-length C² cubic with a unit directed start tangent and zero end
+/// second derivative. The rectangular swept section supplies the tangent.
+pub(super) fn interpolate_clamped_start_cubic(pts: &[Vec3], start: Vec3) -> StepResult<BSpline> {
+    if pts.len() < 3 {
+        return Err("clamped spline requires three stations".into());
+    }
+    let n = pts.len() - 1;
+    let mut h = Vec::with_capacity(n);
+    let mut s = vec![0.];
+    for pair in pts.windows(2) {
+        let d = pair[0].dist(pair[1]);
+        if !d.is_finite() || d <= springrep::tol::LINEAR {
+            return Err("spline stations must be distinct".into());
+        }
+        h.push(d);
+        s.push(s[s.len() - 1] + d);
+    }
+    // Unknown second derivatives M[0..n], with M[n] = 0.
+    let mut lower = vec![0.; n];
+    let mut diag = vec![0.; n];
+    let mut upper = vec![0.; n];
+    let mut rhs = vec![Vec3::ZERO; n];
+    diag[0] = h[0] / 3.;
+    upper[0] = h[0] / 6.;
+    rhs[0] = (pts[1] - pts[0]) / h[0] - start;
+    for i in 1..n {
+        lower[i] = h[i - 1] / 6.;
+        diag[i] = (h[i - 1] + h[i]) / 3.;
+        if i + 1 < n {
+            upper[i] = h[i] / 6.;
+        }
+        rhs[i] = (pts[i + 1] - pts[i]) / h[i] - (pts[i] - pts[i - 1]) / h[i - 1];
+    }
+    let solve = |component: fn(Vec3) -> f64| {
+        solve_tridiagonal(
+            &lower,
+            &diag,
+            &upper,
+            &rhs.iter().copied().map(component).collect::<Vec<_>>(),
+        )
+    };
+    let mx = solve(|p| p.x)?;
+    let my = solve(|p| p.y)?;
+    let mz = solve(|p| p.z)?;
+    let last = Vec3::new(mx[n - 1], my[n - 1], mz[n - 1]);
+    let end = (pts[n] - pts[n - 1]) / h[n - 1] + last * (h[n - 1] / 6.);
+    interpolate_cubic_ends(pts, &h, &s, start, end)
+}
+
+fn interpolate_cubic_ends(
+    pts: &[Vec3],
+    h: &[f64],
+    s: &[f64],
+    d0: Vec3,
+    dn: Vec3,
+) -> StepResult<BSpline> {
+    let m = pts.len();
+    let n = m - 1;
     // Clamped cubic knot vector: [s[0]×4, s[1], ..., s[n-1], s[n]×4].
     let mut t = Vec::with_capacity(m + 6);
     t.extend_from_slice(&[s[0]; 4]);
@@ -1133,6 +1194,24 @@ mod tests {
             aliases.get("curve_0").map(Vec::as_slice),
             Some(&["curve_1".to_string()][..])
         );
+    }
+
+    #[test]
+    fn clamped_start_cubic_matches_independent_equal_chord_system() {
+        let pts = [Vec3::ZERO, Vec3::new(3., 0., 4.), Vec3::new(0., 0., 8.)];
+        let start = Vec3::new(0., 0., 1.);
+        let curve =
+            springrep::geom::Curve::BSpline(interpolate_clamped_start_cubic(&pts, start).unwrap());
+        // Chord intervals h=5; independent solution of the two-equation
+        // second-derivative system with the final natural condition.
+        assert!(curve.d1(0.).1.dist(start) < 1e-12);
+        assert!(curve.d2(0.).2.dist(Vec3::new(108. / 175., 0., -24. / 175.)) < 1e-12);
+        assert!(curve.d2(5.).2.dist(Vec3::new(-18. / 35., 0., 6. / 175.)) < 1e-12);
+        assert!(curve.d2(10.).2.norm() < 1e-12);
+        assert!(curve.eval(2.5).dist(Vec3::new(75. / 56., 0., 121. / 56.)) < 1e-12);
+        for (index, point) in pts.iter().enumerate() {
+            assert!(curve.eval(index as f64 * 5.).dist(*point) < 1e-12);
+        }
     }
 
     #[test]
