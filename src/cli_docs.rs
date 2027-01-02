@@ -339,8 +339,12 @@ assembly \"Unit\" {
 //
 // 4. EXTERNAL SPUR-GEAR MESHING & UNIVERSAL TOOTH PHASE ALIGNMENT
 //   Pitch radius: r = m * z / 2    Center distance: cd = m * (z1 + z2) / 2
-//   Undercut limit: z * sin(pressure_angle)^2 >= 2  (z >= 18 at default 20 deg; z >= 12 at 25 deg).
-//   `gear(z, module: m, backlash: b)` centers tooth 0 on +X and valley 0 at +180 deg / z.
+//   `gear(z, module: m[, backlash: b][, pressure_angle: a][, turn: t][, shift: x][, cone: c][, arcs: true|false])`
+//   - `arcs: true` (default in Partdown 3; opt-in in Partdown 2) emits exact circular tip/root arcs and
+//     4-arc G1 involute flanks (supporting 3..=128 teeth including low-tooth pinions).
+//   - `arcs: false` (default in Partdown 2) emits polygonal chords with undercut limit
+//     z * sin(pressure_angle)^2 >= 2*(1-x) (z >= 18 at default 20 deg; z >= 12 at 25 deg).
+//   `gear(...)` centers tooth 0 on +X and valley 0 at +180 deg / z.
 //   To place valley 0 on world -X facing gear 1's tooth 0 (+X) for BOTH even and odd `z2`,
 //   set `phase_b = 180 deg + 180 deg / z2` via `offset_b` on the follower joint:
 //     let phase_b = 180 deg + 180 deg / z2

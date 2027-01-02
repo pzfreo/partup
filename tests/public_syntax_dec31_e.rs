@@ -137,7 +137,8 @@ part "ShiftedPos32" {
         "expected negative-shift tip near 33 mm, got {neg_x}"
     );
 
-    // 4. `inside:` and `arcs:` diagnostics remain intact alongside `shift:` and `cone:`.
+    // 4. `inside:` diagnostics remain intact alongside `shift:` and `cone:`, while `arcs: true`
+    //    with `shift:` compiles and verifies cleanly (#353).
     let inside_with_shift = parse(
         r#"partdown 2
 part "InternalShift" {
@@ -152,19 +153,15 @@ part "InternalShift" {
         "got: {inside_with_shift}"
     );
 
-    let arcs_with_shift = parse(
+    let arcs_with_shift = compile_and_verify(
         r#"partdown 2
 part "ArcsShift" {
   sketch s on xy { g = gear(24, module: 1.5, shift: 0.2, arcs: true) }
   body = extrude(s, 4)
 }"#,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(
-        arcs_with_shift.contains("unsupported gear arcs convention"),
-        "got: {arcs_with_shift}"
+        "ArcsShift",
     );
+    assert_eq!(arcs_with_shift.model().measurements().solids, 1);
 
     let both_with_cone = parse(
         r#"partdown 2

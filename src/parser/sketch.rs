@@ -436,7 +436,7 @@ impl Reader<'_> {
                 let (mut backlash, mut turn, mut pressure) = (None, None, None);
                 let (mut shift, mut cone) = (None, None);
                 let (mut arcs, mut inside) = (None, None);
-                let mut first_unsupported = None;
+                let mut inside_pos = None;
                 while self.take(",") {
                     self.skip();
                     let opt_start = self.snapshot();
@@ -453,7 +453,6 @@ impl Reader<'_> {
                             if !val {
                                 self.expect("false")?;
                             }
-                            first_unsupported.get_or_insert(opt_start);
                             arcs = Some(val);
                         }
                         "inside" if inside.is_none() => {
@@ -461,25 +460,17 @@ impl Reader<'_> {
                             if !val {
                                 self.expect("false")?;
                             }
-                            first_unsupported.get_or_insert(opt_start);
+                            inside_pos.get_or_insert(opt_start);
                             inside = Some(val);
                         }
                         _ => return Err(self.error("invalid gear option")),
                     }
                 }
-                if let Some(pos) = first_unsupported {
+                if let Some(pos) = inside_pos {
                     self.restore(pos);
                     let msg = match (arcs, inside) {
-                        (Some(true), Some(true)) | (Some(false), Some(false)) => {
-                            "unsupported internal gear arcs convention"
-                        }
-                        (Some(true), Some(false)) | (Some(_), None) => {
-                            "unsupported gear arcs convention"
-                        }
-                        (Some(false), Some(true)) | (None, Some(_)) => {
-                            "unsupported internal gear option"
-                        }
-                        (None, None) => unreachable!(),
+                        (Some(true), Some(true)) => "unsupported internal gear arcs convention",
+                        _ => "unsupported internal gear option",
                     };
                     return Err(self.error(msg));
                 }
@@ -491,6 +482,7 @@ impl Reader<'_> {
                     turn,
                     shift,
                     cone,
+                    arcs,
                 }))
             }
             "import" => {
