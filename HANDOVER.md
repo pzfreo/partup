@@ -1,5 +1,9 @@
 # PartUp and partdown-conformance handover
 
+## Public corpus ordered mixed drilling pairs (candidate)
+
+- Independently pinned publisher source and STEP establish named/literal pair entries, source order, and a single named pair in planar drilling. Original both-version tests first reproduced located syntax errors. The drilling parser now distinguishes these lists from existing scalar pairs and indexed alternatives. The evaluator checks exact bound-pair arity, applies the existing length context, and preserves source order. Three original test groups pass, covering typed and bare pairs, local non-XY frames, solid count, bounds, strict volume and located invalid entries. The elbow frame now builds with strict verification, and its pinned publisher product comparison is unchanged (109 faces, one solid, 2.93e−14 mm maximum surface deviation). The elbow lid advances to an independent existing fillet-fit diagnostic. Frozen release and code-only review packets are external. Tier 1 passed format, locked Clippy, 113 library tests, 117 affected integration tests, release SHA-256 `000328b0253a016277d874ed11bdd78374f9e2057a3e147ae164e1add7c4d497`, code-only diff SHA-256 `2e927f496cea3e3eadd661f4dbcc2a4740613eac349af6728137c70a7f55080b`. Exact eligible sweep of 4,963 rows: 4,228 pass, 709 fail, one timeout, 25 gone; one new pass and zero prior regressions, telemetry or warning drift. The single new strict build and publisher comparison passed; frozen STEP and preview matched the inspected output byte-for-byte. Fresh independent exact-model `gpt-6.3-astra` reviewers `/root/review_mixed_pair_a` and `/root/review_mixed_pair_b` both returned PASS. Isolated accepted candidate ready for integration. Full default test was restarted after earlier agent slot closure; additional full test log is external.
+
 
 ## Public corpus additive mirror operand lists (candidate)
 

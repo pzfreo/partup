@@ -92,6 +92,39 @@ impl Reader<'_> {
             })))
         }
     }
+    // Preserve bare scalar coordinates and indexed alternatives; a mixed
+    // collection or singleton name has unambiguous list syntax.
+    pub(super) fn named_pair_placements(&mut self) -> R<Transform> {
+        self.expect("[")?;
+        let mut pairs = Vec::new();
+        let mut named = false;
+        let mut literal = false;
+        loop {
+            self.skip();
+            let start = self.offset();
+            let pair = if self.take("[") {
+                let x = self.expr()?;
+                self.expect(",")?;
+                let y = self.expr()?;
+                self.expect("]")?;
+                literal = true;
+                PlacementPair::Literal(Box::new([x, y]))
+            } else {
+                named = true;
+                PlacementPair::Named(self.ident()?.to_owned(), start)
+            };
+            pairs.push(pair);
+            if !self.take(",") {
+                break;
+            }
+        }
+        self.expect("]")?;
+        self.skip();
+        if !named || (!literal && pairs.len() != 1) || self.rest.starts_with('[') {
+            return Err(self.error("expected named and literal drilling pairs"));
+        }
+        Ok(Transform::NamedPairs(pairs))
+    }
     pub(super) fn points(&mut self) -> R<Vec<Coord>> {
         self.expect("[")?;
         let mut pts = vec![self.coord()?];

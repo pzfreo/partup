@@ -243,6 +243,11 @@ pub enum ArcSpec {
     Radius(Expr, bool),
 }
 #[derive(Debug, PartialEq)]
+pub enum PlacementPair {
+    Literal(Coord),
+    Named(String, usize),
+}
+#[derive(Debug, PartialEq)]
 pub enum Transform {
     Choice(Vec<Transform>, Expr),
     LiteralChoice(Vec<Transform>, Expr),
@@ -256,6 +261,7 @@ pub enum Transform {
     Mirrored(Box<Transform>, String),
     Plot(String, Box<[Expr; 3]>, Coord),
     Repeat(Vec<Coord>),
+    NamedPairs(Vec<PlacementPair>),
     Spread {
         field: Box<Profile>,
         step: Expr,
