@@ -1998,7 +1998,27 @@ impl SketchEval<'_> {
             .map(|e| self.radians(e))
             .transpose()?
             .unwrap_or(0.);
-        Ok(transform(polygon(v, &corners)?, center, turn, false))
+        let region = if corners.is_empty()
+            && (3..=1024).contains(&v.len())
+            && (v.windows(2).any(|pair| pair[0] == pair[1]) || v.first() == v.last())
+        {
+            // Repeated stations have exactly zero edge length. Retain the
+            // original source indices of every surviving boundary edge.
+            let edges: Vec<_> = v
+                .iter()
+                .zip(v.iter().cycle().skip(1))
+                .enumerate()
+                .filter(|(_, (a, b))| a != b)
+                .map(|(i, (&a, &b))| (Geom::Line { a, b }, Some(i.to_string())))
+                .collect();
+            if edges.len() < 3 {
+                return Err(Error::model("invalid number of nonzero polygon edges"));
+            }
+            checked_outline_tagged(edges, || None)?
+        } else {
+            polygon(v, &corners)?
+        };
+        Ok(transform(region, center, turn, false))
     }
     fn arc(&self, a: V, b: V, spec: &ArcSpec) -> R<Geom> {
         let d = b - a;

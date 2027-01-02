@@ -1265,3 +1265,6 @@ Partdown 2 and 3 accept `color cut_feature.wall(profile.seg[n]) "#RRGGBB"` and t
 ### Tangent generators in implicit lateral blends
 
 An implicit `edges(feature.walls, other.sides)` selection over two distinct lateral groups excludes a straight shared generator between an analytic plane and cylinder when its direction and surface membership establish continuously coincident outward normals. Such a smooth junction is not a physical sharp edge for a blend. The narrow exclusion preserves sharp convex and concave edges, explicit near picks, and existing diagnostics on unsupported or empty selections. Exact source and publisher native rack rolling trims establish this rule.
+### Exact repeated polygon stations
+
+An unrounded polygon may contain adjacent exactly equal evaluated coordinates, including a repeated final closing station. Zero-length source edges from these repeats are skipped without changing the other original edge indices. Selecting a skipped edge remains a located missing-side diagnostic. The existing simplicity, nonzero edge, finite coordinate and vertex-limit checks are retained. Near-distinct points are not merged, and polygon corner-radius options retain their existing requirements.
