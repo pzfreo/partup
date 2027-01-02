@@ -3,6 +3,7 @@ mod cap_finish;
 mod cavity;
 pub(crate) use cavity::check_bounds;
 mod circular_loft;
+mod closed_tube;
 #[cfg(feature = "experimental")]
 mod edit;
 mod ellipse;
@@ -301,6 +302,85 @@ fn collinear_spline_direction(pts: &[Vec3]) -> StepResult<Option<(Vec3, f64)>> {
     } else {
         Ok(None)
     }
+}
+
+fn sweep_closed_spline_tube(
+    profile: &Profile,
+    points: &[Vec3],
+    radius: f64,
+    name: &str,
+) -> StepResult<Brep> {
+    use springrep::geom::{BSpline, Curve};
+    let original = BSpline::interpolate_periodic(points)?;
+    let domain = original.domain();
+    let path = Curve::BSpline(original.clone());
+    closed_tube::validate(&original, radius)?;
+    // The following period represents the exact same locus. Using its
+    // parameter range avoids a whole-domain zero-displacement straight
+    // shortcut and enables the kernel's periodic circular seam correction.
+    let range = (domain.1, domain.1 + (domain.1 - domain.0));
+    let z = path
+        .d1(range.0)
+        .1
+        .unit()
+        .ok_or("degenerate spline tangent")?;
+    let start = Frame::new(points[0], z, z.any_perpendicular())?;
+    let attempt =
+        |path: &Curve| springrep::sweep::along_curve(profile, &start, path, range, 0., name);
+    let failure = match attempt(&path) {
+        Ok(body) => return Ok(body),
+        Err(err) if is_sweep_fit_limit(&err) => err,
+        Err(err) => return Err(err.into()),
+    };
+
+    // Refining a periodic cubic by inserting a parameter and its exact point
+    // preserves the unique interpolant. This concentrates kernel fitting
+    // intervals in difficult spans without changing the specified rail.
+    let mut params = vec![domain.0];
+    params.extend(original.breakpoints(domain.0, domain.1));
+    params.push(domain.1);
+    let mut stations = points.to_vec();
+    let mut scores = Vec::new();
+    for w in params.windows(2) {
+        let mut tangents = Vec::new();
+        for j in 0..=16 {
+            let t = w[0] + (w[1] - w[0]) * f64::from(j) / 16.;
+            tangents.push(path.d1(t).1.unit().ok_or("degenerate spline tangent")?);
+        }
+        let score = tangents
+            .windows(3)
+            .map(|x| (x[0] - x[1] * 2. + x[2]).norm())
+            .fold(0., f64::max);
+        scores.push((score, (w[0] + w[1]) * 0.5));
+    }
+    scores.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // Try extra exact knots in the most difficult original spans. The
+    // kernel's fitting error limit is unchanged, and attempts are bounded.
+    for (_, mid) in scores.into_iter().take(4) {
+        let i = params.partition_point(|&t| t < mid);
+        if i == 0 || i == params.len() || params[i] == mid {
+            continue;
+        }
+        params.insert(i, mid);
+        stations.insert(i, original.eval(mid));
+        let refined = BSpline::interpolate_periodic_at(&stations, &params)?;
+        // Cubic coefficient equivalence follows from comparing four points
+        // in each refined span. Reject numerically unstable refinement.
+        for w in params.windows(2) {
+            for k in 0..4 {
+                let t = w[0] + (w[1] - w[0]) * f64::from(k) / 3.;
+                if original.eval(t).dist(refined.eval(t)) > springrep::tol::LINEAR / 8. {
+                    return Err("unstable periodic spline refinement".into());
+                }
+            }
+        }
+        match attempt(&Curve::BSpline(refined)) {
+            Ok(body) => return Ok(body),
+            Err(err) if is_sweep_fit_limit(&err) => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Err(failure.into())
 }
 
 fn is_sweep_fit_limit(err: &springrep::Error) -> bool {
@@ -1301,6 +1381,20 @@ fn sweep_with_body_warnings(
         if *spline {
             let pts = points.iter().copied().map(vector).collect::<Vec<_>>();
             let _ = collinear_spline_direction(&pts)?;
+            if pts.first() == pts.last() {
+                if bore.is_some() {
+                    return Err("closed spline tube with bore is not supported".into());
+                }
+                let Section::Circle { diameter } = model.section else {
+                    return Err("closed spline tube requires a circular section".into());
+                };
+                return sweep_closed_spline_tube(
+                    &profile,
+                    &pts[..pts.len() - 1],
+                    diameter * 0.5,
+                    &model.feature,
+                );
+            }
             let curve = smooth::interpolate_natural_cubic(&pts)?;
             let range = curve.domain();
             let path = springrep::geom::Curve::BSpline(curve);

@@ -189,6 +189,36 @@ struct FaceMeshGroup {
     tris: Vec<Tri>,
 }
 
+fn explicit_periodic_rectangle(brep: &Brep, fid: FaceId) -> bool {
+    let face = brep.face(fid);
+    let [lp] = face.loops.as_slice() else {
+        return false;
+    };
+    let [a, b, c, d] = brep.lp(*lp).coedges.as_slice() else {
+        return false;
+    };
+    let (a, b, c, d) = (
+        brep.coedge(*a),
+        brep.coedge(*b),
+        brep.coedge(*c),
+        brep.coedge(*d),
+    );
+    if a.edge == b.edge
+        || a.edge != c.edge
+        || b.edge != d.edge
+        || a.reversed == c.reversed
+        || b.reversed == d.reversed
+    {
+        return false;
+    }
+    let (x, y) = (brep.edge(a.edge), brep.edge(b.edge));
+    !x.is_degenerate()
+        && !y.is_degenerate()
+        && x.start == x.end
+        && y.start == y.end
+        && x.start == y.start
+}
+
 fn shell_genus_brep(brep: &Brep, shell_id: ShellId) -> Option<usize> {
     let shell = brep.shell(shell_id);
     if shell.faces.is_empty() {
@@ -208,9 +238,14 @@ fn shell_genus_brep(brep: &Brep, shell_id: ShellId) -> Option<usize> {
             }
             continue;
         }
-        // Doubly periodic surfaces (e.g. a trimmed seamless torus without seam edges)
-        // can have intrinsic face genus > 0, so defer to closed manifold mesh fallback.
-        if face.surface.u_period().is_some() && face.surface.v_period().is_some() {
+        // A fully cut-open periodic rectangle with two explicit paired
+        // seam edges is an ordinary disk cell in the Euler characteristic.
+        // Other doubly periodic trimmed faces can have intrinsic genus;
+        // retain their manifold mesh fallback.
+        if face.surface.u_period().is_some()
+            && face.surface.v_period().is_some()
+            && !explicit_periodic_rectangle(brep, fid)
+        {
             return None;
         }
         // A genus-0 punctured disk with `b = face.loops.len()` boundary loops has chi = 2 - b.
@@ -273,7 +308,8 @@ fn shell_genus_mesh(brep: &Brep, shell_id: ShellId, cached_mesh: Option<&mesh::M
         let bb = measure::bbox(brep);
         let diag = bb.diagonal().max(1.0);
         let opts = mesh::MeshOptions::new((diag / 400.0).max(1e-4), 0.35);
-        match mesh::tessellate(brep, &opts) {
+        let faces: Vec<_> = shell_faces.iter().copied().collect();
+        match tessellate_complete_faces(brep, &faces, opts) {
             Ok(tm) => {
                 owned_mesh = tm;
                 &owned_mesh
@@ -2484,6 +2520,36 @@ fn faces_with_zero_triangles(m: &mesh::Mesh, face_ids: &[FaceId]) -> BTreeSet<us
     missing
 }
 
+/// Retain the requested tessellation if all faces are present. Some very
+/// narrow periodic faces disappear when their feature width is below the
+/// whole-body chord deflection. A bounded finer retry can recover them
+/// without weakening the requested error or any subsequent mesh checks.
+fn tessellate_complete_faces(
+    brep: &Brep,
+    face_ids: &[FaceId],
+    opts: mesh::MeshOptions,
+) -> std::result::Result<mesh::Mesh, springrep::Error> {
+    let original = mesh::tessellate(brep, &opts)?;
+    if faces_with_zero_triangles(&original, face_ids).is_empty() {
+        return Ok(original);
+    }
+    let mut tolerance = opts.linear;
+    for _ in 0..6 {
+        tolerance *= 0.5;
+        if tolerance < springrep::tol::LINEAR {
+            break;
+        }
+        let finer = mesh::MeshOptions::new(tolerance, opts.angular);
+        if let Ok(candidate) = mesh::tessellate(brep, &finer)
+            && faces_with_zero_triangles(&candidate, face_ids).is_empty()
+        {
+            return Ok(candidate);
+        }
+    }
+    // Preserve the original missing-face evidence when no finer mesh works.
+    Ok(original)
+}
+
 /// Run standard + fine tessellation, untriangulated-face check, and per-solid
 /// mesh manifoldness/open-edge analysis. Returns `(cached_std_mesh, has_fatal_mesh_errors, mesh_checked)`.
 fn audit_tessellation_and_mesh(
@@ -2508,8 +2574,8 @@ fn audit_tessellation_and_mesh(
     // on meter-scale parts so springrep's per-face point cap is not tripped spuriously.
     let tol_fine = (diag * 0.002).clamp(1e-4, 0.01).max(diag * 1e-4);
 
-    let std_res = mesh::tessellate(brep, &mesh::MeshOptions::within(tol_std));
-    let fine_res = mesh::tessellate(brep, &mesh::MeshOptions::new(tol_fine, 0.2));
+    let std_res = tessellate_complete_faces(brep, face_ids, mesh::MeshOptions::within(tol_std));
+    let fine_res = tessellate_complete_faces(brep, face_ids, mesh::MeshOptions::new(tol_fine, 0.2));
 
     let mut has_fatal = false;
     let mut untriangulated: BTreeSet<usize> = BTreeSet::new();
