@@ -4067,12 +4067,20 @@ fn history<'a, 'c>(
                             },
                         )
                     } else if let Some((pitch, turns, about, left)) = &decl.helix {
-                        let (origin, axis) = match part
-                            .frames
-                            .iter()
-                            .find(|f| f.name == *about)
-                            .map(|f| &f.definition)
-                        {
+                        let (axis_definition, axis_name) = match about {
+                            CoilAxis::Placed(p) => {
+                                explicit_frame(p, env)?;
+                                (Some(p.as_ref()), None)
+                            }
+                            CoilAxis::Named(name) => (
+                                part.frames
+                                    .iter()
+                                    .find(|f| f.name == *name)
+                                    .map(|f| &f.definition),
+                                Some(name.as_str()),
+                            ),
+                        };
+                        let (origin, axis) = match axis_definition {
                             Some(Placement::Explicit { origin, z, .. }) => (
                                 xyz(origin, env)?,
                                 unit([
@@ -4083,10 +4091,10 @@ fn history<'a, 'c>(
                             ),
                             None => (
                                 [0.; 3],
-                                match about.as_str() {
-                                    "x" => [1., 0., 0.],
-                                    "y" => [0., 1., 0.],
-                                    "z" => [0., 0., 1.],
+                                match axis_name {
+                                    Some("x") => [1., 0., 0.],
+                                    Some("y") => [0., 1., 0.],
+                                    Some("z") => [0., 0., 1.],
                                     _ => return Err(Error::model("unknown helix axis")),
                                 },
                             ),

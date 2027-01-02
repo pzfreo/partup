@@ -577,7 +577,7 @@ pub enum Axis {
 pub struct SweepDecl {
     pub draft: Option<Expr>,
     pub wrap: Option<WrapTargetExpr>,
-    pub helix: Option<(Expr, Expr, String, bool)>,
+    pub helix: Option<(Expr, Expr, CoilAxis, bool)>,
     pub name: String,
     pub sketch: String,
     pub sweep: Sweep,
