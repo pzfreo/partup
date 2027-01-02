@@ -310,6 +310,14 @@ fn near_drill_frames(
     Ok(frames)
 }
 
+fn drill_axis_frames(p: &DrillPattern, offset: f64, sign: f64) -> impl Iterator<Item = Frame> + '_ {
+    p.centers.iter().map(move |&pt| Frame {
+        origin: p.plane.world(pt, offset),
+        x: p.plane.world([1., 0.], 0.),
+        z: p.plane.world([0., 0.], sign),
+    })
+}
+
 type Frames = (BTreeMap<String, Frame>, BTreeMap<String, Vec<Frame>>);
 pub(super) fn frames(
     part: &Part,
@@ -440,15 +448,7 @@ pub(super) fn frames(
                         w
                     }
                 };
-                let group = p
-                    .centers
-                    .iter()
-                    .map(|&pt| Frame {
-                        origin: p.plane.world(pt, offset),
-                        x: p.plane.world([1., 0.], 0.),
-                        z: p.plane.world([0., 0.], sign),
-                    })
-                    .collect();
+                let group = drill_axis_frames(p, offset, sign).collect();
                 sets.insert(decl.name.clone(), group);
                 return Ok(());
             }
@@ -593,6 +593,39 @@ pub(super) fn frames(
                         f.x = unit(std::array::from_fn(|i| dir[i] - dot * f.z[i]))?;
                     }
                     f
+                }
+                Placement::AxisUnion { holes, support } => {
+                    let (key, top) = cap_key(support, reversed)?;
+                    let face = cap(support)?;
+                    let sign = if top { 1. } else { -1. };
+                    let mut group = Vec::new();
+                    for name in holes {
+                        let p = model
+                            .following
+                            .iter()
+                            .find_map(|op| match op {
+                                Operation::Drill(p) if &p.name == name => Some(p),
+                                _ => None,
+                            })
+                            .ok_or_else(|| Error::model(format!("unknown hole pattern {name}")))?;
+                        let [a, b, z] = p.plane.local(face.z);
+                        let w = p.plane.local(face.origin)[2];
+                        if p.support != key
+                            || p.placement.is_some()
+                            || p.witness.is_some()
+                            || p.top != top
+                            || a.hypot(b) > 1e-10
+                            || z.signum() != sign
+                            || (w - p.start).abs() > springrep::tol::LINEAR
+                        {
+                            return Err(Error::model(format!(
+                                "combined axis hole {name} requires the same direct planar entry cap"
+                            )));
+                        }
+                        group.extend(drill_axis_frames(p, p.start, sign));
+                    }
+                    sets.insert(decl.name.clone(), group);
+                    return Ok(());
                 }
                 Placement::Axis {
                     hole: name,
