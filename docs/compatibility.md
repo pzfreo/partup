@@ -1218,3 +1218,9 @@ The statement-initial `mass` and `frame` identifiers name geometric features whe
 ### Contextual squared-length term under square root (2027-01-01)
 
 Within the direct two-term sum or difference under `sqrt`, an explicitly squared-length term can supply area context to a direct product of a length and an untyped literal or reference. For example, with `r` a typed 3 mm length and `R = 4`, `sqrt(r*r + 2*r*R)` returns sqrt(33) mm, equal to using `R = 4 mm`. Outside this context the ordinary product still scales the length. Explicit incompatible dimensions, negative radicands and odd-dimensional roots remain errors. This narrowly inferred shared V2/V3 rule is corroborated by [pinned circle tangencies](../PROVENANCE.md#contextual-squared-length-term-under-square-root-2027-01-01).
+
+### Contextual common-binding length quotient (2027-01-02)
+
+A product of two direct named bindings divided by the sum or difference of that same pair offers a length alternative where one binding is a length and the other is untyped. With `let a = 6 mm` and `let b = 3`, `a*b/(a+b)` retains the scalar quotient 2 and can supply a 2 mm contact offset to an existing length context, consistently interpreting the bare radius as length where it is added to the typed radius. Product ordering and binding names do not matter. Explicit dimensional mismatches, differing named denominators, ordinary length scaling and unrelated quotients retain existing rules. See the [native contact evidence](../PROVENANCE.md#contextual-common-binding-length-quotient-2027-01-02).
+
+The contextual length interpretation is consumed directly by a length context, including a typed length binding or addition/subtraction with a length. Existing scalar alternatives retain priority and ordinary products and divisions do not propagate this new interpretation.
