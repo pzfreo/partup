@@ -138,11 +138,12 @@ impl Reader<'_> {
     fn sculpt_options(
         &mut self,
         mut origin: Option<&mut Option<Box<[Expr; 3]>>>,
+        mut turn: Option<&mut Option<Box<[Expr; 3]>>>,
     ) -> Result<(bool, Option<Expr>)> {
         let mut pair = None;
         let mut blend = None;
         while self.take(",") {
-            if self.take("pair") && pair.is_none() {
+            if pair.is_none() && self.take("pair") {
                 self.expect(":")?;
                 pair = Some(if self.take("true") {
                     true
@@ -150,18 +151,23 @@ impl Reader<'_> {
                     self.expect("false")?;
                     false
                 });
-            } else if self.take("blend") && blend.is_none() {
+            } else if blend.is_none() && self.take("blend") {
                 self.expect(":")?;
                 blend = Some(self.expr()?);
+            } else if let Some(slot) = origin.as_mut()
+                && self.take("at")
+            {
+                self.expect(":")?;
+                **slot = Some(self.triple()?);
+                origin = None;
+            } else if let Some(slot) = turn.as_mut()
+                && self.take("turn")
+            {
+                self.expect(":")?;
+                **slot = Some(self.triple()?);
+                turn = None;
             } else {
-                if let Some(slot) = origin.take()
-                    && self.take("at")
-                {
-                    self.expect(":")?;
-                    *slot = Some(self.triple()?);
-                } else {
-                    return Err(self.error("invalid or duplicate sculpt option"));
-                }
+                return Err(self.error("invalid or duplicate sculpt option"));
             }
         }
         self.expect(")")?;
@@ -203,7 +209,7 @@ impl Reader<'_> {
                 self.expect(k)?;
             }
             let at = self.triple()?;
-            let (pair, blend) = self.sculpt_options(None)?;
+            let (pair, blend) = self.sculpt_options(None, None)?;
             if blend.is_some() {
                 return Err(self.error("set blend on the sculpt cut"));
             }
@@ -239,8 +245,9 @@ impl Reader<'_> {
             self.expect("[")?;
             let children = self.sculpt_list(depth + 1)?;
             let mut origin = None;
-            let (pair, blend) = self.sculpt_options(Some(&mut origin))?;
-            return Ok(SculptItem::Group(children, pair, blend, origin));
+            let mut turn = None;
+            let (pair, blend) = self.sculpt_options(Some(&mut origin), Some(&mut turn))?;
+            return Ok(SculptItem::Group(children, pair, blend, origin, turn));
         }
         let start = self.rest;
         let key = self.ident()?;
@@ -325,7 +332,7 @@ impl Reader<'_> {
         } else {
             None
         };
-        let (pair, blend) = r.sculpt_options(None)?;
+        let (pair, blend) = r.sculpt_options(None, None)?;
         if raised && (pair || depth > 0) {
             return Err(r.error("raise requires the outer sculpt list"));
         }

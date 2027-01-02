@@ -204,7 +204,7 @@ pub(super) fn resolve_brush(
                 budget,
             );
         }
-        SculptItem::Group(items, pair, value, at) => {
+        SculptItem::Group(items, pair, value, at, rotation) => {
             let blend = value
                 .as_ref()
                 .map(|e| length(e, env))
@@ -222,6 +222,22 @@ pub(super) fn resolve_brush(
             if *pair && children.iter().any(has_pair) {
                 return Err(Error::model("nested sculpt pairs unsupported"));
             }
+            let mut turn = [0.; 3];
+            if let Some(rotation) = rotation {
+                for (angle, expression) in turn.iter_mut().zip(rotation.iter()) {
+                    *angle = typed(expression, env, ParameterType::Angle)?.to_radians();
+                }
+                if turn.iter().any(|a| !a.is_finite())
+                    || turn.iter().filter(|&&a| a != 0.).count() > 1
+                {
+                    return Err(Error::model(
+                        "sculpt group turn requires one finite rotation axis",
+                    ));
+                }
+                if turn != [0.; 3] && (*pair || children.iter().any(has_pair)) {
+                    return Err(Error::model("rotated sculpt group pairs are unsupported"));
+                }
+            }
             return Ok(crate::ir::Brush {
                 origin: at
                     .as_ref()
@@ -233,7 +249,7 @@ pub(super) fn resolve_brush(
                 pair: *pair,
                 blend,
                 by: None,
-                turn: [0.; 3],
+                turn,
                 stations: vec![],
             });
         }
