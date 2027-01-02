@@ -502,16 +502,34 @@ impl Reader<'_> {
                 self.expect(t)?;
             }
             let count = self.expr()?;
-            for t in [",", "about", ":"] {
-                self.expect(t)?;
-            }
+            self.expect(",")?;
+            let mut step = if self.take("step") {
+                self.expect(":")?;
+                let step = self.expr()?;
+                self.expect(",")?;
+                Some(Box::new(step))
+            } else {
+                None
+            };
+            self.expect("about")?;
+            self.expect(":")?;
             let axis = match self.ident()? {
                 "x" => 0,
                 "y" => 1,
                 "z" => 2,
                 _ => return Err(self.error("expected spin axis")),
             };
-            Placement::Spin { seed, count, axis }
+            if step.is_none() && self.take(",") {
+                self.expect("step")?;
+                self.expect(":")?;
+                step = Some(Box::new(self.expr()?));
+            }
+            Placement::Spin {
+                seed,
+                count,
+                axis,
+                step,
+            }
         } else if self.take("axis") {
             self.expect("(")?;
             let hole = self.ident()?.into();

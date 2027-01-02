@@ -84,16 +84,30 @@ pub(super) fn explicit_frame(place: &Placement, env: &Env) -> Result<Frame> {
         _ => Err(Error::model("expected explicit frame")),
     }
 }
-fn spin_frames(seed: &Placement, count: &Expr, axis: usize, env: &Env) -> Result<Vec<Frame>> {
+fn spin_frames(
+    seed: &Placement,
+    count: &Expr,
+    axis: usize,
+    step: Option<&Expr>,
+    env: &Env,
+) -> Result<Vec<Frame>> {
     let n = typed(count, env, ParameterType::Count)?;
     if !(1. ..=1024.).contains(&n) || n.fract() != 0. {
         return Err(Error::model("invalid frame count"));
     }
     let f = explicit_frame(seed, env)?;
+    let step = step
+        .map(|angle| typed(angle, env, ParameterType::Angle))
+        .transpose()?
+        .map(|degrees| (degrees % 360.).to_radians());
     let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
     Ok((0..n as usize)
         .map(|i| {
-            let (s, c) = (std::f64::consts::TAU * i as f64 / n).sin_cos();
+            let angle = match step {
+                Some(step) => step * i as f64,
+                None => std::f64::consts::TAU * i as f64 / n,
+            };
+            let (s, c) = angle.sin_cos();
             let rotate = |mut v: [f64; 3]| {
                 (v[a], v[b]) = (c * v[a] - s * v[b], s * v[a] + c * v[b]);
                 v
@@ -441,8 +455,16 @@ pub(super) fn frames(
             let frame = match &decl.definition {
                 Placement::Track(_) => return Ok(()),
                 Placement::Explicit { .. } => explicit_frame(&decl.definition, env)?,
-                Placement::Spin { seed, count, axis } => {
-                    sets.insert(decl.name.clone(), spin_frames(seed, count, *axis, env)?);
+                Placement::Spin {
+                    seed,
+                    count,
+                    axis,
+                    step,
+                } => {
+                    sets.insert(
+                        decl.name.clone(),
+                        spin_frames(seed, count, *axis, step.as_deref(), env)?,
+                    );
                     return Ok(());
                 }
                 Placement::Face {

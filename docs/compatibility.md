@@ -582,7 +582,7 @@ where the source leaves a convention open. See the
   The driver must precede its follower. Use a ratio for like coordinates,
   or signed length per turn to convert between degrees and distance.
   The declared configuration is evaluated once. Alternate poses do not
-  drive a simulation. A spun frame set rotates both its origin and basis.
+  drive a simulation. A spun frame set rotates both its origin and basis. An explicit `step:` angle in `frame ... = spin(place(...), count: N, step: A, about: z)` advances each successive frame by A about the principal world axis. `about:` and `step:` may be written in either order. The omitted step preserves the existing evenly spaced full circle. Count and angle typing and unique options apply. See [publisher evidence](../PROVENANCE.md#explicit-frame-spin-angle-steps-2027-01-02).
 - Unsupported inputs still include font-dependent text profiles, thread
   shorthand without explicit drill geometry, many sculpt combinations,
   some near-face and named-side selectors, general closure constraints,

@@ -693,6 +693,7 @@ pub enum Placement {
         seed: Box<Placement>,
         count: Expr,
         axis: usize,
+        step: Option<Box<Expr>>,
     },
     Explicit {
         origin: Box<[Expr; 3]>,
