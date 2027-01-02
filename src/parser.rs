@@ -3267,7 +3267,15 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl> {
                 for t in [",", "about", ":"] {
                     r.expect(t)?;
                 }
-                let about = r.ident()?.to_owned();
+                let axis_name = r.ident()?.to_owned();
+                let about = if axis_name == "place" && r.take("(") {
+                    r.expect("origin")?;
+                    let placement = r.explicit_place()?;
+                    r.expect(")")?;
+                    CoilAxis::Placed(Box::new(placement))
+                } else {
+                    CoilAxis::Named(axis_name)
+                };
                 let left = if r.take(",") {
                     r.expect("hand")?;
                     r.expect(":")?;

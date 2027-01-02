@@ -158,7 +158,7 @@ path = "[" triple { "," triple } "]" ;
 coil = "helix" "(" "d" ":" expr "," "pitch" ":" expr "," "turns" ":" expr [ "," "about" ":" placement ] ")" ;
 triple = "[" expr "," expr "," expr "]" ;
 skin = "skin" "(" id "," "thick" ":" expr ")" ;
-helical = ("cut" | "sweep") "(" id "," "along" ":" "helix" "(" "pitch" ":" expr "," "turns" ":" expr "," "about" ":" id ")" ")" ;
+helical = ("cut" | "sweep") "(" id "," "along" ":" "helix" "(" "pitch" ":" expr "," "turns" ":" expr "," "about" ":" (id | placement) [ "," "hand" ":" ("left" | "right") ] ")" ")" ;
 loft = "loft" "(" "[" id { "," id } "]" ")" ;
 mirror = "mirror" "(" (id { "+" id } | "[" id { "," id } "]") "," "across" ":" ("xy" | "xz" | "yz") ")" ;
 shell = "shell" "(" "open" ":" opening { "+" opening } "," "wall" ":" expr ")" ;
@@ -1244,3 +1244,7 @@ Partdown 2 publisher sources directly establish the same repeated-station closur
 ### Nonparallel explicit polygon lofts
 
 An additive `loft([...])` through four or more independently placed straight-edge polygons supports nonparallel section frames with a common principal in-plane Y direction, one loop and matching ordered edge counts. The shared normalized parameter uses cumulative chord length of the world bounding-box midpoints, which must agree with mapped local bounding-box midpoints; the section centers must advance consistently. Each corresponding ordered vertex follows cubic not-a-knot interpolation, and each transverse edge is linearly ruled between its vertex rails. A shared source polygon triangulation and continuous cubic Jacobian orientation certificate reject folded or unresolved section trajectories; separated nonadjacent projected control hulls are required. Invalid correspondence, unsupported profile arrangements, insufficient clearance evidence and invalid solid constructions diagnose. Existing parallel and circular loft conventions remain unchanged. See independently pinned nonparallel polygon loft evidence and `tests/nonparallel_loft.rs`.
+
+### Inline explicit helical sweep axis
+
+The existing `sweep` and `cut` helical forms accept an inline `about:place(origin:...,z:...,x:...)` in place of a named axis. The origin and normalized Z direction define the screw axis, with the explicit frame basis validated using the existing frame rules. Positive pitch and turn count advance along the positive axis for both angular hands; `hand:left` reverses rotation. Independently pinned source and native right-hand control establish the narrow semantics. Named and principal axes retain their existing behavior. Both supported versions share the grammar.
