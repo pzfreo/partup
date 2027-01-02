@@ -1497,14 +1497,22 @@ fn sweep_with_body_warnings(
             direction,
             radians,
             ..
-        } => springrep::sweep::revolve(
-            p,
-            &base,
-            base.at(origin[0], origin[1]),
-            base.dir_to_world(Vec3::new(direction[0], direction[1], 0.)),
-            radians,
-            &model.feature,
-        ),
+        } => {
+            if let Some(sphere) =
+                revolve::diameter_disc(p, &base, origin, direction, radians, &model.feature)
+            {
+                sphere
+            } else {
+                springrep::sweep::revolve(
+                    p,
+                    &base,
+                    base.at(origin[0], origin[1]),
+                    base.dir_to_world(Vec3::new(direction[0], direction[1], 0.)),
+                    radians,
+                    &model.feature,
+                )
+            }
+        }
         Motion::Draft { angle, down, .. } => {
             let blank = extrude(p, &base, height, &model.feature)?;
             let walls = blank
