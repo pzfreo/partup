@@ -25,6 +25,7 @@ mod heal;
 mod parser;
 mod step;
 mod stl;
+mod threads;
 pub use assembly::{
     Assembly, AssemblyBaseline, AssemblyContract, AssemblyIntegrationReport, AssemblyMass,
     AssemblyOptions, COMPONENT_PMI_EXPORT_WARNING, CheckContract, CollisionPair, ComponentCache,
@@ -125,9 +126,19 @@ impl Compiled {
         &self.solid
     }
 
-    /// Export STEP (or AP242 when semantic PMI is present) from the cached B-rep.
+    /// Export STEP (or AP242 when semantic PMI or STEP metadata is present) from the cached B-rep.
     pub fn export_step(&self) -> Result<String> {
         step::export_step_from(&self.model, &self.solid)
+    }
+
+    #[doc(hidden)]
+    pub fn export_step_with_uuids(&self, policy: &UuidPolicy) -> Result<String> {
+        step::export_step_from_with_uuids(&self.model, &self.solid, policy)
+    }
+
+    #[doc(hidden)]
+    pub fn uses_ap242_for_step(&self) -> bool {
+        step::will_export_ap242(&self.model, &self.solid)
     }
 
     /// Export geometry-only AP214 STEP from the cached B-rep (omitting any

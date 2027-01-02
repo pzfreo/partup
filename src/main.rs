@@ -4554,18 +4554,14 @@ fn run(o: &Options) -> Result<bool, Failure> {
                     watertight: stl_exp.watertight,
                 });
             } else {
-                if model.metadata != Default::default()
-                    || !model.frames.is_empty()
-                    || !model.frame_sets.is_empty()
-                {
-                    warn(
-                        "manufacturing metadata, colour and named frames are retained in the IR only and omitted from STEP",
-                    );
+                let will_be_ap242 = ap242 || compiled.uses_ap242_for_step();
+                if let Some(msg) = step_omitted_metadata_warning(model, will_be_ap242) {
+                    warn(&msg);
                 }
                 let data = if ap242 || !model.pmi.is_empty() {
                     compiled.export_ap242_with_uuids(&o.uuids)
                 } else {
-                    compiled.export_step()
+                    compiled.export_step_with_uuids(&o.uuids)
                 }
                 .map_err(export)?;
                 out.stage(data.as_bytes())?;
@@ -5102,5 +5098,59 @@ fn main() -> ExitCode {
             }
             ExitCode::FAILURE
         }
+    }
+}
+
+pub(crate) fn step_omitted_metadata_warning(
+    model: &partup::Model,
+    is_ap242: bool,
+) -> Option<String> {
+    let m = &model.metadata;
+    let has_material_mech = m.material.as_ref().is_some_and(|mat| {
+        mat.modulus_mpa.is_some() || mat.yield_mpa.is_some() || mat.ultimate_mpa.is_some()
+    });
+    let mat_exported = is_ap242
+        && m.material
+            .as_ref()
+            .is_some_and(|mat| !mat.name.trim().is_empty());
+    let desig_exported = is_ap242 && m.designation.as_ref().is_some_and(|d| !d.trim().is_empty());
+    let mass_exported = is_ap242 && m.mass_g.is_some_and(|g| g.is_finite() && g > 0.0);
+    let has_unexported_meta = !m.tracks.is_empty()
+        || !m.lettering.is_empty()
+        || m.planned_material.is_some()
+        || has_material_mech
+        || m.center_of_mass_mm.is_some()
+        || m.bought
+        || m.alternative_bought
+        || !m.routes.is_empty()
+        || (!is_ap242 && !m.threads.is_empty())
+        || (m.material.is_some() && !mat_exported)
+        || (m.designation.is_some() && !desig_exported)
+        || (m.mass_g.is_some() && !mass_exported);
+    let has_color =
+        m.color.is_some() || !m.targeted_colors.is_empty() || !m.color_points_mm.is_empty();
+    let has_frames = !model.frames.is_empty() || !model.frame_sets.is_empty();
+    let mut parts = Vec::new();
+    if has_unexported_meta {
+        parts.push("manufacturing metadata");
+    }
+    if has_color {
+        parts.push("colour");
+    }
+    if has_frames {
+        parts.push("named frames");
+    }
+    match parts.as_slice() {
+        [] => None,
+        [a] => Some(format!(
+            "{a} is retained in the IR only and omitted from STEP"
+        )),
+        [a, b] => Some(format!(
+            "{a} and {b} are retained in the IR only and omitted from STEP"
+        )),
+        [a, b, c] => Some(format!(
+            "{a}, {b} and {c} are retained in the IR only and omitted from STEP"
+        )),
+        _ => unreachable!(),
     }
 }

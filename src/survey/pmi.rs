@@ -489,12 +489,27 @@ pub(super) fn extract_pmi_from_doc(
         summary.standards.push(format!("{std_item:?}"));
     }
     if let Some(mat) = &pmi.material {
-        let text = match &mat.name {
+        let mut text = match &mat.name {
             Some(name) if !name.is_empty() && name != &mat.id => {
                 format!("{} ({})", mat.id, name)
             }
             _ => mat.id.clone(),
         };
+        if let Some(d) = &mat.density {
+            let unit_text = d
+                .unit
+                .iter()
+                .map(|(u, exp)| {
+                    if exp.to_f64() == 1.0 {
+                        u.clone()
+                    } else {
+                        format!("{u}^{exp}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            text.push_str(&format!(" ({} {unit_text})", d.value));
+        }
         entries.push(PmiEntry {
             kind: "material".into(),
             key: "material".into(),
@@ -618,12 +633,25 @@ pub(super) fn extract_pmi_from_doc(
             haecceity::pmi::ThreadSide::External => "external",
             _ => "thread",
         };
-        let text = format!(
-            "{side} {} thread Ø{} ({})",
-            thr.form,
-            fmt_length(&thr.major_diameter),
-            thr.fit_class
-        );
+        let hand_suffix = if thr.hand == haecceity::pmi::Hand::Left {
+            " LH"
+        } else {
+            ""
+        };
+        let text = if let Some(q) = &thr.qualifier {
+            format!(
+                "{side} {q}-{}{hand_suffix} thread Ø{}",
+                thr.fit_class,
+                fmt_length(&thr.major_diameter)
+            )
+        } else {
+            format!(
+                "{side} {} thread Ø{} ({}){hand_suffix}",
+                thr.form,
+                fmt_length(&thr.major_diameter),
+                thr.fit_class
+            )
+        };
         let item = SurveyPmiItem {
             kind: "thread".into(),
             summary: text.clone(),
@@ -717,6 +745,49 @@ pub(super) fn extract_pmi_from_doc(
             feature_ids,
         });
         summary.notes.push(item);
+    }
+
+    for attr in &pmi.attributes {
+        if attr.on.is_some() {
+            continue;
+        }
+        for (key, value) in &attr.items {
+            let formatted = match value {
+                haecceity::pmi::AttributeValue::Text(s) => s.clone(),
+                haecceity::pmi::AttributeValue::Integer(i) => i.to_string(),
+                haecceity::pmi::AttributeValue::Real(d) => d.to_string(),
+                haecceity::pmi::AttributeValue::Measure(v) => fmt_value(v),
+                haecceity::pmi::AttributeValue::OtherMeasure { value, unit, .. } => {
+                    if unit.is_empty() {
+                        value.to_string()
+                    } else {
+                        format!("{value} {unit}")
+                    }
+                }
+                _ => continue,
+            };
+            let text = if key.is_empty() {
+                formatted
+            } else {
+                format!("{key}: {formatted}")
+            };
+            let item = SurveyPmiItem {
+                kind: "attribute".into(),
+                summary: text.clone(),
+                faces: Vec::new(),
+                feature_ids: Vec::new(),
+                datums: Vec::new(),
+            };
+            entries.push(PmiEntry {
+                kind: "attribute".into(),
+                key: format!("attribute:{}:{key}", attr.name),
+                summary: text,
+                faces: Vec::new(),
+                datum_faces: Vec::new(),
+                feature_ids: Vec::new(),
+            });
+            summary.notes.push(item);
+        }
     }
 
     summary.has_pmi = !summary.datums.is_empty()

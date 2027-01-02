@@ -712,6 +712,14 @@ pub struct SizeFit {
     pub class: String,
     pub diameter: f64,
     pub internal: bool,
+    /// Witness point in mm when selected via `.near(...)` / `.sides.near(...)`.
+    pub near: Option<[f64; 3]>,
+    /// Resolved cylinder `(axis_point, axis_dir)` in mm for exact face disambiguation.
+    pub axis: Option<([f64; 3], [f64; 3])>,
+    /// Resolved cylinder axial span `[t_min, t_max]` along `axis_dir` relative to `axis_point`.
+    pub axial_span: Option<[f64; 2]>,
+    /// True when this size dimension measures linear extrusion thickness across start/end caps.
+    pub thickness: bool,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct PositionZone {
@@ -731,6 +739,14 @@ pub struct SizeDeviation {
     pub plus: f64,
     pub minus: f64,
     pub internal: bool,
+    /// Witness point in mm when selected via `.near(...)` / `.sides.near(...)`.
+    pub near: Option<[f64; 3]>,
+    /// Resolved cylinder `(axis_point, axis_dir)` in mm for exact face disambiguation.
+    pub axis: Option<([f64; 3], [f64; 3])>,
+    /// Resolved cylinder axial span `[t_min, t_max]` along `axis_dir` relative to `axis_point`.
+    pub axial_span: Option<[f64; 2]>,
+    /// True when this size dimension measures linear extrusion thickness across start/end caps.
+    pub thickness: bool,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlatnessZone {
@@ -739,20 +755,37 @@ pub struct FlatnessZone {
     pub cap: Cap,
     pub within: f64,
 }
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThreadRequirement {
+    pub name: String,
+    pub feature: String,
+    pub role: String,
+    pub spec: String,
+    pub class: Option<String>,
+    pub left: Option<bool>,
+    pub length: Option<f64>,
+    pub diameter: f64,
+    pub internal: bool,
+    pub near: Option<[f64; 3]>,
+    pub axis: Option<([f64; 3], [f64; 3])>,
+    pub axial_span: Option<[f64; 2]>,
+}
 /// Declared datums, ISO 286 size fits, bilateral/asymmetric size deviations,
-/// positional tolerances, and flatness form tolerances.
+/// positional tolerances, flatness form tolerances, and semantic thread callouts.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Requirements {
     pub datums: Vec<DatumFace>,
     /// Name of the H7 fit declaration on the primary through-hole (legacy accessor).
     pub h7: Option<String>,
-    /// All declared ISO 286 diameter fits (internal bore walls and external cylindrical shafts).
+    /// All declared ISO 286 size fits (internal bores, external shafts, or extrusion thickness).
     pub fits: Vec<SizeFit>,
-    /// Declared plus/minus diameter tolerances (internal bore walls and external cylindrical shafts).
+    /// Declared plus/minus size tolerances (internal bores, external shafts, or extrusion thickness).
     pub size_deviations: Vec<SizeDeviation>,
     pub position: Option<PositionZone>,
     /// Declared planar flatness form tolerances.
     pub flatness: Vec<FlatnessZone>,
+    /// Declared semantic thread callouts on shafts or bores (experimental).
+    pub threads: Vec<ThreadRequirement>,
 }
 impl Requirements {
     pub fn is_empty(&self) -> bool {
@@ -762,6 +795,7 @@ impl Requirements {
             && self.size_deviations.is_empty()
             && self.position.is_none()
             && self.flatness.is_empty()
+            && self.threads.is_empty()
     }
 }
 

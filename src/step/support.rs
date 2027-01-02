@@ -494,6 +494,371 @@ pub(crate) fn witnessed_face_plane(
     })
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedCylinder {
+    pub owner_feature: String,
+    pub diameter: f64,
+    pub internal: bool,
+    pub axis_point: [f64; 3],
+    pub axis_dir: [f64; 3],
+    pub axial_span: [f64; 2],
+}
+
+fn canonical_cylinder_axis(origin: Vec3, axis: Vec3) -> (Vec3, Vec3) {
+    let dir = if axis.z < -1e-9
+        || (axis.z.abs() <= 1e-9 && axis.y < -1e-9)
+        || (axis.z.abs() <= 1e-9 && axis.y.abs() <= 1e-9 && axis.x < 0.0)
+    {
+        -axis
+    } else {
+        axis
+    };
+    let pt = origin - dir * origin.dot(dir);
+    (pt, dir)
+}
+
+type CylinderKey = (Vec3, Vec3, f64, bool);
+
+fn same_coaxial_cylinder(a: CylinderKey, b: CylinderKey) -> bool {
+    let (pa, da, ra, ia) = a;
+    let (pb, db, rb, ib) = b;
+    if ia != ib || (ra - rb).abs() > 1e-3 || da.cross(db).norm() > 1e-4 {
+        return false;
+    }
+    let diff = pb - pa;
+    (diff - da * diff.dot(da)).norm() <= 1e-3
+}
+
+fn cylinder_face_axial_span(
+    solid: &Brep,
+    fid: springrep::topo::FaceId,
+    pt: Vec3,
+    dir: Vec3,
+) -> Option<[f64; 2]> {
+    let face = solid.face(fid);
+    let mut t_min = f64::INFINITY;
+    let mut t_max = f64::NEG_INFINITY;
+    for &lp in &face.loops {
+        for &co in &solid.lp(lp).coedges {
+            let e = solid.edge(solid.coedge(co).edge);
+            for vid in [e.start, e.end] {
+                let tv = (solid.vertex(vid).point - pt).dot(dir);
+                t_min = t_min.min(tv);
+                t_max = t_max.max(tv);
+            }
+            if let Some(curve) = &e.curve {
+                let (r0, r1) = e.range;
+                for k in 1..4 {
+                    let s = r0 + (r1 - r0) * (k as f64 / 4.0);
+                    let tv = (curve.eval(s) - pt).dot(dir);
+                    t_min = t_min.min(tv);
+                    t_max = t_max.max(tv);
+                }
+            }
+        }
+    }
+    for (sp, _) in measure::face_samples(solid, fid, 16) {
+        let tv = (sp - pt).dot(dir);
+        t_min = t_min.min(tv);
+        t_max = t_max.max(tv);
+    }
+    (t_min.is_finite() && t_max.is_finite()).then_some([t_min, t_max])
+}
+
+fn cylinder_face_distance(solid: &Brep, fid: springrep::topo::FaceId, p: Vec3) -> Option<f64> {
+    let face = solid.face(fid);
+    let Surface::Cylinder(c) = &face.surface else {
+        return None;
+    };
+    let axis = c.frame.z.unit()?;
+    let rel = p - c.frame.origin;
+    let t = rel.dot(axis);
+    let radial = (rel - axis * t).norm();
+    let radial_err = (radial - c.radius).abs();
+    let Some([t_min, t_max]) = cylinder_face_axial_span(solid, fid, c.frame.origin, axis) else {
+        return Some(radial_err);
+    };
+    let axial_err = if t < t_min {
+        t_min - t
+    } else if t > t_max {
+        t - t_max
+    } else {
+        0.0
+    };
+    Some(radial_err.hypot(axial_err))
+}
+
+/// Resolve a PMI cylindrical target (named role or `.near([...])` / `.sides.near([...])`)
+/// directly against the built B-rep solid.
+pub(crate) fn resolve_pmi_cylinder(
+    solid: &Brep,
+    feature: &str,
+    role: Option<&str>,
+    near: Option<[f64; 3]>,
+    current_body: &str,
+) -> crate::Result<ResolvedCylinder> {
+    let want_internal = match role {
+        Some("wall" | "walls") => Some(true),
+        Some("sides") => Some(false),
+        _ => None,
+    };
+    let allow_any_body_feature = near.is_some() && feature == current_body;
+    let owner_for_face = |fid: springrep::topo::FaceId| -> Option<String> {
+        let face = solid.face(fid);
+        if allow_any_body_feature {
+            if face
+                .names
+                .iter()
+                .any(|n| n.feature == feature && !matches!(n.face.as_str(), "start" | "end"))
+            {
+                return Some(feature.to_owned());
+            }
+            face.names
+                .iter()
+                .find(|n| !matches!(n.face.as_str(), "start" | "end"))
+                .map(|n| n.feature.clone())
+        } else if face
+            .names
+            .iter()
+            .any(|n| n.feature == feature && !matches!(n.face.as_str(), "start" | "end"))
+        {
+            Some(feature.to_owned())
+        } else {
+            None
+        }
+    };
+
+    let mut candidates = BTreeMap::<springrep::topo::FaceId, (String, CylinderKey)>::new();
+    for id in solid.face_ids() {
+        let Some(owner) = owner_for_face(id) else {
+            continue;
+        };
+        let face = solid.face(id);
+        let Surface::Cylinder(c) = &face.surface else {
+            continue;
+        };
+        let Some(axis) = c.frame.z.unit() else {
+            continue;
+        };
+        let internal = !select::cylinder_outward_sense(solid, id, c.frame.origin, axis);
+        if want_internal.is_some_and(|w| internal != w) {
+            continue;
+        }
+        let (pt, dir) = canonical_cylinder_axis(c.frame.origin, axis);
+        candidates.insert(id, (owner, (pt, dir, c.radius, internal)));
+    }
+
+    // Group coaxial equal-radius faces by shared-edge connectivity so seam-split halves
+    // merge into one logical cylinder while collar- or groove-separated journals stay distinct.
+    struct CylinderGroup {
+        owner: String,
+        key: CylinderKey,
+        faces: Vec<springrep::topo::FaceId>,
+        span: [f64; 2],
+    }
+    let mut visited = BTreeSet::new();
+    let mut groups: Vec<CylinderGroup> = Vec::new();
+    for (&seed, (seed_owner, seed_key)) in &candidates {
+        if !visited.insert(seed) {
+            continue;
+        }
+        let mut faces = vec![seed];
+        let mut queue = std::collections::VecDeque::from([seed]);
+        while let Some(cur) = queue.pop_front() {
+            for &lp in &solid.face(cur).loops {
+                for &co in &solid.lp(lp).coedges {
+                    let eid = solid.coedge(co).edge;
+                    for &u in solid.edge_uses(eid) {
+                        let other = solid.coedge_face(u);
+                        if visited.contains(&other) {
+                            continue;
+                        }
+                        let Some((other_owner, other_key)) = candidates.get(&other) else {
+                            continue;
+                        };
+                        if other_owner == seed_owner && same_coaxial_cylinder(*seed_key, *other_key)
+                        {
+                            visited.insert(other);
+                            faces.push(other);
+                            queue.push_back(other);
+                        }
+                    }
+                }
+            }
+        }
+        let (pt, dir, _, _) = *seed_key;
+        let mut t_min = f64::INFINITY;
+        let mut t_max = f64::NEG_INFINITY;
+        for &fid in &faces {
+            if let Some([f0, f1]) = cylinder_face_axial_span(solid, fid, pt, dir) {
+                t_min = t_min.min(f0);
+                t_max = t_max.max(f1);
+            }
+        }
+        let span = if t_min.is_finite() && t_max.is_finite() {
+            [t_min, t_max]
+        } else {
+            [0.0, 0.0]
+        };
+        groups.push(CylinderGroup {
+            owner: seed_owner.clone(),
+            key: *seed_key,
+            faces,
+            span,
+        });
+    }
+
+    let to_resolved = |g: &CylinderGroup| -> ResolvedCylinder {
+        let (pt, dir, radius, internal) = g.key;
+        ResolvedCylinder {
+            owner_feature: g.owner.clone(),
+            diameter: 2.0 * radius,
+            internal,
+            axis_point: array(pt),
+            axis_dir: array(dir),
+            axial_span: g.span,
+        }
+    };
+    let role_suffix = role.map(|r| format!(".{r}")).unwrap_or_default();
+
+    if let Some(point) = near {
+        let p = vector(point);
+        let attach = |err: Error| {
+            err.with_nearest(crate::inspect::nearest_faces(
+                solid,
+                point,
+                (!allow_any_body_feature).then_some(feature),
+                5,
+            ))
+        };
+        if let Some((hit_id, dist)) = measure::face_at(solid, p)
+            && dist <= 1e-3
+        {
+            if let Some(g) = groups.iter().find(|g| g.faces.contains(&hit_id)) {
+                return Ok(to_resolved(g));
+            }
+            let hit_face = solid.face(hit_id);
+            let belongs =
+                allow_any_body_feature || hit_face.names.iter().any(|n| n.feature == feature);
+            if belongs {
+                if let Surface::Cylinder(c) = &hit_face.surface
+                    && let Some(axis) = c.frame.z.unit()
+                    && let Some(want) = want_internal
+                {
+                    let internal =
+                        !select::cylinder_outward_sense(solid, hit_id, c.frame.origin, axis);
+                    if internal != want {
+                        let expected = if want {
+                            "an internal bore"
+                        } else {
+                            "an external shaft"
+                        };
+                        return Err(attach(Error::model(format!(
+                            "{feature}{role_suffix}.near({point:?}) selects a cylindrical face with the wrong sense (expected {expected})"
+                        ))));
+                    }
+                } else if role.is_none() {
+                    return Err(attach(Error::model(format!(
+                        "{feature}.near({point:?}) does not select a cylindrical face"
+                    ))));
+                }
+            }
+        }
+        if groups.is_empty() {
+            return Err(attach(Error::model(format!(
+                "no surviving cylindrical face for {feature}{role_suffix}"
+            ))));
+        }
+        let mut ranked: Vec<(f64, usize)> = groups
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, g)| {
+                let d = g
+                    .faces
+                    .iter()
+                    .filter_map(|&fid| cylinder_face_distance(solid, fid, p))
+                    .fold(f64::INFINITY, f64::min);
+                d.is_finite().then_some((d, idx))
+            })
+            .collect();
+        ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let Some(&(best_d, best_idx)) = ranked.first() else {
+            return Err(attach(Error::model(format!(
+                "no cylindrical face of {feature}{role_suffix} near {point:?}"
+            ))));
+        };
+        if best_d > 1.0 {
+            return Err(attach(Error::model(format!(
+                "no cylindrical face of {feature}{role_suffix} near {point:?}"
+            ))));
+        }
+        if let Some(&(second_d, _)) = ranked.get(1)
+            && (second_d - best_d).abs() <= 1e-3
+        {
+            return Err(attach(Error::model(format!(
+                "ambiguous cylindrical face of {feature}{role_suffix} near {point:?}"
+            ))));
+        }
+        return Ok(to_resolved(&groups[best_idx]));
+    }
+
+    match groups.as_slice() {
+        [g] => Ok(to_resolved(g)),
+        [] => Err(Error::model(format!(
+            "no surviving cylindrical face for {feature}{role_suffix}"
+        ))),
+        _ => Err(Error::model(format!(
+            "ambiguous cylindrical faces for {feature}{role_suffix} (disambiguate with .near([x, y, z]))"
+        ))),
+    }
+}
+
+/// Verify both opposing start/end planar caps of a linear extrusion survive and return
+/// their exact perpendicular separation in mm.
+pub(crate) fn resolve_extrusion_thickness_caps(
+    solid: &Brep,
+    feature: &str,
+    expected_height: f64,
+) -> crate::Result<f64> {
+    let find_cap = |suffix: &str| -> crate::Result<(Vec3, Vec3)> {
+        let mut found = None;
+        for id in solid.face_ids() {
+            let face = solid.face(id);
+            if !face
+                .names
+                .iter()
+                .any(|n| n.feature == feature && n.face == suffix)
+            {
+                continue;
+            }
+            let Surface::Plane(p) = &face.surface else {
+                return Err(Error::model(format!(
+                    "{feature}.{suffix} is not a planar cap"
+                )));
+            };
+            let n = util::plane_normal(face, p);
+            if found.replace((p.frame.origin, n)).is_some() {
+                return Err(Error::model(format!("ambiguous face {feature}.{suffix}")));
+            }
+        }
+        found.ok_or_else(|| Error::model(format!("missing face {feature}.{suffix}")))
+    };
+    let (p_start, n_start) = find_cap("start")?;
+    let (p_end, n_end) = find_cap("end")?;
+    if n_start.dot(n_end) > -1.0 + 1e-6 {
+        return Err(Error::model(format!(
+            "{feature}.end caps are not opposing parallel planes"
+        )));
+    }
+    let sep = (p_end - p_start).dot(n_end).abs();
+    if !sep.is_finite() || sep <= 0.0 || (sep - expected_height).abs() > 1e-4 {
+        return Err(Error::model(format!(
+            "{feature}.end cap separation ({sep:.4} mm) does not match extrusion height ({expected_height:.4} mm)"
+        )));
+    }
+    Ok(sep)
+}
+
 pub(crate) fn has_surviving_cylinder(
     solid: &Brep,
     feature: &str,
@@ -512,7 +877,11 @@ pub(crate) fn has_surviving_cylinder(
         let Surface::Cylinder(c) = &face.surface else {
             return false;
         };
-        face.reversed == internal && (2. * c.radius - diameter).abs() <= 1e-6
+        let Some(axis) = c.frame.z.unit() else {
+            return false;
+        };
+        let face_internal = !select::cylinder_outward_sense(solid, id, c.frame.origin, axis);
+        face_internal == internal && (2. * c.radius - diameter).abs() <= 1e-4
     })
 }
 

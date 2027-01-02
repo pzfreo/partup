@@ -8,15 +8,33 @@ use haecceity::{
     pmi::{self, *},
     step,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-fn mm(n: f64) -> Result<Value> {
-    Ok(Value::new(Quantity::Length(Length::new(
+fn length_mm(n: f64) -> Result<Length> {
+    Ok(Length::new(
         Decimal::parse(&haecceity::p21::encode_real(n)?)?,
         LengthUnit::Millimetre,
-    ))))
+    ))
+}
+
+fn mm(n: f64) -> Result<Value> {
+    Ok(Value::new(Quantity::Length(length_mm(n)?)))
+}
+
+fn uda_set(
+    name: &str,
+    on: Option<NoteOwner>,
+    items: Vec<(String, AttributeValue)>,
+) -> AttributeSet {
+    let mut set = AttributeSet::default();
+    set.name = name.to_owned();
+    set.on = on;
+    set.items = items;
+    set.description = Some("user defined attribute".to_owned());
+    set.general_property = Some(GeneralProperty::new(String::new(), name.to_owned()));
+    set
 }
 
 fn named(part: &Part, doc: &Document, key: &str) -> Result<usize> {
@@ -43,12 +61,39 @@ fn named(part: &Part, doc: &Document, key: &str) -> Result<usize> {
     }
     Ok(id)
 }
+fn face_axial_span(part: &Part, face_idx: usize, pa: [f64; 3], da: [f64; 3]) -> Option<[f64; 2]> {
+    let mut t_min = f64::INFINITY;
+    let mut t_max = f64::NEG_INFINITY;
+    let mut push = |p: [f64; 3]| {
+        let t = (p[0] - pa[0]) * da[0] + (p[1] - pa[1]) * da[1] + (p[2] - pa[2]) * da[2];
+        t_min = t_min.min(t);
+        t_max = t_max.max(t);
+    };
+    let face = &part.faces[face_idx];
+    for lp in &face.loops {
+        if let Some(v) = lp.vertex {
+            push(v);
+        }
+        for &(ei, _) in &lp.edges {
+            let edge = &part.edges[ei];
+            push(edge.start);
+            push(edge.end);
+            for &sp in &edge.samples {
+                push(sp);
+            }
+        }
+    }
+    (t_min.is_finite() && t_max.is_finite()).then_some([t_min, t_max])
+}
+
 fn named_cylinder_faces(
     part: &Part,
     doc: &Document,
     feature: &str,
     diameter: f64,
     internal: bool,
+    axis: Option<([f64; 3], [f64; 3])>,
+    axial_span: Option<[f64; 2]>,
 ) -> Result<Vec<usize>> {
     let prefix = format!("{feature}.");
     let start_key = format!("{feature}.start");
@@ -77,17 +122,243 @@ fn named_cylinder_faces(
             continue;
         }
         let face = &part.faces[i];
-        let Surface::Cylinder { radius, .. } = &face.surface else {
+        let Surface::Cylinder { frame, radius } = &face.surface else {
             continue;
         };
-        if face.reversed == internal && (2. * radius - diameter).abs() <= 1e-6 {
-            matches.push(i);
+        if face.reversed != internal || (2. * radius - diameter).abs() > 1e-4 {
+            continue;
         }
+        if let Some((pa, da)) = axis {
+            let fz = frame.z;
+            let cross = [
+                fz[1] * da[2] - fz[2] * da[1],
+                fz[2] * da[0] - fz[0] * da[2],
+                fz[0] * da[1] - fz[1] * da[0],
+            ];
+            if cross[0].hypot(cross[1]).hypot(cross[2]) > 1e-4 {
+                continue;
+            }
+            let diff = [
+                frame.origin[0] - pa[0],
+                frame.origin[1] - pa[1],
+                frame.origin[2] - pa[2],
+            ];
+            let dot = diff[0] * da[0] + diff[1] * da[1] + diff[2] * da[2];
+            let perp = [
+                diff[0] - da[0] * dot,
+                diff[1] - da[1] * dot,
+                diff[2] - da[2] * dot,
+            ];
+            if perp[0].hypot(perp[1]).hypot(perp[2]) > 1e-3 {
+                continue;
+            }
+            if let Some([want_min, want_max]) = axial_span {
+                let Some([f_min, f_max]) = face_axial_span(part, i, pa, da) else {
+                    continue;
+                };
+                if f_min < want_min - 1e-3 || f_max > want_max + 1e-3 {
+                    continue;
+                }
+            }
+        }
+        matches.push(i);
     }
     if matches.is_empty() {
         return Err(format!("no cylindrical face for {feature}").into());
     }
     Ok(matches)
+}
+
+fn pilot_axial_span_mm(part: &Part, indices: &[usize]) -> Option<f64> {
+    let mut groups: Vec<([f64; 3], [f64; 3], f64, f64)> = Vec::new();
+    for &i in indices {
+        let Surface::Cylinder { frame, .. } = &part.faces[i].surface else {
+            continue;
+        };
+        let da = frame.z;
+        let pa = frame.origin;
+        let Some([f_min, f_max]) = face_axial_span(part, i, pa, da) else {
+            continue;
+        };
+        let mut merged = false;
+        for (gpa, gda, g_min, g_max) in &mut groups {
+            let cross = [
+                gda[1] * da[2] - gda[2] * da[1],
+                gda[2] * da[0] - gda[0] * da[2],
+                gda[0] * da[1] - gda[1] * da[0],
+            ];
+            if cross[0].hypot(cross[1]).hypot(cross[2]) > 1e-4 {
+                continue;
+            }
+            let diff = [pa[0] - gpa[0], pa[1] - gpa[1], pa[2] - gpa[2]];
+            let dot = diff[0] * gda[0] + diff[1] * gda[1] + diff[2] * gda[2];
+            let perp = [
+                diff[0] - gda[0] * dot,
+                diff[1] - gda[1] * dot,
+                diff[2] - gda[2] * dot,
+            ];
+            if perp[0].hypot(perp[1]).hypot(perp[2]) <= 1e-3 {
+                if let Some([t0, t1]) = face_axial_span(part, i, *gpa, *gda) {
+                    *g_min = g_min.min(t0);
+                    *g_max = g_max.max(t1);
+                }
+                merged = true;
+                break;
+            }
+        }
+        if !merged {
+            groups.push((pa, da, f_min, f_max));
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(_, _, t0, t1)| (t1 - t0).max(0.0))
+        .filter(|&span| span > 1e-6)
+        .fold(None, |acc: Option<f64>, s| {
+            Some(acc.map_or(s, |a| a.max(s)))
+        })
+}
+
+fn has_blind_pilot_floor(part: &Part, doc: &Document, feat: &str, indices: &[usize]) -> bool {
+    let end_key = format!("{feat}.end");
+    let start_key = format!("{feat}.start");
+    let mut pilot_edges = BTreeSet::new();
+    let mut pilot_cyls = Vec::new();
+    for &i in indices {
+        let face = &part.faces[i];
+        if let Surface::Cylinder { frame, radius } = &face.surface {
+            pilot_cyls.push((frame.origin, frame.z, *radius));
+        }
+        for lp in &face.loops {
+            for &(ei, _) in &lp.edges {
+                pilot_edges.insert(ei);
+            }
+        }
+    }
+    for i in 0..part.faces.len() {
+        let face = &part.faces[i];
+        if !matches!(face.surface, Surface::Plane { .. }) {
+            continue;
+        }
+        let Some(src) = part.face_source(i) else {
+            continue;
+        };
+        let Some(RawEntity::Simple {
+            name, attributes, ..
+        }) = doc.get(src.entity)
+        else {
+            continue;
+        };
+        if name != "ADVANCED_FACE" {
+            continue;
+        }
+        let Some(Attribute::String(names)) = attributes.first() else {
+            continue;
+        };
+        if !names.split(';').any(|n| n == end_key || n == start_key) {
+            continue;
+        }
+        let mut touches_pilot = false;
+        let mut pts = Vec::new();
+        for lp in &face.loops {
+            for &(ei, _) in &lp.edges {
+                if pilot_edges.contains(&ei) {
+                    touches_pilot = true;
+                }
+                let e = &part.edges[ei];
+                pts.push(e.start);
+                pts.push(e.end);
+            }
+        }
+        if !touches_pilot || pts.is_empty() {
+            continue;
+        }
+        // Distinguish a blind pilot floor (contained within the pilot radius) from an
+        // annular counterbore shelf (whose outer boundary exceeds the pilot radius).
+        let is_floor = pilot_cyls.iter().any(|&(origin, axis, radius)| {
+            pts.iter().all(|&p| {
+                let d = [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
+                let dot = d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2];
+                let perp = [
+                    d[0] - axis[0] * dot,
+                    d[1] - axis[1] * dot,
+                    d[2] - axis[2] * dot,
+                ];
+                perp[0].hypot(perp[1]).hypot(perp[2]) <= radius + 1e-3
+            })
+        });
+        if is_floor {
+            return true;
+        }
+    }
+    false
+}
+
+fn clamp_blind_depth(nominal: f64, actual_span: Option<f64>) -> Option<f64> {
+    let clamped = match actual_span {
+        Some(span) if (nominal - span).abs() <= 1e-4 => nominal,
+        Some(span) if span < nominal => (span * 1e6).round() / 1e6,
+        _ => (nominal * 1e6).round() / 1e6,
+    };
+    (clamped > 1e-6).then_some(clamped)
+}
+
+fn tapped_hole_depth(
+    m: &Model,
+    part: &Part,
+    doc: &Document,
+    feat: &str,
+    indices: &[usize],
+) -> (bool, Option<f64>) {
+    if m.hole.as_ref().is_some_and(|h| h.name == feat) {
+        return (true, None);
+    }
+    let actual_span = pilot_axial_span_mm(part, indices);
+    for op in &m.following {
+        match op {
+            crate::ir::Operation::Drill(d) if d.name == feat => {
+                return match d.depth {
+                    None => (true, None),
+                    Some(depth) => {
+                        if !has_blind_pilot_floor(part, doc, feat, indices) {
+                            return (true, None);
+                        }
+                        let mut top_clearance = 0.0_f64;
+                        if let Some([_, cb_h]) = d.counterbore {
+                            top_clearance = top_clearance.max(cb_h);
+                        }
+                        if let Some(cs_d) = d.countersink {
+                            let half = d
+                                .countersink_angle_rad
+                                .unwrap_or(std::f64::consts::FRAC_PI_2)
+                                * 0.5;
+                            let sink_depth = (0.5 * cs_d - 0.5 * d.diameter) / half.tan();
+                            if sink_depth.is_finite() && sink_depth > 0.0 {
+                                top_clearance = top_clearance.max(sink_depth);
+                            }
+                        }
+                        let threaded = (depth - top_clearance).max(0.0);
+                        (false, clamp_blind_depth(threaded, actual_span))
+                    }
+                };
+            }
+            crate::ir::Operation::Sweep(s) if s.feature == feat => {
+                return if matches!(
+                    s.motion,
+                    crate::ir::Motion::Through | crate::ir::Motion::PlacedThrough(_)
+                ) || !has_blind_pilot_floor(part, doc, feat, indices)
+                {
+                    (true, None)
+                } else if s.height > 0.0 {
+                    (false, clamp_blind_depth(s.height, actual_span))
+                } else {
+                    (true, None)
+                };
+            }
+            _ => {}
+        }
+    }
+    (true, None)
 }
 
 fn attach(p: &mut PartPmi, index: usize) -> FeatureId {
@@ -105,6 +376,16 @@ fn attach_many(p: &mut PartPmi, indices: &[usize]) -> FeatureId {
     {
         return FeatureId(pos);
     }
+    let id = FeatureId(p.features.len());
+    p.features.push(Feature::Items(items));
+    id
+}
+
+fn attach_fresh(p: &mut PartPmi, indices: &[usize]) -> FeatureId {
+    let items: Vec<Anchor> = indices
+        .iter()
+        .map(|&i| Anchor::Face(FaceIndex(i)))
+        .collect();
     let id = FeatureId(p.features.len());
     p.features.push(Feature::Items(items));
     id
@@ -139,20 +420,38 @@ fn author(m: &Model, part: &Part, doc: &Document) -> Result<PartPmi> {
     }
     let mut bore_features = BTreeMap::<String, FeatureId>::new();
     for fit in &m.pmi.fits {
-        let indices = if m.hole.as_ref().is_some_and(|h| h.name == fit.feature) && fit.internal {
-            vec![named(part, doc, &format!("{}.side", fit.feature))?]
+        let (fid, size_kind) = if fit.thickness {
+            let start_i = named(part, doc, &format!("{}.start", fit.feature))?;
+            let end_i = named(part, doc, &format!("{}.end", fit.feature))?;
+            (attach_many(&mut p, &[start_i, end_i]), SizeKind::Thickness)
         } else {
-            named_cylinder_faces(part, doc, &fit.feature, fit.diameter, fit.internal)?
+            let indices = if m.hole.as_ref().is_some_and(|h| h.name == fit.feature)
+                && fit.internal
+                && fit.axis.is_none()
+            {
+                vec![named(part, doc, &format!("{}.side", fit.feature))?]
+            } else {
+                named_cylinder_faces(
+                    part,
+                    doc,
+                    &fit.feature,
+                    fit.diameter,
+                    fit.internal,
+                    fit.axis,
+                    fit.axial_span,
+                )?
+            };
+            let fid = attach_many(&mut p, &indices);
+            if fit.internal {
+                bore_features.insert(fit.feature.clone(), fid);
+            }
+            (fid, SizeKind::Diameter)
         };
-        let fid = attach_many(&mut p, &indices);
-        if fit.internal {
-            bore_features.insert(fit.feature.clone(), fid);
-        }
         let class = parse_iso286_class(&fit.class)?;
         let mut size = Dimension::new(
             DimensionKind::Size {
                 feature: fid,
-                kind: SizeKind::Diameter,
+                kind: size_kind,
                 path: None,
                 angle: None,
             },
@@ -165,22 +464,40 @@ fn author(m: &Model, part: &Part, doc: &Document) -> Result<PartPmi> {
         p.dimensions.push(size);
     }
     for dev in &m.pmi.size_deviations {
-        let indices = if m.hole.as_ref().is_some_and(|h| h.name == dev.feature) && dev.internal {
-            vec![named(part, doc, &format!("{}.side", dev.feature))?]
+        let (fid, size_kind) = if dev.thickness {
+            let start_i = named(part, doc, &format!("{}.start", dev.feature))?;
+            let end_i = named(part, doc, &format!("{}.end", dev.feature))?;
+            (attach_many(&mut p, &[start_i, end_i]), SizeKind::Thickness)
         } else {
-            named_cylinder_faces(part, doc, &dev.feature, dev.diameter, dev.internal)?
+            let indices = if m.hole.as_ref().is_some_and(|h| h.name == dev.feature)
+                && dev.internal
+                && dev.axis.is_none()
+            {
+                vec![named(part, doc, &format!("{}.side", dev.feature))?]
+            } else {
+                named_cylinder_faces(
+                    part,
+                    doc,
+                    &dev.feature,
+                    dev.diameter,
+                    dev.internal,
+                    dev.axis,
+                    dev.axial_span,
+                )?
+            };
+            let fid = attach_many(&mut p, &indices);
+            if dev.internal {
+                bore_features.entry(dev.feature.clone()).or_insert(fid);
+            }
+            (fid, SizeKind::Diameter)
         };
-        let fid = attach_many(&mut p, &indices);
-        if dev.internal {
-            bore_features.entry(dev.feature.clone()).or_insert(fid);
-        }
         let upper = if dev.plus == 0.0 { 0.0 } else { dev.plus };
         let lower = if dev.minus == 0.0 { 0.0 } else { -dev.minus };
         let bounds = Bounds::new(mm(upper)?, mm(lower)?)?;
         let mut size = Dimension::new(
             DimensionKind::Size {
                 feature: fid,
-                kind: SizeKind::Diameter,
+                kind: size_kind,
                 path: None,
                 angle: None,
             },
@@ -230,7 +547,8 @@ fn author(m: &Model, part: &Part, doc: &Document) -> Result<PartPmi> {
         } else if m.hole.as_ref().is_some_and(|h| h.name == bore_name) {
             attach(&mut p, named(part, doc, &format!("{bore_name}.side"))?)
         } else {
-            let indices = named_cylinder_faces(part, doc, bore_name, zone.bore_diameter, true)?;
+            let indices =
+                named_cylinder_faces(part, doc, bore_name, zone.bore_diameter, true, None, None)?;
             attach_many(&mut p, &indices)
         };
         let mut pos =
@@ -255,6 +573,181 @@ fn author(m: &Model, part: &Part, doc: &Document) -> Result<PartPmi> {
         tol.magnitude = Some(mm(flat.within)?);
         p.tolerances.push(tol);
     }
+
+    // Part material (and density when declared) via CAx-IF Material Identification and Density.
+    if let Some(mat) = &m.metadata.material
+        && !mat.name.trim().is_empty()
+    {
+        let mut pmi_mat = Material::new(mat.name.clone());
+        if let Some(d_g_mm3) = mat.density_g_mm3 {
+            let raw_g_cm3 = d_g_mm3 * 1000.0;
+            if raw_g_cm3.is_finite()
+                && raw_g_cm3 > 0.0
+                && let Ok(d_g_cm3) = format!("{raw_g_cm3:.12e}").parse::<f64>()
+                && d_g_cm3.is_finite()
+                && d_g_cm3 > 0.0
+            {
+                pmi_mat.density = Some(Density::new(
+                    Decimal::parse(&haecceity::p21::encode_real(d_g_cm3)?)?,
+                    vec![
+                        ("gram".to_owned(), Decimal::parse("1.")?),
+                        ("centimetre".to_owned(), Decimal::parse("-3.")?),
+                    ],
+                ));
+            }
+        }
+        p.material = Some(pmi_mat);
+    }
+
+    // Part-level attributes (`on: None`) are read back before feature-level attributes by
+    // `haecceity::pmi::read`, so emit designation and mass before feature attributes.
+    if let Some(desig) = &m.metadata.designation
+        && !desig.trim().is_empty()
+    {
+        p.attributes.push(uda_set(
+            "designation",
+            None,
+            vec![(
+                "designation".to_owned(),
+                AttributeValue::Text(desig.clone()),
+            )],
+        ));
+    }
+
+    if let Some(mass_g) = m.metadata.mass_g
+        && mass_g.is_finite()
+        && mass_g > 0.0
+    {
+        p.attributes.push(uda_set(
+            "mass",
+            None,
+            vec![(
+                "mass".to_owned(),
+                AttributeValue::OtherMeasure {
+                    measure: "mass_measure".to_owned(),
+                    value: Decimal::parse(&haecceity::p21::encode_real(mass_g)?)?,
+                    unit: "gram".to_owned(),
+                },
+            )],
+        ));
+    }
+
+    // Explicit semantic thread callouts (experimental).
+    let mut covered_thread_faces: BTreeSet<usize> = BTreeSet::new();
+    for tr in &m.pmi.threads {
+        let spec = crate::threads::parse_thread_spec(&tr.spec)?;
+        let indices = named_cylinder_faces(
+            part,
+            doc,
+            &tr.feature,
+            tr.diameter,
+            tr.internal,
+            tr.axis,
+            tr.axial_span,
+        )?;
+        covered_thread_faces.extend(indices.iter().copied());
+        let fid = attach_many(&mut p, &indices);
+        // `pmi::write` emits a distinct `Role::AppliedArea` shape_aspect for `partial_area`.
+        let partial_fid = attach_fresh(&mut p, &indices);
+        let side = if tr.internal {
+            ThreadSide::Internal
+        } else {
+            ThreadSide::External
+        };
+        let fit_class = tr
+            .class
+            .clone()
+            .unwrap_or_else(|| spec.default_fit_class(tr.internal));
+        let hand = if tr.left.unwrap_or(spec.left) {
+            Hand::Left
+        } else {
+            Hand::Right
+        };
+        let mut thr = Thread::new(
+            fid,
+            side,
+            length_mm(spec.major_mm)?,
+            Ratio(Decimal::parse("1.")?),
+            spec.form.clone(),
+            fit_class,
+            hand,
+        );
+        thr.partial_area = Some(partial_fid);
+        thr.minor_diameter = Some(length_mm(spec.minor_diameter_mm)?);
+        thr.pitch_diameter = Some(length_mm(spec.pitch_diameter_mm)?);
+        thr.qualifier = Some(spec.qualifier.clone());
+        p.threads.push(thr);
+
+        let mut items = vec![(
+            "pitch".to_owned(),
+            AttributeValue::Measure(mm(spec.pitch_mm)?),
+        )];
+        if let Some(len_mm) = tr.length {
+            items.push((
+                "thread length".to_owned(),
+                AttributeValue::Measure(mm(len_mm)?),
+            ));
+        }
+        p.attributes.push(uda_set(
+            "thread manufacturing",
+            Some(NoteOwner::Feature(fid)),
+            items,
+        ));
+    }
+
+    // Tapped holes (`hole(..., thread: "...")`): emit AP242 internal Thread + manufacturing attributes.
+    for (feat_name, designation) in &m.metadata.threads {
+        let spec = crate::threads::parse_thread_spec(designation)?;
+        let Ok(mut indices) =
+            named_cylinder_faces(part, doc, feat_name, spec.pilot_mm, true, None, None)
+        else {
+            continue;
+        };
+        indices.retain(|i| !covered_thread_faces.contains(i));
+        if indices.is_empty() {
+            continue;
+        }
+        let fid = attach_many(&mut p, &indices);
+        let partial_fid = attach_fresh(&mut p, &indices);
+        let hand = if spec.left { Hand::Left } else { Hand::Right };
+        let mut thr = Thread::new(
+            fid,
+            ThreadSide::Internal,
+            length_mm(spec.major_mm)?,
+            Ratio(Decimal::parse("1.")?),
+            spec.form.clone(),
+            spec.default_fit_class(true),
+            hand,
+        );
+        thr.partial_area = Some(partial_fid);
+        thr.minor_diameter = Some(length_mm(spec.minor_diameter_mm)?);
+        thr.pitch_diameter = Some(length_mm(spec.pitch_diameter_mm)?);
+        thr.qualifier = Some(spec.qualifier.clone());
+        p.threads.push(thr);
+
+        let mut items = vec![(
+            "pitch".to_owned(),
+            AttributeValue::Measure(mm(spec.pitch_mm)?),
+        )];
+        let (is_through, blind_depth) = tapped_hole_depth(m, part, doc, feat_name, &indices);
+        if is_through {
+            items.push((
+                "through".to_owned(),
+                AttributeValue::Text("true".to_owned()),
+            ));
+        } else if let Some(depth_mm) = blind_depth {
+            items.push((
+                "thread length".to_owned(),
+                AttributeValue::Measure(mm(depth_mm)?),
+            ));
+        }
+        p.attributes.push(uda_set(
+            "thread manufacturing",
+            Some(NoteOwner::Feature(fid)),
+            items,
+        ));
+    }
+
     Ok(p)
 }
 
@@ -295,6 +788,24 @@ fn label_faces(
         edit.replace(id, record);
         Ok(())
     };
+    let cap_is_referenced = |feature: &str, suffix: &str| -> bool {
+        let is_end = suffix == "end";
+        m.pmi.datums.iter().any(|d| {
+            d.feature == feature
+                && matches!(d.cap, crate::ir::Cap::Top | crate::ir::Cap::End) == is_end
+        }) || m.pmi.flatness.iter().any(|f| {
+            f.feature == feature
+                && matches!(f.cap, crate::ir::Cap::Top | crate::ir::Cap::End) == is_end
+        }) || m
+            .pmi
+            .fits
+            .iter()
+            .any(|f| f.thickness && f.feature == feature)
+            || m.pmi
+                .size_deviations
+                .iter()
+                .any(|d| d.thickness && d.feature == feature)
+    };
     let mut labels = std::collections::BTreeMap::<usize, Vec<String>>::new();
     for sweep in m
         .sweeps()
@@ -310,14 +821,25 @@ fn label_faces(
             if m.topology.face(&key).is_err() {
                 continue;
             }
-            let i = named(original, source, &format!("{}.{suffix}", sweep.feature))?;
+            let referenced = cap_is_referenced(&sweep.feature, suffix);
+            let i = match named(original, source, &format!("{}.{suffix}", sweep.feature)) {
+                Ok(i) => i,
+                Err(e) if referenced => return Err(e),
+                Err(_) => continue,
+            };
             let Surface::Plane { frame } = &part.faces[i].surface else {
-                return Err("expected planar cap".into());
+                if referenced {
+                    return Err("expected planar cap".into());
+                }
+                continue;
             };
             if (sweep.plane.local(frame.origin)[2] - (z + sweep.base)).abs() > 1e-7
                 || sweep.plane.local(frame.z)[2].abs() < 1. - 1e-9
             {
-                return Err("cap geometry mismatch".into());
+                if referenced {
+                    return Err("cap geometry mismatch".into());
+                }
+                continue;
             }
             labels.entry(i).or_default().push(key);
         }
@@ -340,21 +862,32 @@ fn label_faces(
         labels.entry(i).or_default().push(format!("{hole}.wall"));
     }
     for fit in &m.pmi.fits {
-        if m.hole
-            .as_ref()
-            .is_some_and(|h| h.name == fit.feature && matches!(fit.role.as_str(), "wall" | "walls"))
+        if fit.thickness {
+            continue;
+        }
+        if m.hole.as_ref().is_some_and(|h| h.name == fit.feature)
+            && fit.internal
+            && fit.axis.is_none()
         {
             continue;
         }
-        let indices =
-            named_cylinder_faces(original, source, &fit.feature, fit.diameter, fit.internal)?;
-        let key = format!("{}.{}", fit.feature, fit.role);
+        let indices = named_cylinder_faces(
+            original,
+            source,
+            &fit.feature,
+            fit.diameter,
+            fit.internal,
+            fit.axis,
+            fit.axial_span,
+        )?;
+        let role_label = if fit.internal { "wall" } else { "sides" };
+        let key = format!("{}.{role_label}", fit.feature);
         for i in indices {
             let face = &part.faces[i];
             let Surface::Cylinder { radius, .. } = &face.surface else {
                 return Err("expected cylindrical fit face".into());
             };
-            if face.reversed != fit.internal || (2. * radius - fit.diameter).abs() > 1e-6 {
+            if face.reversed != fit.internal || (2. * radius - fit.diameter).abs() > 1e-4 {
                 return Err("fit face geometry mismatch".into());
             }
             let entry = labels.entry(i).or_default();
@@ -364,22 +897,87 @@ fn label_faces(
         }
     }
     for dev in &m.pmi.size_deviations {
-        if m.hole
-            .as_ref()
-            .is_some_and(|h| h.name == dev.feature && matches!(dev.role.as_str(), "wall" | "walls"))
+        if dev.thickness {
+            continue;
+        }
+        if m.hole.as_ref().is_some_and(|h| h.name == dev.feature)
+            && dev.internal
+            && dev.axis.is_none()
         {
             continue;
         }
-        let indices =
-            named_cylinder_faces(original, source, &dev.feature, dev.diameter, dev.internal)?;
-        let key = format!("{}.{}", dev.feature, dev.role);
+        let indices = named_cylinder_faces(
+            original,
+            source,
+            &dev.feature,
+            dev.diameter,
+            dev.internal,
+            dev.axis,
+            dev.axial_span,
+        )?;
+        let role_label = if dev.internal { "wall" } else { "sides" };
+        let key = format!("{}.{role_label}", dev.feature);
         for i in indices {
             let face = &part.faces[i];
             let Surface::Cylinder { radius, .. } = &face.surface else {
                 return Err("expected cylindrical size tolerance face".into());
             };
-            if face.reversed != dev.internal || (2. * radius - dev.diameter).abs() > 1e-6 {
+            if face.reversed != dev.internal || (2. * radius - dev.diameter).abs() > 1e-4 {
                 return Err("size tolerance face geometry mismatch".into());
+            }
+            let entry = labels.entry(i).or_default();
+            if !entry.contains(&key) {
+                entry.push(key.clone());
+            }
+        }
+    }
+    for tr in &m.pmi.threads {
+        if m.hole.as_ref().is_some_and(|h| h.name == tr.feature) && tr.internal {
+            continue;
+        }
+        let indices = named_cylinder_faces(
+            original,
+            source,
+            &tr.feature,
+            tr.diameter,
+            tr.internal,
+            tr.axis,
+            tr.axial_span,
+        )?;
+        let role_label = if tr.internal { "wall" } else { "sides" };
+        let key = format!("{}.{role_label}", tr.feature);
+        for i in indices {
+            let face = &part.faces[i];
+            let Surface::Cylinder { radius, .. } = &face.surface else {
+                return Err("expected cylindrical thread face".into());
+            };
+            if face.reversed != tr.internal || (2. * radius - tr.diameter).abs() > 1e-4 {
+                return Err("thread face geometry mismatch".into());
+            }
+            let entry = labels.entry(i).or_default();
+            if !entry.contains(&key) {
+                entry.push(key.clone());
+            }
+        }
+    }
+    for (feat_name, designation) in &m.metadata.threads {
+        if m.hole.as_ref().is_some_and(|h| h.name == *feat_name) {
+            continue;
+        }
+        let spec = crate::threads::parse_thread_spec(designation)?;
+        let Ok(indices) =
+            named_cylinder_faces(original, source, feat_name, spec.pilot_mm, true, None, None)
+        else {
+            continue;
+        };
+        let key = format!("{feat_name}.wall");
+        for i in indices {
+            let face = &part.faces[i];
+            let Surface::Cylinder { radius, .. } = &face.surface else {
+                return Err("expected cylindrical tapped-hole face".into());
+            };
+            if !face.reversed || (2. * radius - spec.pilot_mm).abs() > 1e-4 {
+                return Err("tapped-hole face geometry mismatch".into());
             }
             let entry = labels.entry(i).or_default();
             if !entry.contains(&key) {
@@ -394,22 +992,29 @@ fn label_faces(
             .pmi
             .fits
             .iter()
-            .any(|f| f.feature == zone.feature && matches!(f.role.as_str(), "wall" | "walls"))
+            .any(|f| !f.thickness && f.internal && f.feature == zone.feature)
         && !m
             .pmi
             .size_deviations
             .iter()
-            .any(|d| d.feature == zone.feature && matches!(d.role.as_str(), "wall" | "walls"))
+            .any(|d| !d.thickness && d.internal && d.feature == zone.feature)
     {
-        let indices =
-            named_cylinder_faces(original, source, &zone.feature, zone.bore_diameter, true)?;
+        let indices = named_cylinder_faces(
+            original,
+            source,
+            &zone.feature,
+            zone.bore_diameter,
+            true,
+            None,
+            None,
+        )?;
         let key = format!("{}.wall", zone.feature);
         for i in indices {
             let face = &part.faces[i];
             let Surface::Cylinder { radius, .. } = &face.surface else {
                 return Err("expected cylindrical bore face".into());
             };
-            if !face.reversed || (2. * radius - zone.bore_diameter).abs() > 1e-6 {
+            if !face.reversed || (2. * radius - zone.bore_diameter).abs() > 1e-4 {
                 return Err("bore face geometry mismatch".into());
             }
             let entry = labels.entry(i).or_default();
@@ -420,6 +1025,23 @@ fn label_faces(
     }
     for (index, keys) in labels {
         label(index, keys.join(";"))?;
+    }
+    if let Some(desig) = &m.metadata.designation
+        && !desig.trim().is_empty()
+    {
+        let mut products = doc.iter().filter_map(|(id, record)| match record {
+            RawEntity::Simple {
+                name, attributes, ..
+            } if name == "PRODUCT" && attributes.len() >= 3 => Some((id, record.clone())),
+            _ => None,
+        });
+        if let Some((id, mut record)) = products.next()
+            && products.next().is_none()
+            && let RawEntity::Simple { attributes, .. } = &mut record
+        {
+            attributes[2] = Attribute::String(desig.clone());
+            edit.replace(id, record);
+        }
     }
     if let Some(ns) = namespace
         && !faces.is_empty()
@@ -520,7 +1142,13 @@ fn convert_inner(m: &Model, source: String, policy: &UuidPolicy) -> Result<Strin
     let original = step::read_step(source.as_bytes())?;
     let doc = Document::parse(source.into_bytes())?;
     let p = author(m, &original, &doc)?;
-    let options = WriteOptions::new(&m.name).with_pmi((!m.pmi.is_empty()).then_some(&p));
+    let has_pmi = !p.datums.is_empty()
+        || !p.dimensions.is_empty()
+        || !p.tolerances.is_empty()
+        || !p.threads.is_empty()
+        || !p.attributes.is_empty()
+        || p.material.is_some();
+    let options = WriteOptions::new(&m.name).with_pmi(has_pmi.then_some(&p));
     let (bytes, report) = brep_write::write_step(&original, &options)?;
     if let Some(carried) = report.pmi
         && !carried.refused.is_empty()

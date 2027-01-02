@@ -305,7 +305,18 @@ impl<'a> Reader<'a> {
                 point,
             }
         } else if self.rest.starts_with('[') {
-            Profile::Point((*self.coord()?).map(std::sync::Arc::new))
+            let coords = self.vector()?;
+            match coords.len() {
+                2 => {
+                    let pair: [Expr; 2] = coords.try_into().unwrap();
+                    Profile::Point(pair.map(std::sync::Arc::new))
+                }
+                3 => {
+                    let triple: [Expr; 3] = coords.try_into().unwrap();
+                    Profile::Point3(triple.map(std::sync::Arc::new))
+                }
+                _ => return Err(self.error("expected 2D or 3D point formula")),
+            }
         } else {
             self.shape(0, 0)?
         };
@@ -2433,30 +2444,12 @@ pub fn parse(source: &str) -> Result<Part> {
                             r.expect(":")?;
                             let start = r.offset();
                             let designation = r.string()?.to_string();
-                            // ISO 2306 metric coarse tapping-drill pilot diameters
-                            // (M3, M4, M5, M6, M8, M10 verified against publisher STEP files;
-                            // M2, M2.5, and M12 follow the same ISO 2306 coarse table for
-                            // source-only public evidence).
-                            let pilot = match designation.as_str() {
-                                "M2" => 1.6,
-                                "M2.5" => 2.05,
-                                "M3" => 2.5,
-                                "M4" => 3.3,
-                                "M5" => 4.2,
-                                "M6" => 5.0,
-                                "M8" => 6.8,
-                                "M10" => 8.5,
-                                "M12" => 10.2,
-                                _ => {
-                                    return Err(r.error(
-                                        "unknown thread pilot diameter (supported M2, M2.5, M3, M4, M5, M6, M8, M10, M12)",
-                                    ));
-                                }
-                            };
+                            let spec = crate::threads::parse_thread_spec(&designation)
+                                .map_err(|msg| r.error(&msg))?;
                             metadata.threads.insert(name.clone(), designation);
                             Expr {
                                 span: start..r.offset(),
-                                kind: ExprKind::Quantity(pilot, Unit::Mm),
+                                kind: ExprKind::Quantity(spec.pilot_mm, Unit::Mm),
                             }
                         } else {
                             r.expect("d")?;

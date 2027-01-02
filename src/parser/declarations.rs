@@ -302,7 +302,7 @@ impl Reader<'_> {
         }
         Ok(true)
     }
-    fn vector(&mut self) -> Result<Vec<Expr>> {
+    pub(super) fn vector(&mut self) -> Result<Vec<Expr>> {
         self.expect("[")?;
         let a = self.expr()?;
         self.expect(",")?;
@@ -318,6 +318,23 @@ impl Reader<'_> {
         if !self.rest.starts_with('[') {
             let start = self.offset();
             let id = self.ident()?;
+            if self.formulas.contains_key(id) && self.take("(") {
+                let mut args = vec![];
+                if !self.take(")") {
+                    loop {
+                        args.push(self.expr()?);
+                        if !self.take(",") {
+                            break;
+                        }
+                    }
+                    self.expect(")")?;
+                }
+                let args = std::sync::Arc::new(args);
+                return Ok(Box::new(["x", "y", "z"].map(|axis| Expr {
+                    span: start..self.offset(),
+                    kind: ExprKind::PointComponent(format!("{id}.{axis}"), args.clone()),
+                })));
+            }
             return Ok(Box::new(["x", "y", "z"].map(|axis| Expr {
                 span: start..self.offset(),
                 kind: ExprKind::Reference(format!("{id}.{axis}")),
