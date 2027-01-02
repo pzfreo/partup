@@ -316,7 +316,7 @@ impl Reader<'_> {
                             color_side_spans
                                 .insert((m.targeted_colors.len(), targets.len()), target_start);
                         } else if role == "near" && self.take("(") {
-                            let point = self.triple()?;
+                            let point = self.color_near_point()?;
                             self.expect(")")?;
                             points.insert((m.targeted_colors.len(), targets.len()), *point);
                         }
@@ -437,6 +437,43 @@ impl Reader<'_> {
             span: start..self.offset(),
             kind: ExprKind::PointComponent(format!("{name}.{axis}"), args.clone()),
         })))
+    }
+    /// A color witness may select an ordered list of three-coordinate rows.
+    /// Retain ordinary triple parsing for the existing literal/name forms.
+    fn color_near_point(&mut self) -> Result<Box<[Expr; 3]>> {
+        if let Some(point) = self.try_parse(|r| {
+            let expr = r.expr()?;
+            let ExprKind::Select(rows, index) = expr.kind else {
+                return Err(r.error("expected indexed color points"));
+            };
+            let mut axes: [Vec<Expr>; 3] = std::array::from_fn(|_| Vec::new());
+            for row in rows {
+                let components = match row.kind {
+                    ExprKind::Reference(name) if !name.contains('.') => {
+                        [0, 1, 2].map(|axis| Expr {
+                            span: row.span.clone(),
+                            kind: ExprKind::TripleComponent(name.clone(), axis),
+                        })
+                    }
+                    ExprKind::Triple(components) => *components,
+                    _ => {
+                        return Err(
+                            r.error_at(row.span.start, "expected three-coordinate color point")
+                        );
+                    }
+                };
+                for (axis, component) in axes.iter_mut().zip(components) {
+                    axis.push(component);
+                }
+            }
+            Ok(Box::new(axes.map(|values| Expr {
+                span: expr.span.clone(),
+                kind: ExprKind::Select(values, index.clone()),
+            })))
+        }) {
+            return Ok(point);
+        }
+        self.triple()
     }
     pub(super) fn triple(&mut self) -> Result<Box<[Expr; 3]>> {
         self.skip();

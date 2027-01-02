@@ -617,6 +617,7 @@ pub enum ExprKind {
     Index(String, Box<Expr>),
     IndexComponent(String, Box<Expr>, Box<Expr>),
     IndexedCoordinate(String, std::sync::Arc<Expr>, usize),
+    TripleComponent(String, usize),
     Pair(Box<[Expr; 2]>),
     Reference(String),
     Negate(Box<Expr>),

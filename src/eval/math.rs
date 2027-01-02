@@ -663,6 +663,17 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value> {
             }
             selected
         }
+        ExprKind::TripleComponent(name, axis) => {
+            // Tuple bindings register their scalar components under numeric
+            // keys; require exactly three, including unselected alternatives.
+            if !(0..3).all(|i| env.contains_key(&format!("{name}.${i}")))
+                || env.contains_key(&format!("{name}.$3"))
+            {
+                return Err(err(&format!("expected bound coordinate triple {name}")));
+            }
+            *env.get(&format!("{name}.${axis}"))
+                .ok_or_else(|| err("expected coordinate triple component"))?
+        }
         ExprKind::IndexedCoordinate(name, index, axis) => {
             let i = typed(index, env, ParameterType::Count)?;
             if i < 0. {
