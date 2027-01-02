@@ -256,6 +256,27 @@ fn bind_special<'a>(
             }
             special.grids.insert(name.into(), rows);
         }
+        ExprKind::SewPlotRows(axis, points) => {
+            let (name_of_station, bounds) = axis.as_ref();
+            let (a, b, kind) = plot_bounds(&bounds[0], &bounds[1], env)?;
+            let count = typed(&bounds[2], env, ParameterType::Count)? as usize;
+            if !(4..=256).contains(&count) || count * points.len() > 16_384 || a == b {
+                return Err(Error::model("invalid sew plot grid range").with_byte(expr.span.start));
+            }
+            let mut scope = env.clone();
+            let mut rows = Vec::with_capacity(count);
+            for i in 0..count {
+                let value = parameter(a + (b - a) * i as f64 / (count - 1) as f64, kind)?;
+                scope.insert(name_of_station.clone(), value);
+                rows.push(
+                    points
+                        .iter()
+                        .map(|p| xyz(p, &scope))
+                        .collect::<Result<Vec<_>>>()?,
+                );
+            }
+            special.grids.insert(name.into(), rows);
+        }
         ExprKind::Grid(rows) => {
             let points = rows
                 .iter()
