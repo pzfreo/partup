@@ -1224,3 +1224,9 @@ The contextual length interpretation is consumed directly by a length context, i
 ### Mixed coordinate pairs in drilling
 
 A drilling `at:` list in Partdown 2 and 3 may mix previously bound scalar coordinate pairs with explicit `[u,v]` pairs, or contain a single named pair. Each entry produces one point in the selected local drilling frame in its source order. Existing length typing applies to both components. A name must resolve to exactly two scalar components; unknown names, scalars, triples and nested lists fail. The added syntax is limited to drilling and leaves ambiguous scalar coordinates and indexed placement alternatives on their existing paths. See [pinned publisher evidence](../PROVENANCE.md#ordered-named-and-literal-drilling-pairs-2027-01-02).
+
+### Closed spatial spline circular tubes
+
+For a circular `tube(along: spline([...]), d: ...)` whose final 3D station exactly repeats its first, the distinct stations determine a periodic chord-length C² cubic rail. The closed circular sweep includes a periodic return correction in its transported section frame so no terminal caps occur. Existing open spline tubes use their previous natural cubic interpolation. This support covers a circular solid tube on a regular embedded rail; hollow or arbitrary asymmetric closed profiles and self-intersection regularization remain unsupported. Continuous conservative cubic-span bounds certify the normal sections are disjoint, including through the periodic seam. Unresolved clearance, excessive local curvature or actual intersecting sections are diagnosed. See the pinned periodic tube provenance and `tests/closed_spline_tube.rs`.
+
+Partdown 2 publisher sources directly establish the same repeated-station closure syntax, while periodic chord-length interpolation law for them is inferred from matched Partdown 3 native geometry. Both versions share the implementation and independent original controls.
