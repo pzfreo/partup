@@ -625,6 +625,13 @@ impl Reader<'_> {
                     support,
                     counterbore_index,
                     near,
+                    x: if self.take(",") {
+                        self.expect("x")?;
+                        self.expect(":")?;
+                        Some(self.triple()?)
+                    } else {
+                        None
+                    },
                 }
             } else {
                 if counterbore_index.is_some()

@@ -757,5 +757,6 @@ pub enum Placement {
         support: FaceRef,
         counterbore_index: Option<usize>,
         near: Option<Box<[Expr; 3]>>,
+        x: Option<Box<[Expr; 3]>>,
     },
 }

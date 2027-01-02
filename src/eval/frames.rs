@@ -354,7 +354,7 @@ fn project_collection_pair(f: &Frame, a: f64, b: f64) -> Result<Frame> {
     Ok(projected)
 }
 
-fn frame_x(f: &mut Frame, x: Option<&[Expr; 3]>, env: &Env) -> Result<()> {
+fn frame_x(f: &mut Frame, x: Option<&[Expr; 3]>, env: &Env, orthogonal: bool) -> Result<()> {
     if let Some(dir) = x {
         let dir = unit([
             scalar(&dir[0], env)?,
@@ -365,9 +365,19 @@ fn frame_x(f: &mut Frame, x: Option<&[Expr; 3]>, env: &Env) -> Result<()> {
         if dot.abs() > 1. - 1e-12 {
             return Err(Error::model("parallel frame directions"));
         }
+        if orthogonal && dot.abs() > springrep::tol::ANGULAR {
+            return Err(Error::model("axis x direction must be orthogonal to z"));
+        }
         f.x = unit(std::array::from_fn(|i| dir[i] - dot * f.z[i]))?;
     }
     Ok(())
+}
+
+fn axis_x(mut frames: Vec<Frame>, x: Option<&[Expr; 3]>, env: &Env) -> Result<Vec<Frame>> {
+    for frame in &mut frames {
+        frame_x(frame, x, env, true)?;
+    }
+    Ok(frames)
 }
 
 type Frames = (BTreeMap<String, Frame>, BTreeMap<String, Vec<Frame>>);
@@ -406,6 +416,7 @@ pub(super) fn frames(
                 support,
                 counterbore_index,
                 near,
+                x,
             } = &decl.definition
                 && let Some(p) = model.following.iter().find_map(|o| match o {
                     Operation::Drill(p) if &p.name == hole => Some(p),
@@ -427,7 +438,7 @@ pub(super) fn frames(
                         ));
                     }
                     let group = near_drill_frames(p, xyz(point, env)?, solid)?;
-                    sets.insert(decl.name.clone(), group);
+                    sets.insert(decl.name.clone(), axis_x(group, x.as_deref(), env)?);
                     return Ok(());
                 }
                 if support.role == "counterbore_floor" {
@@ -437,13 +448,13 @@ pub(super) fn frames(
                         ));
                     }
                     let group = counterbore_frames(p, *counterbore_index, solid)?;
-                    sets.insert(decl.name.clone(), group);
+                    sets.insert(decl.name.clone(), axis_x(group, x.as_deref(), env)?);
                     return Ok(());
                 }
                 if let Some(frame) = &p.placement {
                     let mut target = cap(support)?;
-                    let x = frame.x;
-                    let [a, b, c] = x;
+                    let basis_x = frame.x;
+                    let [a, b, c] = basis_x;
                     let [u, v, w] = frame.z;
                     let y = [v * c - w * b, w * a - u * c, u * b - v * a];
                     let dot =
@@ -455,18 +466,18 @@ pub(super) fn frames(
                     {
                         return Err(Error::model("axis outside drilled span"));
                     }
-                    target.x = x;
+                    target.x = basis_x;
                     let group = p
                         .centers
                         .iter()
                         .map(|[dx, dy]| Frame {
                             origin: std::array::from_fn(|i| {
-                                frame.origin[i] + x[i] * dx + y[i] * dy - frame.z[i] * along
+                                frame.origin[i] + basis_x[i] * dx + y[i] * dy - frame.z[i] * along
                             }),
                             ..target.clone()
                         })
                         .collect();
-                    sets.insert(decl.name.clone(), group);
+                    sets.insert(decl.name.clone(), axis_x(group, x.as_deref(), env)?);
                     return Ok(());
                 }
                 let mut sign = if p.top { 1. } else { -1. };
@@ -501,7 +512,7 @@ pub(super) fn frames(
                     }
                 };
                 let group = drill_axis_frames(p, offset, sign).collect();
-                sets.insert(decl.name.clone(), group);
+                sets.insert(decl.name.clone(), axis_x(group, x.as_deref(), env)?);
                 return Ok(());
             }
             let frame = match &decl.definition {
@@ -625,12 +636,12 @@ pub(super) fn frames(
                                 let points = planar::centers(&pair, env)?;
                                 let [a, b] = points[0];
                                 f = project_collection_pair(&f, a, b)?;
-                                frame_x(&mut f, x.as_deref(), env)?;
+                                frame_x(&mut f, x.as_deref(), env, false)?;
                                 out.insert(decl.name.clone(), f);
                                 return Ok(());
                             }
                             let points = planar::centers(pattern, env)?;
-                            frame_x(&mut f, x.as_deref(), env)?;
+                            frame_x(&mut f, x.as_deref(), env, false)?;
                             let group = points.into_iter().map(|[a, b]| project_collection_pair(&f, a, b)).collect::<Result<Vec<_>>>()?;
                             sets.insert(decl.name.clone(), group);
                             return Ok(());
@@ -661,7 +672,7 @@ pub(super) fn frames(
                     } else {
                         f = project_face_pair(f, a, b)?;
                     }
-                    frame_x(&mut f, x.as_deref(), env)?;
+                    frame_x(&mut f, x.as_deref(), env, false)?;
                     f
                 }
                 Placement::AxisUnion { holes, support } => {
@@ -701,6 +712,7 @@ pub(super) fn frames(
                     hole: name,
                     support,
                     near,
+                    x,
                     ..
                 } => {
                     if support.role == "counterbore_floor" {
@@ -725,6 +737,7 @@ pub(super) fn frames(
                         .first
                         .plane
                         .world(h.center, model.first.plane.local(f.origin)[2]);
+                    frame_x(&mut f, x.as_deref(), env, true)?;
                     f
                 }
             };
