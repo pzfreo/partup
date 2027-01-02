@@ -946,9 +946,10 @@ fn try_build_not_a_knot_loft(
     levels: &[LoftSection],
     params: &[f64],
     feature: &str,
+    validate_polygon: bool,
 ) -> Option<StepResult<Brep>> {
     let n = levels.len();
-    if n < 5 || params.len() != n {
+    if n < 4 || params.len() != n {
         return None;
     }
     if levels.iter().any(|s| s.profile.loops.len() != 1) {
@@ -1052,6 +1053,7 @@ fn try_build_not_a_knot_loft(
         }
     }
 
+    let mut vertex_rails = Vec::new();
     for (j, mut col) in columns.into_iter().enumerate() {
         make_rails_compatible(&mut col);
         let deg_u = col[0].degree;
@@ -1093,6 +1095,20 @@ fn try_build_not_a_knot_loft(
             }
         }
 
+        if validate_polygon {
+            if deg_u != 1 || nu != 2 || rational {
+                return Some(Err(
+                    "nonparallel polygon loft requires linear transverse rails".into(),
+                ));
+            }
+            let rail =
+                match springrep::geom::BSpline::new(deg_v, v_knots.clone(), net[..n].to_vec()) {
+                    Ok(rail) => rail,
+                    Err(err) => return Some(Err(err.into())),
+                };
+            vertex_rails.push(rail);
+        }
+
         let surf = match NurbsSurface::new(
             (deg_u, deg_v),
             (u_knots, v_knots.clone()),
@@ -1116,6 +1132,12 @@ fn try_build_not_a_knot_loft(
         pieces.push(piece);
     }
 
+    if validate_polygon {
+        let frames: Vec<_> = levels.iter().map(|s| s.frame).collect();
+        if let Err(err) = super::nonparallel_loft::validate(&vertex_rails, params, &frames) {
+            return Some(Err(err));
+        }
+    }
     let start_loop: Vec<Span> = bottom_spans.iter().rev().map(reverse_span).collect();
     let end_loop: Vec<Span> = top_spans.iter().map(reverse_span).collect();
 
@@ -1607,6 +1629,89 @@ pub(super) fn try_build_normal_offset_loft_cavity(
 /// parameterization (or centroid chord length for tilted frames) and not-a-knot B-spline
 /// interpolation (`p_v = min(n-1, 3)`): quadratic Bézier for `n = 3`, cubic Bézier for `n = 4`,
 /// and `C²` cubic B-spline with simple interior knots `params[2..n-2]` for `n >= 5`.
+/// Polygon sections rotating about a common principal in-plane Y axis.
+/// The common cubic parameter follows world AABB-midpoint chord length;
+/// require the mapped local bounding midpoint to agree as well.
+pub(super) fn build_nonparallel_polygon_loft(
+    levels: &[LoftSection],
+    feature: &str,
+) -> StepResult<Brep> {
+    let axis = levels[0].frame.y;
+    if ![Vec3::X, Vec3::Y, Vec3::Z]
+        .iter()
+        .any(|a| (axis.dot(*a).abs() - 1.).abs() <= 1e-12)
+    {
+        return Err("nonparallel polygon loft requires a common principal section axis".into());
+    }
+    let count = levels[0].profile.loops[0].segments.len();
+    let mut centers = Vec::with_capacity(levels.len());
+    for sec in levels {
+        let [lp] = sec.profile.loops.as_slice() else {
+            return Err("nonparallel polygon loft requires one loop per section".into());
+        };
+        if lp.segments.len() != count || count < 3 || (sec.frame.y - axis).norm() > 1e-12 {
+            return Err("nonparallel polygon loft has incompatible section correspondence".into());
+        }
+        let mut lo = Vec2::new(f64::INFINITY, f64::INFINITY);
+        let mut hi = Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let mut world_lo = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        let mut world_hi = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for ns in &lp.segments {
+            let Segment::Line { a, b } = ns.segment else {
+                return Err("nonparallel polygon loft requires straight edges".into());
+            };
+            for p in [a, b] {
+                lo.x = lo.x.min(p.x);
+                lo.y = lo.y.min(p.y);
+                hi.x = hi.x.max(p.x);
+                hi.y = hi.y.max(p.y);
+                let w = local_to_world(&sec.frame, p);
+                world_lo.x = world_lo.x.min(w.x);
+                world_lo.y = world_lo.y.min(w.y);
+                world_lo.z = world_lo.z.min(w.z);
+                world_hi.x = world_hi.x.max(w.x);
+                world_hi.y = world_hi.y.max(w.y);
+                world_hi.z = world_hi.z.max(w.z);
+            }
+        }
+        let center = local_to_world(&sec.frame, (lo + hi) * 0.5);
+        let disagreement = center.dist((world_lo + world_hi) * 0.5);
+        if !disagreement.is_finite() || disagreement > springrep::tol::LINEAR {
+            return Err("nonparallel polygon loft has ambiguous section bounds".into());
+        }
+        centers.push(center);
+    }
+    let mut params = vec![0.];
+    let mut direction = None;
+    for (pair, frames) in centers.windows(2).zip(levels.windows(2)) {
+        let step = pair[1] - pair[0];
+        let za = frames[0].frame.z;
+        let zb = frames[1].frame.z;
+        let sign = *direction.get_or_insert(step.dot(za).signum());
+        if za.dot(zb) <= 1e-9
+            || step.dot(za) * sign <= springrep::tol::LINEAR
+            || step.dot(zb) * sign <= springrep::tol::LINEAR
+        {
+            return Err(
+                "nonparallel polygon loft sections must advance along consistent normals".into(),
+            );
+        }
+        params.push(params.last().unwrap() + step.norm());
+    }
+    let total = *params.last().unwrap();
+    if !total.is_finite() || total <= springrep::tol::LINEAR {
+        return Err("nonparallel polygon loft requires distinct section centers".into());
+    }
+    for t in &mut params {
+        *t /= total;
+    }
+    if !params.windows(2).all(|w| w[1] > w[0]) {
+        return Err("nonparallel polygon loft requires distinct section parameters".into());
+    }
+    try_build_not_a_knot_loft(levels, &params, feature, true)
+        .unwrap_or_else(|| Err("invalid nonparallel polygon loft correspondence or solid".into()))
+}
+
 pub(super) fn build_smooth_loft(levels: &[LoftSection], feature: &str) -> StepResult<Brep> {
     if levels.len() <= 2 {
         return build_ruled_loft(levels, feature);
@@ -1614,7 +1719,7 @@ pub(super) fn build_smooth_loft(levels: &[LoftSection], feature: &str) -> StepRe
     let params = compute_loft_params(levels);
     if levels.len() >= 5
         && let Some(ts) = params.as_deref()
-        && let Some(res) = try_build_not_a_knot_loft(levels, ts, feature)
+        && let Some(res) = try_build_not_a_knot_loft(levels, ts, feature, false)
     {
         return res;
     }
