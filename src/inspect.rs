@@ -1165,7 +1165,11 @@ pub(crate) fn nearest_edges(
         .collect()
 }
 
-fn min_face_loop_edge_dist(body: &Brep, face_id: springrep::topo::FaceId, pt: Vec3) -> f64 {
+pub(crate) fn min_face_loop_edge_dist(
+    body: &Brep,
+    face_id: springrep::topo::FaceId,
+    pt: Vec3,
+) -> f64 {
     let mut best = f64::INFINITY;
     for &lp in &body.face(face_id).loops {
         for &co in &body.lp(lp).coedges {

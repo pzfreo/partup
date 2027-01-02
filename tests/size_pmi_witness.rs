@@ -258,3 +258,62 @@ fn semantic_dimensions_and_attachments() {
         assert!((part.solid_inertia(0).unwrap().volume - m.measurements().volume).abs() < 1e-6);
     }
 }
+
+#[test]
+fn disconnected_coaxial_fragments_are_independent_near_targets() {
+    for version in [2, 3] {
+        let source = |left: f64, right: f64| {
+            format!(
+                r#"partdown {version} part "Separated cylinder faces" {{
+            sketch base on xy {{ p=rect(26,23) }} plate=extrude(base,3)
+            sketch s on plate.top {{ p=circle(d:14) }} shaft=extrude(s,9)
+            sketch gap on shaft.top {{ p=rect(4,17) }} split=cut(gap,depth:9)
+            tolerance left=size(shaft.sides.near([{left},0,7]),fit:"h7")
+            tolerance right=size(shaft.sides.near([{right},0,7]),plus:0.04,minus:0.02)
+        }}"#
+            )
+        };
+        for (left, right) in [(-7., 7.), (-7.1, 7.1), (-7., 7.1)] {
+            let m = evaluate(&parse(&source(left, right)).unwrap(), &Default::default()).unwrap();
+            assert_eq!(m.pmi.fits.len(), 1);
+            assert_eq!(m.pmi.size_deviations.len(), 1);
+            #[cfg(feature = "ap242")]
+            {
+                use haecceity::{p21::Document, pmi::*, step};
+                let text = partup::export_ap242(&m).unwrap();
+                let defs = step::read_part_definitions(text.as_bytes()).unwrap();
+                let doc = Document::parse(text.into_bytes()).unwrap();
+                let report = read(&doc, &defs).unwrap();
+                assert!(report.findings.is_empty(), "{:?}", report.findings);
+                let pmi = &report.parts[0];
+                let faces = pmi
+                    .dimensions
+                    .iter()
+                    .map(|d| {
+                        let DimensionKind::Size { feature, .. } = d.kind else {
+                            panic!()
+                        };
+                        let Feature::Items(items) = &pmi.features[feature.0] else {
+                            panic!()
+                        };
+                        assert_eq!(items.len(), 1);
+                        let Anchor::Face(index) = items[0] else {
+                            panic!()
+                        };
+                        index.0
+                    })
+                    .collect::<Vec<_>>();
+                assert_ne!(faces[0], faces[1]);
+            }
+        }
+        for (left, right) in [(-7., -7.1), (-7.1, -7.), (-7., -7.)] {
+            let e =
+                evaluate(&parse(&source(left, right)).unwrap(), &Default::default()).unwrap_err();
+            assert!(e.message().contains("duplicate size"), "{e}");
+            assert!(e.byte_offset().is_some());
+        }
+        let overlapping = source(-7., 7.).replace("shaft.sides.near([7,0,7])", "shaft.sides");
+        let e = evaluate(&parse(&overlapping).unwrap(), &Default::default()).unwrap_err();
+        assert!(e.message().contains("duplicate size"), "{e}");
+    }
+}

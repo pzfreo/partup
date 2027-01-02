@@ -52,7 +52,8 @@ use springrep::{
 };
 pub(crate) use support::{
     DrillPoints, SupportCache, has_surviving_cylinder, inspect_with,
-    resolve_extrusion_thickness_caps, resolve_pmi_cylinder, witnessed_face_plane,
+    resolve_extrusion_thickness_caps, resolve_pmi_cylinder, surviving_cylinder_faces,
+    witnessed_face_plane,
 };
 use support::{coplanar_support_plane, direction, topology, verify_drill_cap};
 

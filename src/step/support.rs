@@ -530,7 +530,7 @@ pub(crate) struct ResolvedCylinder {
     pub axis_point: [f64; 3],
     pub axis_dir: [f64; 3],
     pub axial_span: [f64; 2],
-    pub face_count: usize,
+    pub faces: Vec<springrep::topo::FaceId>,
 }
 
 fn canonical_cylinder_axis(origin: Vec3, axis: Vec3) -> (Vec3, Vec3) {
@@ -596,25 +596,22 @@ fn cylinder_face_axial_span(
 
 fn cylinder_face_distance(solid: &Brep, fid: springrep::topo::FaceId, p: Vec3) -> Option<f64> {
     let face = solid.face(fid);
-    let Surface::Cylinder(c) = &face.surface else {
+    let Surface::Cylinder(_) = &face.surface else {
         return None;
     };
-    let axis = c.frame.z.unit()?;
-    let rel = p - c.frame.origin;
-    let t = rel.dot(axis);
-    let radial = (rel - axis * t).norm();
-    let radial_err = (radial - c.radius).abs();
-    let Some([t_min, t_max]) = cylinder_face_axial_span(solid, fid, c.frame.origin, axis) else {
-        return Some(radial_err);
-    };
-    let axial_err = if t < t_min {
-        t_min - t
-    } else if t > t_max {
-        t - t_max
+    let uv = face.surface.project(p);
+    let foot = face.surface.eval(uv.x, uv.y);
+    // Cylinders with the same carrier and span can have disjoint angular
+    // trims. The orthogonal foot must lie on the actual trimmed face.
+    let distance = if matches!(
+        measure::face_at(solid, foot),
+        Some((hit, gap)) if hit == fid && gap <= springrep::tol::LINEAR
+    ) {
+        foot.dist(p)
     } else {
-        0.0
+        crate::inspect::min_face_loop_edge_dist(solid, fid, p)
     };
-    Some(radial_err.hypot(axial_err))
+    distance.is_finite().then_some(distance)
 }
 
 /// Resolve a PMI cylindrical target (named role or `.near([...])` / `.sides.near([...])`)
@@ -746,7 +743,7 @@ pub(crate) fn resolve_pmi_cylinder(
             axis_point: array(pt),
             axis_dir: array(dir),
             axial_span: g.span,
-            face_count: g.faces.len(),
+            faces: g.faces.clone(),
         }
     };
     let role_suffix = role.map(|r| format!(".{r}")).unwrap_or_default();
@@ -895,24 +892,36 @@ pub(crate) fn has_surviving_cylinder(
     diameter: f64,
     internal: bool,
 ) -> bool {
-    solid.face_ids().any(|id| {
-        let face = solid.face(id);
-        let owned = face
-            .names
-            .iter()
-            .any(|n| n.feature == feature && !matches!(n.face.as_str(), "start" | "end"));
-        if !owned {
-            return false;
-        }
-        let Surface::Cylinder(c) = &face.surface else {
-            return false;
-        };
-        let Some(axis) = c.frame.z.unit() else {
-            return false;
-        };
-        let face_internal = !select::cylinder_outward_sense(solid, id, c.frame.origin, axis);
-        face_internal == internal && (2. * c.radius - diameter).abs() <= 1e-4
-    })
+    !surviving_cylinder_faces(solid, feature, diameter, internal).is_empty()
+}
+
+pub(crate) fn surviving_cylinder_faces(
+    solid: &Brep,
+    feature: &str,
+    diameter: f64,
+    internal: bool,
+) -> Vec<springrep::topo::FaceId> {
+    solid
+        .face_ids()
+        .filter(|&id| {
+            let face = solid.face(id);
+            let owned = face
+                .names
+                .iter()
+                .any(|n| n.feature == feature && !matches!(n.face.as_str(), "start" | "end"));
+            if !owned {
+                return false;
+            }
+            let Surface::Cylinder(c) = &face.surface else {
+                return false;
+            };
+            let Some(axis) = c.frame.z.unit() else {
+                return false;
+            };
+            let face_internal = !select::cylinder_outward_sense(solid, id, c.frame.origin, axis);
+            face_internal == internal && (2. * c.radius - diameter).abs() <= 1e-4
+        })
+        .collect()
 }
 
 fn witnessed_plane(solid: &Brep, key: &str, point: [f64; 3]) -> crate::Result<crate::ir::Frame> {

@@ -5233,6 +5233,8 @@ fn resolve(
     let mut req_names = BTreeSet::new();
     let mut used_datum_faces = BTreeSet::new();
     let mut used_flatness_faces = BTreeSet::new();
+    let mut used_size_faces = BTreeSet::new();
+    let mut used_thickness = BTreeSet::new();
     let same_cyl_target = |a: Option<([f64; 3], [f64; 3])>,
                            da: f64,
                            span_a: Option<[f64; 2]>,
@@ -5307,42 +5309,6 @@ fn resolve(
                     ))),
                 }
             };
-            let check_dup_size = |pmi: &Requirements,
-                                  feature: &str,
-                                  internal: bool,
-                                  thickness: bool,
-                                  diameter: f64,
-                                  axis: Option<([f64; 3], [f64; 3])>,
-                                  axial_span: Option<[f64; 2]>|
-             -> bool {
-                pmi.fits.iter().any(|f| {
-                    f.feature == feature
-                        && f.thickness == thickness
-                        && (thickness
-                            || (f.internal == internal
-                                && same_cyl_target(
-                                    f.axis,
-                                    f.diameter,
-                                    f.axial_span,
-                                    axis,
-                                    diameter,
-                                    axial_span,
-                                )))
-                }) || pmi.size_deviations.iter().any(|d| {
-                    d.feature == feature
-                        && d.thickness == thickness
-                        && (thickness
-                            || (d.internal == internal
-                                && same_cyl_target(
-                                    d.axis,
-                                    d.diameter,
-                                    d.axial_span,
-                                    axis,
-                                    diameter,
-                                    axial_span,
-                                )))
-                })
-            };
             // Resolve a size target (cylindrical diameter or inferred extrusion thickness).
             struct ResolvedSizeTarget {
                 feature: String,
@@ -5354,6 +5320,7 @@ fn resolve(
                 axis: Option<([f64; 3], [f64; 3])>,
                 axial_span: Option<[f64; 2]>,
                 thickness: bool,
+                faces: Vec<springrep::topo::FaceId>,
             }
             let resolve_size_target = |target: &PmiTargetExpr,
                                        label: &str|
@@ -5401,10 +5368,11 @@ fn resolve(
                             diameter: cyl.diameter,
                             internal: cyl.internal,
                             near: Some(pt),
-                            witness: (exact.is_some() && cyl.face_count == 1).then_some(pt),
+                            witness: (exact.is_some() && cyl.faces.len() == 1).then_some(pt),
                             axis: Some((cyl.axis_point, cyl.axis_dir)),
                             axial_span: Some(cyl.axial_span),
                             thickness: false,
+                            faces: cyl.faces,
                         })
                     }
                     PmiTargetExpr::Named(face) => {
@@ -5416,12 +5384,10 @@ fn resolve(
                                     &solid, &req.name, &face.feature, &face.role, diameter, axis,
                                 )?;
                             }
-                            if !crate::step::has_surviving_cylinder(
-                                &solid,
-                                &face.feature,
-                                diameter,
-                                true,
-                            ) {
+                            let faces = crate::step::surviving_cylinder_faces(
+                                &solid, &face.feature, diameter, true,
+                            );
+                            if faces.is_empty() {
                                 return Err(Error::model(format!(
                                     "{}: no surviving cylindrical face for {}.{}",
                                     req.name, face.feature, face.role
@@ -5437,16 +5403,15 @@ fn resolve(
                                 axis: None,
                                 axial_span: None,
                                 thickness: false,
+                                faces,
                             })
                         } else if face.role == "sides"
                             && let Some(&diameter) = cylindrical_shafts.get(&face.feature)
                         {
-                            if !crate::step::has_surviving_cylinder(
-                                &solid,
-                                &face.feature,
-                                diameter,
-                                false,
-                            ) {
+                            let faces = crate::step::surviving_cylinder_faces(
+                                &solid, &face.feature, diameter, false,
+                            );
+                            if faces.is_empty() {
                                 return Err(Error::model(format!(
                                     "{}: no surviving cylindrical face for {}.{}",
                                     req.name, face.feature, face.role
@@ -5462,6 +5427,7 @@ fn resolve(
                                 axis: None,
                                 axial_span: None,
                                 thickness: false,
+                                faces,
                             })
                         } else if face.role == "end"
                             && let Some(sweep) = model.sweeps().find(|f| {
@@ -5486,6 +5452,7 @@ fn resolve(
                                 axis: None,
                                 axial_span: None,
                                 thickness: true,
+                                faces: Vec::new(),
                             })
                         } else if matches!(face.role.as_str(), "wall" | "walls" | "sides") {
                             let cyl = crate::step::resolve_pmi_cylinder(
@@ -5515,6 +5482,7 @@ fn resolve(
                                 axis: Some((cyl.axis_point, cyl.axis_dir)),
                                 axial_span: Some(cyl.axial_span),
                                 thickness: false,
+                                faces: cyl.faces,
                             })
                         } else {
                             Err(Error::model(format!(
@@ -5564,15 +5532,9 @@ fn resolve(
                         )));
                     };
                     let t = resolve_size_target(&req.target, "size fit")?;
-                    if check_dup_size(
-                        &pmi,
-                        &t.feature,
-                        t.internal,
-                        t.thickness,
-                        t.diameter,
-                        t.axis,
-                        t.axial_span,
-                    ) {
+                    if (t.thickness && !used_thickness.insert(t.feature.clone()))
+                        || t.faces.iter().any(|id| used_size_faces.contains(id))
+                    {
                         return Err(Error::model(format!(
                             "{}: duplicate size fit on {}.{}",
                             req.name, t.feature, t.role
@@ -5598,6 +5560,7 @@ fn resolve(
                     {
                         pmi.h7 = Some(req.name.clone());
                     }
+                    used_size_faces.extend(t.faces);
                     pmi.fits.push(SizeFit {
                         name: req.name.clone(),
                         feature: t.feature,
@@ -5634,20 +5597,15 @@ fn resolve(
                             t.diameter - minus_mm
                         )));
                     }
-                    if check_dup_size(
-                        &pmi,
-                        &t.feature,
-                        t.internal,
-                        t.thickness,
-                        t.diameter,
-                        t.axis,
-                        t.axial_span,
-                    ) {
+                    if (t.thickness && !used_thickness.insert(t.feature.clone()))
+                        || t.faces.iter().any(|id| used_size_faces.contains(id))
+                    {
                         return Err(Error::model(format!(
                             "{}: duplicate size tolerance on {}.{}",
                             req.name, t.feature, t.role
                         )));
                     }
+                    used_size_faces.extend(t.faces);
                     pmi.size_deviations.push(SizeDeviation {
                         name: req.name.clone(),
                         feature: t.feature,

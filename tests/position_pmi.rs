@@ -289,3 +289,54 @@ fn front_and_end_duplicate_groups_are_rejected_at_later_alias() {
         assert!(err.to_string().contains("duplicate datum face"), "{err}");
     }
 }
+
+#[test]
+fn stepped_bore_size_and_position_anchor_independent_faces() {
+    for version in [2, 3] {
+        for (selector, spec, expected_radius) in [
+            ("drill.walls.near([7,-1,9])", "fit:\"H7\"", 5.),
+            ("drill.walls.near([7.1,-1,9])", "plus:0.04,minus:0.02", 5.),
+            ("drill.walls.near([5,-1,3])", "fit:\"H7\"", 3.),
+            ("drill.walls", "fit:\"H7\"", 3.),
+        ] {
+            let source = format!(
+                r#"partdown {version} part "Stepped bore" {{
+                sketch s on xy {{ p=rect(24,18) }} block=extrude(s,11)
+                drill=hole(block.top,at:[2,-1],d:6,counterbore_d:10,counterbore_depth:4)
+                datum A=face(block.bottom) tolerance seat=size({selector},{spec})
+                tolerance coax=position(drill.walls,within:0.05,from:[A])
+            }}"#
+            );
+            let model = evaluate(&parse(&source).unwrap(), &Default::default()).unwrap();
+            let text = partup::export_ap242(&model).unwrap();
+            let defs = step::read_part_definitions(text.as_bytes()).unwrap();
+            let part = step::read_part(text.as_bytes(), &defs[0]).unwrap();
+            let doc = Document::parse(text.into_bytes()).unwrap();
+            let report = read(&doc, &defs).unwrap();
+            assert!(report.findings.is_empty(), "{:?}", report.findings);
+            let pmi = &report.parts[0];
+            let DimensionKind::Size { feature: size, .. } = pmi.dimensions[0].kind else {
+                panic!()
+            };
+            let pos = pmi
+                .tolerances
+                .iter()
+                .find(|t| t.kind == ToleranceKind::Position)
+                .unwrap();
+            let ToleranceTarget::Feature(position) = pos.target else {
+                panic!()
+            };
+            for (id, expected) in [(size, expected_radius), (position, 3.)] {
+                let ids = anchors(pmi, id);
+                assert_eq!(ids.len(), 1);
+                let face = &part.faces[ids[0]];
+                let Surface::Cylinder { radius, .. } = &face.surface else {
+                    panic!()
+                };
+                assert!(face.reversed);
+                assert_eq!(*radius, expected, "{selector}");
+            }
+            assert_eq!(size == position, expected_radius == 3.);
+        }
+    }
+}

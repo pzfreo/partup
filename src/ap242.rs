@@ -426,18 +426,18 @@ pub(crate) fn tagged_size_body(
     body: &springrep::topo::Brep,
 ) -> crate::Result<Option<springrep::topo::Brep>> {
     let mut tagged = None;
-    for (name, feature, role, point, diameter, internal) in m
+    for (name, feature, role, point, witness, diameter, internal) in m
         .pmi
         .fits
         .iter()
         .map(|f| {
             (
-                &f.name, &f.feature, &f.role, f.witness, f.diameter, f.internal,
+                &f.name, &f.feature, &f.role, f.near, f.witness, f.diameter, f.internal,
             )
         })
         .chain(m.pmi.size_deviations.iter().map(|d| {
             (
-                &d.name, &d.feature, &d.role, d.witness, d.diameter, d.internal,
+                &d.name, &d.feature, &d.role, d.near, d.witness, d.diameter, d.internal,
             )
         }))
         .chain(m.pmi.position.iter().map(|z| {
@@ -446,26 +446,39 @@ pub(crate) fn tagged_size_body(
                 &z.feature,
                 &z.role,
                 z.witness,
+                z.witness,
                 z.bore_diameter,
                 true,
             )
         }))
     {
         let Some(point) = point else { continue };
-        let (id, selected_diameter, selected_internal) =
-            crate::step::select::size_witness(body, name, feature, role, point)?;
+        // Transfer the selected connected face set, not a coaxial carrier
+        // that might also contain disconnected fragments of equal axial span.
+        let (ids, selected_diameter, selected_internal) = if witness.is_some() {
+            let (id, diameter, internal) =
+                crate::step::select::size_witness(body, name, feature, role, point)?;
+            (vec![id], diameter, internal)
+        } else {
+            let sense = if internal { "walls" } else { "sides" };
+            let cylinder =
+                crate::step::resolve_pmi_cylinder(body, feature, Some(sense), Some(point), "")?;
+            (cylinder.faces, cylinder.diameter, cylinder.internal)
+        };
         if (selected_diameter - diameter).abs() > 1e-6 || selected_internal != internal {
             return Err(crate::Error::model(format!(
                 "{name}: size witness geometry changed"
             )));
         }
         let copy = tagged.get_or_insert_with(|| body.clone());
-        let mut names = copy.face(id).names.clone();
-        names.insert(springrep::topo::FaceName::new(
-            format!("partup:size:{name}"),
-            "face",
-        ));
-        copy.set_face_names(id, names);
+        for id in ids {
+            let mut names = copy.face(id).names.clone();
+            names.insert(springrep::topo::FaceName::new(
+                format!("partup:size:{name}"),
+                "face",
+            ));
+            copy.set_face_names(id, names);
+        }
     }
     for (name, feature, cap, count) in m
         .pmi
@@ -614,15 +627,14 @@ fn author(m: &Model, part: &Part, doc: &Document) -> Result<PartPmi> {
         p.datums
             .push(Datum::new(DatumLabel::new(label)?, Some(feature), vec![])?);
     }
-    let mut bore_features = BTreeMap::<String, FeatureId>::new();
     for fit in &m.pmi.fits {
         let (fid, size_kind) = if fit.thickness {
             let start_i = named(part, doc, &format!("{}.start", fit.feature))?;
             let end_i = named(part, doc, &format!("{}.end", fit.feature))?;
             (attach_many(&mut p, &[start_i, end_i]), SizeKind::Thickness)
         } else {
-            let indices = if fit.witness.is_some() {
-                vec![named(part, doc, &witness_tag(&fit.name))?]
+            let indices = if fit.near.is_some() {
+                named_faces(part, doc, &witness_tag(&fit.name))?
             } else if m.hole.as_ref().is_some_and(|h| h.name == fit.feature)
                 && fit.internal
                 && fit.axis.is_none()
@@ -640,9 +652,6 @@ fn author(m: &Model, part: &Part, doc: &Document) -> Result<PartPmi> {
                 )?
             };
             let fid = attach_size(m, &mut p, part, &fit.feature, &indices);
-            if fit.internal {
-                bore_features.insert(fit.feature.clone(), fid);
-            }
             (fid, SizeKind::Diameter)
         };
         let class = parse_iso286_class(&fit.class)?;
@@ -667,8 +676,8 @@ fn author(m: &Model, part: &Part, doc: &Document) -> Result<PartPmi> {
             let end_i = named(part, doc, &format!("{}.end", dev.feature))?;
             (attach_many(&mut p, &[start_i, end_i]), SizeKind::Thickness)
         } else {
-            let indices = if dev.witness.is_some() {
-                vec![named(part, doc, &witness_tag(&dev.name))?]
+            let indices = if dev.near.is_some() {
+                named_faces(part, doc, &witness_tag(&dev.name))?
             } else if m.hole.as_ref().is_some_and(|h| h.name == dev.feature)
                 && dev.internal
                 && dev.axis.is_none()
@@ -686,9 +695,6 @@ fn author(m: &Model, part: &Part, doc: &Document) -> Result<PartPmi> {
                 )?
             };
             let fid = attach_size(m, &mut p, part, &dev.feature, &indices);
-            if dev.internal {
-                bore_features.entry(dev.feature.clone()).or_insert(fid);
-            }
             (fid, SizeKind::Diameter)
         };
         let upper = if dev.plus == 0.0 { 0.0 } else { dev.plus };
@@ -713,7 +719,6 @@ fn author(m: &Model, part: &Part, doc: &Document) -> Result<PartPmi> {
             .map(|h| &h.name)
             .ok_or("missing named bore")?;
         let wall = attach(&mut p, named(part, doc, &format!("{name}.side"))?);
-        bore_features.insert(name.clone(), wall);
         let class = Iso286Class::new(
             FundamentalDeviation::new(DeviationLetter::H, FitFeature::Hole),
             ToleranceGrade::It7,
@@ -742,10 +747,10 @@ fn author(m: &Model, part: &Part, doc: &Document) -> Result<PartPmi> {
                 .map(|h| h.name.as_str())
                 .ok_or("missing named bore")?
         };
+        // Resolve independently: another size tolerance on the same owner
+        // may describe the larger counterbore or a different wall fragment.
         let wall = if zone.witness.is_some() {
             attach(&mut p, named(part, doc, &witness_tag(&zone.name))?)
-        } else if let Some(&existing) = bore_features.get(bore_name) {
-            existing
         } else if m.hole.as_ref().is_some_and(|h| h.name == bore_name) {
             attach(&mut p, named(part, doc, &format!("{bore_name}.side"))?)
         } else {
@@ -1084,9 +1089,9 @@ fn label_faces(
         {
             continue;
         }
-        let (indices, key) = if fit.witness.is_some() {
+        let (indices, key) = if fit.near.is_some() {
             (
-                vec![named(original, source, &witness_tag(&fit.name))?],
+                named_faces(original, source, &witness_tag(&fit.name))?,
                 format!(
                     "{}.{}",
                     fit.feature,
@@ -1132,9 +1137,9 @@ fn label_faces(
         {
             continue;
         }
-        let (indices, key) = if dev.witness.is_some() {
+        let (indices, key) = if dev.near.is_some() {
             (
-                vec![named(original, source, &witness_tag(&dev.name))?],
+                named_faces(original, source, &witness_tag(&dev.name))?,
                 format!(
                     "{}.{}",
                     dev.feature,
@@ -1266,16 +1271,6 @@ fn label_faces(
         && zone.witness.is_none()
         && !zone.feature.is_empty()
         && !m.hole.as_ref().is_some_and(|h| h.name == zone.feature)
-        && !m
-            .pmi
-            .fits
-            .iter()
-            .any(|f| !f.thickness && f.internal && f.feature == zone.feature)
-        && !m
-            .pmi
-            .size_deviations
-            .iter()
-            .any(|d| !d.thickness && d.internal && d.feature == zone.feature)
     {
         let indices = named_cylinder_faces(
             original,
