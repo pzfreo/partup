@@ -3225,6 +3225,17 @@ fn history<'a, 'c>(
                                 .get(id)
                                 .is_some_and(|(_, _, _, _, _, shape)| is_single_circle(shape))
                         });
+                    let allow_tilted_polygon = *op == Boolean::Add
+                        && sections.len() >= 4
+                        && sections.iter().all(|id| {
+                            placed.contains_key(id)
+                                && sketches.get(id).is_some_and(|(_, _, _, _, _, shape)| {
+                                    matches!(shape, Section::Contours(islands)
+                                        if matches!(islands.as_slice(), [island]
+                                            if matches!(island.as_slice(), [ring]
+                                                if ring.len() >= 3 && ring.iter().all(|e| matches!(e, crate::ir::Edge::Line(..))))))
+                                })
+                        });
                     let mut frames = Vec::new();
                     let mut levels = Vec::new();
                     let mut heights = Vec::new();
@@ -3245,7 +3256,7 @@ fn history<'a, 'c>(
                             });
                             let axis = *normal.get_or_insert(frame.z);
                             if frame.z.iter().zip(axis).any(|(a, b)| (a - b).abs() > 1e-12) {
-                                if !allow_tilted {
+                                if !allow_tilted && !allow_tilted_polygon {
                                     return Err(Error::model(
                                         "expected parallel independent loft planes",
                                     ));
@@ -3276,7 +3287,7 @@ fn history<'a, 'c>(
                         {
                             return Err(Error::model("loft sections must advance monotonically"));
                         }
-                    } else {
+                    } else if !allow_tilted_polygon {
                         for pair in frames.windows(2) {
                             let (fa, _) = &pair[0];
                             let (fb, _) = &pair[1];
@@ -3292,7 +3303,9 @@ fn history<'a, 'c>(
                             }
                         }
                     }
-                    let motion = if explicit {
+                    let motion = if !all_parallel && allow_tilted_polygon {
+                        Motion::PlacedPolygonLoft { sections: frames }
+                    } else if explicit {
                         // Off-axis caps cannot be described by an offset in the first sketch plane.
                         Motion::PlacedLoft { sections: frames }
                     } else {

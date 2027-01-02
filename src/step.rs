@@ -13,6 +13,7 @@ mod horn;
 mod lens;
 mod loft_clean;
 mod miter;
+mod nonparallel_loft;
 mod parabola;
 mod partition;
 #[cfg(feature = "experimental")]
@@ -1309,6 +1310,18 @@ fn sweep_with_body_warnings(
             true,
             &model.feature,
         )?);
+    }
+    if let Motion::PlacedPolygonLoft { sections } = &model.motion {
+        let mut levels = Vec::with_capacity(sections.len());
+        for (f, s) in sections {
+            let basis = Frame::new(vector(f.origin), vector(f.z), vector(f.x))?;
+            let mut profiles = profiles_for(s)?;
+            if profiles.len() != 1 {
+                return Err("placed polygon loft requires one island per section".into());
+            }
+            levels.push(springrep::loft::Section::new(profiles.remove(0), basis));
+        }
+        return loft_clean::build_nonparallel_polygon_loft(&levels, &model.feature);
     }
     if let Motion::PlacedLoft { sections } = &model.motion {
         let mut items = Vec::with_capacity(sections.len());

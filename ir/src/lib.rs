@@ -334,6 +334,9 @@ pub enum Motion {
     PlacedLoft {
         sections: Vec<(Frame, Section)>,
     },
+    PlacedPolygonLoft {
+        sections: Vec<(Frame, Section)>,
+    },
     LoftToPoint {
         frame: Frame,
         apex: [f64; 3],
