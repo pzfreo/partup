@@ -539,7 +539,7 @@ fn clamped_section_tangent(profile: &Profile, sketch: &Frame, pts: &[Vec3]) -> O
     let [outline] = profile.loops.as_slice() else {
         return None;
     };
-    if outline.segments.len() != 4 || pts.len() < 3 {
+    if outline.segments.len() != 4 || pts.len() < 2 {
         return None;
     }
     let mut corners = [Vec2::ZERO; 4];
@@ -585,6 +585,60 @@ fn clamped_section_tangent(profile: &Profile, sketch: &Frame, pts: &[Vec3]) -> O
         return None;
     }
     Some(sketch.z * advance.signum())
+}
+
+/// A two-station clamped cubic is planar; its rotation-minimizing
+/// frame preserves the section's support along the inward curvature
+/// normal throughout the bend. Check that continuous support against
+/// the smallest radius, not just the sampled stations of the sweep.
+fn check_two_station_curvature(
+    profile: &Profile,
+    sketch: &Frame,
+    pts: &[Vec3],
+    tangent: Vec3,
+) -> StepResult<()> {
+    let chord = pts[1] - pts[0];
+    let length = chord.norm();
+    let d = chord / length;
+    let inward = (d - tangent * d.dot(tangent))
+        .unit()
+        .ok_or("cannot determine two-station bend direction")?;
+    let base = (sketch.origin - pts[0]).dot(inward);
+    let ux = sketch.x.dot(inward);
+    let uy = sketch.y.dot(inward);
+    let mut support = f64::NEG_INFINITY;
+    for segment in &profile.loops[0].segments {
+        let springrep::profile::Segment::Line { a, .. } = segment.segment else {
+            return Err("expected rectangular two-station section".into());
+        };
+        support = support.max((base + a.x * ux + a.y * uy).abs());
+    }
+
+    // Normalize lengths by the chord. For q=1-t, the velocity is
+    // k+b*q² and acceleration is -2*b*q. Set s=q². Curvature squared
+    // is proportional to s/(aa+bb*s+cc*s²)^3. Its derivative has
+    // numerator aa-2*bb*s-5*cc*s², with exactly one positive root.
+    let k = d * 1.5 - tangent * 0.5;
+    let b = (tangent - d) * 1.5;
+    let aa = k.dot(k);
+    let bb = 2. * k.dot(b);
+    let cc = b.dot(b);
+    let discriminant = (bb * bb + 5. * cc * aa).sqrt();
+    let root = if bb >= 0. {
+        aa / (bb + discriminant)
+    } else {
+        (discriminant - bb) / (5. * cc)
+    };
+    let s = root.clamp(0., 1.);
+    let speed = (k + b * s).norm();
+    let inverse_radius = 2. * k.cross(b).norm() * s.sqrt() / (speed * speed * speed);
+    let ratio = (support / length) * inverse_radius;
+    // A small arithmetic guard rejects numerically unresolved equality;
+    // the actual represented profile and all other tolerances are unchanged.
+    if !ratio.is_finite() || ratio >= 1. - 64. * f64::EPSILON {
+        return Err("two-station spline section reaches or exceeds the minimum bend radius".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1602,9 +1656,16 @@ fn sweep_with_body_warnings(
                     &model.feature,
                 )?);
             }
-            let curve = if collinear.is_none()
+            // A two-station spline with a skew first chord is still a
+            // cubic when the rectangular section fixes its initial
+            // normal. Longer genuinely collinear paths retain their
+            // existing treatment; normal-aligned paths returned above.
+            let curve = if (collinear.is_none() || pts.len() == 2)
                 && let Some(tangent) = clamped_section_tangent(profile, &sketch, &pts)
             {
+                if pts.len() == 2 {
+                    check_two_station_curvature(profile, &sketch, &pts, tangent)?;
+                }
                 smooth::interpolate_clamped_start_cubic(&pts, tangent)?
             } else {
                 smooth::interpolate_natural_cubic(&pts)?
