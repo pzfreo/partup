@@ -569,6 +569,8 @@ pub(super) fn verify_drill_cap(
     b: &Brep,
     drill: &crate::ir::DrillPattern,
     point: [f64; 3],
+    model: &Model,
+    op_index: usize,
 ) -> StepResult<()> {
     use springrep::tol::LINEAR;
     let interior = |p: Vec3| {
@@ -607,24 +609,125 @@ pub(super) fn verify_drill_cap(
             .into());
     }
     let normal = util::plane_normal(face, p);
-    for &center in &drill.centers {
-        let hit = interior(vector(drill.plane.world(center, drill.start)));
-        let same_plane = drill.coplanar_witness
-            && hit.is_some_and(|id| {
-                let other = b.face(id);
-                let Surface::Plane(q) = &other.surface else {
-                    return false;
-                };
+    // A named directional support can survive as several disconnected
+    // pieces of one physical plane. Historical start/end still match
+    // their exact normalized face label, even when the extrusion was
+    // reversed. Require the selected identity, not just coplanarity.
+    let directional = matches!(role, "top" | "bottom" | "left" | "right" | "front" | "back");
+    let selected_role = if face
+        .names
+        .iter()
+        .any(|n| n.feature == feature && n.face == role)
+    {
+        Some(role)
+    } else {
+        alias.filter(|&label| {
+            face.names
+                .iter()
+                .any(|n| n.feature == feature && n.face == label)
+        })
+    };
+    let named_fragments = !drill.coplanar_witness
+        && (directional || matches!(role, "start" | "end"))
+        && drill.centers.len() > 1
+        && b.solid_ids().count() == 1;
+    let named_matches = |other: &springrep::topo::Face, q: &springrep::geom::Plane| {
+        if !named_fragments {
+            return false;
+        }
+        if directional && direction(array(normal)) == Some(role) {
+            face_matches_role(other, q, feature, role, None)
+        } else {
+            selected_role.is_some_and(|role| {
+                other
+                    .names
+                    .iter()
+                    .any(|n| n.feature == feature && n.face == role)
+            })
+        }
+    };
+    let rejected = || {
+        StepError::from(
+            Error::kernel("drill centre is outside the selected cap fragment")
+                .with_nearest(crate::inspect::nearest_faces(b, point, Some(feature), 5)),
+        )
+    };
+    let hits: Vec<_> = drill
+        .centers
+        .iter()
+        .map(|&center| {
+            let center = vector(drill.plane.world(center, drill.start));
+            (center, interior(center))
+        })
+        .collect();
+    for &(_, hit) in &hits {
+        let same_plane = hit.is_some_and(|id| {
+            let other = b.face(id);
+            let Surface::Plane(q) = &other.surface else {
+                return false;
+            };
+            let same_identity = if drill.coplanar_witness {
                 matches(other, q)
-                    && (util::plane_normal(other, q) - normal).norm() <= 1e-12
-                    && (q.frame.origin - p.frame.origin).dot(normal).abs() <= LINEAR
-            });
+            } else {
+                named_matches(other, q)
+            };
+            same_identity
+                && (util::plane_normal(other, q) - normal).norm() <= 1e-12
+                && (q.frame.origin - p.frame.origin).dot(normal).abs() <= LINEAR
+        });
         if hit != Some(selected) && !same_plane {
-            return Err(
-                Error::kernel("drill centre is outside the selected cap fragment")
-                    .with_nearest(crate::inspect::nearest_faces(b, point, Some(feature), 5))
-                    .into(),
-            );
+            return Err(rejected());
+        }
+    }
+    if named_fragments && hits.iter().any(|&(_, hit)| hit != Some(selected)) {
+        if !hits.iter().any(|&(_, hit)| hit == Some(selected)) {
+            return Err(rejected());
+        }
+        // The independently evidenced named pattern crosses distinct
+        // original sweep faces. Rebuild the evaluated generating tool
+        // on demand, preserving existing behavior for a single face.
+        let source = if model.first.feature == feature {
+            Some(&model.first)
+        } else {
+            model.following[..op_index].iter().find_map(|op| match op {
+                Operation::Sweep(f) if f.feature == feature => Some(f.as_ref()),
+                _ => None,
+            })
+        }
+        .filter(|f| f.op == Boolean::Add && matches!(f.motion, Motion::Linear | Motion::Placed(_)))
+        .ok_or_else(rejected)?;
+        let stock =
+            super::sweep_with_body(source, None, None, None, feature).map_err(|_| rejected())?;
+        let original_face = |p: Vec3| {
+            let (id, d) = measure::face_at(&stock, p)?;
+            let face = stock.face(id);
+            let Surface::Plane(plane) = &face.surface else {
+                return None;
+            };
+            (d <= LINEAR
+                && !measure::edge_at(&stock, p).is_some_and(|(_, gap)| gap <= LINEAR)
+                && (util::plane_normal(face, plane) - normal).norm() <= 1e-12)
+                .then_some(id)
+        };
+        // Require an injective mapping for the entire pattern, not
+        // only a pairwise check against the chosen witness. Repeated
+        // centers on one final fragment share one original face; two
+        // distinct final fragments cannot share the same original face.
+        let witness = original_face(vector(point)).ok_or_else(rejected)?;
+        let mut original_by_final = BTreeMap::from([(selected, witness)]);
+        let mut final_by_original = BTreeMap::from([(witness, selected)]);
+        for (center, hit) in hits {
+            let final_face = hit.ok_or_else(rejected)?;
+            let original = original_face(center).ok_or_else(rejected)?;
+            if original_by_final
+                .insert(final_face, original)
+                .is_some_and(|other| other != original)
+                || final_by_original
+                    .insert(original, final_face)
+                    .is_some_and(|other| other != final_face)
+            {
+                return Err(rejected());
+            }
         }
     }
     Ok(())

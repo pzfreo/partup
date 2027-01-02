@@ -126,12 +126,11 @@ fn feature_near_preserves_countersink_entry_and_bottom_local_coordinates() {
 #[test]
 fn witness_and_every_centre_must_be_on_the_selected_feature_plane() {
     for source in [
-        PADS.replace("[-12,2,7]", "[-15,2,7]"),       // edge witness
-        PADS.replace("[-12,2,7]", "[-12,2,7.01]"),    // off-plane witness
-        PADS.replace("pads.near", "base.near"),       // incorrect owner
-        PADS.replace("[8,2]], d:", "[0,2]], d:"),     // pattern centre in air
-        PADS.replace("[8,2]], d:", "[8,6]], d:"),     // centre on an edge
-        PADS.replace("pads.near(", "pads.top.near("), // existing named fragment restriction
+        PADS.replace("[-12,2,7]", "[-15,2,7]"),    // edge witness
+        PADS.replace("[-12,2,7]", "[-12,2,7.01]"), // off-plane witness
+        PADS.replace("pads.near", "base.near"),    // incorrect owner
+        PADS.replace("[8,2]], d:", "[0,2]], d:"),  // pattern centre in air
+        PADS.replace("[8,2]], d:", "[8,6]], d:"),  // centre on an edge
         PADS.replace("d:2", "d:0"),
         PADS.replace("[-12,2,7]", "[-12,2]"),
     ] {
@@ -141,6 +140,15 @@ fn witness_and_every_centre_must_be_on_the_selected_feature_plane() {
             Some(7)
         );
     }
+    // The independently evidenced named-cap extension now accepts the
+    // same two physical fragments as the existing unqualified witness.
+    // Keep the exact original volume, solid and bounding-box checks.
+    assert_geometry(
+        &PADS.replace("pads.near(", "pads.top.near("),
+        40. * 20. * 3. + 2. * 6. * 8. * 4. - 6. * PI,
+        [-20., -10., 0.],
+        [20., 10., 7.],
+    );
     // Same plane, but a separately constructed feature owns the second pad.
     let other_owner = PADS.replace(" + rect(6,8,center:[8,2])", "")
         .replace("  bores =", "  sketch extra on xy(3) { p = rect(6,8,center:[8,2]) }\n  other = extrude(extra,4)\n  bores =");
