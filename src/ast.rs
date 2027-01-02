@@ -725,5 +725,6 @@ pub enum Placement {
         hole: String,
         support: FaceRef,
         counterbore_index: Option<usize>,
+        near: Option<Box<[Expr; 3]>>,
     },
 }

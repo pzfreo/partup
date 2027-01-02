@@ -538,10 +538,25 @@ impl Reader<'_> {
             if counterbore_index.is_some() && role != "counterbore_floor" {
                 return Err(self.error("indexed axis support requires counterbore_floor"));
             }
+            let near = if role == "near" || self.take(".") {
+                if role != "near" {
+                    if role == "counterbore_floor" {
+                        return Err(self.error("counterbore floor axis does not take a witness"));
+                    }
+                    self.expect("near")?;
+                }
+                self.expect("(")?;
+                let point = self.triple()?;
+                self.expect(")")?;
+                Some(point)
+            } else {
+                None
+            };
             Placement::Axis {
                 hole,
                 support: FaceRef { feature, role },
                 counterbore_index,
+                near,
             }
         } else {
             self.expect("place")?;
