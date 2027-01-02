@@ -401,6 +401,10 @@ pub struct DrillPattern {
     pub coplanar_witness: bool,
     /// Explicit entry plane for local centres, otherwise use the named cap.
     pub placement: Option<Frame>,
+    /// A plain depthless drill on an explicit placed frame may use the
+    /// opposite half-ray when the normal-directed historical ray has
+    /// no stock intersection.
+    pub occupied_side: bool,
     pub name: String,
     pub support: String,
     pub plane: Plane,
