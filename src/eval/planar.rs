@@ -2747,6 +2747,9 @@ impl SketchEval<'_> {
             }
             Profile::Gear(spec) => {
                 let m = self.positive(&spec.module)?;
+                let arcs = spec
+                    .arcs
+                    .unwrap_or(self.env.version == crate::LanguageVersion::V3);
                 gear(
                     self.count(&spec.teeth)?,
                     m,
@@ -2775,6 +2778,7 @@ impl SketchEval<'_> {
                         .map(|e| self.radians(e))
                         .transpose()?
                         .unwrap_or(0.),
+                    arcs,
                 )
             }
             Profile::Outline => {
