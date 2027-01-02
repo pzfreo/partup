@@ -22,7 +22,7 @@ fn face(font: &str) -> R<&'static Face> {
     Ok(cell.get_or_init(|| serde_json::from_str(data).expect("invalid embedded font")))
 }
 
-pub(super) fn region(text: &str, font: &str, height: f64, at: V) -> R<Region> {
+pub(super) fn region(text: &str, font: &str, height: f64, at: V, align: TextAlign) -> R<Region> {
     let (cap, glyphs) = face(font)?;
     if text.trim().is_empty() || text.chars().count() > 64 {
         return Err(Error::model(
@@ -38,7 +38,12 @@ pub(super) fn region(text: &str, font: &str, height: f64, at: V) -> R<Region> {
         })
         .collect::<R<Vec<_>>>()?;
     let scale = height / cap;
-    let mut pen = -line.iter().map(|g| g.0).sum::<f64>() / 2.;
+    let advance = line.iter().map(|g| g.0).sum::<f64>();
+    let mut pen = match align {
+        TextAlign::Left => 0.,
+        TextAlign::Center => -advance / 2.,
+        TextAlign::Right => -advance,
+    };
     let mut loops = vec![];
     let mut count = 0;
     for (advance, paths) in line {

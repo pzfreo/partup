@@ -2760,7 +2760,8 @@ impl SketchEval<'_> {
                 height,
                 font,
                 at,
-            } => lettering::region(value, font, self.positive(height)?, self.p(at)?),
+                align,
+            } => lettering::region(value, font, self.positive(height)?, self.p(at)?, *align),
             Profile::Import {
                 file,
                 width,

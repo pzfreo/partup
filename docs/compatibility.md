@@ -1271,3 +1271,8 @@ Partdown 2 and 3 accept `frame seats = place(stock.top, at: [[2,3],[-4,5]])`, a 
 ### Full diameter disc revolution
 
 A whole single circular disc in Partdown 2 or 3 can be revolved a full turn around an exactly coincident local principal diameter or an axis whose point is exactly the circle center. The exact spherical solid is the revolution of its radial semicircle; existing named circle identity is retained. The same operation is available for subtractive revolution, and ordinary patterns may transform the resulting solid. Off-diameter, partial crossing and other unsupported profiles follow existing validation. See [pinned source evidence and mathematics](../PROVENANCE.md#full-circular-disc-revolution-about-an-exact-diameter-2027-01-02).
+
+
+### Planar text alignment
+
+In Partdown 2 and 3, the existing explicit-font `text(...,height:h,font:face,at:point)` accepts optional `align:left`, `align:center` or `align:right`, with left if omitted. The anchor is the advance-cell edge or midpoint at the existing baseline. Current bundled glyph metrics, cap-height scaling and supported faces remain as before. Exact native fonts and default/stroke forms are unresolved. See [pinned evidence](../PROVENANCE.md#planar-text-advance-alignment-2027-01-02).
