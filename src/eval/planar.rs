@@ -2610,6 +2610,30 @@ impl SketchEval<'_> {
                     add(self.p(pt)?)?;
                 }
             }
+            NamedPairs(pairs) => {
+                for pair in pairs {
+                    let point = match pair {
+                        PlacementPair::Literal(coord) => self.p(coord)?,
+                        PlacementPair::Named(name, byte) => {
+                            if !self.env.contains_key(&format!("{name}.$0"))
+                                || !self.env.contains_key(&format!("{name}.$1"))
+                                || self.env.contains_key(&format!("{name}.$2"))
+                            {
+                                return Err(Error::model(format!(
+                                    "expected bound coordinate pair {name}"
+                                ))
+                                .with_byte(*byte));
+                            }
+                            let coord = ["x", "y"].map(|axis| Expr {
+                                span: *byte..*byte + name.len(),
+                                kind: ExprKind::Reference(format!("{name}.{axis}")),
+                            });
+                            self.p(&coord)?
+                        }
+                    };
+                    add(point)?;
+                }
+            }
             Spread {
                 field,
                 step,

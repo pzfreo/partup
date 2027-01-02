@@ -1231,3 +1231,7 @@ The contextual length interpretation is consumed directly by a length context, i
 ### Cut above an explicit named plane
 
 `cut(above:frame_name)` accepts a previously declared explicit `place(origin:...,z:...,x:...)` frame and keeps the material on the nonpositive side of its plane. The plane normal is the normalized frame Z. This supports analytic stock, including supported imported solids. The existing principal-plane directions and offsets retain their earlier meanings. Named below/split, nonexplicit placements, sampled sculpt-stock cuts and new oblique floor selectors remain outside the verified subset. See the named explicit-frame halfspace provenance and `tests/named_plane_cut.rs`.
+
+### Mixed coordinate pairs in drilling
+
+A drilling `at:` list in Partdown 2 and 3 may mix previously bound scalar coordinate pairs with explicit `[u,v]` pairs, or contain a single named pair. Each entry produces one point in the selected local drilling frame in its source order. Existing length typing applies to both components. A name must resolve to exactly two scalar components; unknown names, scalars, triples and nested lists fail. The added syntax is limited to drilling and leaves ambiguous scalar coordinates and indexed placement alternatives on their existing paths. See [pinned publisher evidence](../PROVENANCE.md#ordered-named-and-literal-drilling-pairs-2027-01-02).

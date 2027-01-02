@@ -2871,14 +2871,17 @@ fn parse_tracking_declarations(
                             r.expect(t)?;
                         }
                         let start = r.snapshot();
-                        let mut simple = r.take("[") && !r.take("[") && {
+                        let named_pairs = r.try_parse(|r| r.named_pair_placements());
+                        let mut simple = named_pairs.is_none() && r.take("[") && !r.take("[") && {
                             let mark = r.snapshot();
                             let is_formula = r.ident().is_ok_and(|id| r.formulas.contains_key(id))
                                 && r.take("(");
                             r.restore(mark);
                             !is_formula
                         };
-                        let mut at = if simple {
+                        let mut at = if let Some(pairs) = named_pairs {
+                            pairs
+                        } else if simple {
                             r.restore(start);
                             if let Some(c) = r.try_parse(|r| r.coord()) {
                                 Transform::Repeat(vec![c])
