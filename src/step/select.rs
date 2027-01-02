@@ -978,6 +978,11 @@ pub(crate) fn size_witness(
             "{name}: size witness requires a cylindrical face"
         )));
     };
+    if matches!(role, "wall" | "walls") && !face.reversed {
+        return Err(Error::model(format!(
+            "{name}: selected face does not match internal {feature}.{role}"
+        )));
+    }
     Ok((id, 2. * c.radius, face.reversed))
 }
 

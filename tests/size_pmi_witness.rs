@@ -138,6 +138,23 @@ fn approximate_witnesses_use_the_unique_upstream_near_cylinder() {
 }
 
 #[test]
+fn signed_size_wall_role_cannot_select_an_external_cylinder() {
+    // The requested role is an internal wall independently of tolerance
+    // class or whether the locator lands exactly on the cylinder.
+    for version in [2, 3] {
+        for role in ["wall", "walls"] {
+            for x in [7., 7.01] {
+                let source = format!(
+                    "partdown {version} part \"Role control\" {{ sketch s on xy {{ p=circle(d:14) }} shaft=extrude(s,9) tolerance bore=size(shaft.{role}.near([{x},0,4]),plus:0.07,minus:0.02) }}"
+                );
+                let error = evaluate(&parse(&source).unwrap(), &Default::default()).unwrap_err();
+                assert!(error.location().byte.is_some());
+            }
+        }
+    }
+}
+
+#[test]
 fn invalid_witnesses() {
     for source in [
         RING.replace("[0,2,3]", "[0,2,0]"),
