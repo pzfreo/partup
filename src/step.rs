@@ -20,6 +20,7 @@ mod partition;
 mod precision;
 mod prism;
 mod prisms;
+mod rectangle_cell;
 mod revolve;
 pub(crate) mod rib;
 mod ridge;
@@ -525,6 +526,158 @@ fn end_frame_of_sweep_chunk(
         }
     }
     Some(frame_b)
+}
+
+// Half of the larger neighbouring representable spacing bounds an
+// input coordinate's rounding cell, including at binary binades.
+fn coordinate_cell(value: f64) -> f64 {
+    (value.next_up() - value).max(value - value.next_down()) * 0.5
+}
+
+// A centred, straight-sided rectangular section that starts on a skew
+// chord constrains the initial rail tangent to its directed normal.
+fn clamped_section_tangent(profile: &Profile, sketch: &Frame, pts: &[Vec3]) -> Option<Vec3> {
+    let [outline] = profile.loops.as_slice() else {
+        return None;
+    };
+    if outline.segments.len() != 4 || pts.len() < 3 {
+        return None;
+    }
+    let mut corners = [Vec2::ZERO; 4];
+    for (corner, segment) in corners.iter_mut().zip(&outline.segments) {
+        let springrep::profile::Segment::Line { a, .. } = segment.segment else {
+            return None;
+        };
+        *corner = a;
+    }
+    // Canonicalize the cyclic order for classification only. This
+    // makes even boundary cases invariant under starting index or
+    // winding; the actual profile and its source labels are unchanged.
+    let order = |a: Vec2, b: Vec2| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y));
+    let start = (0..4).min_by(|&i, &j| order(corners[i], corners[j]))?;
+    let forward = order(corners[(start + 1) % 4], corners[(start + 3) % 4]).is_lt();
+    let corners: [Vec2; 4] =
+        std::array::from_fn(|i| corners[(start + i * if forward { 1 } else { 3 }) % 4]);
+    let linear = springrep::tol::LINEAR;
+    // Retain finite, resolvable input coordinates and represented
+    // nondegenerate sides. Orthogonality and opposite-side equality
+    // are resolved solely by the exact joint-cell feasibility test.
+    // A normalized dot estimate can amplify a rounded short side's
+    // input error onto a long side and reject a valid thin rectangle.
+    if corners
+        .iter()
+        .flat_map(|p| [coordinate_cell(p.x), coordinate_cell(p.y)])
+        .any(|error| !error.is_finite() || error > linear)
+        || (0..4).any(|i| {
+            let length = (corners[(i + 1) % 4] - corners[i]).norm();
+            !length.is_finite() || length <= linear
+        })
+    {
+        return None;
+    }
+    if !rectangle_cell::centered(corners, sketch, pts[0]) {
+        return None;
+    }
+    let chord = (pts[1] - pts[0]).unit()?;
+    let advance = chord.dot(sketch.z);
+    if advance.abs() <= springrep::tol::ANGULAR
+        || chord.cross(sketch.z).norm() <= springrep::tol::ANGULAR
+    {
+        return None;
+    }
+    Some(sketch.z * advance.signum())
+}
+
+#[cfg(test)]
+#[test]
+fn translated_rectangle_rejects_resolvable_skew_and_center_displacement() {
+    let frame = Frame::new(Vec3::ZERO, Vec3::new(0., 0., 1.), Vec3::new(1., 0., 0.)).unwrap();
+    let center = 1234.5;
+    let corners = [
+        Vec2::new(center - 0.00034, -0.00026),
+        Vec2::new(center + 0.00034, -0.00026),
+        Vec2::new(center + 0.00034, 0.00026),
+        Vec2::new(center - 0.00034, 0.00026),
+    ];
+    let profile = |points: [Vec2; 4]| {
+        Profile::outline(
+            (0..4)
+                .map(|i| {
+                    NamedSegment::new(
+                        springrep::profile::Segment::Line {
+                            a: points[i],
+                            b: points[(i + 1) % 4],
+                        },
+                        format!("edge_{i}"),
+                    )
+                })
+                .collect(),
+        )
+    };
+    let pts = [
+        Vec3::new(center, 0., 0.),
+        Vec3::new(center + 3., 0., 4.),
+        Vec3::new(center, 0., 8.),
+    ];
+    assert!(clamped_section_tangent(&profile(corners), &frame, &pts).is_some());
+    let mut skew = corners;
+    for (i, point) in skew.iter_mut().enumerate() {
+        point.x += if i < 2 { -1e-9 } else { 1e-9 };
+    }
+    assert!(clamped_section_tangent(&profile(skew), &frame, &pts).is_none());
+    let mut displaced_vertex = corners;
+    displaced_vertex[3].x += 1e-9;
+    assert!(clamped_section_tangent(&profile(displaced_vertex), &frame, &pts).is_none());
+    let mut displaced_center = pts;
+    displaced_center[0].x += 1e-9;
+    assert!(clamped_section_tangent(&profile(corners), &frame, &displaced_center).is_none());
+
+    // A small but representable Y displacement cannot be excused by
+    // unrelated large X-coordinate rounding. The result must also be
+    // identical under a cyclic permutation of the same outline.
+    let x = 10000.;
+    let mut skew_y = [
+        Vec2::new(x - 0.012, -0.008),
+        Vec2::new(x + 0.012, -0.008),
+        Vec2::new(x + 0.012, 0.008),
+        Vec2::new(x - 0.012, 0.008 + 8e-12),
+    ];
+    let rail = [
+        Vec3::new(x, 2e-12, 0.),
+        Vec3::new(x + 3., 2e-12, 4.),
+        Vec3::new(x, 2e-12, 8.),
+    ];
+    for _ in 0..4 {
+        assert!(clamped_section_tangent(&profile(skew_y), &frame, &rail).is_none());
+        skew_y.rotate_left(1);
+    }
+    let x = 1e6;
+    let p = Profile::rect(Vec2::new(x, 0.), 0.6, 0.3);
+    let rail = [
+        Vec3::new(x, 6e-10, 0.),
+        Vec3::new(x + 3., 6e-10, 4.),
+        Vec3::new(x, 6e-10, 8.),
+    ];
+    assert!(clamped_section_tangent(&p, &frame, &rail).is_none());
+
+    // Exact decimal half-edges (0.84,1.12), (-.000096,.000072).
+    // The previous normalized dot prefilter loses the valid thin
+    // rectangle at these independently translated coordinates.
+    let thin = profile([
+        Vec2::new(747693.929096, 1226884.496928),
+        Vec2::new(747695.609096, 1226886.736928),
+        Vec2::new(747695.608904, 1226886.737072),
+        Vec2::new(747693.928904, 1226884.497072),
+    ]);
+    let rail = [
+        Vec3::new(747694.769, 1226885.617, 0.),
+        Vec3::new(747697.769, 1226885.617, 4.),
+        Vec3::new(747694.769, 1226885.617, 8.),
+    ];
+    assert_eq!(
+        clamped_section_tangent(&thin, &frame, &rail),
+        Some(Vec3::new(0., 0., 1.))
+    );
 }
 
 struct SplineSweepSpec<'a> {
@@ -1438,7 +1591,8 @@ fn sweep_with_body_warnings(
             if delta.dot(sketch.z).abs() > 1e-5 {
                 return Err("path must start on its sketch plane".into());
             }
-            if let Some((dir, _)) = collinear_spline_direction(&pts)?
+            let collinear = collinear_spline_direction(&pts)?;
+            if let Some((dir, _)) = collinear
                 && sketch.z.cross(dir).norm() <= springrep::tol::ANGULAR
             {
                 let dist = (pts[pts.len() - 1] - pts[0]).dot(sketch.z);
@@ -1449,7 +1603,13 @@ fn sweep_with_body_warnings(
                     &model.feature,
                 )?);
             }
-            let curve = smooth::interpolate_natural_cubic(&pts)?;
+            let curve = if collinear.is_none()
+                && let Some(tangent) = clamped_section_tangent(profile, &sketch, &pts)
+            {
+                smooth::interpolate_clamped_start_cubic(&pts, tangent)?
+            } else {
+                smooth::interpolate_natural_cubic(&pts)?
+            };
             let range = curve.domain();
             let path = springrep::geom::Curve::BSpline(curve);
             return sweep_along_spline(profile, &sketch, &path, range, &model.feature, true);
