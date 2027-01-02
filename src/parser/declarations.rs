@@ -518,9 +518,30 @@ impl Reader<'_> {
             for token in [",", "at", ":"] {
                 self.expect(token)?;
             }
+            let feature = self.ident()?.to_owned();
+            let counterbore_index = if self.take("[") {
+                self.skip();
+                let digits = self.rest.bytes().take_while(u8::is_ascii_digit).count();
+                let (literal, rest) = self.rest.split_at(digits);
+                let index = literal
+                    .parse::<usize>()
+                    .ok()
+                    .ok_or_else(|| self.error("invalid counterbore floor index"))?;
+                self.rest = rest;
+                self.expect("]")?;
+                Some(index)
+            } else {
+                None
+            };
+            self.expect(".")?;
+            let role = self.ident()?.to_owned();
+            if counterbore_index.is_some() && role != "counterbore_floor" {
+                return Err(self.error("indexed axis support requires counterbore_floor"));
+            }
             Placement::Axis {
                 hole,
-                support: self.face_ref()?,
+                support: FaceRef { feature, role },
+                counterbore_index,
             }
         } else {
             self.expect("place")?;

@@ -724,5 +724,6 @@ pub enum Placement {
     Axis {
         hole: String,
         support: FaceRef,
+        counterbore_index: Option<usize>,
     },
 }

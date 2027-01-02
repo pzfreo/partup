@@ -106,6 +106,109 @@ fn spin_frames(seed: &Placement, count: &Expr, axis: usize, env: &Env) -> Result
         })
         .collect())
 }
+/// The counterbore pattern uses a single actual common floor plane. Validate
+/// every complete annular floor against its originally drilled center, radii
+/// and outward normal before emitting the existing ordered set of axes.
+fn counterbore_frames(
+    p: &crate::ir::DrillPattern,
+    index: Option<usize>,
+    solid: &springrep::topo::Brep,
+) -> Result<Vec<Frame>> {
+    use springrep::{
+        geom::{Curve, Surface},
+        math::Vec3,
+        tol::LINEAR,
+    };
+    let [diameter, depth] = p
+        .counterbore
+        .ok_or_else(|| Error::model("axis requires a counterbore floor"))?;
+    if index.is_some_and(|i| i >= p.centers.len()) {
+        return Err(Error::model("counterbore floor index out of range"));
+    }
+    let v = |[x, y, z]: [f64; 3]| Vec3::new(x, y, z);
+    let a = |v: Vec3| [v.x, v.y, v.z];
+    let (origin, x, z) = if let Some(frame) = &p.placement {
+        (v(frame.origin), v(frame.x), v(frame.z))
+    } else {
+        let sign = if p.top { 1. } else { -1. };
+        (
+            v(p.plane.world([0., 0.], p.start)),
+            v(p.plane.world([1., 0.], 0.)),
+            v(p.plane.world([0., 0.], sign)),
+        )
+    };
+    let y = if p.placement.is_some() {
+        z.cross(x)
+    } else {
+        v(p.plane.world([0., 1.], 0.))
+    };
+    // Principal-face drilling already transforms the stored centers into
+    // sketch coordinates. Its lower XZ/YZ face reverses the local U basis,
+    // while the lower XY face reverses V. Explicit placements own their basis.
+    let seat_x = if p.placement.is_none() && !p.top && p.plane != Plane::Xy {
+        -x
+    } else {
+        x
+    };
+    let floor = |center: Vec3| {
+        let mut matching = solid.face_ids().filter(|&id| {
+            let face = solid.face(id);
+            let Surface::Plane(plane) = &face.surface else {
+                return false;
+            };
+            let normal = if face.reversed {
+                -plane.frame.z
+            } else {
+                plane.frame.z
+            };
+            if normal.dist(z) > 1e-9
+                || z.dot(plane.frame.origin - center).abs() > LINEAR
+                || !face.names.iter().any(|n| n.feature == p.name)
+                || face.loops.len() != 2
+            {
+                return false;
+            }
+            face.loops
+                .iter()
+                .zip([diameter / 2., p.diameter / 2.])
+                .all(|(&lp, radius)| {
+                    let mut angle = 0.;
+                    for &cid in &solid.lp(lp).coedges {
+                        let edge = solid.edge(solid.coedge(cid).edge);
+                        let Some(Curve::Circle(circle)) = &edge.curve else {
+                            return false;
+                        };
+                        if circle.frame.origin.dist(center) > LINEAR
+                            || (circle.radius - radius).abs() > LINEAR
+                            || circle.frame.z.dot(z).abs() < 1. - 1e-10
+                        {
+                            return false;
+                        }
+                        angle += (edge.range.1 - edge.range.0).abs();
+                    }
+                    (angle - std::f64::consts::TAU).abs() < 1e-8
+                })
+        });
+        matching.next().is_some() && matching.next().is_none()
+    };
+    p.centers
+        .iter()
+        .map(|[dx, dy]| {
+            let center = origin + x * *dx + y * *dy - z * depth;
+            if !floor(center) {
+                return Err(Error::model(
+                    "axis requires a surviving unique complete counterbore floor",
+                ));
+            }
+            Ok(Frame {
+                origin: a(center),
+                x: a(seat_x),
+                z: a(z),
+            })
+        })
+        .collect()
+}
+
 type Frames = (BTreeMap<String, Frame>, BTreeMap<String, Vec<Frame>>);
 pub(super) fn frames(
     part: &Part,
@@ -137,12 +240,26 @@ pub(super) fn frames(
             if !seen.insert(&decl.name) {
                 return Err(Error::model(format!("duplicate frame {}", decl.name)));
             }
-            if let Placement::Axis { hole, support } = &decl.definition
+            if let Placement::Axis {
+                hole,
+                support,
+                counterbore_index,
+            } = &decl.definition
                 && let Some(p) = model.following.iter().find_map(|o| match o {
                     Operation::Drill(p) if &p.name == hole => Some(p),
                     _ => None,
                 })
             {
+                if support.role == "counterbore_floor" {
+                    if support.feature != *hole {
+                        return Err(Error::model(
+                            "counterbore axis support must be on the same hole pattern",
+                        ));
+                    }
+                    let group = counterbore_frames(p, *counterbore_index, solid)?;
+                    sets.insert(decl.name.clone(), group);
+                    return Ok(());
+                }
                 if let Some(frame) = &p.placement {
                     let mut target = cap(support)?;
                     let x = frame.x;
@@ -352,7 +469,11 @@ pub(super) fn frames(
                 Placement::Axis {
                     hole: name,
                     support,
+                    ..
                 } => {
+                    if support.role == "counterbore_floor" {
+                        return Err(Error::model("axis requires a surviving counterbore floor"));
+                    }
                     let h = model
                         .hole
                         .as_ref()
