@@ -1,5 +1,6 @@
 import { EXAMPLES, SYNTAX_CARDS } from "./examples.js";
 import { highlightPartdown } from "./highlighter.js";
+import { decodeCodeHash, encodeCodeHash, extractPartTitle } from "./share.js";
 import { CadViewport } from "./viewport.js";
 import { initWebMcp } from "./webmcp.js";
 
@@ -12,6 +13,7 @@ const els = {
   statusPill: document.getElementById("status-pill"),
   statusText: document.getElementById("status-text"),
   cacheBadge: document.getElementById("cache-badge"),
+  btnShareLink: document.getElementById("btn-share-link"),
   btnPreviewStep: document.getElementById("btn-preview-step"),
   btnExportStep: document.getElementById("btn-export-step"),
   btnCompile: document.getElementById("btn-compile"),
@@ -94,6 +96,9 @@ const state = {
   clipSign: 1,
   debounceTimer: null,
   dirtySource: false,
+  initialSourceLoaded: false,
+  hashLoadSeq: 0,
+  hashDecodeWarning: null,
   webmcp: null,
   webglError: null,
 };
@@ -661,7 +666,10 @@ function renderInspector(report, elapsedMs) {
     return;
   }
 
-  if (!state.webglError && (!viewport || !viewport.contextLost)) {
+  if (state.hashDecodeWarning) {
+    els.vpErrorBanner.classList.remove("hidden");
+    els.vpErrorBanner.textContent = state.hashDecodeWarning;
+  } else if (!state.webglError && (!viewport || !viewport.contextLost)) {
     els.vpErrorBanner.classList.add("hidden");
   }
   els.btnExportStep.disabled = false;
@@ -674,7 +682,9 @@ function renderInspector(report, elapsedMs) {
   els.pdVersionPill.textContent = `Partdown ${report.partdown_version || 2}`;
   els.btnExportStep.textContent = "Export STEP";
 
-  if (failedChecks.length > 0) {
+  if (state.hashDecodeWarning) {
+    setStatus("warn", "Invalid shared link");
+  } else if (failedChecks.length > 0) {
     setStatus("warn", `${failedChecks.length} check failed · ${fmtNum(elapsedMs, 0)} ms`);
   } else if (warnings.length > 0) {
     setStatus("warn", `Compiled (${warnings.length} warn) · ${fmtNum(elapsedMs, 0)} ms`);
@@ -826,7 +836,7 @@ function handleWorkerMessage(msg) {
     for (const w of state.readyWaiters.splice(0)) w.resolve();
     if (state.pendingCompile) {
       drainPendingCompile();
-    } else {
+    } else if (state.initialSourceLoaded) {
       requestCompile({ autoFit: true });
     }
     return;
@@ -948,6 +958,11 @@ function initExamples() {
     byCat.get(ex.category).push(ex);
   }
   els.exampleSelect.innerHTML = "";
+  const customOpt = document.createElement("option");
+  customOpt.value = "";
+  customOpt.textContent = "Shared / Custom";
+  customOpt.hidden = true;
+  els.exampleSelect.appendChild(customOpt);
   for (const [cat, items] of byCat) {
     const group = document.createElement("optgroup");
     group.label = cat;
@@ -961,11 +976,16 @@ function initExamples() {
   }
 }
 
-function loadExample(id) {
+function loadExample(id, { preserveHashWarning = false } = {}) {
   const ex = EXAMPLES.find((item) => item.id === id) || EXAMPLES[0];
+  state.hashLoadSeq++;
+  if (!preserveHashWarning) {
+    state.hashDecodeWarning = null;
+  }
   state.activeExampleId = ex.id;
   state.overrides = {};
   state.paramSchemaKey = "";
+  state.initialSourceLoaded = true;
   els.exampleSelect.value = ex.id;
   els.exampleTitle.textContent = ex.title;
   els.exampleSubtitle.textContent = ex.subtitle;
@@ -1035,6 +1055,8 @@ document.querySelectorAll("[data-insp-tab]").forEach((btn) => {
 
 // Editor interactions
 els.editorInput.addEventListener("input", () => {
+  state.hashLoadSeq++;
+  state.hashDecodeWarning = null;
   pruneStaleOverridesForSource(els.editorInput.value);
   updateEditorPresentation();
   scheduleAutoCompile(260);
@@ -1348,6 +1370,8 @@ function createWebMcpBridge() {
     loadExample: async (id) => {
       const ex = EXAMPLES.find((item) => item.id === id);
       if (!ex) return { ok: false, error: `Unknown example '${id}'` };
+      state.hashLoadSeq++;
+      state.hashDecodeWarning = null;
       state.activeExampleId = ex.id;
       state.overrides = {};
       state.paramSchemaKey = "";
@@ -1372,7 +1396,10 @@ function createWebMcpBridge() {
     compilePartdown: async ({ source, overrides, autoFit }) => {
       clearTimeout(state.debounceTimer);
       state.debounceTimer = null;
+      state.hashLoadSeq++;
+      state.hashDecodeWarning = null;
       state.activeExampleId = null;
+      els.exampleSelect.value = "";
       state.overrides = overrides ? { ...overrides } : {};
       state.paramSchemaKey = "";
       els.editorInput.value = source;
@@ -1553,9 +1580,90 @@ async function setupWebMcp() {
   updateWebMcpBadge(wm);
 }
 
+function loadSharedSource(source) {
+  state.hashDecodeWarning = null;
+  state.activeExampleId = null;
+  els.exampleSelect.value = "";
+  state.overrides = {};
+  state.paramSchemaKey = "";
+  state.initialSourceLoaded = true;
+  const title = extractPartTitle(source) || "Shared Partdown";
+  els.exampleTitle.textContent = title;
+  els.exampleSubtitle.textContent = "Loaded from shared URL link";
+  els.editorInput.value = source;
+  updateEditorPresentation();
+  clearTimeout(state.debounceTimer);
+  state.debounceTimer = null;
+  requestCompile({ autoFit: true });
+}
+
+async function applyHashSource({ fallbackToDefault = false } = {}) {
+  const seq = ++state.hashLoadSeq;
+  try {
+    const decoded = await decodeCodeHash(window.location.hash);
+    if (seq !== state.hashLoadSeq) return false;
+    if (decoded.present) {
+      loadSharedSource(decoded.source);
+      return true;
+    }
+  } catch (err) {
+    if (seq !== state.hashLoadSeq) return false;
+    const msg = err instanceof Error ? err.message : String(err);
+    const warning = `Could not decode #code= link (${msg}). Showing default example.`;
+    state.hashDecodeWarning = warning;
+    if (fallbackToDefault) {
+      loadExample(EXAMPLES[0].id, { preserveHashWarning: true });
+    }
+    setStatus("warn", "Invalid shared link");
+    els.vpErrorBanner.classList.remove("hidden");
+    els.vpErrorBanner.textContent = warning;
+    return false;
+  }
+  if (fallbackToDefault) {
+    loadExample(EXAMPLES[0].id);
+  }
+  return false;
+}
+
+if (els.btnShareLink) {
+  els.btnShareLink.addEventListener("click", async () => {
+    const btn = els.btnShareLink;
+    const orig = btn.textContent;
+    try {
+      const hash = await encodeCodeHash(els.editorInput.value);
+      const url = `${window.location.origin}${window.location.pathname}${window.location.search}${hash}`;
+      try {
+        window.history.replaceState(null, "", url);
+      } catch {
+        // Ignore history restrictions (e.g. file:// origins).
+      }
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(url);
+        btn.textContent = "Link copied!";
+      } else {
+        btn.textContent = "Link updated";
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      btn.textContent = "Share failed";
+      setStatus("warn", msg);
+    }
+    setTimeout(() => { btn.textContent = orig; }, 1600);
+  });
+}
+
+window.addEventListener("hashchange", () => {
+  void applyHashSource({ fallbackToDefault: false });
+});
+
 // Boot
 initExamples();
 initLanguageGuide();
-loadExample(EXAMPLES[0].id);
 spawnWorker();
 setupWebMcp();
+if (window.location.hash && window.location.hash.includes("code=")) {
+  void applyHashSource({ fallbackToDefault: true });
+} else {
+  state.initialSourceLoaded = true;
+  loadExample(EXAMPLES[0].id);
+}

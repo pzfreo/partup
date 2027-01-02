@@ -71,6 +71,7 @@ jobs:
           ./web/build.sh
           node web/test_wasm.mjs
           node web/test_webmcp.mjs
+          node web/test_share.mjs
       - name: Stage browser playground into site/playground
         run: ./web/stage_pages.sh site/playground
       - uses: actions/upload-pages-artifact@v3

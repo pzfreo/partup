@@ -23,6 +23,7 @@ for file in \
   viewport.js \
   highlighter.js \
   examples.js \
+  share.js \
   webmcp.js
 do
   cp "$SCRIPT_DIR/$file" "$DEST/$file"
