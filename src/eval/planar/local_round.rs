@@ -1,4 +1,4 @@
-//! Isolated simultaneous radius reduction on a shared straight sketch edge.
+//! Independent local radius reductions on shared straight sketch edges.
 use super::{Geom, Loop, Region, SPLINE_RUN_TAG_PREFIX, V, fillet_across_spline_run};
 use springrep::tol::LINEAR;
 use std::collections::HashSet;
@@ -65,9 +65,13 @@ struct Reduction {
     requested_centres: [V; 2],
 }
 
-fn reduced_pair(shape: &Region, corners: &[(String, String)], requested: f64) -> Option<Reduction> {
+fn reduced_pairs(
+    shape: &Region,
+    corners: &[(String, String)],
+    requested: f64,
+) -> Option<Vec<Reduction>> {
     let corners: HashSet<_> = corners.iter().collect();
-    let mut reduction = None;
+    let mut reductions: Vec<Reduction> = Vec::new();
     for (loop_index, lp) in shape.loops.iter().enumerate() {
         let n = lp.segs.len();
         if n < 3 {
@@ -113,9 +117,15 @@ fn reduced_pair(shape: &Region, corners: &[(String, String)], requested: f64) ->
             if requested_gap > LINEAR {
                 continue;
             }
-            // Exact-touch policy and multiple linked/disconnected pair
-            // conflicts are not established by the source evidence.
-            if requested_gap >= -LINEAR || reduction.is_some() {
+            // Exact-touch policy remains unresolved. Two conflicting
+            // straight carriers may be reduced independently only if
+            // they share no selected corner. All other carrier trims
+            // are checked at the original requested radius below.
+            if requested_gap >= -LINEAR
+                || reductions.iter().any(|r| {
+                    r.first == first || r.first == second || r.second == first || r.second == second
+                })
+            {
                 return None;
             }
             let cents = requested * 100.;
@@ -162,7 +172,7 @@ fn reduced_pair(shape: &Region, corners: &[(String, String)], requested: f64) ->
                 a + direction * rx + direction.perp() * (first_sign * requested),
                 b - direction * ry + direction.perp() * (second_sign * requested),
             ];
-            reduction = Some(Reduction {
+            reductions.push(Reduction {
                 first,
                 second,
                 shared_name,
@@ -173,8 +183,8 @@ fn reduced_pair(shape: &Region, corners: &[(String, String)], requested: f64) ->
             });
         }
     }
-    let reduction = reduction?;
-    isolated(shape, &corners, requested, &reduction).then_some(reduction)
+    (!reductions.is_empty() && isolated(shape, &corners, requested, &reductions))
+        .then_some(reductions)
 }
 
 // Derive the contact parameter on a carrier from the already established
@@ -236,7 +246,7 @@ fn isolated(
     shape: &Region,
     corners: &HashSet<&(String, String)>,
     requested: f64,
-    reduction: &Reduction,
+    reductions: &[Reduction],
 ) -> bool {
     for (loop_index, lp) in shape.loops.iter().enumerate() {
         let n = lp.segs.len();
@@ -256,7 +266,7 @@ fn isolated(
         }
         for (i, shared) in lp.segs.iter().enumerate() {
             let name = format!("edge{loop_index}_{i}");
-            if name == reduction.shared_name {
+            if reductions.iter().any(|r| name == r.shared_name) {
                 continue;
             }
             let first = (
@@ -264,19 +274,39 @@ fn isolated(
                 name.clone(),
             );
             let second = (name, format!("edge{loop_index}_{}", (i + 1) % n));
-            if !corners.contains(&first) || !corners.contains(&second) {
+            let first_selected = corners.contains(&first);
+            let second_selected = corners.contains(&second);
+            if !(first_selected || second_selected)
+                || reductions.len() == 1 && !(first_selected && second_selected)
+            {
                 continue;
             }
             let trim = |pair: &(String, String), at_start| {
-                if *pair == reduction.first {
-                    contact(&shared.geom, reduction.requested_centres[0], requested)
-                } else if *pair == reduction.second {
-                    contact(&shared.geom, reduction.requested_centres[1], requested)
+                if let Some((reduction, end)) = reductions.iter().find_map(|r| {
+                    if *pair == r.first {
+                        Some((r, 0))
+                    } else if *pair == r.second {
+                        Some((r, 1))
+                    } else {
+                        None
+                    }
+                }) {
+                    contact(&shared.geom, reduction.requested_centres[end], requested)
                 } else {
                     independent_trim(lp, i, pair, at_start, requested)
                 }
             };
-            let (Some(start), Some(end)) = (trim(&first, true), trim(&second, false)) else {
+            let start = if first_selected {
+                trim(&first, true)
+            } else {
+                Some(0.)
+            };
+            let end = if second_selected {
+                trim(&second, false)
+            } else {
+                Some(1.)
+            };
+            let (Some(start), Some(end)) = (start, end) else {
                 return false;
             };
             // A second carrier that is swallowed, reversed, or within
@@ -297,30 +327,28 @@ fn isolated(
     true
 }
 
-// Retry the existing finite-edge tangent construction with the single
-// independently feasible paired reduction. Verify its actual remaining
-// tangent line, retain every other requested corner, and reject a new
-// global crossing instead of guessing a second reduction policy.
+// Retry the existing finite-edge tangent construction with independent
+// paired reductions. Verify each actual remaining tangent line, retain
+// all other requested corner radii, and reject a new global crossing.
 pub(super) fn retry(
     shape: &Region,
     corners: &[(String, String)],
     requested: f64,
 ) -> Option<Region> {
-    let reduction = reduced_pair(shape, corners, requested)?;
+    let reductions = reduced_pairs(shape, corners, requested)?;
     let mut rounded = shape.clone();
     for pair in corners {
-        let radius = if *pair == reduction.first || *pair == reduction.second {
-            reduction.radius
-        } else {
-            requested
-        };
+        let radius = reductions
+            .iter()
+            .find(|r| *pair == r.first || *pair == r.second)
+            .map_or(requested, |r| r.radius);
         match rounded.fillet(&pair.0, &pair.1, radius) {
             Ok(1) => {}
             Err(_) if fillet_across_spline_run(&mut rounded, &pair.0, &pair.1, radius) => {}
             _ => return None,
         }
     }
-    {
+    for reduction in &reductions {
         let mut survivors = rounded
             .segs()
             .filter(|s| s.names.contains(&reduction.shared_name));
