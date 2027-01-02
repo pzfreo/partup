@@ -46,7 +46,7 @@ PartUp shares its existing [part and assembly operations](../partdown-2/referenc
 
 - Omit the parameter type only for a literal with a length (`mm`, `cm`, `m`, `inch`), angle (`deg`, `rad`), or mass (`g`, `kg`) unit, including a signed literal. Use an explicit type (`: length`, `: angle`, `: mass`, `: count`, `: ratio`) for bare numbers or expressions.
 - Continue to write lengths with units. PartUp still accepts contextual bare numbers in shared syntax.
-- Scaled imports on `.part` and `.step` files accept `origin:` and `scale: [sx, sy, sz]` (positive dimensionless factors). Constant-pitch piecewise helix lists (`pitch: [p, ...]`, `turns: [...]`) flatten to their total turns, while varying-pitch helix lists and modelled threads remain unsupported. The existing gear undercut check still applies.
+- Scaled imports on `.part` and `.step` files accept `origin:` and `scale: [sx, sy, sz]` (positive dimensionless factors). Constant-pitch piecewise helix lists (`pitch: [p, ...]`, `turns: [...]`) flatten to their total turns, while varying-pitch helix lists remain unsupported. External `gear(...)` outlines default to G¹ circular arcs (`arcs: true`, inferred; supporting 3 to 128 teeth under exact geometric validity guards), while explicit `arcs: false` selects polygonal chords with the standard rack undercut check.
 - Unknown versions fail at the header. PartUp never retries a failed document in another language version.
 
 See the [pinned public syntax observations](https://github.com/pzfreo/partup/blob/main/PROVENANCE.md#partdown-3-source-observations) for the evidence behind this preview.
@@ -113,7 +113,7 @@ These observations were reported on 25 December 2026 for the pinned revisions of
 
 For the two external gears the reported stations fit a 20° involute. With pitch radius R, base radius B = R cos α and roll parameter t, the radius is B√(1 + t²). The angle from a tooth centre in radians is π/(2n) + tan α − α − (t − atan t) − backlash/(2R). The example uses a 1 mm module and 0.08 mm backlash. Five evenly spaced roll parameters per flank extend from zero to the tip. A further station lies at the root on each side.
 
-These measurements constrain vertices only. They do not establish the connecting curves, the meaning of `arcs`, or a safe low-tooth construction. PartUp retains its existing undercut check and flank subdivision. A 12-tooth gear at 20° still fails that check.
+Those earlier vertex-only measurements constrained vertices without settling the connecting curves or low-tooth construction. Subsequent public Partdown 2 paired evidence (`sin1n24/electronic-parts-3d`, CC BY 4.0) established external `gear(..., arcs: true)` as coaxial tip and root arcs joined by four G¹-continuous circular flank arcs per side (with low-tooth pinions down to 3..=128 teeth under exact geometric validity guards). PartUp now supports `arcs: true | false` in both versions, defaulting to `arcs: false` in Partdown 2 (preserving polygonal output and the standard rack undercut check) and defaulting to `arcs: true` in Partdown 3 (inferred; pass `arcs: false` for polygonal chords and the rack undercut check). Internal `inside:` gears remain unsupported.
 
 The ring's 3.75° turn is half a tooth pitch. Reversing the involute term alone with the same backlash deduction leaves a reported 0.02073704375° discrepancy. PartUp does not apply an empirical correction or infer a general internal gear convention from this one observation.
 

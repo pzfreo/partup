@@ -177,6 +177,7 @@ pub struct GearSpec {
     pub turn: Option<Expr>,
     pub shift: Option<Expr>,
     pub cone: Option<Expr>,
+    pub arcs: Option<bool>,
 }
 #[derive(Debug, PartialEq, Default)]
 pub struct Options {

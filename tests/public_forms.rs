@@ -1363,9 +1363,9 @@ fn signed_sketch_offsets_preserve_concentric_arcs_and_round_reentrant_corners() 
 
 #[test]
 fn gear_arcs_and_inside_options_report_explicit_diagnostics() {
-    // Issue #51: combined and standalone `arcs` / `inside` gear options remain unsupported
-    // with distinct diagnostics pointing at the offending option key, while duplicate or
-    // malformed values fail explicitly.
+    // Issue #51 / #353: external `arcs: true|false` is supported, while `inside`
+    // remains unsupported with distinct diagnostics pointing at `inside:`, and
+    // duplicate or malformed values fail explicitly.
     let check_parse_err = |gear_call: &str, expected: &str, token: Option<&str>| {
         let src = format!(
             r#"partdown 2 part "GearCheck" {{ sketch p on xy {{ g = {gear_call} }} body = extrude(p, 2) }}"#
@@ -1384,25 +1384,25 @@ fn gear_arcs_and_inside_options_report_explicit_diagnostics() {
             );
         }
     };
+    // External `arcs: true` and `arcs: false` parse and evaluate cleanly.
+    for valid in [
+        "gear(28, module: 1.2, arcs: true)",
+        "gear(28, module: 1.2, arcs: false)",
+    ] {
+        let m = model(&format!(
+            "sketch p on xy {{ g = {valid} }} body = extrude(p, 2)"
+        ));
+        assert_eq!(m.measurements().solids, 1);
+    }
     check_parse_err(
         "gear(28, module: 1.2, pressure_angle: 20 deg, backlash: 0.08, turn: 3 deg, arcs: true, inside: true)",
         "unsupported internal gear arcs convention",
-        Some("arcs:"),
+        Some("inside:"),
     );
     check_parse_err(
         "gear(28, module: 1.2, inside: true, arcs: true)",
         "unsupported internal gear arcs convention",
         Some("inside:"),
-    );
-    check_parse_err(
-        "gear(28, module: 1.2, arcs: true)",
-        "unsupported gear arcs convention",
-        Some("arcs:"),
-    );
-    check_parse_err(
-        "gear(28, module: 1.2, arcs: false)",
-        "unsupported gear arcs convention",
-        Some("arcs:"),
     );
     check_parse_err(
         "gear(28, module: 1.2, inside: true)",
@@ -1416,16 +1416,21 @@ fn gear_arcs_and_inside_options_report_explicit_diagnostics() {
     );
     check_parse_err(
         "gear(28, module: 1.2, arcs: true, inside: false)",
-        "unsupported gear arcs convention",
-        Some("arcs:"),
+        "unsupported internal gear option",
+        Some("inside:"),
     );
     check_parse_err(
         "gear(28, module: 1.2, arcs: false, inside: true)",
         "unsupported internal gear option",
-        Some("arcs:"),
+        Some("inside:"),
     );
     check_parse_err(
         "gear(28, module: 1.2, inside: true, inside: false)",
+        "invalid gear option",
+        None,
+    );
+    check_parse_err(
+        "gear(28, module: 1.2, arcs: true, arcs: false)",
         "invalid gear option",
         None,
     );

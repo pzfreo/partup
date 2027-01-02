@@ -11,7 +11,7 @@ ngon(count, across: width [, center: pair] [, turn: angle] [, corner: radii])
 polygon(points [, center: pair] [, turn: angle] [, corner: radii])
 slot(from: pair, to: pair, width: length [, end_width: length])
 round(region, radius) | offset(region, signedDistance)
-gear(teeth, module: length [, pressure_angle: angle] [, backlash: length] [, turn: angle])
+gear(teeth, module: length [, pressure_angle: angle] [, backlash: length] [, turn: angle] [, shift: ratio] [, cone: angle] [, arcs: bool])
 ```
 
 ## Rectangles, circles and region algebra
@@ -182,7 +182,7 @@ Both sketches start at Z = 2 mm and both extrusions finish at Z = 7 mm. The sign
 
 ## Gear outlines
 
-`gear(teeth,module:value)` uses a length for module. Backlash changes tooth clearance, pressure angle controls the flank and turn sets orientation. Use a pressure angle strictly between 0 and 90 degrees and nonnegative backlash. Use at most 128 teeth and satisfy n × sin²(pressure angle) ≥ 2. The default 20 degree angle requires at least 18 teeth. The `arcs` (circular-arc flank fitting) and `inside` (internal ring gear) options—both separately and combined—remain unsupported and fail with explicit diagnostics pending independent general fitting, backlash, rotation and low-tooth evidence. Inspect the geometry before using a gear pair.
+`gear(teeth,module:value)` uses a length for module. Backlash changes tooth clearance, pressure angle controls the flank, `turn` sets orientation, dimensionless `shift` applies ISO 53 profile shift, and `cone` in [0, 90) degrees projects a transverse bevel section. Use a pressure angle strictly between 0 and 90 degrees and nonnegative backlash. In Partdown 2, `arcs` defaults to `false` (polygonal chords, at most 128 teeth, satisfying z_v × sin²(pressure angle) ≥ 2 × (1 − max(shift, 0)), which requires at least 18 teeth at 20 degrees with zero shift and cone). Passing `arcs: true` (the inferred default in Partdown 3) emits exact circular tip and root arcs joined by four G¹-continuous circular flank arcs per side and accepts 3 to 128 teeth under exact geometric validity guards. Internal ring gears (`inside`) remain unsupported and fail with explicit diagnostics. Inspect the geometry before using a gear pair.
 
 **`gear.part`**
 

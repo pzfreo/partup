@@ -1,5 +1,14 @@
 # PartUp and partdown-conformance handover
 
+## G1 arc-fitted external gears (`gear(..., arcs: true)` and Partdown 3 inferred default, #353 / #51, post-0.2.33)
+
+- **Parser, AST, and version-aware default (`src/ast.rs`, `src/parser/sketch.rs`, `src/eval/planar.rs`)**:
+  - Added `GearSpec.arcs: Option<bool>`, accepting explicit `arcs: true|false` in any keyword order alongside `pressure_angle:`, `backlash:`, `turn:`, `shift:`, and `cone:` (rejecting duplicates and non-booleans), while keeping `inside: true|false` explicitly diagnosed (`unsupported internal gear option`, or `unsupported internal gear arcs convention` when combined with `arcs: true, inside: true`, pointing at `inside:`).
+  - Defaulted omitted `arcs:` to `false` in `LanguageVersion::V2` (preserving Partdown 2 polygonal output and undercut boundaries bit-for-bit) and to `true` in `LanguageVersion::V3` (inferred; eliminating the ~`0.005 mm` chordal flat-tip sagitta on module-1 gears while allowing explicit `arcs: false`).
+- **Exact $G^1$ circular-arc tooth generator (`src/eval/planar/gear.rs`)**:
+  - Added `circumcircle_arc` (perpendicular-bisector center formulation), `tangent_arc`, and `involute_flank_arcs_inward`: constructs exact coaxial circular tip ($r_a$) and root ($r_f$) arcs paired with 4 $G^1$-continuous circular flank arcs per side fitted inward across the 4 uniform involute intervals (`1e7 mm` radius cap and `1e-8 mm` endpoint guard), retaining radial relief lines when `root < base`, allowing low-tooth pinions (`3..=128`) under exact geometric validity guards (including sub-tolerance flank sub-chord and adjacent-carrier separation checks) when `arcs == true`.
+- **Verification & provenance**: Added original clean-room unit tests in `src/eval/planar/gear.rs` (closed-form 7-tooth shifted pinion $G^1$ radii and `< 1e-12 rad` continuity, degenerate-flank / ultra-flat-bevel / huge-radius fallback guards, and bevel similarity scaling) and integration suite `tests/gear_arcs_353.rs` (exact IR `Section` equality, tip/root cylinder inspection, low-tooth pinions, 2D Booleans/offset/round, 3- and 5-section helical twist & bevel cone lofts, STEP round-trip), updated `tests/public_forms.rs`, `tests/public_syntax_dec31_e.rs`, `docs/guide/partdown-2/reference/profiles.md`, `docs/guide/partdown-3/index.md`, `PROVENANCE.md` (per-design `blob/<commit>/<file>` links), `docs/compatibility.md`, `src/cli_docs.rs`, and `README.md`.
+
 ## OpenCASCADE STEP preservation hardening and permanent `occt` CI gate (post-0.2.33)
 
 - **OpenCASCADE-safe STEP preservation in `springrep` (`src/step/{heal,topology,tests}.rs`)**:
