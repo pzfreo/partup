@@ -288,6 +288,11 @@ pub enum Motion {
         thick_front: f64,
         thick_back: f64,
     },
+    /// Closed cubic tensor-product surface through parallel sampled rings.
+    SewGrid {
+        rows: Vec<Vec<[f64; 3]>>,
+        periodic_plot: bool,
+    },
     /// Smooth interpolating B-spline sheet thickened along its normal.
     CurvedSkin {
         rows: Vec<Vec<[f64; 3]>>,
