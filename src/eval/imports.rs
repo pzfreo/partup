@@ -147,9 +147,22 @@ pub(crate) fn component_scalars(
         None => loader.open(file)?.1,
     };
     let result = (|| {
-        let (children, items, guards) = crate::parser::declarations_of(&text, &[])?;
+        let crate::parser::Declarations {
+            imports: children,
+            bindings: items,
+            guards,
+            scalar_members,
+            ..
+        } = crate::parser::declarations_of(&text, &[], &[])?;
         let ordered = ordered_import_count(&items, &guards, &children);
-        let inherited = loader.imports(&children, &[], &items, overrides, ordered, &[])?;
+        let inherited = loader.imports(
+            &children,
+            &[],
+            &items,
+            overrides,
+            ordered,
+            (&[], &scalar_members),
+        )?;
         let (values, ..) = bindings_with_guards(
             &items, &guards, &children, overrides, inherited, true, false,
         )?;
@@ -161,6 +174,8 @@ pub(crate) fn component_scalars(
     })();
     result.map_err(|e: Error| e.in_file(file, &text))
 }
+
+type RequestedMembers<'a> = (&'a [(String, String)], &'a [(String, String, usize)]);
 
 const MAX_DEPENDENCY_DEPTH: usize = 16;
 const MAX_SIBLING_READS: usize = 1024;
@@ -379,7 +394,10 @@ impl Loader<'_> {
             &part.bindings,
             overrides,
             ordered_imports,
-            &part.qualified_placement_members,
+            (
+                &part.qualified_placement_members,
+                &part.qualified_scalar_members,
+            ),
         )?;
         resolve(
             part,
@@ -428,8 +446,9 @@ impl Loader<'_> {
         parent: &[Binding],
         overrides: &Overrides,
         ordered_imports: usize,
-        placement_members: &[(String, String)],
+        requested_members: RequestedMembers<'_>,
     ) -> Result<Env> {
+        let (placement_members, scalar_members) = requested_members;
         let mut env = Env::new();
         for (idx, import) in list.iter().enumerate() {
             let span = spans.get(idx).copied();
@@ -474,8 +493,13 @@ impl Loader<'_> {
                 .filter(|(alias, _)| alias == id)
                 .map(|(_, member)| member.as_str())
                 .collect();
+            let requested_scalars: Vec<_> = scalar_members
+                .iter()
+                .filter(|(alias, _, _)| alias == id)
+                .map(|(_, member, _)| member.as_str())
+                .collect();
             let values = self
-                .declarations(file, &args, ordered, &requested)
+                .declarations(file, &args, ordered, &requested, &requested_scalars)
                 .map_err(|e| e.with_byte_opt(span))?;
             env.arguments.insert(id.clone(), args);
             for (name, value) in values.values {
@@ -499,18 +523,31 @@ impl Loader<'_> {
         args: &Overrides,
         ordered: bool,
         requested_points: &[&str],
+        requested_scalars: &[&str],
     ) -> Result<Env> {
         let (path, text) = self.open(file)?;
         let result = (|| {
-            let (children, items, guards) =
-                crate::parser::declarations_of(&text, requested_points)?;
+            let crate::parser::Declarations {
+                imports: children,
+                bindings: items,
+                guards,
+                scalar_members,
+                ordered_scalar,
+            } = crate::parser::declarations_of(&text, requested_points, requested_scalars)?;
+            let ordered = ordered || ordered_scalar;
             let child_ordered_imports = if ordered {
                 children.len()
             } else {
                 ordered_import_count(&items, &guards, &children)
             };
-            let inherited =
-                self.imports(&children, &[], &items, args, child_ordered_imports, &[])?;
+            let inherited = self.imports(
+                &children,
+                &[],
+                &items,
+                args,
+                child_ordered_imports,
+                (&[], &scalar_members),
+            )?;
             let (values, _, _, _) =
                 bindings_with_guards(&items, &guards, &children, args, inherited, true, ordered)?;
             Ok(values)
@@ -527,7 +564,7 @@ impl Loader<'_> {
         env: &mut Env,
         requested: &[&str],
     ) -> Result<()> {
-        let values = self.declarations(file, args, false, requested)?;
+        let values = self.declarations(file, args, false, requested, &[])?;
         for (name, value) in values.values {
             if let Some((_, suffix)) = name.split_once('.')
                 && point_list_field(suffix)

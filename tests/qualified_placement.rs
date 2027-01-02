@@ -325,8 +325,11 @@ fn unused_late_point_list_does_not_change_scalar_declaration_reads() {
             "source.part",
             format!("{prefix} let unrelated = 7 mm let points = [[-2 mm,0 mm],[2 mm,0 mm]] }}"),
         );
-        let missing = scalar.replace("a.width", "a.unrelated");
-        let file = d.write("scalar.part", &missing);
-        assert!(compile_at(&parse(&missing).unwrap(), &Default::default(), &file).is_err());
+        let requested = scalar.replace("a.width", "a.unrelated");
+        let file = d.write("scalar.part", &requested);
+        let result = compile_at(&parse(&requested).unwrap(), &Default::default(), &file).unwrap();
+        // Explicitly requesting the late scalar is supported; the subsequent
+        // unused point list still does not participate in declaration loading.
+        verify_step_volume(result.model(), 14., 1e-6);
     }
 }
