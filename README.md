@@ -46,7 +46,23 @@ Override `pitch` on the command line (or drag the slider in the browser) and the
 
 ### In your browser (no install)
 
-Open the [**PartUp Live Playground**](https://pzfreo.github.io/partup/playground/) to edit and compile Partdown 2 & 3 models 100% client-side in Rust → WebAssembly — featuring an interactive WebGL2 3D viewport (smooth shading, crisp B-rep feature edges, X-Ray, line art, live X/Y/Z section cuts), auto-generated parameter sliders, 12 curated examples, one-click STEP export, and **WebMCP** (`document.modelContext` / `navigator.modelContext`).
+Open the [**PartUp Live Playground**](https://pzfreo.github.io/partup/playground/) to edit and compile Partdown 2 & 3 models 100% client-side in Rust → WebAssembly — featuring an interactive WebGL2 3D viewport (smooth shading, crisp B-rep feature edges, X-Ray, line art, live X/Y/Z section cuts), auto-generated parameter sliders, 12 curated examples, 1-click `#code=...` shareable links, one-click STEP export, and **WebMCP** (`document.modelContext` / `navigator.modelContext`).
+
+### In GitHub Actions (zero-config CAD CI)
+
+Drop `pzfreo/partup@v0` into any Partdown repository to automatically build `.step`/`.stl`/`.3mf` files, render orthographic/cutaway/exploded views, run geometric audits & parameter-bound checks, diff PR changes with `partup diff` & `specify-pmi diff`, and post a sticky PR comment with a BOM and 1-click 3D playground links:
+
+```yaml
+permissions:
+  contents: write
+  pull-requests: write
+
+steps:
+  - uses: actions/checkout@v4
+  - uses: pzfreo/partup@v0
+```
+
+See [docs/github-action.md](https://github.com/pzfreo/partup/blob/main/docs/github-action.md) for all inputs, outputs, private-repo notes, `commit-outputs: true` (for GitHub's native 3D STL viewer), and tag release bundles.
 
 ### Install the CLI
 

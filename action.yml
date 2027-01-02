@@ -1,0 +1,236 @@
+name: PartUp CAD Build & Review
+description: Zero-config CI for Partdown (.part / .asm) repositories — STEP/STL/3MF exports, technical renders, audit annotations, PR visual diffs, BOM, and 1-click 3D playground links.
+author: PartUp Contributors
+branding:
+  icon: box
+  color: blue
+
+inputs:
+  paths:
+    description: 'Glob or newline/space-separated paths to .part/.asm files or directories (default: auto-discover across repo).'
+    required: false
+    default: ''
+  exclude:
+    description: 'Additional glob or directory patterns to exclude from discovery.'
+    required: false
+    default: ''
+  formats:
+    description: 'Comma-separated export formats from step,stl,3mf.'
+    required: false
+    default: 'step,stl,3mf'
+  output-dir:
+    description: 'Output directory for built CAD files, renders, diffs, BOM, and report.'
+    required: false
+    default: 'build'
+  comment:
+    description: 'Post or update a sticky PR comment on pull requests.'
+    required: false
+    default: 'true'
+  preview-branch:
+    description: 'Orphan branch used to host PR comment preview PNGs (set empty to skip pushing previews).'
+    required: false
+    default: '_partup-previews'
+  commit-outputs:
+    description: 'Commit built files in output-dir back to the current branch (enables GitHub native 3D STL viewer).'
+    required: false
+    default: 'false'
+  specify-diff:
+    description: 'Run specify-pmi diff and partup diff against the PR base branch.'
+    required: false
+    default: 'true'
+  audit:
+    description: 'Run partup audit and emit inline GitHub file/line annotations.'
+    required: false
+    default: 'true'
+  fail-on-error:
+    description: 'Fail the workflow step when any design fails compilation or inline checks.'
+    required: false
+    default: 'true'
+  fail-on-audit:
+    description: 'Fail the workflow step when partup audit reports critical geometry errors.'
+    required: false
+    default: 'false'
+  verify-bounds:
+    description: 'Test declared param min/max bounds on changed .part files (or all parts when <= 20).'
+    required: false
+    default: 'true'
+  playground-url:
+    description: 'Base URL for 1-click 3D playground deep-links (set empty or "none" to disable).'
+    required: false
+    default: 'https://pzfreo.github.io/partup/playground/'
+  partup-version:
+    description: 'PartUp PyPI version to install: "auto" (match action Cargo.toml with fallback to latest), "latest", "skip", or a version spec (e.g. "0.2.35").'
+    required: false
+    default: 'auto'
+  partup-bin:
+    description: 'Optional path to a prebuilt partup executable (primarily for local/CI testing).'
+    required: false
+    default: ''
+  specify-version:
+    description: 'specify-pmi PyPI version to install: "latest", "skip", or a version spec.'
+    required: false
+    default: 'latest'
+  upload-artifact:
+    description: 'Upload output-dir as a GitHub Workflow Artifact.'
+    required: false
+    default: 'true'
+  artifact-name:
+    description: 'Name of the uploaded workflow artifact.'
+    required: false
+    default: 'partup-build'
+  github-token:
+    description: 'GitHub token used for PR comments and preview-branch pushes.'
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  parts-built:
+    description: 'Number of .part files built successfully.'
+    value: ${{ steps.partup.outputs.parts-built }}
+  assemblies-built:
+    description: 'Number of .asm files built successfully.'
+    value: ${{ steps.partup.outputs.assemblies-built }}
+  failed-count:
+    description: 'Number of designs that failed to build.'
+    value: ${{ steps.partup.outputs.failed-count }}
+  output-dir:
+    description: 'Relative path to the output directory.'
+    value: ${{ steps.partup.outputs.output-dir }}
+  bom-path:
+    description: 'Relative path to generated bom.csv.'
+    value: ${{ steps.partup.outputs.bom-path }}
+  report-json:
+    description: 'Relative path to generated report.json.'
+    value: ${{ steps.partup.outputs.report-json }}
+  summary-markdown:
+    description: 'Relative path to generated summary.md.'
+    value: ${{ steps.partup.outputs.summary-markdown }}
+  release-zip:
+    description: 'Relative path to partup-release-bundle.zip on tag/release builds (empty otherwise).'
+    value: ${{ steps.partup.outputs.release-zip }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
+    - name: Install PartUp and specify-pmi
+      if: github.event_name != 'pull_request' || github.event.action != 'closed'
+      shell: bash
+      env:
+        INPUT_PARTUP_VERSION: ${{ inputs.partup-version }}
+        INPUT_PARTUP_BIN: ${{ inputs.partup-bin }}
+        INPUT_SPECIFY_VERSION: ${{ inputs.specify-version }}
+        INPUT_SPECIFY_DIFF: ${{ inputs.specify-diff }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        python - <<'PY'
+        import os
+        import re
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        def pip_install(*specs: str) -> bool:
+            cmd = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--upgrade", *specs]
+            res = subprocess.run(cmd, check=False)
+            return res.returncode == 0
+
+        def format_spec(pkg: str, ver: str) -> str:
+            v = ver.strip()
+            if not v or v.lower() == "latest":
+                return pkg
+            if v[0] in "=<>!~":
+                return f"{pkg}{v}"
+            return f"{pkg}=={v}"
+
+        partup_bin = os.environ.get("INPUT_PARTUP_BIN", "").strip()
+        partup_ver = os.environ.get("INPUT_PARTUP_VERSION", "auto").strip()
+        if not partup_bin and partup_ver.lower() != "skip":
+            if partup_ver.lower() == "auto":
+                cargo = Path(os.environ.get("ACTION_PATH", "")) / "Cargo.toml"
+                pinned = None
+                if cargo.is_file():
+                    m = re.search(r'^version\s*=\s*"([^"]+)"', cargo.read_text(encoding="utf-8"), re.MULTILINE)
+                    if m:
+                        pinned = m.group(1).strip()
+                if pinned:
+                    print(f"Installing partup=={pinned} (from action Cargo.toml)...", flush=True)
+                    if not pip_install(f"partup=={pinned}"):
+                        print(f"::warning::partup=={pinned} is not on PyPI yet; falling back to latest partup.", flush=True)
+                        if not pip_install("partup"):
+                            sys.exit(1)
+                else:
+                    if not pip_install("partup"):
+                        sys.exit(1)
+            else:
+                if not pip_install(format_spec("partup", partup_ver)):
+                    sys.exit(1)
+
+        specify_diff = os.environ.get("INPUT_SPECIFY_DIFF", "true").strip().lower() in ("1", "true", "yes", "on")
+        specify_ver = os.environ.get("INPUT_SPECIFY_VERSION", "latest").strip()
+        if specify_diff and specify_ver.lower() != "skip":
+            spec = format_spec("specify-pmi", specify_ver)
+            print(f"Installing {spec}...", flush=True)
+            if not pip_install(spec):
+                print(
+                    f"::warning::Could not install {spec}; continuing with native partup diff.",
+                    flush=True,
+                )
+        PY
+
+    - name: Run PartUp CAD build, audit, and PR diff
+      id: partup
+      if: github.event_name != 'pull_request' || github.event.action != 'closed'
+      shell: bash
+      env:
+        INPUT_PATHS: ${{ inputs.paths }}
+        INPUT_EXCLUDE: ${{ inputs.exclude }}
+        INPUT_FORMATS: ${{ inputs.formats }}
+        INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_PREVIEW_BRANCH: ${{ inputs.preview-branch }}
+        INPUT_COMMIT_OUTPUTS: ${{ inputs.commit-outputs }}
+        INPUT_SPECIFY_DIFF: ${{ inputs.specify-diff }}
+        INPUT_AUDIT: ${{ inputs.audit }}
+        INPUT_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+        INPUT_FAIL_ON_AUDIT: ${{ inputs.fail-on-audit }}
+        INPUT_VERIFY_BOUNDS: ${{ inputs.verify-bounds }}
+        INPUT_PLAYGROUND_URL: ${{ inputs.playground-url }}
+        INPUT_PARTUP_BIN: ${{ inputs.partup-bin }}
+        INPUT_ARTIFACT_NAME: ${{ inputs.artifact-name }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        python -B "$ACTION_PATH/tools/github_action/run.py"
+
+    - name: Upload PartUp build artifacts
+      if: inputs.upload-artifact == 'true' && (github.event_name != 'pull_request' || github.event.action != 'closed')
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ inputs.output-dir }}
+        if-no-files-found: ignore
+
+    - name: Cleanup temporary git worktrees & closed PR previews
+      if: always()
+      shell: bash
+      env:
+        INPUT_PREVIEW_BRANCH: ${{ inputs.preview-branch }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        ACTION_PATH: ${{ github.action_path }}
+        EVENT_NAME: ${{ github.event_name }}
+        EVENT_ACTION: ${{ github.event.action }}
+      run: |
+        set -euo pipefail
+        git worktree prune 2>/dev/null || true
+        if [ "$EVENT_NAME" = "pull_request" ] && [ "$EVENT_ACTION" = "closed" ]; then
+          python -B "$ACTION_PATH/tools/github_action/run.py" --cleanup
+        fi
