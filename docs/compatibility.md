@@ -1257,3 +1257,7 @@ An implicit `edges(feature.walls, other.sides)` selection over two distinct late
 ### Exact repeated polygon stations
 
 An unrounded polygon may contain adjacent exactly equal evaluated coordinates, including a repeated final closing station. Zero-length source edges from these repeats are skipped without changing the other original edge indices. Selecting a skipped edge remains a located missing-side diagnostic. The existing simplicity, nonzero edge, finite coordinate and vertex-limit checks are retained. Near-distinct points are not merged, and polygon corner-radius options retain their existing requirements.
+
+### Explicit-pitch thread pilots
+
+A `hole` thread designation such as `M14x1.5` or `3/4-16` supplies an explicit nominal size and pitch. The independently evidenced pilot diameter is nominal diameter minus pitch in millimetres. Metric decimal designations use lowercase `x`; fractional-inch nominal sizes use positive integer numerator/denominator and threads per inch, with exact positive rational difference calculated before millimetre conversion. The original designation remains IR thread metadata. Existing unqualified metric coarse pilot table is unchanged. Malformed and nonpositive specifications are diagnosed.

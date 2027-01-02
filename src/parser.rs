@@ -2912,11 +2912,9 @@ fn parse_tracking_declarations(
                                 "M8" => 6.8,
                                 "M10" => 8.5,
                                 "M12" => 10.2,
-                                _ => {
-                                    return Err(r.error(
-                                        "unknown thread pilot diameter (supported M2, M2.5, M3, M4, M5, M6, M8, M10, M12)",
-                                    ));
-                                }
+                                _ => explicit_thread_pilot(&designation).ok_or_else(|| r.error(
+                                    "unknown thread pilot diameter (supported M2, M2.5, M3, M4, M5, M6, M8, M10, M12, or an explicit metric Mdiameterxpitch or fractional inch diameter-threads-per-inch designation)",
+                                ))?,
                             };
                             metadata.threads.insert(name.clone(), designation);
                             Expr {
@@ -3217,6 +3215,47 @@ fn sketch(r: &mut Reader) -> Result<Sketch> {
 }
 
 use crate::ir::Boolean;
+
+// Explicitly pitched designations use the nominal diameter minus the
+// pitch. Publisher pilot cylinders independently establish this rule
+// for metric decimal and fractional inch / threads-per-inch forms.
+fn explicit_thread_pilot(designation: &str) -> Option<f64> {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let positive = |s: &str| s.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.);
+    let decimal = |s: &str| {
+        let valid = match s.split_once('.') {
+            Some((whole, fraction)) => digits(whole) && digits(fraction),
+            None => digits(s),
+        };
+        if valid { positive(s) } else { None }
+    };
+    if let Some(metric) = designation.strip_prefix('M') {
+        let (diameter, pitch) = metric.split_once('x')?;
+        let (nominal, pitch) = (decimal(diameter)?, decimal(pitch)?);
+        let pilot = nominal - pitch;
+        return (pilot.is_finite() && pilot > 0.).then_some(pilot);
+    }
+    let (diameter, threads_per_inch) = designation.split_once('-')?;
+    let (numerator, denominator) = diameter.split_once('/')?;
+    let integer = |part: &str| {
+        digits(part)
+            .then(|| part.parse::<u64>().ok())
+            .flatten()
+            .filter(|&n| n > 0)
+            .map(u128::from)
+    };
+    let (numerator, denominator, tpi) = (
+        integer(numerator)?,
+        integer(denominator)?,
+        integer(threads_per_inch)?,
+    );
+    // Subtract the pitch as an exact rational number before converting
+    // to millimetres; equal nominal and pitch cannot round to a positive
+    // pilot. Products of two u64-sized inputs fit in u128.
+    let difference = (numerator * tpi).checked_sub(denominator)?;
+    let pilot = difference as f64 / (denominator * tpi) as f64 * 25.4;
+    (pilot.is_finite() && pilot > 0.).then_some(pilot)
+}
 
 fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl> {
     let sketch = r.ident()?.to_owned();
