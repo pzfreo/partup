@@ -2987,6 +2987,11 @@ fn history<'a, 'c>(
                         name: name.clone(),
                         support: key,
                         plane,
+                        occupied_side: placement.is_some()
+                            && station.is_none()
+                            && depth.is_none()
+                            && countersink.is_none()
+                            && counterbore.is_none(),
                         placement,
                         start,
                         top,
@@ -4717,6 +4722,7 @@ fn resolve(
                     following.push(Operation::Drill(DrillPattern {
                         witness: None,
                         coplanar_witness: false,
+                        occupied_side: false,
                         name: hole.name.clone(),
                         support: key,
                         plane,

@@ -1751,6 +1751,56 @@ fn retry_revolution_cut(m: &Model, stock: &Brep, tool: &Brep, op: Boolean) -> Op
     combine(&rotated, tool, op).ok()
 }
 
+// Select the opposite half-ray only after establishing that the
+// original finite cutter has no material intersection. The normal
+// directed legacy ray still takes precedence when both sides contain
+// stock or when the intersection cannot be resolved.
+fn occupied_side_drill(
+    stock: &Brep,
+    bounds: springrep::math::Aabb,
+    entry: &Frame,
+    radius: f64,
+    reach: f64,
+    name: &str,
+) -> StepResult<Brep> {
+    let backward = springrep::primitive::cylinder(entry, radius, reach, name)?;
+    let normal = -entry.z;
+    // Conservative stock box support in the opposite direction.
+    let extreme = Vec3::new(
+        if normal.x >= 0. {
+            bounds.max.x
+        } else {
+            bounds.min.x
+        },
+        if normal.y >= 0. {
+            bounds.max.y
+        } else {
+            bounds.min.y
+        },
+        if normal.z >= 0. {
+            bounds.max.z
+        } else {
+            bounds.min.z
+        },
+    );
+    if (extreme - entry.origin).dot(normal) <= 0. {
+        return Ok(backward);
+    }
+    let other = Frame::new(entry.origin, normal, entry.x)?;
+    let forward = springrep::primitive::cylinder(&other, radius, reach, name)?;
+    if !aabb_intersects(&bounds, &hull_bbox(&forward), 0.) {
+        return Ok(backward);
+    }
+    if !aabb_intersects(&bounds, &hull_bbox(&backward), 0.)
+        || boolean_result(stock, &backward, Boolean::Intersect)
+            .is_ok_and(|hit| hit.solid_ids().next().is_none())
+    {
+        Ok(forward)
+    } else {
+        Ok(backward)
+    }
+}
+
 fn combine(a: &Brep, b: &Brep, op: Boolean) -> StepResult<Brep> {
     let result = boolean_result(a, b, op)?;
     if result.solid_ids().next().is_none() {
@@ -5039,6 +5089,8 @@ pub(crate) fn build_located_with_cache_opt(
                                 )?;
                                 combine(&pilot, &cone, Boolean::Add)?
                             }
+                        } else if p.occupied_side {
+                            occupied_side_drill(&result, bb, &entry, radius, total_depth, &p.name)?
                         } else {
                             springrep::primitive::cylinder(&entry, radius, total_depth, &p.name)?
                         };
