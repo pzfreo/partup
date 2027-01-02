@@ -5096,7 +5096,7 @@ pub(crate) fn build_located_with_cache_opt(
                     return Err(format!("missing hole support {}", p.support).into());
                 }
                 if let Some(point) = p.witness {
-                    verify_drill_cap(&solid, p, point)?;
+                    verify_drill_cap(&solid, p, point, m, op_index)?;
                 }
                 feature_kinds.insert(p.name.clone(), Boolean::Cut);
                 let mut result = solid;
