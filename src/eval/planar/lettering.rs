@@ -1,4 +1,4 @@
-//! Polygonal ASCII subsets of DejaVu. See fonts/LICENSE.txt and tools/font_outlines.py.
+//! Polygonal lettering subsets of DejaVu. See fonts/LICENSE.txt and tools/font_outlines.py.
 use super::*;
 use std::sync::OnceLock;
 

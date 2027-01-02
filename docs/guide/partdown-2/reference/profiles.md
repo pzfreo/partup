@@ -283,4 +283,4 @@ part "Badge" {
 }
 ```
 
-Replace the relief line with `relief = cut(label,depth:1)` to engrave. Choose `bold` for PartUp Bold (DejaVu Sans Bold outlines) or `serif` for PartUp Serif (DejaVu Serif outlines). Both are built in and independent of installed fonts. Use printable ASCII on one line, up to 64 characters and 4096 outline segments. Curves are polygonal. The compiler rejects unknown faces and unsupported characters.
+Replace the relief line with `relief = cut(label,depth:1)` to engrave. Choose `bold` for PartUp Bold (DejaVu Sans Bold outlines) or `serif` for PartUp Serif (DejaVu Serif outlines). Both are built in and independent of installed fonts. Use printable ASCII or the precomposed characters Ć, Ń and Ś on one line, up to 64 characters and 4096 outline segments. Curves are polygonal. The compiler rejects unknown faces and unsupported characters.
