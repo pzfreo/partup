@@ -389,6 +389,21 @@ impl<'a> SupportCache<'a> {
         rib::section(solid, plane, mid, width, ends)
     }
 
+    pub(crate) fn unique_plane(
+        &mut self,
+        first: &SweepFeature,
+        following: &[Operation],
+        key: &str,
+    ) -> crate::Result<crate::ir::Frame> {
+        let (_, topology) = self.ensure_with_topology(first, following)?;
+        topology.face(key).map_err(Error::model)?;
+        topology
+            .planes
+            .get(key)
+            .cloned()
+            .ok_or_else(|| Error::model(format!("expected planar face {key}")))
+    }
+
     pub(crate) fn plane(
         &mut self,
         first: &SweepFeature,

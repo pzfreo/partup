@@ -2898,7 +2898,11 @@ fn parse_tracking_declarations(
                             if role == "side" && r.take("(") {
                                 r.skip();
                                 let side_start = r.byte_offset();
-                                if let Some(member) = r.try_parse(|r| {
+                                if let Some(member) =
+                                    r.try_parse(|r| r.qualified_original_edge(&feature))
+                                {
+                                    member
+                                } else if let Some(member) = r.try_parse(|r| {
                                     let profile = r.ident()?;
                                     r.expect(".")?;
                                     let member = r.ident()?;

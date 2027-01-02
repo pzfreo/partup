@@ -1534,6 +1534,7 @@ struct HistoryResult<'c> {
     metadata: crate::ir::Metadata,
     reversed: BTreeSet<String>,
     cache: crate::step::SupportCache<'c>,
+    frame_side_keys: BTreeMap<(String, String), String>,
 }
 fn history<'a, 'c>(
     part: &'a Part,
@@ -2969,7 +2970,9 @@ fn history<'a, 'c>(
                     sink_angle,
                     bore,
                 } => {
-                    if support.role.starts_with("side.edge.") {
+                    let qualified_side = support.role.strip_prefix("side.")
+                        .filter(|query| query.starts_with(&format!("{}.edge.", support.feature)));
+                    if support.role.starts_with("side.edge.") && qualified_side.is_none() {
                         return Err(Error::model(
                             "indexed side hole needs a verified drilling frame",
                         ));
@@ -3053,7 +3056,7 @@ fn history<'a, 'c>(
                     } else {
                         world_eval.as_deref().map(crate::step::DrillPoints::World)
                     };
-                    let witness_pt = witness.as_ref().map(|p| xyz(p, env)).transpose()?;
+                    let mut witness_pt = witness.as_ref().map(|p| xyz(p, env)).transpose()?;
                     let (key, plane, start, top, placement) = if support.role.is_empty() {
                         let frame = if let Some(def) = inline_place {
                             explicit_frame(def, env)?
@@ -3112,6 +3115,36 @@ fn history<'a, 'c>(
                             return Ok(());
                         }
                         (support.feature.clone(), Plane::Xy, 0., true, Some(frame))
+                    } else if let Some(query) = qualified_side {
+                        if world_eval.is_none() || depth.is_some() || countersink.is_some() || counterbore.is_some() {
+                            return Err(Error::model("qualified indexed side hole requires world points and a plain through drill"));
+                        }
+                        let keys = resolve_named_side_keys(
+                            &support.feature, query, env, first.as_ref(), &following,
+                            &sketches, &sketch_supports, &svg_files, &special.formulas,
+                            Some("drilling support"),
+                        )?;
+                        let [label] = keys.as_slice() else {
+                            return Err(Error::model("expected a unique planar drilling side"));
+                        };
+                        let key = format!("{}.{}", support.feature,label);
+                        let stock = first.as_ref().ok_or_else(|| Error::model("missing stock for support"))?;
+                        let frame = cache.unique_plane(stock, &following, &key)?;
+                        let (plane, w, top) = principal_support(&frame)
+                            .filter(|(plane, _, _)| {
+                                let [a, b, z] = plane.local(frame.z);
+                                a == 0. && b == 0. && z.abs() == 1.
+                            })
+                            .ok_or_else(|| Error::model("expected a principal drilling support plane"))?;
+                        let points = world_eval.as_deref().ok_or_else(|| Error::model("qualified indexed side hole requires world points"))?;
+                        let point = *points.first().ok_or_else(|| Error::model("expected drilling points"))?;
+                        if points.iter().any(|&point| (plane.local(point)[2] - w).abs() > springrep::tol::LINEAR) {
+                            return Err(Error::model("qualified side drilling point is outside the selected plane"));
+                        }
+                        // The ordinary named-face witness validator checks every
+                        // centre against the same actual surviving face fragment.
+                        witness_pt = Some(point);
+                        (key, plane, w, top, None)
                     } else if support.role == "near" || needs_topology_support(support, &features) {
                         let (key, plane, w, top) = support_position(
                             support,
@@ -4694,7 +4727,42 @@ fn history<'a, 'c>(
             },
         );
     }
+    let mut frame_side_keys = BTreeMap::new();
+    for (index, frame) in part.frames.iter().enumerate() {
+        let support = match &frame.definition {
+            Placement::Face { support, .. } | Placement::Axis { support, .. } => support,
+            _ => continue,
+        };
+        let Some(query) = support.role.strip_prefix("side.") else {
+            continue;
+        };
+        if !query.starts_with(&format!("{}.edge.", support.feature)) {
+            continue;
+        }
+        let keys = resolve_named_side_keys(
+            &support.feature,
+            query,
+            env,
+            first.as_ref(),
+            &following,
+            &sketches,
+            &sketch_supports,
+            &svg_files,
+            &special.formulas,
+            Some("frame support"),
+        )
+        .map_err(|e| e.with_byte_opt(part.frame_spans.get(index).copied()))?;
+        let [label] = keys.as_slice() else {
+            return Err(Error::model("expected a unique planar frame side")
+                .with_byte_opt(part.frame_spans.get(index).copied()));
+        };
+        frame_side_keys.insert(
+            (support.feature.clone(), support.role.clone()),
+            format!("{}.{}", support.feature, label),
+        );
+    }
     Ok(HistoryResult {
+        frame_side_keys,
         first: first.ok_or_else(|| Error::model("missing solid operation"))?,
         first_span,
         following,
@@ -4840,6 +4908,7 @@ fn resolve(
         metadata,
         reversed,
         mut cache,
+        frame_side_keys,
     } = match history(
         part,
         &mut env,
@@ -5887,7 +5956,7 @@ fn resolve(
         .map_err(|e| e.with_byte_opt(req_span))?;
     }
     model.pmi = pmi;
-    let (single, sets) = frames(part, &env, &model, &solid, &reversed)?;
+    let (single, sets) = frames(part, &env, &model, &solid, &reversed, &frame_side_keys)?;
     model.frames = single;
     model.frame_sets = sets;
     if !(allow_empty && solid.solid_ids().next().is_none()) {

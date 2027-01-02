@@ -600,7 +600,10 @@ impl Reader<'_> {
                 None
             };
             self.expect(".")?;
-            let role = self.ident()?.to_owned();
+            let mut role = self.ident()?.to_owned();
+            if role == "side" && self.take("(") {
+                role = self.qualified_original_edge(&feature)?;
+            }
             if counterbore_index.is_some() && role != "counterbore_floor" {
                 return Err(self.error("indexed axis support requires counterbore_floor"));
             }
@@ -648,7 +651,10 @@ impl Reader<'_> {
             if self.take("origin") {
                 self.explicit_place()?
             } else {
-                let support = self.face_ref()?;
+                let mut support = self.face_ref()?;
+                if support.role == "side" && self.take("(") {
+                    support.role = self.qualified_original_edge(&support.feature)?;
+                }
                 let near = if support.role == "near" {
                     self.expect("(")?;
                     let pt = self.triple()?;
