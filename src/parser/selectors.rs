@@ -191,6 +191,21 @@ impl Reader<'_> {
             _ => Err(self.error("expected convex or concave")),
         }
     }
+    // A same-feature qualified original polygon edge is distinct from
+    // the historical unqualified side form and other profile selectors.
+    pub(super) fn qualified_original_edge(&mut self, feature: &str) -> Result<String> {
+        let qualifier = self.ident()?;
+        if qualifier != feature {
+            return Err(self.error("expected same-feature original edge qualifier"));
+        }
+        self.expect(".")?;
+        self.expect("edge")?;
+        self.expect("[")?;
+        let index = self.target_side_index(true)?;
+        self.expect("]")?;
+        self.expect(")")?;
+        Ok(format!("side.{feature}.edge.{index}"))
+    }
     pub(super) fn face_ref(&mut self) -> Result<FaceRef> {
         let feature = self.ident()?.into();
         self.expect(".")?;

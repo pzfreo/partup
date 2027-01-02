@@ -29,6 +29,79 @@ pub fn check_preamble(source: &str) -> Result<()> {
     }
     Ok(())
 }
+// Pick an actual section point as the local reference for a complete
+// revolution. The axis anchor should remain close to the section even
+// when both user-supplied endpoints are many orders of magnitude away.
+fn section_reference(section: &Section) -> Point {
+    match section {
+        Section::InsetEllipse(oval, _)
+        | Section::NotchedRect(_, oval)
+        | Section::RectUnion(_, oval) => oval.center,
+        Section::OrientedEllipses(items) => items.first().map_or([0.; 2], |(oval, _)| oval.center),
+        Section::EllipticRegion { outer, .. } => outer.center,
+        Section::SplinePath(runs) => runs
+            .first()
+            .and_then(|run| run.points.first())
+            .copied()
+            .unwrap_or([0.; 2]),
+        Section::PeriodicSpline(points) => points.first().copied().unwrap_or([0.; 2]),
+        Section::Ellipse { center, .. } => *center,
+        Section::Contours(islands) => match islands
+            .first()
+            .and_then(|island| island.first())
+            .and_then(|outline| outline.first())
+        {
+            Some(crate::ir::Edge::Line(a, _)) => *a,
+            Some(crate::ir::Edge::Arc { center, .. }) => *center,
+            _ => [0.; 2],
+        },
+        _ => [0.; 2],
+    }
+}
+
+fn two_point_revolve_axis(a: Point, b: Point, reference: Point) -> Result<(Point, Point)> {
+    use num_rational::BigRational as Rational;
+    use num_traits::{Signed, ToPrimitive, Zero};
+    let invalid = || Error::model("invalid or unrepresentable two-point revolution axis");
+    let pair = |[x, y]: Point| -> Result<[Rational; 2]> {
+        Ok([
+            Rational::from_float(x).ok_or_else(invalid)?,
+            Rational::from_float(y).ok_or_else(invalid)?,
+        ])
+    };
+    let a = pair(a)?;
+    let b = pair(b)?;
+    let reference = pair(reference)?;
+    let d = [&b[0] - &a[0], &b[1] - &a[1]];
+    let major = usize::from(d[1].abs() > d[0].abs());
+    if d[major].is_zero() {
+        return Err(invalid());
+    }
+    let minor = 1 - major;
+    // Use the exact dyadic input coordinates to project the reference
+    // onto the line. This avoids far-endpoint cancellation and yields
+    // the identical rational point for either endpoint order.
+    let t = (&d[0] * (&reference[0] - &a[0]) + &d[1] * (&reference[1] - &a[1]))
+        / (&d[0] * &d[0] + &d[1] * &d[1]);
+    let origin_exact = [&a[0] + &t * &d[0], &a[1] + &t * &d[1]];
+    let origin = [
+        origin_exact[0].to_f64().ok_or_else(invalid)?,
+        origin_exact[1].to_f64().ok_or_else(invalid)?,
+    ];
+    // Canonical positive dominant component for a complete turn.
+    // Form the exact ratio before converting, so huge endpoint
+    // differences need never be represented as a floating vector.
+    let ratio = (&d[minor] / &d[major]).to_f64().ok_or_else(invalid)?;
+    let norm = 1.0_f64.hypot(ratio);
+    let mut direction = [0.; 2];
+    direction[major] = 1. / norm;
+    direction[minor] = ratio / norm;
+    if origin.into_iter().chain(direction).any(|v| !v.is_finite()) {
+        return Err(invalid());
+    }
+    Ok((origin, direction))
+}
+
 type Formulas<'a> = BTreeMap<String, (&'a [String], &'a Profile, Env)>;
 #[derive(Default)]
 struct Special<'a> {
@@ -1461,6 +1534,7 @@ struct HistoryResult<'c> {
     metadata: crate::ir::Metadata,
     reversed: BTreeSet<String>,
     cache: crate::step::SupportCache<'c>,
+    frame_side_keys: BTreeMap<(String, String), String>,
 }
 fn history<'a, 'c>(
     part: &'a Part,
@@ -2896,7 +2970,9 @@ fn history<'a, 'c>(
                     sink_angle,
                     bore,
                 } => {
-                    if support.role.starts_with("side.edge.") {
+                    let qualified_side = support.role.strip_prefix("side.")
+                        .filter(|query| query.starts_with(&format!("{}.edge.", support.feature)));
+                    if support.role.starts_with("side.edge.") && qualified_side.is_none() {
                         return Err(Error::model(
                             "indexed side hole needs a verified drilling frame",
                         ));
@@ -2980,7 +3056,7 @@ fn history<'a, 'c>(
                     } else {
                         world_eval.as_deref().map(crate::step::DrillPoints::World)
                     };
-                    let witness_pt = witness.as_ref().map(|p| xyz(p, env)).transpose()?;
+                    let mut witness_pt = witness.as_ref().map(|p| xyz(p, env)).transpose()?;
                     let (key, plane, start, top, placement) = if support.role.is_empty() {
                         let frame = if let Some(def) = inline_place {
                             explicit_frame(def, env)?
@@ -3039,6 +3115,36 @@ fn history<'a, 'c>(
                             return Ok(());
                         }
                         (support.feature.clone(), Plane::Xy, 0., true, Some(frame))
+                    } else if let Some(query) = qualified_side {
+                        if world_eval.is_none() || depth.is_some() || countersink.is_some() || counterbore.is_some() {
+                            return Err(Error::model("qualified indexed side hole requires world points and a plain through drill"));
+                        }
+                        let keys = resolve_named_side_keys(
+                            &support.feature, query, env, first.as_ref(), &following,
+                            &sketches, &sketch_supports, &svg_files, &special.formulas,
+                            Some("drilling support"),
+                        )?;
+                        let [label] = keys.as_slice() else {
+                            return Err(Error::model("expected a unique planar drilling side"));
+                        };
+                        let key = format!("{}.{}", support.feature,label);
+                        let stock = first.as_ref().ok_or_else(|| Error::model("missing stock for support"))?;
+                        let frame = cache.unique_plane(stock, &following, &key)?;
+                        let (plane, w, top) = principal_support(&frame)
+                            .filter(|(plane, _, _)| {
+                                let [a, b, z] = plane.local(frame.z);
+                                a == 0. && b == 0. && z.abs() == 1.
+                            })
+                            .ok_or_else(|| Error::model("expected a principal drilling support plane"))?;
+                        let points = world_eval.as_deref().ok_or_else(|| Error::model("qualified indexed side hole requires world points"))?;
+                        let point = *points.first().ok_or_else(|| Error::model("expected drilling points"))?;
+                        if points.iter().any(|&point| (plane.local(point)[2] - w).abs() > springrep::tol::LINEAR) {
+                            return Err(Error::model("qualified side drilling point is outside the selected plane"));
+                        }
+                        // The ordinary named-face witness validator checks every
+                        // centre against the same actual surviving face fragment.
+                        witness_pt = Some(point);
+                        (key, plane, w, top, None)
                     } else if support.role == "near" || needs_topology_support(support, &features) {
                         let (key, plane, w, top) = support_position(
                             support,
@@ -4336,6 +4442,14 @@ fn history<'a, 'c>(
                         let (mut origin, mut direction) = match axis {
                             Axis::X => ([0., at], [1., 0.]),
                             Axis::Y => ([at, 0.], [0., 1.]),
+                            Axis::Line([first, second]) => {
+                                if decl.at.is_some() {
+                                    return Err(Error::model("a two-point revolution axis already specifies its origin"));
+                                }
+                                let a = [length(&first[0], env)?, length(&first[1], env)?];
+                                let b = [length(&second[0], env)?, length(&second[1], env)?];
+                                two_point_revolve_axis(a, b, section_reference(section))?
+                            }
                             Axis::Vector(v) => {
                                 let (x, y) = (scalar(&v[0], env)?, scalar(&v[1], env)?);
                                 let n = x.hypot(y);
@@ -4361,6 +4475,9 @@ fn history<'a, 'c>(
                             .map(|e| typed(e, env, ParameterType::Angle))
                             .transpose()?
                             .unwrap_or(360.);
+                        if matches!(axis, Axis::Line(_)) && degrees.abs() != 360. {
+                            return Err(Error::model("two-point revolution axes currently support only complete turns"));
+                        }
                         if degrees == 0. || degrees.abs() > 360. {
                             return Err(Error::model(
                                 "turn must be nonzero and at most 360 degrees",
@@ -4610,7 +4727,42 @@ fn history<'a, 'c>(
             },
         );
     }
+    let mut frame_side_keys = BTreeMap::new();
+    for (index, frame) in part.frames.iter().enumerate() {
+        let support = match &frame.definition {
+            Placement::Face { support, .. } | Placement::Axis { support, .. } => support,
+            _ => continue,
+        };
+        let Some(query) = support.role.strip_prefix("side.") else {
+            continue;
+        };
+        if !query.starts_with(&format!("{}.edge.", support.feature)) {
+            continue;
+        }
+        let keys = resolve_named_side_keys(
+            &support.feature,
+            query,
+            env,
+            first.as_ref(),
+            &following,
+            &sketches,
+            &sketch_supports,
+            &svg_files,
+            &special.formulas,
+            Some("frame support"),
+        )
+        .map_err(|e| e.with_byte_opt(part.frame_spans.get(index).copied()))?;
+        let [label] = keys.as_slice() else {
+            return Err(Error::model("expected a unique planar frame side")
+                .with_byte_opt(part.frame_spans.get(index).copied()));
+        };
+        frame_side_keys.insert(
+            (support.feature.clone(), support.role.clone()),
+            format!("{}.{}", support.feature, label),
+        );
+    }
     Ok(HistoryResult {
+        frame_side_keys,
         first: first.ok_or_else(|| Error::model("missing solid operation"))?,
         first_span,
         following,
@@ -4756,6 +4908,7 @@ fn resolve(
         metadata,
         reversed,
         mut cache,
+        frame_side_keys,
     } = match history(
         part,
         &mut env,
@@ -5803,7 +5956,7 @@ fn resolve(
         .map_err(|e| e.with_byte_opt(req_span))?;
     }
     model.pmi = pmi;
-    let (single, sets) = frames(part, &env, &model, &solid, &reversed)?;
+    let (single, sets) = frames(part, &env, &model, &solid, &reversed, &frame_side_keys)?;
     model.frames = single;
     model.frame_sets = sets;
     if !(allow_empty && solid.solid_ids().next().is_none()) {

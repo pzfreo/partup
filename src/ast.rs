@@ -26,6 +26,8 @@ pub enum ThickSide {
 }
 #[derive(Debug, PartialEq)]
 pub struct Part {
+    /// Bare qualified expression references and their source locations.
+    pub qualified_scalar_members: Vec<(String, String, usize)>,
     pub version: crate::LanguageVersion,
     pub imports: Vec<Import>,
     /// Alias and member pairs referenced by qualified planar placement expressions.
@@ -598,6 +600,7 @@ pub enum Axis {
     X,
     Y,
     Vector(Coord),
+    Line([Coord; 2]),
 }
 #[derive(Debug, PartialEq)]
 pub struct SweepDecl {

@@ -1,5 +1,6 @@
 //! Sample the complete sculpt and its subsequent prismatic features as
-//! one implicit solid. Surface nets use one dual vertex per crossing cell.
+//! one implicit solid. Surface nets ordinarily use one dual vertex per
+//! crossing cell; a sharp-cut retry separates opposite-corner patches.
 use super::*;
 use crate::ir::{BoxTool, Plane, SculptOp};
 use springrep::profile::region::Region;
@@ -350,14 +351,38 @@ fn nets(lo: [f64; 3], hi: [f64; 3], h: f64, field: impl Fn([f64; 3]) -> f64) -> 
         ]
     };
     let values = (0..n).map(|i| field(pos(i))).collect::<Vec<_>>();
-    surface(lo, [nx, ny, nz], h, values, false)
+    surface(lo, [nx, ny, nz], h, &values, false, false)
 }
+// For opposite body-diagonal minority corners, every crossing edge
+// belongs to precisely one of two disjoint local patches. No cube face
+// has an ambiguous checkerboard, so patch membership is unambiguous.
+fn diagonal_minority(values: &[f64], i: usize, strides: [usize; 3]) -> Option<[usize; 2]> {
+    let corners = std::array::from_fn::<_, 8, _>(|mask| {
+        i - (0..3)
+            .filter(|&k| mask & (1 << k) != 0)
+            .map(|k| strides[k])
+            .sum::<usize>()
+    });
+    let negative = corners.iter().filter(|&&j| values[j] < 0.).count();
+    if negative != 2 && negative != 6 {
+        return None;
+    }
+    let sign = negative == 2;
+    for k in 0..4 {
+        if (values[corners[k]] < 0.) == sign && (values[corners[k ^ 7]] < 0.) == sign {
+            return Some([corners[k], corners[k ^ 7]]);
+        }
+    }
+    None
+}
+
 fn surface(
     lo: [f64; 3],
     [nx, ny, nz]: [usize; 3],
     h: f64,
-    values: Vec<f64>,
+    values: &[f64],
     reduce: bool,
+    split_diagonals: bool,
 ) -> StepResult<Brep> {
     let n = values.len();
     let strides = [1, nx, nx * ny];
@@ -369,14 +394,23 @@ fn surface(
         ]
     };
     let mut ids = vec![u32::MAX; n];
+    // Only exceptional cells need a second vertex and its owner corner.
+    let mut split = BTreeMap::<usize, (u32, usize)>::new();
     let mut points = vec![];
     let mut faces = vec![];
     for z in 1..nz {
         for y in 1..ny {
             for x in 1..nx {
                 let i = x + y * nx + z * nx * ny;
+                let minority = if split_diagonals {
+                    diagonal_minority(values, i, strides)
+                } else {
+                    None
+                };
                 let mut total = Vec3::ZERO;
                 let mut count = 0;
+                let mut other_total = Vec3::ZERO;
+                let mut other_count = 0;
                 for (k, &s) in strides.iter().enumerate() {
                     let a = strides[(k + 1) % 3];
                     let b = strides[(k + 2) % 3];
@@ -385,9 +419,15 @@ fn surface(
                         if (p < 0.) == (q < 0.) {
                             continue;
                         }
-                        total +=
+                        let crossing =
                             vector(pos(j)) + (vector(pos(j - s)) - vector(pos(j))) * (p / (p - q));
-                        count += 1;
+                        if minority.is_some_and(|[_, corner]| j == corner || j - s == corner) {
+                            other_total += crossing;
+                            other_count += 1;
+                        } else {
+                            total += crossing;
+                            count += 1;
+                        }
                     }
                 }
                 if count == 0 {
@@ -395,6 +435,11 @@ fn surface(
                 }
                 ids[i] = points.len() as u32;
                 points.push(total * (1. / count as f64));
+                if let Some([_, corner]) = minority {
+                    debug_assert_eq!((count, other_count), (3, 3));
+                    split.insert(i, (points.len() as u32, corner));
+                    points.push(other_total * (1. / other_count as f64));
+                }
                 for (k, &s) in strides.iter().enumerate() {
                     let a = strides[(k + 1) % 3];
                     let b = strides[(k + 2) % 3];
@@ -402,7 +447,15 @@ fn surface(
                     if (values[j] < 0.) == (values[j - s] < 0.) {
                         continue;
                     }
-                    let mut quad = [ids[j], ids[i - b], ids[i], ids[i - a]];
+                    let vertex = |cell| {
+                        if let Some(&(id, corner)) = split.get(&cell)
+                            && (j == corner || j - s == corner)
+                        {
+                            return id;
+                        }
+                        ids[cell]
+                    };
+                    let mut quad = [j, i - b, i, i - a].map(vertex);
                     if quad.contains(&u32::MAX) {
                         return Err("sculpt surface reaches sampling boundary".into());
                     }
@@ -414,6 +467,9 @@ fn surface(
                 }
             }
         }
+    }
+    if split_diagonals && split.is_empty() {
+        return Err("no opposite-corner sculpt patches to separate".into());
     }
     if reduce {
         let mut sums = vec![(Vec3::ZERO, 0usize); points.len()];
@@ -432,6 +488,126 @@ fn surface(
         simplify::reduce(&points, &mut faces, h);
     }
     super::sampled_mesh_solid(&points, &faces)
+}
+
+// A conforming tetrahedral subdivision of the cubic sample lattice.
+// All cubes use the same six tetrahedra along the body diagonal, so
+// shared triangular faces agree. Intersections are identified by the
+// two global lattice endpoints, including the shared diagonal edges.
+fn tetra_surface(grid: &Grid) -> StepResult<Brep> {
+    const TETRAHEDRA: [[usize; 4]; 6] = [
+        [0, 1, 3, 7],
+        [0, 1, 5, 7],
+        [0, 2, 3, 7],
+        [0, 2, 6, 7],
+        [0, 4, 5, 7],
+        [0, 4, 6, 7],
+    ];
+    let [nx, ny, nz] = grid.size;
+    let strides = [1, nx, nx * ny];
+    let offsets: [usize; 8] = std::array::from_fn(|mask| {
+        (0..3)
+            .filter(|&k| mask & (1 << k) != 0)
+            .map(|k| strides[k])
+            .sum()
+    });
+    let pos = |i: usize| {
+        vector([
+            grid.lo[0] + (i % nx) as f64 * grid.h,
+            grid.lo[1] + (i / nx % ny) as f64 * grid.h,
+            grid.lo[2] + (i / (nx * ny)) as f64 * grid.h,
+        ])
+    };
+    let mut ids = BTreeMap::new();
+    let mut points = Vec::new();
+    let mut triangles = Vec::new();
+    for z in 0..nz - 1 {
+        for y in 0..ny - 1 {
+            for x in 0..nx - 1 {
+                let i = x + y * nx + z * nx * ny;
+                let corners = offsets.map(|offset| i + offset);
+                let signs = corners.map(|j| grid.v[j] < 0.);
+                if signs.iter().all(|&negative| negative == signs[0]) {
+                    continue;
+                }
+                for tet in TETRAHEDRA {
+                    let mut negative = [0; 4];
+                    let mut positive = [0; 4];
+                    let (mut nn, mut np) = (0, 0);
+                    for k in tet {
+                        if signs[k] {
+                            negative[nn] = corners[k];
+                            nn += 1;
+                        } else {
+                            positive[np] = corners[k];
+                            np += 1;
+                        }
+                    }
+                    if nn == 0 || np == 0 {
+                        continue;
+                    }
+                    let mut crossing = |a: usize, b: usize| {
+                        let key = if grid.v[a] == 0. {
+                            (a, a)
+                        } else if grid.v[b] == 0. {
+                            (b, b)
+                        } else {
+                            (a.min(b), a.max(b))
+                        };
+                        *ids.entry(key).or_insert_with(|| {
+                            let [p, q] = [grid.v[key.0], grid.v[key.1]];
+                            let hit = if key.0 == key.1 {
+                                pos(key.0)
+                            } else {
+                                pos(key.0) + (pos(key.1) - pos(key.0)) * (p / (p - q))
+                            };
+                            let id = points.len() as u32;
+                            points.push(hit);
+                            id
+                        })
+                    };
+                    let mut patch = [[0; 3]; 2];
+                    let count = match nn {
+                        1 => {
+                            patch[0] = [0, 1, 2].map(|k| crossing(negative[0], positive[k]));
+                            1
+                        }
+                        3 => {
+                            patch[0] = [0, 1, 2].map(|k| crossing(negative[k], positive[0]));
+                            1
+                        }
+                        _ => {
+                            let a = crossing(negative[0], positive[0]);
+                            let b = crossing(negative[0], positive[1]);
+                            let c = crossing(negative[1], positive[1]);
+                            let d = crossing(negative[1], positive[0]);
+                            patch = [[a, b, c], [a, c, d]];
+                            2
+                        }
+                    };
+                    let outward = pos(positive[0]) - pos(negative[0]);
+                    for mut face in patch.into_iter().take(count) {
+                        if face[0] == face[1] || face[1] == face[2] || face[2] == face[0] {
+                            continue;
+                        }
+                        let [a, b, c] = face.map(|id| points[id as usize]);
+                        if (b - a).cross(c - a).dot(outward) < 0. {
+                            face.swap(1, 2);
+                        }
+                        triangles.push(face);
+                    }
+                }
+            }
+        }
+    }
+    // The unreduced piecewise-linear field is the reference. The
+    // existing simplifier may be used only if all normal mesh and
+    // independently certified tunnel topology checks still pass.
+    let mut reduced = triangles.clone();
+    simplify::reduce(&points, &mut reduced, grid.h);
+    super::sampled_mesh_solid(&points, &reduced)
+        .and_then(check_tunnel)
+        .or_else(|_| super::sampled_mesh_solid(&points, &triangles).and_then(check_tunnel))
 }
 
 // Evaluate a swept, variable-radius ellipsoid in coordinates scaled by
@@ -904,11 +1080,91 @@ impl Grid {
         Ok(())
     }
 }
-pub(super) fn sample(m: &Model) -> StepResult<Brep> {
-    sample_with_detail(m, None)
+// In stock-normalized coordinates the stock is a unit ball. A
+// strictly interior projected cutter ellipse and a transverse
+// intersection certify a single through tunnel: extending the cutter
+// along its longitudinal axis preserves transversality and deforms
+// the remaining material to the corresponding cylindrical bore.
+fn certified_ellipsoid_tunnel(m: &Model) -> bool {
+    let Motion::Limbs(ops, _, None) = &m.first.motion else {
+        return false;
+    };
+    let [SculptOp::Paint(stock), SculptOp::SharpCut(cutter)] = ops.as_slice() else {
+        return false;
+    };
+    if !m.following.is_empty() || m.hole.is_some() {
+        return false;
+    }
+    for b in [stock, cutter] {
+        if b.pair
+            || b.by.is_some()
+            || b.blend != 0.
+            || b.turn != [0.; 3]
+            || b.slab.is_some()
+            || !b.children.is_empty()
+        {
+            return false;
+        }
+    }
+    let ([(center, radius)], [(tool_center, tool_radius)]) =
+        (stock.stations.as_slice(), cutter.stations.as_slice())
+    else {
+        return false;
+    };
+    if radius
+        .iter()
+        .chain(tool_radius)
+        .any(|r| !r.is_finite() || *r <= 0.)
+    {
+        return false;
+    }
+    let offset: [f64; 3] = std::array::from_fn(|k| (tool_center[k] - center[k]).abs());
+    // Keep the proof away from its floating point boundary. All quantities
+    // below are dimensionless nonnegative bounds.
+    let margin = 256. * f64::EPSILON;
+    (0..3).any(|axis| {
+        let u = (axis + 1) % 3;
+        let v = (axis + 2) % 3;
+        let r = (tool_radius[u] / radius[u]).max(tool_radius[v] / radius[v]);
+        let rho = (offset[u] / radius[u]).hypot(offset[v] / radius[v]) + r;
+        let b = radius[axis] / tool_radius[axis];
+        let d = b + offset[axis] / tool_radius[axis];
+        if rho >= 1. - margin || d >= 1. - margin {
+            return false;
+        }
+        let lhs = ((1. - d * d) * (1. - rho * rho)).sqrt();
+        let rhs = r * b * d * rho;
+        lhs - rhs > margin
+    })
 }
 
-fn sample_with_detail(m: &Model, retry_detail: Option<(f64, u8)>) -> StepResult<Brep> {
+fn check_tunnel(brep: Brep) -> StepResult<Brep> {
+    let topology = crate::audit::topology_of(&brep);
+    if topology.solids != 1 || topology.shells != 1 || topology.genus != 1 || topology.voids != 0 {
+        return Err("sampled ellipsoid tunnel has unresolved component topology".into());
+    }
+    Ok(brep)
+}
+
+pub(super) fn sample(m: &Model) -> StepResult<Brep> {
+    let ordinary = sample_with_detail(m, None, false);
+    // Preserve all previously representable meshes, including successful
+    // finer-detail retries, before attempting the alternate cell topology.
+    if ordinary
+        .as_ref()
+        .is_err_and(|err| err.to_string().contains("disconnected triangle fan"))
+        && certified_ellipsoid_tunnel(m)
+    {
+        return sample_with_detail(m, None, true).or(ordinary);
+    }
+    ordinary
+}
+
+fn sample_with_detail(
+    m: &Model,
+    retry_detail: Option<(f64, u8)>,
+    repair_fans: bool,
+) -> StepResult<Brep> {
     let retry_count = retry_detail.map_or(0, |(_, count)| count);
     let has_sharp = matches!(&m.first.motion, Motion::Limbs(ops, _, _) if ops.iter().any(|op| matches!(op, SculptOp::SharpCut(_))));
     if m.hole.is_some() {
@@ -1073,6 +1329,7 @@ fn sample_with_detail(m: &Model, retry_detail: Option<(f64, u8)>) -> StepResult<
                                     return sample_with_detail(
                                         m,
                                         Some((detail / 2., retry_count + 1)),
+                                        repair_fans,
                                     )
                                     .or(Err(err));
                                 }
@@ -1099,14 +1356,37 @@ fn sample_with_detail(m: &Model, retry_detail: Option<(f64, u8)>) -> StepResult<
     for v in &mut grid.v {
         *v = v.clamp(-grid.h * 2., grid.h * 2.);
     }
+    if repair_fans && let Ok(brep) = tetra_surface(&grid) {
+        return Ok(brep);
+    }
     grid.resolve_saddles();
     let spacing = grid.h;
-    let result = surface(grid.lo, grid.size, spacing, grid.v, true);
+    let mut result = surface(grid.lo, grid.size, spacing, &grid.v, true, false);
+    if repair_fans
+        && result
+            .as_ref()
+            .is_err_and(|err| err.to_string().contains("disconnected triangle fan"))
+    {
+        // A body-diagonal minority pair cannot share a dual vertex.
+        // Retry on the identical samples, without eroding either patch.
+        // If reduction collapses the repaired local connectivity, the
+        // unreduced surface must satisfy the same strict mesh checks.
+        result = surface(grid.lo, grid.size, spacing, &grid.v, true, true)
+            .and_then(check_tunnel)
+            .or_else(|_| {
+                surface(grid.lo, grid.size, spacing, &grid.v, false, true).and_then(check_tunnel)
+            })
+            .or(result);
+    } else if repair_fans {
+        result = result.and_then(check_tunnel);
+    }
     if result.is_err() && has_sharp && retry_count < 2 {
         // Up to two bounded finer retries are confined to the new explicit sharp
         // cutting path. If it cannot be represented, retain the located
         // original failure rather than exporting an unresolved boundary.
-        return sample_with_detail(m, Some((spacing / 2., retry_count + 1))).or(result);
+        drop(grid);
+        return sample_with_detail(m, Some((spacing / 2., retry_count + 1)), repair_fans)
+            .or(result);
     }
     result
 }
@@ -1119,7 +1399,7 @@ pub(crate) fn reconstruct_mesh(facets: &[[P; 3]]) -> StepResult<Brep> {
         *v = v.clamp(-grid.h * 2., grid.h * 2.);
     }
     grid.resolve_saddles();
-    surface(grid.lo, grid.size, grid.h, grid.v, true)
+    surface(grid.lo, grid.size, grid.h, &grid.v, true, false)
 }
 // Watertight 2D point-in-triangle test via symbolic perturbation p -> p + (ε, ε²).
 // Canonicalizing each edge by endpoint order guarantees exact anti-symmetry across
@@ -1316,6 +1596,73 @@ impl Grid {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn opposite_corner_patches_are_identified_under_all_cube_symmetries() {
+        use super::diagonal_minority;
+        for first in 0..4 {
+            for sign in [-1., 1.] {
+                let mut values = [-sign; 8];
+                values[first] = sign;
+                values[first ^ 7] = sign;
+                let pair = diagonal_minority(&values, 7, [1, 2, 4]).unwrap();
+                assert_eq!(
+                    [pair[0].min(pair[1]), pair[0].max(pair[1])],
+                    [first, first ^ 7]
+                );
+            }
+        }
+        // A face diagonal or an adjacent edge is not a body-diagonal pair.
+        for second in [1, 2, 3, 4, 5, 6] {
+            let mut values = [1.; 8];
+            values[0] = -1.;
+            values[second] = -1.;
+            assert!(diagonal_minority(&values, 7, [1, 2, 4]).is_none());
+        }
+    }
+
+    #[test]
+    fn tunnel_certificate_requires_strict_transversality_and_scope() {
+        use super::*;
+        let source = "partdown 3 part \"Certificate control\" { body=sculpt([ball([0,0,0],d:[4,4,4]),cut(ball([0,0,0],d:[1,8,1]))],blend:0,detail:0.3) }";
+        let base = crate::evaluate(&crate::parse(source).unwrap(), &Default::default()).unwrap();
+        assert!(certified_ellipsoid_tunnel(&base));
+        let altered = |center, radii, turn| {
+            let mut m = base.clone();
+            let Motion::Limbs(ops, _, _) = &mut m.first.motion else {
+                unreachable!()
+            };
+            let SculptOp::SharpCut(tool) = &mut ops[1] else {
+                unreachable!()
+            };
+            tool.stations = vec![(center, radii)];
+            tool.turn = turn;
+            m
+        };
+        // Stock radius 2. Projected radius .5 plus offset 1.5 is exact
+        // tangency, even though the cutter is sufficiently long.
+        assert!(!certified_ellipsoid_tunnel(&altered(
+            [1.5, 0., 0.],
+            [0.5, 4., 0.5],
+            [0.; 3],
+        )));
+        // Enclosed void, and a cutter whose end is not outside the stock.
+        assert!(!certified_ellipsoid_tunnel(&altered(
+            [0.; 3],
+            [0.5, 1., 0.5],
+            [0.; 3],
+        )));
+        assert!(!certified_ellipsoid_tunnel(&altered(
+            [0., 2., 0.],
+            [0.5, 3., 0.5],
+            [0.; 3],
+        )));
+        assert!(!certified_ellipsoid_tunnel(&altered(
+            [0.; 3],
+            [0.5, 4., 0.5],
+            [0., 0., 0.1],
+        )));
+    }
+
     #[test]
     fn group_rotation_preserves_the_child_distance_field() {
         use super::*;

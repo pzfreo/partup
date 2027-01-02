@@ -1,4 +1,4 @@
-//! Independent local radius reductions on shared straight sketch edges.
+//! Local radius reductions on shared straight sketch edges.
 use super::{Geom, Loop, Region, SPLINE_RUN_TAG_PREFIX, V, fillet_across_spline_run};
 use springrep::tol::LINEAR;
 use std::collections::HashSet;
@@ -59,7 +59,9 @@ struct Reduction {
     first: (String, String),
     second: (String, String),
     shared_name: String,
-    radius: f64,
+    loop_index: usize,
+    segment_index: usize,
+    radii: [f64; 2],
     start: V,
     end: V,
     requested_centres: [V; 2],
@@ -117,47 +119,23 @@ fn reduced_pairs(
             if requested_gap > LINEAR {
                 continue;
             }
-            // Exact-touch policy remains unresolved. Two conflicting
-            // straight carriers may be reduced independently only if
-            // they share no selected corner. All other carrier trims
-            // are checked at the original requested radius below.
-            if requested_gap >= -LINEAR
-                || reductions.iter().any(|r| {
-                    r.first == first || r.first == second || r.second == first || r.second == second
-                })
-            {
+            // Exact-touch policy remains unresolved. Record each
+            // independent equal-radius constraint before resolving the
+            // supported connected components below.
+            if requested_gap >= -LINEAR {
                 return None;
             }
-            let cents = requested * 100.;
-            if !cents.is_finite() || !(1. ..9_007_199_254_740_991.).contains(&cents) {
-                return None;
-            }
-            let mut upper = cents.floor() as u64;
-            if (upper + 1) as f64 / 100. <= requested {
-                upper += 1;
-            } else if upper as f64 / 100. > requested {
-                upper -= 1;
-            }
-            if upper == 0 || gap(0.01)? <= LINEAR {
-                return None;
-            }
-            // Both established setback functions are monotone; search
-            // the discrete centesimal radii for the greatest positive
-            // remaining line. An exact-touch next cent is ambiguous.
-            let mut lo = 1;
-            let mut hi = upper + 1;
-            while hi - lo > 1 {
-                let mid = lo + (hi - lo) / 2;
-                if gap(mid as f64 / 100.)? > LINEAR {
-                    lo = mid;
+            // Only equal-radius pairs establish the coarser lattice in
+            // the demonstrated decade. Its selection follows the bound
+            // on the monotone gap, independently of the requested radius.
+            let divisions =
+                if requested >= 1. && gap(1.)? > LINEAR && (requested < 10. || gap(10.)? < -LINEAR)
+                {
+                    10.
                 } else {
-                    hi = mid;
-                }
-            }
-            if hi <= upper && gap(hi as f64 / 100.)?.abs() <= LINEAR {
-                return None;
-            }
-            let radius = lo as f64 / 100.;
+                    100.
+                };
+            let radius = largest_radius(requested, divisions, gap)?;
             let (x, y) = setbacks(radius)?;
             let direction = (b - a) / length;
             let (rx, ry) = setbacks(requested)?;
@@ -176,15 +154,172 @@ fn reduced_pairs(
                 first,
                 second,
                 shared_name,
-                radius,
+                loop_index,
+                segment_index: i,
+                radii: [radius; 2],
                 start: a + direction * x,
                 end: b - direction * y,
                 requested_centres,
             });
         }
     }
-    (!reductions.is_empty() && isolated(shape, &corners, requested, &reductions))
-        .then_some(reductions)
+    if reductions.is_empty() || !isolated(shape, &corners, requested, &reductions) {
+        return None;
+    }
+    resolve_links(shape, requested, &mut reductions)?;
+    Some(reductions)
+}
+
+// The established setbacks are monotone. Search the discrete radius
+// lattice for the greatest strictly positive remnant, including a
+// possible unreduced request (needed for the asymmetric neighbor).
+fn largest_radius(requested: f64, divisions: f64, gap: impl Fn(f64) -> Option<f64>) -> Option<f64> {
+    let requested_gap = gap(requested)?;
+    if requested_gap > LINEAR {
+        return Some(requested);
+    }
+    if requested_gap >= -LINEAR {
+        return None;
+    }
+    let steps = requested * divisions;
+    if !steps.is_finite() || !(1. ..9_007_199_254_740_991.).contains(&steps) {
+        return None;
+    }
+    let mut upper = steps.floor() as u64;
+    if (upper + 1) as f64 / divisions <= requested {
+        upper += 1;
+    } else if upper as f64 / divisions > requested {
+        upper -= 1;
+    }
+    if upper == 0 || gap(1. / divisions)? <= LINEAR {
+        return None;
+    }
+    let mut lo = 1;
+    let mut hi = upper + 1;
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if gap(mid as f64 / divisions)? > LINEAR {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    if hi <= upper && gap(hi as f64 / divisions)?.abs() <= LINEAR {
+        return None;
+    }
+    Some(lo as f64 / divisions)
+}
+
+// Resolve a two-edge path only: the central convex line/line corner
+// is shared, and both outer concave joins follow the same circle.
+// The unique tighter equal-radius pair fixes the shared corner before
+// solving the one remaining radius. Other graphs have no established
+// order; retain the ordinary located round failure for them.
+fn resolve_links(shape: &Region, requested: f64, reductions: &mut [Reduction]) -> Option<()> {
+    let overlaps = |a: &Reduction, b: &Reduction| {
+        a.first == b.first || a.first == b.second || a.second == b.first || a.second == b.second
+    };
+    let mut neighbors = vec![None; reductions.len()];
+    for (i, a) in reductions.iter().enumerate() {
+        for (j, b) in reductions.iter().enumerate().skip(i + 1) {
+            if overlaps(a, b) {
+                if neighbors[i].is_some() || neighbors[j].is_some() {
+                    return None;
+                }
+                neighbors[i] = Some(j);
+                neighbors[j] = Some(i);
+            }
+        }
+    }
+    for (i, neighbor) in neighbors.into_iter().enumerate() {
+        let Some(j) = neighbor.filter(|&j| i < j) else {
+            continue;
+        };
+        let (before, after) = reductions.split_at_mut(j);
+        let (a, b) = (&mut before[i], &mut after[0]);
+        let (a, b) = if a.second == b.first {
+            (a, b)
+        } else if b.second == a.first {
+            (b, a)
+        } else {
+            return None;
+        };
+        if a.loop_index != b.loop_index {
+            return None;
+        }
+        let lp = &shape.loops[a.loop_index];
+        let n = lp.segs.len();
+        let ia = a.segment_index;
+        let ib = b.segment_index;
+        if ib != (ia + 1) % n || n < 4 {
+            return None;
+        }
+        let p = &lp.segs[(ia + n - 1) % n].geom;
+        let q = &lp.segs[(ib + 1) % n].geom;
+        let (
+            &Geom::Arc {
+                c: ca,
+                r: ra,
+                sweep: sa,
+                ..
+            },
+            &Geom::Arc {
+                c: cb,
+                r: rb,
+                sweep: sb,
+                ..
+            },
+        ) = (p, q)
+        else {
+            return None;
+        };
+        let ga = &lp.segs[ia].geom;
+        let gb = &lp.segs[ib].geom;
+        let turn = ga.tangent(1.).cross(gb.tangent(0.));
+        if ca.dist(cb) != 0. || ra != rb || sa.signum() != sb.signum() || turn * sa.signum() <= 0. {
+            return None;
+        }
+        // Both outer setbacks have already been established on the
+        // external concave branch by reduced_pairs. Equal discrete
+        // limits give no independently evidenced priority.
+        let (fixed, free, shared_end) = if a.radii[0] < b.radii[0] {
+            (a.radii[0], b, 0)
+        } else if b.radii[0] < a.radii[0] {
+            (b.radii[0], a, 1)
+        } else {
+            return None;
+        };
+        let k = free.segment_index;
+        let carrier = &lp.segs[k].geom;
+        let prev = &lp.segs[(k + n - 1) % n].geom;
+        let next = &lp.segs[(k + 1) % n].geom;
+        let length = carrier.len();
+        let pair = |r| {
+            if shared_end == 0 {
+                [fixed, r]
+            } else {
+                [r, fixed]
+            }
+        };
+        let trims = |radii: [f64; 2]| {
+            Some([
+                setback(carrier, prev, true, radii[0])?,
+                setback(carrier, next, false, radii[1])?,
+            ])
+        };
+        // No above-one asymmetric successor lattice is independently
+        // established. Retain the original centesimal search here.
+        let radius = largest_radius(requested, 100., |r| {
+            let [x, y] = trims(pair(r))?;
+            Some(length - x - y)
+        })?;
+        free.radii = pair(radius);
+        let [x, y] = trims(free.radii)?;
+        let direction = carrier.tangent(0.);
+        free.start = carrier.start() + direction * x;
+        free.end = carrier.end() - direction * y;
+    }
+    Some(())
 }
 
 // Derive the contact parameter on a carrier from the already established
@@ -340,8 +475,16 @@ pub(super) fn retry(
     for pair in corners {
         let radius = reductions
             .iter()
-            .find(|r| *pair == r.first || *pair == r.second)
-            .map_or(requested, |r| r.radius);
+            .find_map(|r| {
+                if *pair == r.first {
+                    Some(r.radii[0])
+                } else if *pair == r.second {
+                    Some(r.radii[1])
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(requested);
         match rounded.fillet(&pair.0, &pair.1, radius) {
             Ok(1) => {}
             Err(_) if fillet_across_spline_run(&mut rounded, &pair.0, &pair.1, radius) => {}

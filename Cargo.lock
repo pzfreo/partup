@@ -388,6 +388,7 @@ dependencies = [
  "haecceity",
  "image",
  "num-rational",
+ "num-traits",
  "partup-ir",
  "quiddity",
  "serde_json",

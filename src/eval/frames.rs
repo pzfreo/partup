@@ -238,11 +238,7 @@ fn near_drill_frames(
     witness: [f64; 3],
     solid: &springrep::topo::Brep,
 ) -> Result<Vec<Frame>> {
-    use springrep::{
-        geom::{Curve, Surface},
-        math::Vec3,
-        tol::LINEAR,
-    };
+    use springrep::{math::Vec3, tol::LINEAR};
     let v = |[x, y, z]: [f64; 3]| Vec3::new(x, y, z);
     if p.placement.is_some()
         || p.witness
@@ -253,6 +249,29 @@ fn near_drill_frames(
         ));
     }
     let frames = translated_drill_frames(p, 0.);
+    if !surviving_entry_circles(p, &frames, solid, None) {
+        return Err(Error::model(
+            "axis near requires every original entry circle to survive on its support plane",
+        ));
+    }
+    Ok(frames)
+}
+
+// Require complete surviving entry circles with actual adjacent planar and
+// hole faces. A qualified side additionally requires that plane's historical
+// feature and canonical face label, not merely a coincident plane.
+fn surviving_entry_circles(
+    p: &DrillPattern,
+    frames: &[Frame],
+    solid: &springrep::topo::Brep,
+    entry_key: Option<(&str, &str)>,
+) -> bool {
+    use springrep::{
+        geom::{Curve, Surface},
+        math::Vec3,
+        tol::LINEAR,
+    };
+    let v = |[x, y, z]: [f64; 3]| Vec3::new(x, y, z);
     let radius = p
         .counterbore
         .map(|[d, _]| d)
@@ -262,7 +281,7 @@ fn near_drill_frames(
     // A complete drilled entry circle must survive on the historical plane.
     // The edge can consist of seam fragments and may belong to any of the
     // coplanar support fragments the original hole declaration validated.
-    for frame in &frames {
+    for frame in frames {
         let center = v(frame.origin);
         let normal = v(frame.z);
         let mut angle = 0.;
@@ -285,6 +304,14 @@ fn near_drill_frames(
                 let Surface::Plane(plane) = &face.surface else {
                     return false;
                 };
+                if entry_key.is_some_and(|(feature, role)| {
+                    !face
+                        .names
+                        .iter()
+                        .any(|name| name.feature == feature && name.face == role)
+                }) {
+                    return false;
+                }
                 let n = if face.reversed {
                     -plane.frame.z
                 } else {
@@ -302,12 +329,10 @@ fn near_drill_frames(
             }
         }
         if (angle - std::f64::consts::TAU).abs() >= 1e-8 {
-            return Err(Error::model(
-                "axis near requires every original entry circle to survive on its support plane",
-            ));
+            return false;
         }
     }
-    Ok(frames)
+    true
 }
 
 fn drill_axis_frames(p: &DrillPattern, offset: f64, sign: f64) -> impl Iterator<Item = Frame> + '_ {
@@ -387,11 +412,28 @@ pub(super) fn frames(
     model: &Model,
     solid: &springrep::topo::Brep,
     reversed: &BTreeSet<String>,
+    frame_side_keys: &BTreeMap<(String, String), String>,
 ) -> Result<Frames> {
     let mut sets = BTreeMap::new();
     let mut out = BTreeMap::new();
+    let side_key = |face: &FaceRef| frame_side_keys.get(&(face.feature.clone(), face.role.clone()));
+    let qualified_drill = |hole: &str| {
+        part.history.iter().find_map(|statement| match statement {
+            Statement::Drill { name, support, .. }
+                if name == hole
+                    && support
+                        .role
+                        .starts_with(&format!("side.{}.edge.", support.feature)) =>
+            {
+                Some(support)
+            }
+            _ => None,
+        })
+    };
     let cap = |face: &FaceRef| -> Result<Frame> {
-        let key = if transverse(face) {
+        let key = if let Some(key) = side_key(face) {
+            key.clone()
+        } else if transverse(face) {
             format!("{}.{}", face.feature, face.role)
         } else {
             cap_key(face, reversed)?.0
@@ -423,6 +465,25 @@ pub(super) fn frames(
                     _ => None,
                 })
             {
+                let original = qualified_drill(hole);
+                if original.is_some() || side_key(support).is_some() {
+                    let Some(key) = side_key(support) else {
+                        return Err(Error::model("qualified axis must repeat the original drilling side"));
+                    };
+                    if original != Some(support) || p.placement.is_some() || key != &p.support || near.is_some() || counterbore_index.is_some() {
+                        return Err(Error::model("qualified axis must repeat the original drilling side"));
+                    }
+                    cap(support)?;
+                    let entry_key = key.rsplit_once('.').ok_or_else(|| Error::model("missing qualified drilling side"))?;
+                    let frames = translated_drill_frames(p, 0.);
+                    if !surviving_entry_circles(p, &frames, solid, Some(entry_key)) {
+                        return Err(Error::model("qualified axis requires every original entry circle to survive on the named side"));
+                    }
+                    let sign = if p.top {1.} else {-1.};
+                    let group = drill_axis_frames(p, p.start, sign).collect();
+                    sets.insert(decl.name.clone(), axis_x(group, x.as_deref(), env)?);
+                    return Ok(());
+                }
                 if let Some(point) = near {
                     // The resolved drilling support key may reverse start/end
                     // or turn a floor into a cap name. Match the declaration
@@ -536,6 +597,9 @@ pub(super) fn frames(
                     at,
                     x,
                 } => {
+                    if side_key(support).is_some() && near.is_some() {
+                        return Err(Error::model("qualified side placement requires the unique original face"));
+                    }
                     let mut f = if support.role == "counterbore_floor"
                         && matches!(at, FacePlacementPoints::Collection(_))
                         && near.is_none()
@@ -602,6 +666,8 @@ pub(super) fn frames(
                             x: [1., 0., 0.],
                             z: [0., 0., if *positive { -1. } else { 1. }],
                         }
+                    } else if side_key(support).is_some() {
+                        cap(support)?
                     } else {
                         let key = if transverse(support) {
                             format!("{}.{}", support.feature, support.role)
@@ -614,6 +680,9 @@ pub(super) fn frames(
                             cap(support)?
                         }
                     };
+                    let qualified = side_key(support).is_some();
+                    let exactly_cardinal = f.z.iter().position(|v| v.abs() == 1.)
+                        .filter(|&k| f.z[(k + 1) % 3] == 0. && f.z[(k + 2) % 3] == 0.);
                     let at = match at {
                         FacePlacementPoints::Coordinates(at) => at,
                         FacePlacementPoints::Collection(pattern) => {
@@ -623,7 +692,7 @@ pub(super) fn frames(
                                 f.z[(k + 1) % 3].hypot(f.z[(k + 2) % 3])
                                     <= springrep::tol::ANGULAR
                             });
-                            if !cardinal {
+                            if !cardinal || (qualified && exactly_cardinal.is_none()) {
                                 return Err(Error::model("oblique frame needs explicit placement"));
                             }
                             if let Transform::Named(name) = pattern.as_ref()
@@ -652,11 +721,17 @@ pub(super) fn frames(
                     }
                     let a = length(&at[0], env)?;
                     let b = length(&at[1], env)?;
-                    let cardinal = f.z.iter().position(|v| v.abs() > 1. - 1e-8);
+                    let cardinal = if qualified {
+                        exactly_cardinal
+                    } else {
+                        f.z.iter().position(|v| v.abs() > 1. - 1e-8)
+                    };
                     if at.len() == 3 {
                         // A world-space anchor is projected orthogonally onto the support plane.
                         let point = [a, b, length(&at[2], env)?];
-                        if let Some(k) = cardinal {
+                        if qualified {
+                            f = project_sketch_frame(f, point)?;
+                        } else if let Some(k) = cardinal {
                             let mut projected = point;
                             projected[k] = f.origin[k];
                             f.origin = projected;
@@ -670,6 +745,9 @@ pub(super) fn frames(
                             f.origin = std::array::from_fn(|i| point[i] - dist * f.z[i]);
                         }
                     } else {
+                        if qualified && cardinal.is_none() {
+                            return Err(Error::model("oblique frame needs explicit placement"));
+                        }
                         f = project_face_pair(f, a, b)?;
                     }
                     frame_x(&mut f, x.as_deref(), env, false)?;
@@ -681,6 +759,9 @@ pub(super) fn frames(
                     let sign = if top { 1. } else { -1. };
                     let mut group = Vec::new();
                     for name in holes {
+                        if qualified_drill(name).is_some() || side_key(support).is_some() {
+                            return Err(Error::model("qualified axis must repeat the original drilling side"));
+                        }
                         let p = model
                             .following
                             .iter()

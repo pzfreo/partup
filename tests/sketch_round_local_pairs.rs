@@ -150,3 +150,174 @@ fn linked_arc_and_line_constraints_remain_unresolved() {
         );
     }
 }
+
+#[test]
+fn linked_straight_carriers_use_unique_tighter_pair_before_remaining_corner() {
+    // The top line's equal-radius limit is .13369964475875973, and the
+    // right line's is .22229123600033662. Holding the tighter pair at
+    // .13 leaves the second concave corner a positive line remnant at
+    // .54, but not .55. Green integration gives area 135.73702706082682.
+    let radii = [0.13, 0.13, 0.54, 0.8, 0.8, 0.8, 0.8, 0.8, 5., 5.];
+    for version in [2, 3] {
+        for (plane, expression) in [("xy", "a+b"), ("yz", "b+a")] {
+            let source = format!(
+                r#"partdown {version} part "Independent linked corner" {{
+                sketch s on {plane} {{ a=rect(12.2,10,center:[-1.9,-2]) b=circle(d:10) q=round({expression},0.8) }}
+                body=extrude(s,2.5)
+                }}"#
+            );
+            rounded(&source, 339.34256765206703, &radii);
+            if plane == "xy" {
+                let compiled = compile(&parse(&source).unwrap(), &Default::default()).unwrap();
+                let brep = common::verify_step_text_volume(
+                    &compiled.export_step().unwrap(),
+                    339.34256765206703,
+                    1e-7,
+                );
+                for (x, y, r) in [
+                    (4.07, 2.87, 0.13),
+                    (4.064480286580316, 3.13, 0.13),
+                    (4.74, 2.8677517326295874, 0.54),
+                ] {
+                    assert!(brep.face_ids().any(|f| matches!(&brep.face(f).surface,
+                        Surface::Cylinder(c) if (c.radius-r).abs()<1e-8
+                        && (c.frame.origin.x-x).abs()<1e-8 && (c.frame.origin.y-y).abs()<1e-8)));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn linked_component_and_independent_notch_keep_separate_limits() {
+    // Far notch has .83 mm base, so .41 leaves .01 mm. Its radius
+    // choice is independent of the linked circle/rectangle component.
+    let source = r#"partdown 3 part "Linked and independent corners" {
+    sketch s on xy {
+      a=rect(12.2,10,center:[-1.9,-2]) b=circle(d:10)
+      c=polygon([[16,-3],[24,-3],[24,3],[20.415,3],[20.415,0.6],[19.585,0.6],[19.585,3],[16,3]])
+      q=round(a+b+c,0.8)
+    } body=extrude(s,2.5)
+    }"#;
+    let compiled = compile(&parse(source).unwrap(), &Default::default()).unwrap();
+    assert_eq!(compiled.topology().solids, 2);
+    let volume = 452.482762864347;
+    common::assert_close(compiled.model().measurements().volume, volume, 1e-7);
+    let brep = common::verify_step_text_volume(&compiled.export_step().unwrap(), volume, 1e-7);
+    let notch_radii = brep
+        .face_ids()
+        .filter(|&f| {
+            matches!(&brep.face(f).surface,
+        Surface::Cylinder(c) if c.frame.origin.x>15. && (c.radius-0.41).abs()<1e-8)
+        })
+        .count();
+    assert_eq!(notch_radii, 2);
+}
+
+#[test]
+fn linked_equal_priority_stays_unestablished() {
+    let source = r#"partdown 3 part "Equal linked constraints" {
+      sketch s on xy { a=rect(11.7,10.7,center:[-2.15,-1.65]) b=circle(d:10) q=round(a+b,0.8) }
+      body=extrude(s,2.5)
+    }"#;
+    assert!(
+        compile(&parse(source).unwrap(), &Default::default())
+            .unwrap_err()
+            .byte_offset()
+            .is_some()
+    );
+}
+fn lattice_notch(version: u8, width: f64, requested: f64, scale: f64) -> String {
+    let half = width / 2.;
+    let x = 16. * scale;
+    let y = 14. * scale;
+    let bottom = 3. * scale;
+    let height = 2. * scale;
+    format!(
+        r#"partdown {version} part "Independent decimal radius notch" {{
+      sketch s on xy {{ p=polygon([[-{x},-{y}],[{x},-{y}],[{x},{y}],[{half},{y}],[{half},{bottom}],[-{half},{bottom}],[-{half},{y}],[-{x},{y}]]) q=round(p,{requested}) }}
+      body=extrude(s,{height})
+    }}"#
+    )
+}
+
+fn lattice_volume(width: f64, requested: f64, reduced: f64, scale: f64) -> f64 {
+    let area = 896. * scale * scale - width * 11. * scale
+        + (1. - PI / 4.) * (2. * reduced.powi(2) - 6. * requested.powi(2));
+    area * 2. * scale
+}
+
+#[test]
+fn above_one_radius_uses_tenth_lattice_when_reduced() {
+    // Exact half-width bounds 2.685 and 2.67. Both admit 2.6 mm,
+    // whereas 2.7 mm overlaps. The latter is an exact cent boundary
+    // but still strictly between adjacent points of its decimal lattice.
+    for (version, width) in [(2, 5.37), (3, 5.37)] {
+        let source = lattice_notch(version, width, 3.1, 1.);
+        rounded(
+            &source,
+            lattice_volume(width, 3.1, 2.6, 1.),
+            &[2.6, 2.6, 3.1, 3.1, 3.1, 3.1, 3.1, 3.1],
+        );
+    }
+}
+
+#[test]
+fn exact_cent_bound_between_tenths_is_feasible() {
+    for version in [2, 3] {
+        let width = 5.34;
+        let source = lattice_notch(version, width, 3.1, 1.);
+        rounded(
+            &source,
+            lattice_volume(width, 3.1, 2.6, 1.),
+            &[2.6, 2.6, 3.1, 3.1, 3.1, 3.1, 3.1, 3.1],
+        );
+    }
+}
+
+#[test]
+fn exact_tenth_contact_remains_unestablished() {
+    let source = lattice_notch(3, 5.4, 3.1, 1.);
+    assert!(
+        compile(&parse(&source).unwrap(), &Default::default())
+            .unwrap_err()
+            .byte_offset()
+            .is_some()
+    );
+}
+
+#[test]
+fn explicit_feasible_requested_radius_is_not_quantized() {
+    let source = lattice_notch(2, 5.37, 2.62, 1.);
+    rounded(&source, lattice_volume(5.37, 2.62, 2.62, 1.), &[2.62; 8]);
+}
+
+#[test]
+fn below_one_and_above_ten_keep_established_centesimal_behavior() {
+    let source = lattice_notch(3, 0.537, 0.31, 1.);
+    rounded(
+        &source,
+        lattice_volume(0.537, 0.31, 0.26, 1.),
+        &[0.26, 0.26, 0.31, 0.31, 0.31, 0.31, 0.31, 0.31],
+    );
+    let source = lattice_notch(3, 53.71, 31., 10.);
+    rounded(
+        &source,
+        lattice_volume(53.71, 31., 26.85, 10.),
+        &[26.85, 26.85, 31., 31., 31., 31., 31., 31.],
+    );
+}
+
+#[test]
+fn feasible_bound_not_requested_value_selects_decimal_decade() {
+    // A large request is reduced to a bound in the demonstrated decade.
+    // Wider surrounding material leaves the other six fillets independent.
+    for (width, reduced) in [(5.37, 2.6), (2.034, 1.), (19.98, 9.9)] {
+        let source = lattice_notch(3, width, 12., 3.);
+        rounded(
+            &source,
+            lattice_volume(width, 12., reduced, 3.),
+            &[reduced, reduced, 12., 12., 12., 12., 12., 12.],
+        );
+    }
+}

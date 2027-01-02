@@ -24,6 +24,7 @@ pub(crate) struct Reader<'a> {
     rest: &'a str,
     context: Vec<String>,
     qualified_placement_members: Vec<(String, String)>,
+    qualified_scalar_members: Vec<(String, String, usize)>,
 }
 
 #[derive(Clone, Copy)]
@@ -74,6 +75,7 @@ pub(super) struct Snapshot<'a> {
     context_len: usize,
     rate_suffixes: usize,
     qualified_placements_len: usize,
+    qualified_scalars_len: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -84,6 +86,7 @@ impl<'a> Reader<'a> {
             context_len: self.context.len(),
             rate_suffixes: self.rate_suffixes,
             qualified_placements_len: self.qualified_placement_members.len(),
+            qualified_scalars_len: self.qualified_scalar_members.len(),
         }
     }
 
@@ -94,6 +97,8 @@ impl<'a> Reader<'a> {
         self.context.truncate(snap.context_len);
         self.qualified_placement_members
             .truncate(snap.qualified_placements_len);
+        self.qualified_scalar_members
+            .truncate(snap.qualified_scalars_len);
     }
 
     pub(super) fn in_context<T>(
@@ -133,6 +138,7 @@ impl<'a> Reader<'a> {
             world_formulas: Default::default(),
             context: Vec::new(),
             qualified_placement_members: Vec::new(),
+            qualified_scalar_members: Vec::new(),
         }
     }
 
@@ -157,6 +163,16 @@ impl<'a> Reader<'a> {
             }
         }
         Ok((var, values.try_into().unwrap()))
+    }
+    fn discard_formal_scalar_requests(&mut self, start: Snapshot<'_>, args: &[String]) {
+        let references = self
+            .qualified_scalar_members
+            .split_off(start.qualified_scalars_len);
+        self.qualified_scalar_members.extend(
+            references
+                .into_iter()
+                .filter(|(alias, _, _)| !args.contains(alias)),
+        );
     }
     fn binding_value(&mut self, name: &str) -> Result<Expr> {
         let start = self.offset();
@@ -319,6 +335,7 @@ impl<'a> Reader<'a> {
         {
             let expr = self.expr()?;
             self.expect(")")?;
+            self.discard_formal_scalar_requests(start_body, &args);
             return Ok(Expr {
                 span: start..self.offset(),
                 kind: ExprKind::Function(args, std::sync::Arc::new(expr)),
@@ -363,6 +380,7 @@ impl<'a> Reader<'a> {
                 Ok(expr)
             })
         {
+            self.discard_formal_scalar_requests(start_body, &args);
             return Ok(Expr {
                 span: start..self.offset(),
                 kind: ExprKind::Function(args, std::sync::Arc::new(expr)),
@@ -415,6 +433,7 @@ impl<'a> Reader<'a> {
         if matches!(body, Profile::WorldPoint(_)) {
             self.world_formulas.insert(name.into());
         }
+        self.discard_formal_scalar_requests(start_body, &args);
         Ok(Expr {
             span: start..self.offset(),
             kind: ExprKind::Formula(args, Box::new(body)),
@@ -905,6 +924,13 @@ impl<'a> Reader<'a> {
                     }
                 } else {
                     self.rest = end;
+                    if let Some((alias, member)) = id.split_once('.') {
+                        self.qualified_scalar_members.push((
+                            alias.to_owned(),
+                            member.to_owned(),
+                            start,
+                        ));
+                    }
                     ExprKind::Reference(id)
                 }
             }
@@ -1207,13 +1233,14 @@ pub(crate) fn preamble_declarations(source: &str) -> Result<Preamble> {
     })
 }
 pub fn parse(source: &str) -> Result<Part> {
-    parse_tracking_declarations(source, &mut DeclarationProgress::default(), false, &[])
+    parse_tracking_declarations(source, &mut DeclarationProgress::default(), false, &[], &[])
 }
 
 #[derive(Default)]
 struct DeclarationProgress {
     end: Option<usize>,
     point_end: Option<usize>,
+    requested_scalar_seen: bool,
     header_points: bool,
     declaration_error: bool,
     strict_body: bool,
@@ -1224,6 +1251,7 @@ fn parse_tracking_declarations(
     progress: &mut DeclarationProgress,
     declaration_read: bool,
     requested_points: &[&str],
+    requested_scalars: &[&str],
 ) -> Result<Part> {
     let (
         Header {
@@ -1290,7 +1318,16 @@ fn parse_tracking_declarations(
         let reached_binding =
             (progress.header_points || progress.point_end.is_some()) && r.take("let");
         r.restore(mark);
-        progress.declaration_error = declaration || reached_binding;
+        let mark = r.snapshot();
+        let requested_binding = !requested_scalars.is_empty()
+            && r.take("let")
+            && r.ident()
+                .is_ok_and(|name| requested_scalars.contains(&name));
+        r.restore(mark);
+        // A malformed requested binding must retain its child diagnostic.
+        // Only a successfully parsed scalar value makes later syntax strict;
+        // a literal pair can be read through the existing legacy fallback.
+        progress.declaration_error = declaration || reached_binding || requested_binding;
         // Once a mass, late typed declaration, or planar point-list declaration
         // has been reached, only explicitly unsupported geometry permits fallback.
         progress.strict_body |= declaration || progress.point_end.is_some();
@@ -2861,7 +2898,11 @@ fn parse_tracking_declarations(
                             if role == "side" && r.take("(") {
                                 r.skip();
                                 let side_start = r.byte_offset();
-                                if let Some(member) = r.try_parse(|r| {
+                                if let Some(member) =
+                                    r.try_parse(|r| r.qualified_original_edge(&feature))
+                                {
+                                    member
+                                } else if let Some(member) = r.try_parse(|r| {
                                     let profile = r.ident()?;
                                     r.expect(".")?;
                                     let member = r.ident()?;
@@ -3114,6 +3155,9 @@ fn parse_tracking_declarations(
             return Err(error);
         }
         let new_statements = &history[previous_history_len..];
+        progress.requested_scalar_seen |= new_statements.iter().any(|statement| {
+            matches!(statement, Statement::Let(name, value) if requested_scalars.contains(&name.as_str()) && scalar_export_expression(value))
+        });
         ordered_scope |= new_statements
             .iter()
             .any(|s| matches!(s, Statement::Mass(_)));
@@ -3154,6 +3198,7 @@ fn parse_tracking_declarations(
         version,
         imports,
         qualified_placement_members: r.qualified_placement_members,
+        qualified_scalar_members: r.qualified_scalar_members,
         import_spans,
         name,
         metadata,
@@ -3391,6 +3436,27 @@ fn sweep(r: &mut Reader, name: String, kind: &str) -> Result<SweepDecl> {
                     Axis::X
                 } else if r.take("y") {
                     Axis::Y
+                } else if let Some(line) = r.try_parse(|r| {
+                    r.expect("[")?;
+                    r.skip();
+                    if !r.rest.starts_with('[') {
+                        return Err(r.error("expected two planar axis points"));
+                    }
+                    let first = r.coord()?;
+                    r.expect(",")?;
+                    r.skip();
+                    if !r.rest.starts_with('[') {
+                        return Err(r.error("expected two planar axis points"));
+                    }
+                    let second = r.coord()?;
+                    r.expect("]")?;
+                    r.skip();
+                    if r.rest.starts_with('[') {
+                        return Err(r.error("expected two unindexed planar axis points"));
+                    }
+                    Ok([first, second])
+                }) {
+                    Axis::Line(line)
                 } else {
                     Axis::Vector(r.coord()?)
                 })
@@ -3446,16 +3512,71 @@ fn point_list_declaration(statement: &Statement, requested_points: &[&str]) -> b
     matches!(statement, Statement::Let(name, value) if requested_points.contains(&name.as_str()) && point_list_value(value))
 }
 
-type Declarations = (Vec<Import>, Vec<Binding>, Vec<ScalarGuard>);
-pub(crate) fn declarations_of(source: &str, requested_points: &[&str]) -> Result<Declarations> {
+fn scalar_export_expression(value: &Expr) -> bool {
+    match &value.kind {
+        ExprKind::Select(values, _) => !values.iter().all(|value| {
+            matches!(
+                value.kind,
+                ExprKind::Pair(_) | ExprKind::Triple(_) | ExprKind::List(_)
+            )
+        }),
+        ExprKind::Number(_)
+        | ExprKind::Quantity(..)
+        | ExprKind::Reference(_)
+        | ExprKind::Negate(_)
+        | ExprKind::Binary(..)
+        | ExprKind::RateOrDivision { .. }
+        | ExprKind::Call(..)
+        | ExprKind::PointComponent(..)
+        | ExprKind::Index(..)
+        | ExprKind::IndexComponent(..)
+        | ExprKind::IndexedCoordinate(..)
+        | ExprKind::TripleComponent(..) => true,
+        _ => false,
+    }
+}
+
+pub(crate) struct Declarations {
+    pub imports: Vec<Import>,
+    pub bindings: Vec<Binding>,
+    pub guards: Vec<ScalarGuard>,
+    pub scalar_members: Vec<(String, String, usize)>,
+    pub ordered_scalar: bool,
+}
+
+fn declaration_members(
+    references: Vec<(String, String, usize)>,
+    bindings: &[Binding],
+    guards: &[ScalarGuard],
+    imports: &[Import],
+) -> Vec<(String, String, usize)> {
+    references.into_iter().filter(|(_, _, byte)| {
+        bindings.iter().any(|b| b.value.span.contains(byte) || matches!(&b.kind, BindingKind::Parameter { range: Some(range), .. } if range.iter().any(|e| e.span.contains(byte))))
+            || guards.iter().any(|g| g.limit.span.contains(byte))
+            || imports.iter().any(|i| i.arguments.iter().any(|(_, e)| e.span.contains(byte)))
+    }).collect()
+}
+
+pub(crate) fn declarations_of(
+    source: &str,
+    requested_points: &[&str],
+    requested_scalars: &[&str],
+) -> Result<Declarations> {
     let (h, mut r) = header(source)?;
     let opening = r.rest;
+    let header_members = r.qualified_scalar_members.clone();
     if r.take("}") {
         r.skip();
         if !r.rest.is_empty() {
             return Err(r.error("unexpected trailing input"));
         }
-        return Ok((h.imports, h.bindings, h.scalar_guards));
+        return Ok(Declarations {
+            scalar_members: header_members,
+            imports: h.imports,
+            bindings: h.bindings,
+            guards: h.scalar_guards,
+            ordered_scalar: false,
+        });
     }
     if !r.take("sketch") {
         r.ident()?;
@@ -3476,10 +3597,17 @@ pub(crate) fn declarations_of(source: &str, requested_points: &[&str]) -> Result
             .any(|b| requested_points.contains(&b.name.as_str()) && point_list_value(&b.value)),
         ..Default::default()
     };
-    let parsed = match parse_tracking_declarations(source, &mut progress, true, requested_points) {
+    let parsed = match parse_tracking_declarations(
+        source,
+        &mut progress,
+        true,
+        requested_points,
+        requested_scalars,
+    ) {
         Ok(part) => Some((part, None)),
         Err(error)
             if progress.declaration_error
+                || (progress.requested_scalar_seen && !progress.strict_body)
                 || (progress.strict_body && !error.is_unsupported_body()) =>
         {
             return Err(error);
@@ -3498,13 +3626,73 @@ pub(crate) fn declarations_of(source: &str, requested_points: &[&str]) -> Result
                 .history
                 .iter()
                 .any(|s| matches!(s, Statement::Parameter(_)));
-        if !ordered {
+        // Late scalar exports require the complete provider syntax to parse.
+        // Only evaluation is bounded by the last requested declaration.
+        let mut last_requested = None;
+        for (index, statement) in part.history.iter().enumerate() {
+            let Statement::Let(name, value) = statement else {
+                continue;
+            };
+            if !requested_scalars.contains(&name.as_str()) || !scalar_export_expression(value) {
+                continue;
+            }
+            let mut declarations = part
+                .bindings
+                .iter()
+                .filter(|b| b.name == *name)
+                .map(|b| b.value.span.start)
+                .chain(
+                    part.imports
+                        .iter()
+                        .zip(&part.import_spans)
+                        .filter(|(i, _)| i.alias == *name)
+                        .map(|(_, span)| *span),
+                )
+                .chain(part.history.iter().zip(&part.history_spans).filter_map(
+                    |(statement, span)| {
+                        let declaration = match statement {
+                            Statement::Let(id, _)
+                            | Statement::LetEdges(id, _)
+                            | Statement::Tool(id, ..) => id,
+                            Statement::Parameter(binding) => &binding.name,
+                            _ => return None,
+                        };
+                        (declaration == name).then_some(*span)
+                    },
+                ));
+            declarations.next();
+            if let Some(byte) = declarations.next() {
+                return Err(Error::model(format!("duplicate binding {name}")).with_byte(byte));
+            }
+            last_requested = Some(index + 1);
+        }
+        let ordered_scalar = last_requested.is_some() && !ordered;
+        if !ordered && !ordered_scalar {
             let mut bindings = h.bindings;
             legacy_point_bindings(opening, &mut bindings);
-            return Ok((h.imports, bindings, h.scalar_guards));
+            return Ok(Declarations {
+                scalar_members: header_members,
+                imports: h.imports,
+                bindings,
+                guards: h.scalar_guards,
+                ordered_scalar: false,
+            });
         }
         let mut items = part.bindings;
-        for statement in part.history {
+        let count = if ordered {
+            part.history.len()
+        } else {
+            last_requested.unwrap_or(part.history.len())
+        };
+        for (index, statement) in part.history.into_iter().enumerate() {
+            // Literal point pairs also belong to the legacy sibling export
+            // repertoire. Retain them from the fully parsed tail without
+            // evaluating any intervening scalar or geometry declarations.
+            if index >= count
+                && !matches!(&statement, Statement::Let(_, value) if literal_point_pair(value))
+            {
+                continue;
+            }
             match statement {
                 Statement::Parameter(b) => items.push(*b),
                 Statement::Mass(value) => items.push(Binding {
@@ -3523,11 +3711,39 @@ pub(crate) fn declarations_of(source: &str, requested_points: &[&str]) -> Result
         if let Some(end) = remaining {
             legacy_point_bindings(&source[end..], &mut items);
         }
-        return Ok((part.imports, items, part.scalar_guards));
+        let scalar_members = declaration_members(
+            part.qualified_scalar_members,
+            &items,
+            &part.scalar_guards,
+            &part.imports,
+        );
+        return Ok(Declarations {
+            imports: part.imports,
+            bindings: items,
+            guards: part.scalar_guards,
+            scalar_members,
+            ordered_scalar,
+        });
     }
     let mut bindings = h.bindings;
     legacy_point_bindings(opening, &mut bindings);
-    Ok((h.imports, bindings, h.scalar_guards))
+    Ok(Declarations {
+        scalar_members: header_members,
+        imports: h.imports,
+        bindings,
+        guards: h.scalar_guards,
+        ordered_scalar: false,
+    })
+}
+
+fn literal_point_pair(value: &Expr) -> bool {
+    let ExprKind::Pair(pair) = &value.kind else {
+        return false;
+    };
+    pair.iter().all(|v| {
+        matches!(v.kind, ExprKind::Number(_))
+            || matches!(&v.kind, ExprKind::Negate(x) if matches!(x.kind, ExprKind::Number(_)))
+    })
 }
 
 // Preserve the established declaration-only fallback for literal point pairs,
@@ -3540,14 +3756,10 @@ fn legacy_point_bindings(source: &str, bindings: &mut Vec<Binding>) {
             && q.take("=")
             && q.rest.trim_start().starts_with('[')
             && let Ok(value) = q.expr()
-            && let ExprKind::Pair(pair) = &value.kind
+            && literal_point_pair(&value)
         {
-            let number = |v: &Expr| {
-                matches!(v.kind, ExprKind::Number(_))
-                    || matches!(&v.kind,ExprKind::Negate(x) if matches!(x.kind,ExprKind::Number(_)))
-            };
             q.skip();
-            if q.rest.is_empty() && pair.iter().all(number) {
+            if q.rest.is_empty() {
                 bindings.push(Binding {
                     name: key.to_owned(),
                     kind: BindingKind::Let,
