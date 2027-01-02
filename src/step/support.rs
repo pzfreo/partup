@@ -629,6 +629,7 @@ pub(crate) fn resolve_pmi_cylinder(
         _ => None,
     };
     let allow_any_body_feature = near.is_some() && feature == current_body;
+    let exact_side_role = role == Some("side");
     let owner_for_face = |fid: springrep::topo::FaceId| -> Option<String> {
         let face = solid.face(fid);
         if allow_any_body_feature {
@@ -759,9 +760,16 @@ pub(crate) fn resolve_pmi_cylinder(
             ))
         };
         if let Some((hit_id, dist)) = measure::face_at(solid, p)
-            && dist <= 1e-3
+            && dist <= springrep::tol::LINEAR
         {
-            if let Some(g) = groups.iter().find(|g| g.faces.contains(&hit_id)) {
+            if let Some(g) = groups.iter().find(|g| g.faces.contains(&hit_id))
+                && (!exact_side_role
+                    || solid
+                        .face(hit_id)
+                        .names
+                        .iter()
+                        .any(|n| n.feature == g.owner && n.face == "side"))
+            {
                 return Ok(to_resolved(g));
             }
             let hit_face = solid.face(hit_id);
@@ -790,6 +798,11 @@ pub(crate) fn resolve_pmi_cylinder(
                     ))));
                 }
             }
+        }
+        if exact_side_role {
+            return Err(attach(Error::model(format!(
+                "{feature}.side.near({point:?}) requires an exact witness on the named side"
+            ))));
         }
         if groups.is_empty() {
             return Err(attach(Error::model(format!(
@@ -919,7 +932,7 @@ pub(crate) fn surviving_cylinder_faces(
                 return false;
             };
             let face_internal = !select::cylinder_outward_sense(solid, id, c.frame.origin, axis);
-            face_internal == internal && (2. * c.radius - diameter).abs() <= 1e-4
+            face_internal == internal && (c.radius - diameter / 2.).abs() <= springrep::tol::LINEAR
         })
         .collect()
 }

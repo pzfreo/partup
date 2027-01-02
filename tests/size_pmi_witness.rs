@@ -317,3 +317,116 @@ fn disconnected_coaxial_fragments_are_independent_near_targets() {
         assert!(e.message().contains("duplicate size"), "{e}");
     }
 }
+
+#[test]
+fn near_role_and_exactness_matrix_preserves_historical_faces() {
+    for version in [2, 3] {
+        for plane in ["xy", "xz"] {
+            for role in ["", ".side", ".sides", ".wall", ".walls"] {
+                for (inner, radius) in [(true, 4.), (false, 6.)] {
+                    for exact in [false, true] {
+                        for specification in [
+                            if inner { "fit:\"H7\"" } else { "fit:\"h7\"" },
+                            "plus:0.02,minus:0.03",
+                        ] {
+                            let r = radius + if exact { 0. } else { 0.1 };
+                            let point = if plane == "xy" {
+                                format!("[{r},0,3]")
+                            } else {
+                                format!("[{r},-3,0]")
+                            };
+                            let source = format!(
+                                r#"partdown {version} part "Annular size role" {{
+                                sketch s on {plane} {{ p=circle(d:12)-circle(d:8) }}
+                                shell=extrude(s,7)
+                                tolerance probe=size(shell{role}.near({point}),{specification})
+                            }}"#
+                            );
+                            let result = evaluate(&parse(&source).unwrap(), &Default::default());
+                            let allowed = match role {
+                                "" => true,
+                                ".sides" => !inner || exact,
+                                ".wall" | ".walls" => inner,
+                                ".side" => false,
+                                _ => unreachable!(),
+                            };
+                            assert_eq!(result.is_ok(), allowed, "{source}: {result:?}");
+                            match result {
+                                Ok(model) => {
+                                    let (diameter, internal) =
+                                        if let Some(fit) = model.pmi.fits.first() {
+                                            (fit.diameter, fit.internal)
+                                        } else {
+                                            let dev = &model.pmi.size_deviations[0];
+                                            (dev.diameter, dev.internal)
+                                        };
+                                    assert_eq!((diameter, internal), (radius * 2., inner));
+                                    #[cfg(feature = "ap242")]
+                                    {
+                                        use haecceity::{
+                                            geom::Surface, p21::Document, pmi::*, step,
+                                        };
+                                        let text = partup::export_ap242(&model).unwrap();
+                                        let defs =
+                                            step::read_part_definitions(text.as_bytes()).unwrap();
+                                        let part =
+                                            step::read_part(text.as_bytes(), &defs[0]).unwrap();
+                                        let doc = Document::parse(text.into_bytes()).unwrap();
+                                        let report = read(&doc, &defs).unwrap();
+                                        assert!(report.findings.is_empty());
+                                        let pmi = &report.parts[0];
+                                        let DimensionKind::Size { feature, .. } =
+                                            pmi.dimensions[0].kind
+                                        else {
+                                            panic!()
+                                        };
+                                        let Feature::Items(anchors) = &pmi.features[feature.0]
+                                        else {
+                                            panic!()
+                                        };
+                                        assert_eq!(anchors.len(), 1);
+                                        let Anchor::Face(i) = anchors[0] else {
+                                            panic!()
+                                        };
+                                        let face = &part.faces[i.0];
+                                        let Surface::Cylinder { radius: got, .. } = &face.surface
+                                        else {
+                                            panic!()
+                                        };
+                                        assert_eq!((*got, face.reversed), (radius, inner));
+                                    }
+                                }
+                                Err(e) => assert!(e.byte_offset().is_some()),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let shaft = |r| {
+            format!(
+                r#"partdown {version} part "Simple shaft" {{
+            sketch s on xy {{ p=circle(d:12) }} shaft=extrude(s,7)
+            tolerance probe=size(shaft.side.near([{r},0,3]),plus:0.02,minus:0.03)
+        }}"#
+            )
+        };
+        assert!(evaluate(&parse(&shaft(6.)).unwrap(), &Default::default()).is_ok());
+        let e = evaluate(&parse(&shaft(6.1)).unwrap(), &Default::default()).unwrap_err();
+        assert!(e.byte_offset().is_some());
+        let thin = |r| {
+            format!(
+                r#"partdown {version} part "Thin annulus" {{
+            sketch s on xy {{ p=circle(d:8.002)-circle(d:8) }} shell=extrude(s,7)
+            tolerance probe=size(shell.near([{r},0,3]),plus:0.02,minus:0.03)
+        }}"#
+            )
+        };
+        for radius in [4., 4.001] {
+            assert!(evaluate(&parse(&thin(radius)).unwrap(), &Default::default()).is_ok());
+        }
+        let e = evaluate(&parse(&thin(4.0005)).unwrap(), &Default::default()).unwrap_err();
+        assert!(e.message().contains("ambiguous"), "{e}");
+        assert!(e.byte_offset().is_some());
+    }
+}

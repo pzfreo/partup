@@ -340,3 +340,64 @@ fn stepped_bore_size_and_position_anchor_independent_faces() {
         }
     }
 }
+
+#[test]
+fn close_step_cylinders_retain_distinct_nominal_target_identity() {
+    for version in [2, 3] {
+        for shoulder_d in [7.00008, 7.00012] {
+            for named_pilot in [false, true] {
+                let r = shoulder_d / 2.;
+                let pilot = if named_pilot {
+                    "tolerance bore=size(drill.walls,plus:0.04,minus:0.02)"
+                } else {
+                    ""
+                };
+                let source = format!(
+                    r#"partdown {version} part "Close stepped bore" {{
+                    sketch p on xy {{ r=rect(25,19) }} stock=extrude(p,9)
+                    drill=hole(stock.top,at:[0,0],d:7,counterbore_d:{shoulder_d},counterbore_depth:3)
+                    datum A=face(stock.bottom)
+                    tolerance seat=size(drill.walls.near([{r},0,8]),fit:"H7")
+                    {pilot}
+                    tolerance coax=position(drill.walls,within:0.05,from:[A])
+                }}"#
+                );
+                let model = evaluate(&parse(&source).unwrap(), &Default::default()).unwrap();
+                let text = partup::export_ap242(&model).unwrap();
+                let defs = step::read_part_definitions(text.as_bytes()).unwrap();
+                let part = step::read_part(text.as_bytes(), &defs[0]).unwrap();
+                let doc = Document::parse(text.into_bytes()).unwrap();
+                let report = read(&doc, &defs).unwrap();
+                assert!(report.findings.is_empty(), "{:?}", report.findings);
+                let pmi = &report.parts[0];
+                let pos = pmi
+                    .tolerances
+                    .iter()
+                    .find(|t| t.kind == ToleranceKind::Position)
+                    .unwrap();
+                let ToleranceTarget::Feature(pos_id) = pos.target else {
+                    panic!()
+                };
+                let radius_for = |id| {
+                    let ids = anchors(pmi, id);
+                    assert_eq!(ids.len(), 1);
+                    let f = &part.faces[ids[0]];
+                    let Surface::Cylinder { radius, .. } = &f.surface else {
+                        panic!()
+                    };
+                    assert!(f.reversed);
+                    *radius
+                };
+                assert!((radius_for(pos_id) - 3.5).abs() < 1e-9);
+                for (i, d) in pmi.dimensions.iter().enumerate() {
+                    let DimensionKind::Size { feature, .. } = d.kind else {
+                        panic!()
+                    };
+                    let expected = if i == 0 { r } else { 3.5 };
+                    assert!((radius_for(feature) - expected).abs() < 1e-9);
+                    assert_eq!(feature == pos_id, i != 0);
+                }
+            }
+        }
+    }
+}
