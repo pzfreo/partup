@@ -121,7 +121,13 @@ pub enum SculptItem {
     Cut(Vec<SlabTool>, Expr),
     SharpCut(Box<SculptItem>, Option<Expr>),
     Shape(Box<Brush>),
-    Group(Vec<SculptItem>, bool, Option<Expr>, Option<Box<[Expr; 3]>>),
+    Group(
+        Vec<SculptItem>,
+        bool,
+        Option<Expr>,
+        Option<Box<[Expr; 3]>>,
+        Option<Box<[Expr; 3]>>,
+    ),
     Call(String, Vec<Expr>),
 }
 #[derive(Debug, PartialEq)]

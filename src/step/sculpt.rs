@@ -506,14 +506,40 @@ fn world_point(mut p: P, turn: P) -> P {
     }
     p
 }
+// Groups support a single right-handed local rotation. Exact cardinal
+// angles retain the precise coordinate swaps of an explicitly placed brush.
+fn group_point(mut p: P, turn: P, inverse: bool) -> P {
+    let Some((axis, &angle)) = turn.iter().enumerate().find(|(_, a)| **a != 0.) else {
+        return p;
+    };
+    let a = if inverse { -angle } else { angle };
+    let cardinal = a.rem_euclid(std::f64::consts::TAU);
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let (s, c) = if cardinal == 0. {
+        (0., 1.)
+    } else if cardinal == quarter {
+        (1., 0.)
+    } else if cardinal == std::f64::consts::PI {
+        (0., -1.)
+    } else if cardinal == 3. * quarter {
+        (-1., 0.)
+    } else {
+        a.sin_cos()
+    };
+    let (i, j) = ((axis + 1) % 3, (axis + 2) % 3);
+    (p[i], p[j]) = (p[i] * c - p[j] * s, p[j] * c + p[i] * s);
+    p
+}
+
 fn single(node: &Prepared, mut p: P) -> f64 {
     let b = node.source;
     if !node.children.is_empty() {
         for (x, t) in p.iter_mut().zip(b.origin) {
             *x -= t;
         }
+        let local = group_point(p, b.turn, true);
         return node.children.iter().fold(f64::INFINITY, |d, c| {
-            union_distance(d, brush(c, p), c.source.blend)
+            union_distance(d, brush(c, local), c.source.blend)
         });
     }
     if let Some(s) = &node.slab {
@@ -587,6 +613,22 @@ fn bounds(node: &Prepared) -> (P, P) {
         for k in 0..3 {
             low[k] = low[k].min(a[k] - b.blend);
             high[k] = high[k].max(c[k] + b.blend);
+        }
+    }
+    if !node.children.is_empty() && b.turn != [0.; 3] {
+        let (lo, hi) = (low, high);
+        low = [f64::INFINITY; 3];
+        high = [f64::NEG_INFINITY; 3];
+        for &x in &[lo[0], hi[0]] {
+            for &y in &[lo[1], hi[1]] {
+                for &z in &[lo[2], hi[2]] {
+                    let p = group_point([x, y, z], b.turn, false);
+                    for k in 0..3 {
+                        low[k] = low[k].min(p[k]);
+                        high[k] = high[k].max(p[k]);
+                    }
+                }
+            }
         }
     }
     for k in 0..3 {
@@ -1274,6 +1316,53 @@ impl Grid {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn group_rotation_preserves_the_child_distance_field() {
+        use super::*;
+        let ball = |center, radius| crate::ir::Brush {
+            origin: [0.; 3],
+            slab: None,
+            pair: false,
+            children: vec![],
+            stations: vec![(center, [radius; 3])],
+            turn: [0.; 3],
+            by: None,
+            blend: 0.,
+        };
+        let angle = std::f64::consts::PI / 6.;
+        let (s, c) = angle.sin_cos();
+        let placed = |[x, y, z]: P| [6. + x * c + z * s, 5. + y, 3. + z * c - x * s];
+        let group = crate::ir::Brush {
+            origin: [6., 5., 3.],
+            slab: None,
+            pair: false,
+            children: vec![ball([-3., 1., 0.], 0.65), ball([2., -1., 1.], 0.9)],
+            stations: vec![],
+            turn: [0., angle, 0.],
+            by: None,
+            blend: 0.,
+        };
+        let a = ball(placed([-3., 1., 0.]), 0.65);
+        let b = ball(placed([2., -1., 1.]), 0.9);
+        let (group, a, b) = (
+            Prepared::new(&group, 0.04).unwrap(),
+            Prepared::new(&a, 0.04).unwrap(),
+            Prepared::new(&b, 0.04).unwrap(),
+        );
+        for x in 1..11 {
+            for y in 1..10 {
+                for z in 0..8 {
+                    let p = [
+                        f64::from(x) * 0.89,
+                        f64::from(y) * 0.97,
+                        f64::from(z) * 0.73,
+                    ];
+                    assert!((brush(&group, p) - brush(&a, p).min(brush(&b, p))).abs() < 1e-12);
+                }
+            }
+        }
+    }
+
     use super::*;
 
     fn box_facets(lo: P, hi: P) -> Vec<[P; 3]> {
