@@ -637,6 +637,7 @@ pub(super) fn eval(e: &Expr, env: &Env) -> Result<Value> {
         | ExprKind::Function(..)
         | ExprKind::WorldPoints(_)
         | ExprKind::PlotGrid(..)
+        | ExprKind::SewPlotRows(..)
         | ExprKind::Grid(_)
         | ExprKind::Pattern(_)
         | ExprKind::Points(_)

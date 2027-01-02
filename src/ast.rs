@@ -627,6 +627,7 @@ pub enum ExprKind {
     WorldPoints(Vec<[Expr; 3]>),
     Grid(Vec<Vec<[Expr; 3]>>),
     PlotGrid(Box<[(String, [Expr; 3]); 2]>, Box<[Expr; 3]>),
+    SewPlotRows(Box<(String, [Expr; 3])>, Vec<[Expr; 3]>),
     Pattern(Box<Transform>),
     Formula(Vec<String>, Box<Profile>),
     Points(Vec<Coord>),

@@ -358,6 +358,12 @@ fn validate(t: Tensor<'_>) -> StepResult<()> {
 }
 
 pub(super) fn build(raw: &[Vec<[f64; 3]>], periodic_plot: bool, name: &str) -> StepResult<Brep> {
+    if raw
+        .first()
+        .is_some_and(|row| row.len() == 10 && row[0] == row[1])
+    {
+        return build_sharp(raw, name);
+    }
     let Grid { rows, axis, origin } = closed_rows(raw, periodic_plot)?;
     let up = parameters(&rows, true)?;
     let vp = parameters(&rows, false)?;
@@ -423,4 +429,195 @@ pub(super) fn build(raw: &[Vec<[f64; 3]>], periodic_plot: bool, name: &str) -> S
     let start = Piece::planar(vec![vec![reverse_span(start)]], FaceName::START)?;
     let end = Piece::planar(vec![vec![reverse_span(end)]], FaceName::END)?;
     sew_valid_solid(&[side, start, end], name, "invalid closed sewn grid")
+}
+
+// A sharp four-corner section is marked by exact adjacent duplicates and
+// the original doubled seam. Each vertical radial rectangle is independently
+// checked before constructing the four distinct longitudinal rails.
+fn sharp_rows(raw: &[Vec<[f64; 3]>]) -> StepResult<Vec<Vec<Vec3>>> {
+    use springrep::tol::LINEAR;
+    if !(4..=256).contains(&raw.len()) {
+        return Err("sharp sew requires at least four bounded sections".into());
+    }
+    raw.iter()
+        .map(|row| {
+            if row.len() != 10
+                || row.iter().flatten().any(|x| !x.is_finite())
+                || row[0] != row[8]
+                || row.as_chunks::<2>().0.iter().any(|pair| pair[0] != pair[1])
+            {
+                return Err(
+                    "sharp sew requires four doubled corners and an exact doubled seam".into(),
+                );
+            }
+            let p: Vec<_> = row
+                .iter()
+                .step_by(2)
+                .take(4)
+                .map(|&p| Vec3::from_array(p))
+                .collect();
+            let [a, b, c, d] = p.as_slice() else {
+                unreachable!()
+            };
+            let inner = Vec3::new(a.x, a.y, 0.);
+            let outer = Vec3::new(b.x, b.y, 0.);
+            if a.x != d.x
+                || a.y != d.y
+                || b.x != c.x
+                || b.y != c.y
+                || a.z != b.z
+                || c.z != d.z
+                || c.z - a.z <= LINEAR
+                || inner.norm() <= LINEAR
+                || outer.norm() - inner.norm() <= LINEAR
+                || inner.dot(outer) <= 0.
+                || inner.cross(outer).z.abs() > 64. * f64::EPSILON * inner.norm() * outer.norm()
+            {
+                return Err(
+                    "sharp sew requires ordered positive vertical radial rectangles".into(),
+                );
+            }
+            Ok(p)
+        })
+        .collect()
+}
+
+// Product of cubic position and quadratic derivative in the Bernstein
+// basis. Its degree-five coefficients bound the determinant throughout
+// the whole span, including the points between source stations.
+fn radial_cross(p: &[Vec3; 4], q: &[Vec3; 4]) -> [f64; 6] {
+    let mut out = [0.; 6];
+    for i in 0..4 {
+        for j in 0..3 {
+            out[i + j] += BINOMIAL[3][i] * BINOMIAL[2][j] / BINOMIAL[5][i + j]
+                * p[i].cross((q[j + 1] - q[j]) * 3.).z;
+        }
+    }
+    out
+}
+
+fn certify_sharp(columns: &[Vec<Vec3>], up: &[f64], uk: &[f64]) -> StepResult<()> {
+    let xy = |p: Vec3| Vec3::new(p.x, p.y, 0.);
+    let first = xy(columns[0][0]);
+    let next = xy(columns[0][1]);
+    let sign = first.cross(next).z.signum();
+    if sign == 0. {
+        return Err("sharp sew angular direction is unresolved".into());
+    }
+    let mut angle = 0.;
+    let mut lo = 0_f64;
+    let mut hi = 0_f64;
+    for interval in up.windows(2) {
+        let weights = bezier_basis(uk, interval[0], interval[1]);
+        let patch: Vec<[Vec3; 4]> = columns
+            .iter()
+            .map(|c| {
+                std::array::from_fn(|i| {
+                    weights[i]
+                        .iter()
+                        .zip(c)
+                        .fold(Vec3::ZERO, |p, (w, q)| p + *q * *w)
+                })
+            })
+            .collect();
+        let inner = patch[0].map(xy);
+        let outer = patch[1].map(xy);
+        let width = std::array::from_fn(|i| outer[i] - inner[i]);
+        let scale = inner
+            .iter()
+            .chain(&outer)
+            .map(|p| p.norm())
+            .fold(0., f64::max);
+        let margin = scale * scale * 1024. * f64::EPSILON;
+        let aa = radial_cross(&inner, &inner);
+        let bb = radial_cross(&outer, &outer);
+        let ab = radial_cross(&inner, &outer);
+        let ba = radial_cross(&outer, &inner);
+        let ca = radial_cross(&width, &inner);
+        let cb = radial_cross(&width, &outer);
+        // F=(1-w)inner+w outer. F×F_u has degree two in w;
+        // width×F_u has degree one. Positive coefficients prove
+        // angular increase and radial order at fixed angle.
+        if (0..6).any(|i| {
+            [aa[i], bb[i], (ab[i] + ba[i]) * 0.5, ca[i], cb[i]]
+                .iter()
+                .any(|v| sign * v <= margin || !v.is_finite())
+        }) || (0..4).any(|i| {
+            patch[2][i].z - patch[1][i].z <= springrep::tol::LINEAR
+                || patch[0][i].z != patch[1][i].z
+                || patch[2][i].z != patch[3][i].z
+        }) {
+            return Err("sharp sew continuous height or angular separation is unresolved".into());
+        }
+        let reference = inner[0].unit().ok_or("sharp sew radial origin")?;
+        for p in inner.iter().chain(&outer) {
+            if p.dot(reference) <= scale * 64. * f64::EPSILON {
+                return Err("sharp sew angular span is unresolved".into());
+            }
+            let theta = angle + sign * reference.cross(*p).z.atan2(reference.dot(*p));
+            lo = lo.min(theta);
+            hi = hi.max(theta);
+        }
+        angle += sign * reference.cross(inner[3]).z.atan2(reference.dot(inner[3]));
+    }
+    if hi - lo >= std::f64::consts::TAU - 1024. * f64::EPSILON {
+        return Err("sharp sew angular coverage reaches a full turn".into());
+    }
+    Ok(())
+}
+
+fn build_sharp(raw: &[Vec<[f64; 3]>], name: &str) -> StepResult<Brep> {
+    let rows = sharp_rows(raw)?;
+    let up = parameters(&rows, true)?;
+    let uk = knots(&up);
+    let lu = interpolation(&up, &uk, false)?;
+    let columns: Vec<_> = (0..4)
+        .map(|j| solve(&lu, rows.iter().map(|r| r[j])))
+        .collect();
+    certify_sharp(&columns, &up, &uk)?;
+    let count = up.len() + 2;
+    let mut pieces = Vec::new();
+    let mut start = Vec::new();
+    let mut end = Vec::new();
+    for j in 0..4 {
+        let a = &columns[j];
+        let b = &columns[(j + 1) % 4];
+        let net: Vec<_> = (0..count)
+            .flat_map(|i| {
+                [
+                    a[i],
+                    a[i] + (b[i] - a[i]) / 3.,
+                    b[i] + (a[i] - b[i]) / 3.,
+                    b[i],
+                ]
+            })
+            .collect();
+        let surface = NurbsSurface::new(
+            (3, 3),
+            (uk.clone(), vec![0., 0., 0., 0., 1., 1., 1., 1.]),
+            (count, 4),
+            net,
+            None,
+        )?;
+        for (i, &u) in up.iter().enumerate() {
+            for (v, k) in [(0., j), (1., (j + 1) % 4)] {
+                if (surface.eval(u, v) - rows[i][k]).norm()
+                    > springrep::tol::LINEAR.min(rows[i][k].norm() * 1e-10)
+                {
+                    return Err("sharp sew interpolation does not reproduce source corners".into());
+                }
+            }
+        }
+        let side = Piece::whole(surface, FaceName::SIDE)?;
+        let [_, last, _, first] = side.loops()[0].as_slice() else {
+            return Err("sharp sew patch boundary is degenerate".into());
+        };
+        start.push(reverse_span(first));
+        end.push(reverse_span(last));
+        pieces.push(side);
+    }
+    end.reverse();
+    pieces.push(Piece::planar(vec![start], FaceName::START)?);
+    pieces.push(Piece::planar(vec![end], FaceName::END)?);
+    sew_valid_solid(&pieces, name, "invalid sharp sewn grid")
 }

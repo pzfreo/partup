@@ -1495,7 +1495,35 @@ fn parse_tracking_declarations(
                     }
                     "sew" => {
                         r.expect("[")?;
-                        let grid = r.ident()?.to_owned();
+                        let mark = r.snapshot();
+                        let grid = if r.take("plot") && r.take("(") {
+                            r.restore(mark);
+                            let start = r.offset();
+                            r.expect("plot")?;
+                            let axis = r.plot_range()?;
+                            r.expect("[")?;
+                            let mut row = vec![*r.triple()?];
+                            while r.take(",") {
+                                if row.len() >= 256 {
+                                    return Err(r.error("sew section point limit"));
+                                }
+                                row.push(*r.triple()?);
+                            }
+                            r.expect("]")?;
+                            r.expect(")")?;
+                            let key = format!("sew:{name}");
+                            history.push(Statement::Let(
+                                key.clone(),
+                                Expr {
+                                    span: start..r.offset(),
+                                    kind: ExprKind::SewPlotRows(Box::new(axis), row),
+                                },
+                            ));
+                            key
+                        } else {
+                            r.restore(mark);
+                            r.ident()?.to_owned()
+                        };
                         r.expect("]")?;
                         r.expect(")")?;
                         history.push(Statement::SewGrid {
