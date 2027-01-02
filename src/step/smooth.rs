@@ -209,8 +209,8 @@ pub(super) fn interpolate_natural_cubic(pts: &[Vec3]) -> StepResult<BSpline> {
 /// Chord-length C² cubic with a unit directed start tangent and zero end
 /// second derivative. The rectangular swept section supplies the tangent.
 pub(super) fn interpolate_clamped_start_cubic(pts: &[Vec3], start: Vec3) -> StepResult<BSpline> {
-    if pts.len() < 3 {
-        return Err("clamped spline requires three stations".into());
+    if pts.len() < 2 {
+        return Err("clamped spline requires two stations".into());
     }
     let n = pts.len() - 1;
     let mut h = Vec::with_capacity(n);
@@ -229,7 +229,9 @@ pub(super) fn interpolate_clamped_start_cubic(pts: &[Vec3], start: Vec3) -> Step
     let mut upper = vec![0.; n];
     let mut rhs = vec![Vec3::ZERO; n];
     diag[0] = h[0] / 3.;
-    upper[0] = h[0] / 6.;
+    if n > 1 {
+        upper[0] = h[0] / 6.;
+    }
     rhs[0] = (pts[1] - pts[0]) / h[0] - start;
     for i in 1..n {
         lower[i] = h[i - 1] / 6.;
