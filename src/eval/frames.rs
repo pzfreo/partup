@@ -106,25 +106,10 @@ fn spin_frames(seed: &Placement, count: &Expr, axis: usize, env: &Env) -> Result
         })
         .collect())
 }
-/// The counterbore pattern uses a single actual common floor plane. Validate
-/// every complete annular floor against its originally drilled center, radii
-/// and outward normal before emitting the existing ordered set of axes.
-fn counterbore_frames(
-    p: &crate::ir::DrillPattern,
-    index: Option<usize>,
-    solid: &springrep::topo::Brep,
-) -> Result<Vec<Frame>> {
-    use springrep::{
-        geom::{Curve, Surface},
-        math::Vec3,
-        tol::LINEAR,
-    };
-    let [diameter, depth] = p
-        .counterbore
-        .ok_or_else(|| Error::model("axis requires a counterbore floor"))?;
-    if index.is_some_and(|i| i >= p.centers.len()) {
-        return Err(Error::model("counterbore floor index out of range"));
-    }
+/// Translate the existing drilling basis along its inward direction,
+/// preserving its historical centers and face-local tangent basis.
+fn translated_drill_frames(p: &crate::ir::DrillPattern, depth: f64) -> Vec<Frame> {
+    use springrep::math::Vec3;
     let v = |[x, y, z]: [f64; 3]| Vec3::new(x, y, z);
     let a = |v: Vec3| [v.x, v.y, v.z];
     let (origin, x, z) = if let Some(frame) = &p.placement {
@@ -150,7 +135,37 @@ fn counterbore_frames(
     } else {
         x
     };
-    let floor = |center: Vec3| {
+    p.centers
+        .iter()
+        .map(|[dx, dy]| Frame {
+            origin: a(origin + x * *dx + y * *dy - z * depth),
+            x: a(seat_x),
+            z: a(z),
+        })
+        .collect()
+}
+
+/// The counterbore pattern uses a single actual common floor plane. Validate
+/// every complete annular floor against its originally drilled center, radii
+/// and outward normal before emitting the existing ordered set of axes.
+fn counterbore_frames(
+    p: &crate::ir::DrillPattern,
+    index: Option<usize>,
+    solid: &springrep::topo::Brep,
+) -> Result<Vec<Frame>> {
+    use springrep::{
+        geom::{Curve, Surface},
+        math::Vec3,
+        tol::LINEAR,
+    };
+    let [diameter, depth] = p
+        .counterbore
+        .ok_or_else(|| Error::model("axis requires a counterbore floor"))?;
+    if index.is_some_and(|i| i >= p.centers.len()) {
+        return Err(Error::model("counterbore floor index out of range"));
+    }
+    let v = |[x, y, z]: [f64; 3]| Vec3::new(x, y, z);
+    let floor = |center: Vec3, z: Vec3| {
         let mut matching = solid.face_ids().filter(|&id| {
             let face = solid.face(id);
             let Surface::Plane(plane) = &face.surface else {
@@ -191,22 +206,94 @@ fn counterbore_frames(
         });
         matching.next().is_some() && matching.next().is_none()
     };
-    p.centers
-        .iter()
-        .map(|[dx, dy]| {
-            let center = origin + x * *dx + y * *dy - z * depth;
-            if !floor(center) {
-                return Err(Error::model(
-                    "axis requires a surviving unique complete counterbore floor",
-                ));
+    let frames = translated_drill_frames(p, depth);
+    for frame in &frames {
+        if !floor(v(frame.origin), v(frame.z)) {
+            return Err(Error::model(
+                "axis requires a surviving unique complete counterbore floor",
+            ));
+        }
+    }
+    Ok(frames)
+}
+
+/// The near witness selects the historical entry support, never a single
+/// center and never a fresh pick on the final geometry (it can be in a bore).
+fn near_drill_frames(
+    p: &crate::ir::DrillPattern,
+    witness: [f64; 3],
+    solid: &springrep::topo::Brep,
+) -> Result<Vec<Frame>> {
+    use springrep::{
+        geom::{Curve, Surface},
+        math::Vec3,
+        tol::LINEAR,
+    };
+    let v = |[x, y, z]: [f64; 3]| Vec3::new(x, y, z);
+    if p.placement.is_some()
+        || p.witness
+            .is_none_or(|point| v(point).dist(v(witness)) > LINEAR)
+    {
+        return Err(Error::model(
+            "axis near support must repeat the original planar hole witness",
+        ));
+    }
+    let frames = translated_drill_frames(p, 0.);
+    let radius = p
+        .counterbore
+        .map(|[d, _]| d)
+        .or(p.countersink)
+        .unwrap_or(p.diameter)
+        / 2.;
+    // A complete drilled entry circle must survive on the historical plane.
+    // The edge can consist of seam fragments and may belong to any of the
+    // coplanar support fragments the original hole declaration validated.
+    for frame in &frames {
+        let center = v(frame.origin);
+        let normal = v(frame.z);
+        let mut angle = 0.;
+        for id in solid.edge_ids() {
+            let edge = solid.edge(id);
+            let Some(Curve::Circle(circle)) = &edge.curve else {
+                continue;
+            };
+            if circle.frame.origin.dist(center) > LINEAR
+                || (circle.radius - radius).abs() > LINEAR
+                || circle.frame.z.dot(normal).abs() < 1. - 1e-10
+            {
+                continue;
             }
-            Ok(Frame {
-                origin: a(center),
-                x: a(seat_x),
-                z: a(z),
-            })
-        })
-        .collect()
+            let &[a, b] = solid.edge_uses(id) else {
+                continue;
+            };
+            let on_entry = |id| {
+                let face = solid.face(solid.coedge_face(id));
+                let Surface::Plane(plane) = &face.surface else {
+                    return false;
+                };
+                let n = if face.reversed {
+                    -plane.frame.z
+                } else {
+                    plane.frame.z
+                };
+                n.dist(normal) < 1e-9 && normal.dot(plane.frame.origin - center).abs() <= LINEAR
+            };
+            let on_hole = |id| {
+                let face = solid.face(solid.coedge_face(id));
+                !matches!(face.surface, Surface::Plane(_))
+                    && face.names.iter().any(|name| name.feature == p.name)
+            };
+            if (on_entry(a) && on_hole(b)) || (on_entry(b) && on_hole(a)) {
+                angle += (edge.range.1 - edge.range.0).abs();
+            }
+        }
+        if (angle - std::f64::consts::TAU).abs() >= 1e-8 {
+            return Err(Error::model(
+                "axis near requires every original entry circle to survive on its support plane",
+            ));
+        }
+    }
+    Ok(frames)
 }
 
 type Frames = (BTreeMap<String, Frame>, BTreeMap<String, Vec<Frame>>);
@@ -244,12 +331,31 @@ pub(super) fn frames(
                 hole,
                 support,
                 counterbore_index,
+                near,
             } = &decl.definition
                 && let Some(p) = model.following.iter().find_map(|o| match o {
                     Operation::Drill(p) if &p.name == hole => Some(p),
                     _ => None,
                 })
             {
+                if let Some(point) = near {
+                    // The resolved drilling support key may reverse start/end
+                    // or turn a floor into a cap name. Match the declaration
+                    // identity before using the historical evaluated witness.
+                    let repeated_support = part.history.iter().any(|statement| {
+                        matches!(statement, Statement::Drill {
+                            name, support: original, witness: Some(_), ..
+                        } if name == hole && original == support)
+                    });
+                    if !repeated_support {
+                        return Err(Error::model(
+                            "axis near support must repeat the original planar hole witness",
+                        ));
+                    }
+                    let group = near_drill_frames(p, xyz(point, env)?, solid)?;
+                    sets.insert(decl.name.clone(), group);
+                    return Ok(());
+                }
                 if support.role == "counterbore_floor" {
                     if support.feature != *hole {
                         return Err(Error::model(
@@ -469,10 +575,16 @@ pub(super) fn frames(
                 Placement::Axis {
                     hole: name,
                     support,
+                    near,
                     ..
                 } => {
                     if support.role == "counterbore_floor" {
                         return Err(Error::model("axis requires a surviving counterbore floor"));
+                    }
+                    if near.is_some() || support.role == "near" {
+                        return Err(Error::model(
+                            "axis near requires a verified historical planar hole witness",
+                        ));
                     }
                     let h = model
                         .hole
