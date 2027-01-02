@@ -112,15 +112,15 @@ fn static_pair_checks() {
             ))
         };
         let empty = "check no_collisions(sweep:[])";
+        pair(7, 6, empty).unwrap();
+        assert!(
+            pair(2, 0, empty)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("share material")
+        );
         if version == 3 {
-            pair(7, 6, empty).unwrap();
-            assert!(
-                pair(2, 0, empty)
-                    .err()
-                    .unwrap()
-                    .to_string()
-                    .contains("share material")
-            );
             assert!(
                 pair(7, 6, "check no_collisions(sweep:[first])")
                     .err()
@@ -129,7 +129,13 @@ fn static_pair_checks() {
                     .contains("requires a declared movable joint")
             );
         } else {
-            assert!(pair(7, 6, empty).is_err());
+            assert!(
+                pair(7, 6, "check no_collisions(sweep:[first])")
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("requires an empty list")
+            );
         }
         let clear = "check no_collisions() check clearance(b,a)>=gap";
         let good = pair(7, 6, clear).unwrap();
