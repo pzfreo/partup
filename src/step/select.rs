@@ -454,6 +454,52 @@ pub(super) fn resolve_with_warnings(
     resolve(b, name, set)
 }
 
+// A plane/cylinder straight generator with continuously coincident outward
+// normals is a smooth junction, not a physical edge for an implicit blend.
+fn tangent_plane_cylinder_generator(b: &Brep, id: EdgeId, a: FaceId, c: FaceId) -> bool {
+    let edge = b.edge(id);
+    let Some(springrep::geom::Curve::Line(line)) = &edge.curve else {
+        return false;
+    };
+    let (plane, cylinder) = match (&b.face(a).surface, &b.face(c).surface) {
+        (Surface::Plane(p), Surface::Cylinder(c)) | (Surface::Cylinder(c), Surface::Plane(p)) => {
+            (p, c)
+        }
+        _ => return false,
+    };
+    if line.dir.dot(plane.frame.z).abs() > springrep::tol::ANGULAR
+        || line.dir.cross(cylinder.frame.z).norm() > springrep::tol::ANGULAR
+    {
+        return false;
+    }
+    // The cylinder normal is constant along its generator. Check both
+    // trim corners and the midpoint against the actual analytic surfaces
+    // as well, so an approximate line cannot hide a changing normal.
+    for t in [
+        edge.range.0,
+        (edge.range.0 + edge.range.1) * 0.5,
+        edge.range.1,
+    ] {
+        let point = line.origin + line.dir * t;
+        let normal = |id| {
+            let f = b.face(id);
+            let uv = f.surface.project(point);
+            if f.surface.eval(uv.x, uv.y).dist(point) > springrep::tol::LINEAR {
+                return None;
+            }
+            let n = f.surface.normal(uv.x, uv.y);
+            Some(if f.reversed { -n } else { n })
+        };
+        let (Some(u), Some(v)) = (normal(a), normal(c)) else {
+            return false;
+        };
+        if u.dot(v) <= 0. || u.cross(v).norm() > springrep::tol::ANGULAR {
+            return false;
+        }
+    }
+    true
+}
+
 pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> StepResult<Vec<EdgeId>> {
     use springrep::pick;
     let filter = match set {
@@ -468,6 +514,26 @@ pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> StepResu
             pick::convex_edges(b)?.into_iter().collect::<BTreeSet<_>>(),
         )),
         _ => None,
+    };
+    let implicit_lateral_pair = match set {
+        EdgeSet::Faces {
+            first,
+            second,
+            convex: None,
+        } => {
+            let lateral = |role: &str| matches!(role, "sides" | "wall" | "walls");
+            matches!((first.0.as_slice(), second.0.as_slice()), ([(a, ar)], [(c, cr)]) if a != c && lateral(ar) && lateral(cr))
+        }
+        // The original sides/walls operand order lowers to Shared.
+        // Its implicit lateral meaning is identical to the reversed
+        // order, which lowers to Faces above.
+        EdgeSet::Shared {
+            first,
+            second,
+            lateral: true,
+            convex: None,
+        } => first != second,
+        _ => false,
     };
     if let EdgeSet::Faces { first, second, .. } = set {
         for (feature, role) in first.0.iter().chain(&second.0) {
@@ -594,6 +660,9 @@ pub(super) fn resolve(b: &Brep, name: &str, set: &EdgeSet<[f64; 3]>) -> StepResu
         if let Some((want, convex)) = &filter
             && convex.contains(&id) != *want
         {
+            continue;
+        }
+        if implicit_lateral_pair && tangent_plane_cylinder_generator(b, id, a, c) {
             continue;
         }
         // A straight trim on a cone or cylinder follows a generator,

@@ -1262,3 +1262,6 @@ Partdown 2 and 3 accept `frame seats = axis(first + second, at: stock.bottom)` f
 ### Indexed cut-wall color
 
 Partdown 2 and 3 accept `color cut_feature.wall(profile.seg[n]) "#RRGGBB"` and the existing indexed edge spelling. The `wall` alias uses the same exact source-profile identity and surviving-face checks as `side`, preserves the supplied wall selector spelling, including leading-zero indices, in the evaluated metadata, and retains declaration-order painting in the preview. Consumed, missing and ambiguous faces or malformed indices remain errors. STEP face appearance retains its existing omission warning. See [pinned publisher evidence](../PROVENANCE.md#indexed-cut-wall-color-selector-2027-01-02).
+### Tangent generators in implicit lateral blends
+
+An implicit `edges(feature.walls, other.sides)` selection over two distinct lateral groups excludes a straight shared generator between an analytic plane and cylinder when its direction and surface membership establish continuously coincident outward normals. Such a smooth junction is not a physical sharp edge for a blend. The narrow exclusion preserves sharp convex and concave edges, explicit near picks, and existing diagnostics on unsupported or empty selections. Exact source and publisher native rack rolling trims establish this rule.
