@@ -1970,10 +1970,13 @@ fn parse_with_components(
                 "no_collisions" => {
                     let mut sweep_axes = Vec::new();
                     let mut empty_sweep = false;
-                    if doc.version == crate::LanguageVersion::V3 && r.take("sweep") {
+                    if r.take("sweep") {
                         r.expect(":")?;
                         r.expect("[")?;
                         if !r.take("]") {
+                            if doc.version == crate::LanguageVersion::V2 {
+                                return Err(r.error("Partdown 2 collision sweep requires an empty list"));
+                            }
                             let mut seen = BTreeSet::new();
                             loop {
                                 let axis = endpoint(&mut r)?;
@@ -2484,6 +2487,15 @@ fn parse_with_components(
             auto_all: true,
         } = chk
         {
+            if doc.version == crate::LanguageVersion::V2
+                && (joints.iter().any(|joint| joint.kind != "fixed")
+                    || uses.iter().any(|item| item.nested && item.copies != 0))
+            {
+                return Err(Error::model(
+                    "Partdown 2 empty collision sweep requires fixed joints and direct parts",
+                )
+                .with_byte(*span));
+            }
             if auto_axes.is_empty() {
                 *chk = Check::NoCollisions(*span);
             } else {
