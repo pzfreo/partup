@@ -4809,6 +4809,13 @@ pub(crate) fn build_located_with_cache_opt(
                     springrep::blend::chamfer_edges(&solid, &selected, *radius, name).or_else(
                         |err| {
                             transition::chamfer(&solid, &selected, *radius, name)
+                                .or_else(|| {
+                                    if !*stop_at_ends && matches!(&err, springrep::Error::Unsupported(_)) {
+                                        transition::rounded_rim_chamfer(&solid, &selected, *radius, name)
+                                    } else {
+                                        Fallback::NotApplicable
+                                    }
+                                })
                                 .or_else(|| prism::finish(&solid, edges, *radius, name, false))
                                 .or_else(|| match bevel_base(m, op_index, *radius) {
                                     Ok(body) => {
@@ -5705,6 +5712,13 @@ pub(crate) fn build_located_with_cache_opt(
                 } else {
                     let chamfer_fallbacks = |e: springrep::Error| {
                         cap_finish::overlapping_circle_union_finish(&finish_ctx)
+                            .or_else(|| {
+                                if matches!(&e, springrep::Error::Unsupported(_)) {
+                                    transition::rounded_rim_chamfer(&solid, &selected, *radius, name)
+                                } else {
+                                    Fallback::NotApplicable
+                                }
+                            })
                             .or_else(|| cap_finish::spline_cap_chamfer(&finish_ctx, &e))
                             .or_else(|| {
                                 blend_options_fallback(
