@@ -44,12 +44,11 @@ part "MicroTaps" {
 part "BadTap" {
     sketch s on xy { p = rect(20, 20) }
     plate = extrude(s, 5)
-    t = hole(plate.top, at: [0, 0], thread: "M1.6")
+    t = hole(plate.top, at: [0, 0], thread: "M7")
 }"#;
     let err = parse(bad).unwrap_err();
     assert!(
-        err.message()
-            .contains("supported M2, M2.5, M3, M4, M5, M6, M8, M10, M12"),
+        err.message().contains("unknown thread designation"),
         "unexpected error: {err}"
     );
 }
@@ -571,7 +570,7 @@ part "PmiHousing" {
     // Invalid plus/minus combinations are rejected cleanly.
     for bad_tol in [
         "tolerance b = size(pin.sides, plus: 0, minus: 0)",
-        "tolerance b = size(pin.sides, plus: -0.01 mm, minus: 0.02 mm)",
+        "tolerance b = size(pin.sides, plus: -0.03 mm, minus: 0.01 mm)",
         "tolerance b = flatness(pin.sides, within: 0.1 mm)",
     ] {
         let bad = format!(

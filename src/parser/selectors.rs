@@ -347,12 +347,40 @@ impl Reader<'_> {
         }
         Ok(Some(terms))
     }
+    fn pmi_target(&mut self) -> Result<PmiTargetExpr> {
+        let face = self.face_ref()?;
+        if face.role == "near" {
+            self.expect("(")?;
+            let point = self.triple()?;
+            self.expect(")")?;
+            Ok(PmiTargetExpr::Near {
+                feature: face.feature,
+                role: None,
+                point,
+            })
+        } else if matches!(face.role.as_str(), "sides" | "walls" | "wall") && self.take(".") {
+            self.expect("near")?;
+            self.expect("(")?;
+            let point = self.triple()?;
+            self.expect(")")?;
+            Ok(PmiTargetExpr::Near {
+                feature: face.feature,
+                role: Some(face.role),
+                point,
+            })
+        } else {
+            Ok(PmiTargetExpr::Named(face))
+        }
+    }
     pub(super) fn requirement(&mut self, datum: bool) -> Result<Requirement> {
         let name = self.ident()?.into();
         self.expect("=")?;
         let op = self.ident()?;
+        if !datum && op == "thread" {
+            self.require_experimental()?;
+        }
         self.expect("(")?;
-        let target = self.face_ref()?;
+        let target = self.pmi_target()?;
         let kind = match (datum, op) {
             (true, "face") => RequirementKind::Datum,
             (false, "size") => {
@@ -397,6 +425,39 @@ impl Reader<'_> {
                 }
                 let within = self.expr()?;
                 RequirementKind::Flatness { within }
+            }
+            (false, "thread") => {
+                self.expect(",")?;
+                let spec = self.string()?;
+                let mut class = None;
+                let mut hand = None;
+                let mut length = None;
+                while self.take(",") {
+                    let key = self.ident()?;
+                    self.expect(":")?;
+                    match key {
+                        "class" if class.is_none() => class = Some(self.string()?),
+                        "hand" if hand.is_none() => {
+                            hand = Some(match self.ident()? {
+                                "right" => false,
+                                "left" => true,
+                                _ => {
+                                    return Err(
+                                        self.error("expected right or left for thread hand")
+                                    );
+                                }
+                            });
+                        }
+                        "length" if length.is_none() => length = Some(self.expr()?),
+                        _ => return Err(self.error("unknown or duplicate thread PMI option")),
+                    }
+                }
+                RequirementKind::Thread {
+                    spec,
+                    class,
+                    hand,
+                    length,
+                }
             }
             _ => return Err(self.error("unsupported PMI declaration")),
         };

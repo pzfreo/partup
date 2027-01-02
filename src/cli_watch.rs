@@ -1114,18 +1114,20 @@ fn execute_watch_cycle(
                                                     watertight: stl_exp.watertight,
                                                 });
                                             } else {
-                                                if model.metadata != Default::default()
-                                                    || !model.frames.is_empty()
-                                                    || !model.frame_sets.is_empty()
+                                                let will_be_ap242 =
+                                                    ap242 || compiled.uses_ap242_for_step();
+                                                if let Some(msg) =
+                                                    crate::step_omitted_metadata_warning(
+                                                        model,
+                                                        will_be_ap242,
+                                                    )
                                                 {
-                                                    warnings.push(
-                                                            "manufacturing metadata, colour and named frames are retained in the IR only and omitted from STEP".to_owned(),
-                                                        );
+                                                    warnings.push(msg);
                                                 }
                                                 let data = if ap242 || !model.pmi.is_empty() {
                                                     compiled.export_ap242_with_uuids(&o.uuids)
                                                 } else {
-                                                    compiled.export_step()
+                                                    compiled.export_step_with_uuids(&o.uuids)
                                                 }
                                                 .map_err(export)?;
                                                 let (stl_exp, png_data) = if stl_pending.is_some()

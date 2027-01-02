@@ -46,7 +46,8 @@ use springrep::{
     sweep::extrude,
 };
 pub(crate) use support::{
-    DrillPoints, SupportCache, has_surviving_cylinder, inspect_with, witnessed_face_plane,
+    DrillPoints, SupportCache, has_surviving_cylinder, inspect_with,
+    resolve_extrusion_thickness_caps, resolve_pmi_cylinder, witnessed_face_plane,
 };
 use support::{coplanar_support_plane, direction, topology, verify_drill_cap};
 
@@ -5423,22 +5424,58 @@ fn spring_step_from(m: &Model, body: &Brep, partition_geometry: bool) -> crate::
     }
     step::write(body, &m.name).map_err(|e| Error::export(e.to_string()))
 }
+pub(crate) fn has_ap242_metadata(model: &Model) -> bool {
+    let m = &model.metadata;
+    !m.threads.is_empty()
+        || m.material
+            .as_ref()
+            .is_some_and(|mat| !mat.name.trim().is_empty())
+        || m.designation.as_ref().is_some_and(|d| !d.trim().is_empty())
+        || m.mass_g.is_some_and(|g| g.is_finite() && g > 0.0)
+}
+
+pub(crate) fn can_auto_ap242(model: &Model, body: &Brep) -> bool {
+    if model_has_step_import(model) || model.uses_facets() {
+        return false;
+    }
+    let mut solids = body.solid_ids();
+    let Some(sid) = solids.next() else {
+        return false;
+    };
+    if solids.next().is_some() {
+        return false;
+    }
+    crate::audit::outer_solid_count(body) == 1 && body.solid(sid).shells.len() == 1
+}
+
+pub(crate) fn will_export_ap242(model: &Model, body: &Brep) -> bool {
+    !model.pmi.is_empty()
+        || (cfg!(feature = "ap242") && has_ap242_metadata(model) && can_auto_ap242(model, body))
+}
+
 pub(crate) fn export_ap214_from(model: &Model, body: &Brep) -> crate::Result<String> {
     spring_step_from(model, body, true)
 }
-pub(crate) fn export_step_from(model: &Model, body: &Brep) -> crate::Result<String> {
-    if model.pmi.is_empty() {
-        spring_step_from(model, body, true)
+pub(crate) fn export_step_from_with_uuids(
+    model: &Model,
+    body: &Brep,
+    policy: &UuidPolicy,
+) -> crate::Result<String> {
+    if will_export_ap242(model, body) {
+        export_ap242_from(model, body, policy)
     } else {
-        export_ap242_from(model, body, &UuidPolicy::default())
+        spring_step_from(model, body, true)
     }
 }
+pub(crate) fn export_step_from(model: &Model, body: &Brep) -> crate::Result<String> {
+    export_step_from_with_uuids(model, body, &UuidPolicy::default())
+}
 pub fn export_step(model: &Model) -> crate::Result<String> {
-    if model.pmi.is_empty() {
-        let body = build(model)?;
-        spring_step_from(model, &body, true)
-    } else {
+    if !model.pmi.is_empty() {
         export_ap242(model)
+    } else {
+        let body = build(model)?;
+        export_step_from(model, &body)
     }
 }
 
@@ -5460,6 +5497,19 @@ pub(crate) fn export_ap242_from(
 ) -> crate::Result<String> {
     #[cfg(feature = "ap242")]
     {
+        if cavity::write(model, body)
+            .map_err(|e| e.into_error().with_kind(ErrorKind::Export))?
+            .is_none()
+            && !model_has_step_import(model)
+        {
+            check_bounds(body)?;
+            if let Some(divided) = partition::partition(body)
+                && let Ok(text) = step::write(&divided, &model.name)
+                && let Ok(ap242) = crate::ap242::convert(model, text, policy)
+            {
+                return Ok(ap242);
+            }
+        }
         crate::ap242::convert(model, spring_step_from(model, body, false)?, policy)
     }
     #[cfg(not(feature = "ap242"))]

@@ -156,6 +156,7 @@ pub enum Profile {
     Ellipse(Expr, Expr, Option<Coord>),
     Circle(Expr, bool, Options),
     Point([std::sync::Arc<Expr>; 2]),
+    Point3([std::sync::Arc<Expr>; 3]),
     Offset(Box<Profile>, Expr),
     Round(Box<Profile>, Expr),
     Polygon(Vec<Vertex>, Options),
@@ -584,18 +585,41 @@ pub struct Hole {
     pub diameter: Expr,
 }
 #[derive(Debug, PartialEq)]
+pub enum PmiTargetExpr {
+    Named(FaceRef),
+    Near {
+        feature: String,
+        role: Option<String>,
+        point: Box<[Expr; 3]>,
+    },
+}
+#[derive(Debug, PartialEq)]
 pub struct Requirement {
     pub name: String,
-    pub target: FaceRef,
+    pub target: PmiTargetExpr,
     pub kind: RequirementKind,
 }
 #[derive(Debug, PartialEq)]
 pub enum RequirementKind {
     Datum,
     Fit(String),
-    PlusMinus { plus: Expr, minus: Expr },
-    Position { within: Expr, datum: String },
-    Flatness { within: Expr },
+    PlusMinus {
+        plus: Expr,
+        minus: Expr,
+    },
+    Position {
+        within: Expr,
+        datum: String,
+    },
+    Flatness {
+        within: Expr,
+    },
+    Thread {
+        spec: String,
+        class: Option<String>,
+        hand: Option<bool>,
+        length: Option<Expr>,
+    },
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]

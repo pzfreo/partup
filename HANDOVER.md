@@ -1,5 +1,16 @@
 # PartUp and partdown-conformance handover
 
+## AP242 semantic threads, part metadata, signed size limits, and `.near(...)` size targets (#351, post-0.2.33)
+
+- **Shared thread designation parser & expanded `hole(..., thread: ...)` (`src/threads.rs`, `src/parser.rs`, `src/cli_docs.rs`)**:
+  - Added `src/threads.rs` supporting ISO 261 / ISO 724 / ISO 2306 metric coarse (`M1`–`M64`, preserving existing `M2`–`M12` pilot diameters bit-for-bit and rejecting non-standard sizes such as `M7`/`M99`/`UNC`), metric fine (`M<D>x<P>`, `pilot = D - P`), and Unified fractional (`<num>/<den>-<tpi>` with optional `UNC`/`UNF`/`UN`, `pilot = major_mm - 25.4 / tpi`) plus optional fit class and `LH`/`RH` hand suffixes.
+- **AP242 export of tapped-hole threads, material (+ density), designation, and declared mass (`src/ap242.rs`, `src/step.rs`, `src/lib.rs`, `src/survey/pmi.rs`, `src/main.rs`, `src/cli_watch.rs`)**:
+  - Emits `haecceity::pmi::Thread` (`ThreadSide::Internal`, ISO 68-1 minor/pitch diameters, `6H`/`2B` default fit class, qualifier, `partial_area`, and `thread manufacturing` `AttributeSet` with `pitch` + `through`/`thread length`) on surviving tapped-hole pilot cylinders, CAx-IF `Material` (+ `g/cm³` density), `designation` (UDA `AttributeSet` + `PRODUCT.description`), and declared `mass` (`mass_measure` in grams), all verified by `haecceity::pmi::read` and surfaced in `partup survey`.
+  - Auto-upgrades compatible single-solid parts carrying threads, material, designation, or declared mass to AP242 while keeping plain parts without them byte-for-byte unchanged on AP214, and narrows the CLI `"omitted from STEP"` warning to only items still omitted (manufacturing routes, mechanical strengths, colour, named frames).
+- **Signed `plus:`/`minus:` limits, `.near(...)` / `.sides.near(...)` / `.walls.near(...)` & inferred `.end` thickness in `size(...)`, and experimental `tolerance = thread(...)` (`ir/src/lib.rs`, `src/ast.rs`, `src/parser/declarations.rs`, `src/parser/selectors.rs`, `src/eval.rs`, `src/step/support.rs`)**:
+  - Accepted tolerance bands wholly below or above nominal (`plus + minus > 0` and `nominal - minus > 0`), resolved `.near(...)` / `.sides.near(...)` / `.walls.near(...)` / `.wall.near(...)` (including 3D point formulas) directly against the built B-rep solid, inferred `size(<extrusion>.end, ...)` as opposing-cap `SizeKind::Thickness`, and gated `tolerance <id> = thread(<cyl>, "<spec>" [, class:] [, hand:] [, length:])` behind `--features experimental`.
+  - Added clean-room suite `tests/ap242_threads_and_pmi_351.rs` and updated `tests/public_syntax_dec31_a.rs`, `PROVENANCE.md`, `docs/compatibility.md`, and `README.md`.
+
 ## G1 arc-fitted external gears (`gear(..., arcs: true)` and Partdown 3 inferred default, #353 / #51, post-0.2.33)
 
 - **Parser, AST, and version-aware default (`src/ast.rs`, `src/parser/sketch.rs`, `src/eval/planar.rs`)**:
